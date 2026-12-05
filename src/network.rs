@@ -227,6 +227,7 @@ impl NetworkEditor {
         let mut pressed_output: Option<NodeId> = None;
         let mut disconnect: Option<(NodeId, usize)> = None;
         let mut set_display: Option<NodeId> = None;
+        let mut toggle_bypass: Option<NodeId> = None;
         let mut open_node_menu: Option<(NodeId, Pos2)> = None;
 
         let mut node_rects: HashMap<NodeId, Rect> = HashMap::new();
@@ -299,6 +300,18 @@ impl NetworkEditor {
                 set_display = Some(*id);
             }
 
+            // Bypass flag target, aligned with the bottom-left marker.
+            let bypass_center = node_rect.left_bottom() + Vec2::splat(10.0 * scale);
+            let bypass_rect = Rect::from_center_size(bypass_center, Vec2::splat(14.0 * scale));
+            let bypass_response = ui.interact(
+                bypass_rect,
+                egui::Id::unique(("sop-bypass", id.index())),
+                Sense::click(),
+            );
+            if bypass_response.clicked() {
+                toggle_bypass = Some(*id);
+            }
+
             // Ports.
             let slots = graph.node(*id).map(|node| node.max_inputs()).unwrap_or(0);
             for slot in 0..slots {
@@ -337,6 +350,9 @@ impl NetworkEditor {
         if let Some(id) = set_display {
             graph.set_display(Some(id));
             mutated = true;
+        }
+        if let Some(id) = toggle_bypass {
+            mutated |= graph.toggle_bypass(id);
         }
         if let Some((id, slot)) = disconnect {
             graph.disconnect_slot(id, slot as u32);
@@ -599,6 +615,15 @@ impl NetworkEditor {
             );
         }
 
+        // Bypass marker: a yellow chip on the bottom-left corner.
+        if node.bypass {
+            let bypass = Rect::from_center_size(
+                rect.left_bottom() + Vec2::splat(10.0 * z),
+                Vec2::splat(6.0 * z),
+            );
+            painter.rect_filled(bypass, CornerRadius::same(1), theme::TERTIARY);
+        }
+
         // A small tertiary diamond marks a node carrying animation.
         if !node.anim.is_empty() {
             let center = rect.right_top() + Vec2::new(-10.0, 10.0) * zoom.max(0.6);
@@ -837,6 +862,7 @@ impl NetworkEditor {
         };
         let title = node.title.clone();
         let is_display = graph.display == Some(id);
+        let is_bypassed = node.bypass;
         let screen_pos = menu.screen_pos;
 
         let mut close = false;
@@ -876,6 +902,14 @@ impl NetworkEditor {
                     if theme::menu_item(ui, display_label) {
                         action = Some(0);
                     }
+                    let bypass_label = if is_bypassed {
+                        "Unbypass node"
+                    } else {
+                        "Bypass node"
+                    };
+                    if theme::menu_item(ui, bypass_label) {
+                        action = Some(3);
+                    }
                     if theme::menu_item(ui, "Duplicate node") {
                         action = Some(1);
                     }
@@ -898,6 +932,7 @@ impl NetworkEditor {
                         mutated = true;
                     }
                 }
+                3 => mutated |= graph.toggle_bypass(id),
                 _ => {
                     graph.remove_node(id);
                     if *selected == Some(id) {
