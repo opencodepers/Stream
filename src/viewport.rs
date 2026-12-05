@@ -1,0 +1,1050 @@
+//! Hardware accelerated 3D viewport.
+//!
+//! The scene is rendered in `CallbackTrait::prepare` into an offscreen MSAA
+//! colour + depth target, then blitted into egui's own render pass during
+//! `paint`. That indirection is what gives the viewport a real depth buffer
+//! while still living inside an egui widget.
+
+use std::sync::Arc;
+
+use eframe::egui_wgpu::{self, wgpu};
+use egui::Sense;
+use glam::camera::rh::{proj, view};
+use glam::{Mat4, Vec3};
+
+use crate::geometry::Geometry;
+use crate::nodes::{CameraPose, LightData};
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SAMPLE_COUNT: u32 = 4;
+const VERTEX_STRIDE: u64 = 36;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightUniform {
+    position: [f32; 4],
+    direction: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    light: [f32; 4],
+    viewport: [f32; 4],
+    lights: [LightUniform; 4],
+    light_count: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MeshVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+}
+
+/// The canonical viewport views, like Houdini's P/T/F/R shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Perspective,
+    Top,
+    Front,
+    Right,
+}
+
+/// Orbit camera with an arcball feel: drag to tumble, shift-drag to pan, or
+/// orthographic projection for an engineering view.
+pub struct Camera {
+    pub target: Vec3,
+    pub distance: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_y: f32,
+    pub ortho: bool,
+    pub view: View,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            target: Vec3::new(0.0, 0.35, 0.0),
+            distance: 11.0,
+            yaw: 0.62,
+            pitch: 0.34,
+            fov_y: 45.0_f32.to_radians(),
+            ortho: false,
+            view: View::Perspective,
+        }
+    }
+}
+
+/// Right handed look-at matrix for a Y-up world.
+fn view_matrix(eye: Vec3, target: Vec3) -> Mat4 {
+    view::look_at_mat4(eye, target, Vec3::Y)
+}
+
+/// wgpu clip space is Y-up with depth in 0..1, i.e. glam's `directx`
+/// convention. Orthographic views keep the same apparent size at the target.
+fn projection_matrix(fov_y: f32, aspect: f32, ortho: bool, distance: f32) -> Mat4 {
+    let (near, far) = (0.05, 400.0);
+    if !ortho {
+        return proj::directx::perspective(fov_y, aspect.max(0.01), near, far);
+    }
+    let half_height = (fov_y * 0.5).tan() * distance.max(0.01);
+    let half_width = half_height * aspect.max(0.01);
+    Mat4::from_cols(
+        glam::Vec4::new(1.0 / half_width, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 1.0 / half_height, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, -1.0 / (far - near), 0.0),
+        glam::Vec4::new(0.0, 0.0, -near / (far - near), 1.0),
+    )
+}
+
+impl Camera {
+    pub fn eye(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        self.target + Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw) * self.distance
+    }
+
+    pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
+        self.yaw -= delta_x * 0.007;
+        self.pitch = (self.pitch + delta_y * 0.007).clamp(-1.45, 1.45);
+    }
+
+    pub fn pan(&mut self, delta_x: f32, delta_y: f32) {
+        let eye = self.eye();
+        let forward = (self.target - eye).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Y);
+        let scale = self.distance * 0.0016;
+        self.target += (-right * delta_x + up * delta_y) * scale;
+    }
+
+    pub fn zoom(&mut self, scroll: f32) {
+        self.distance = (self.distance * (-scroll * 0.0015).exp()).clamp(0.35, 240.0);
+    }
+
+    /// Drag dolly in screen pixels. A 120px drag matches a 120-unit wheel
+    /// scroll, so the same gesture feels the same in the viewport and on the
+    /// Dolly tool.
+    pub fn dolly(&mut self, delta_y: f32) {
+        self.zoom(-delta_y);
+    }
+
+    pub fn frame(&mut self, geometry: &Geometry) {
+        if geometry.is_empty() {
+            return;
+        }
+        let bounds = geometry.bounds();
+        if !bounds.is_valid() {
+            return;
+        }
+        self.target = bounds.center();
+        // Fit the bounding sphere vertically with a small margin. Using the
+        // FOV avoids the cropped framing a fixed radius multiplier produced.
+        let fit = (self.fov_y * 0.5).sin().max(0.15);
+        self.distance = (bounds.radius() / fit * 1.1).clamp(0.8, 220.0);
+    }
+
+    /// Switch to a canonical view, setting the projection accordingly.
+    pub fn set_view(&mut self, view: View) {
+        self.view = view;
+        match view {
+            View::Perspective => {
+                self.yaw = 0.62;
+                self.pitch = 0.34;
+                self.ortho = false;
+            }
+            View::Top => {
+                self.yaw = 0.0;
+                self.pitch = 1.45;
+                self.ortho = true;
+            }
+            View::Front => {
+                self.yaw = 0.0;
+                self.pitch = 0.0;
+                self.ortho = true;
+            }
+            View::Right => {
+                self.yaw = std::f32::consts::FRAC_PI_2;
+                self.pitch = 0.0;
+                self.ortho = true;
+            }
+        }
+    }
+
+    /// Reset the camera like Houdini's Home key.
+    pub fn home(&mut self, geometry: Option<&Geometry>) {
+        let view = self.view;
+        *self = Camera::default();
+        if let Some(geometry) = geometry {
+            self.frame(geometry);
+        }
+        self.set_view(view);
+    }
+}
+
+/// Viewport widget state owned by the app.
+pub struct Viewport {
+    pub camera: Camera,
+    pub wireframe: bool,
+    pub grid: bool,
+    /// Snap viewport transforms to coarse increments, like Houdini's magnet.
+    pub snap: bool,
+    /// A Camera node selected in the scene-view menu. It takes over the
+    /// projection until the user chooses "No cam".
+    pub camera_override: Option<CameraPose>,
+    /// Lights collected from the graph; the shader receives the first four.
+    pub lights: Vec<LightData>,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            wireframe: false,
+            grid: true,
+            snap: false,
+            camera_override: None,
+            lights: Vec::new(),
+        }
+    }
+}
+
+impl Viewport {
+    pub fn ui(&mut self, ui: &mut egui::Ui, geometry: Option<Arc<Geometry>>) -> egui::Response {
+        let size = ui.available_size();
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+
+        // Looking through a Camera node owns the projection; orbiting the
+        // free camera underneath it would be confusing, so navigation pauses
+        // until the user chooses "No cam".
+        if self.camera_override.is_none() {
+            if response.hovered() {
+                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+                if scroll.abs() > 0.01 {
+                    self.camera.zoom(scroll);
+                    ui.ctx().request_repaint();
+                }
+            }
+
+            let delta = ui.input(|input| input.pointer.delta());
+            let alt = ui.input(|input| input.modifiers.alt);
+            if response.dragged_by(egui::PointerButton::Middle) {
+                self.camera.pan(delta.x, delta.y);
+            } else if response.dragged_by(egui::PointerButton::Primary) && alt {
+                self.camera.orbit(delta.x, delta.y);
+            } else if response.dragged_by(egui::PointerButton::Secondary) && alt {
+                self.camera.dolly(delta.y);
+            }
+
+            if response.double_clicked() {
+                if let Some(geometry) = &geometry {
+                    self.camera.frame(geometry);
+                } else {
+                    self.camera = Camera::default();
+                }
+            }
+        }
+
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let size_px = [
+            ((rect.width() * pixels_per_point).round() as u32).max(1),
+            ((rect.height() * pixels_per_point).round() as u32).max(1),
+        ];
+
+        let mut lights = [LightData::default(); 4];
+        let mut light_count = 0;
+        for light in self.lights.iter().take(4) {
+            lights[light_count] = *light;
+            light_count += 1;
+        }
+        let callback = ViewportCallback {
+            camera: CameraSnapshot {
+                target: self.camera.target,
+                distance: self.camera.distance,
+                yaw: self.camera.yaw,
+                pitch: self.camera.pitch,
+                fov_y: self.camera.fov_y,
+                ortho: self.camera.ortho,
+            },
+            camera_override: self.camera_override,
+            lights,
+            light_count,
+            geometry,
+            wireframe: self.wireframe,
+            grid: self.grid,
+            size_px,
+        };
+        ui.painter()
+            .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+
+        response
+    }
+}
+
+/// A `Copy` camera sample, so the paint callback is independent of app state.
+#[derive(Clone, Copy)]
+pub struct CameraSnapshot {
+    target: Vec3,
+    distance: f32,
+    yaw: f32,
+    pitch: f32,
+    fov_y: f32,
+    ortho: bool,
+}
+
+impl CameraSnapshot {
+    fn eye(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        self.target + Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw) * self.distance
+    }
+
+    fn view_proj(&self, aspect: f32) -> Mat4 {
+        projection_matrix(self.fov_y, aspect, self.ortho, self.distance)
+            * view_matrix(self.eye(), self.target)
+    }
+}
+
+impl CameraPose {
+    fn view_proj(&self, aspect: f32) -> Mat4 {
+        let aspect = aspect.max(0.01);
+        let fov_y = 2.0 * ((self.fov_x * 0.5).tan() / aspect).atan();
+        projection_matrix(fov_y, aspect, false, 1.0)
+            * view::look_at_mat4(self.eye, self.target, self.up)
+    }
+}
+
+struct Target {
+    width: u32,
+    height: u32,
+    msaa_view: wgpu::TextureView,
+    resolve_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+#[derive(Default)]
+struct MeshBuffers {
+    geometry: Option<Arc<Geometry>>,
+    vertex: Option<wgpu::Buffer>,
+    index: Option<wgpu::Buffer>,
+    wire: Option<wgpu::Buffer>,
+    index_count: u32,
+    wire_count: u32,
+    marker_vertex: Option<wgpu::Buffer>,
+    marker_index: Option<wgpu::Buffer>,
+    marker_count: u32,
+}
+
+/// GPU resources, stored in egui-wgpu's `callback_resources` type map.
+pub struct ViewportResources {
+    mesh_pipeline: wgpu::RenderPipeline,
+    wire_pipeline: wgpu::RenderPipeline,
+    grid_pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
+    camera_buffer: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+    blit_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    target_format: wgpu::TextureFormat,
+    target: Option<Target>,
+    mesh: MeshBuffers,
+}
+
+impl ViewportResources {
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mesh.wgsl").into()),
+        });
+        let grid_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("grid shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/grid.wgsl").into()),
+        });
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+        });
+
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("camera layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let camera_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("camera pipeline layout"),
+                bind_group_layouts: &[Some(&camera_layout)],
+                immediate_size: 0,
+            });
+        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit pipeline layout"),
+            bind_group_layouts: &[Some(&blit_layout)],
+            immediate_size: 0,
+        });
+
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: VERTEX_STRIDE,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 24,
+                    shader_location: 2,
+                },
+            ],
+        };
+
+        let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh pipeline"),
+            layout: Some(&camera_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                // Render both sides. Procedural solids, imported meshes and
+                // thin surfaces (Grid, Polygon, text caps) do not always share
+                // one winding convention, and culling the wrong side is what
+                // made boxes look hollow and faces pop in and out while
+                // orbiting. The shader flips the normal toward the eye, so
+                // both sides shade correctly and the depth buffer still hides
+                // the far side of closed solids.
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_mesh"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let wire_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wire pipeline"),
+            layout: Some(&camera_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_wire"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                // Depth bias is only valid for triangle topologies, so the wire
+                // depth offset happens in `vs_wire` instead.
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_wire"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grid pipeline"),
+            layout: Some(&camera_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &grid_shader,
+                entry_point: Some("vs_grid"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                // The grid is a backdrop. Drawing it with depth writes would
+                // punch dark seams through geometry that crosses y = 0.
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &grid_shader,
+                entry_point: Some("fs_grid"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit pipeline"),
+            layout: Some(&blit_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_shader,
+                entry_point: Some("vs_blit"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera uniform"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera bind group"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("viewport sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        Self {
+            mesh_pipeline,
+            wire_pipeline,
+            grid_pipeline,
+            blit_pipeline,
+            camera_buffer,
+            camera_bind_group,
+            blit_layout,
+            sampler,
+            target_format,
+            target: None,
+            mesh: MeshBuffers::default(),
+        }
+    }
+
+    fn ensure_target(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if let Some(target) = &self.target {
+            if target.width == width && target.height == height {
+                return;
+            }
+        }
+
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let msaa = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport msaa"),
+            size,
+            mip_level_count: 1,
+            sample_count: SAMPLE_COUNT,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let resolve = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport resolve"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport depth"),
+            size,
+            mip_level_count: 1,
+            sample_count: SAMPLE_COUNT,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+
+        let resolve_view = resolve.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewport blit bind group"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&resolve_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+
+        self.target = Some(Target {
+            width,
+            height,
+            msaa_view: msaa.create_view(&wgpu::TextureViewDescriptor::default()),
+            resolve_view,
+            depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
+            bind_group,
+        });
+    }
+
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, geometry: &Arc<Geometry>) {
+        let count = geometry.point_count();
+        let mut vertices = Vec::with_capacity(count);
+        for i in 0..count {
+            let p = geometry.positions[i];
+            let n = geometry.normals[i];
+            let c = geometry.colors[i];
+            vertices.push(MeshVertex {
+                position: [p.x, p.y, p.z],
+                normal: [n.x, n.y, n.z],
+                color: [c.x, c.y, c.z],
+            });
+        }
+
+        let wire_indices = geometry.wireframe_indices();
+        let markers = if geometry.indices.is_empty() {
+            geometry.marker_geometry()
+        } else {
+            Geometry::new()
+        };
+
+        let vertex_buffer = if vertices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&vertices);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh vertices"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+
+        let index_buffer = if geometry.indices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&geometry.indices);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh indices"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+
+        let wire_buffer = if wire_indices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&wire_indices);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh wire indices"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+
+        let marker_vertices: Vec<MeshVertex> = (0..markers.point_count())
+            .map(|i| {
+                let p = markers.positions[i];
+                let n = markers.normals[i];
+                let c = markers.colors[i];
+                MeshVertex {
+                    position: [p.x, p.y, p.z],
+                    normal: [n.x, n.y, n.z],
+                    color: [c.x, c.y, c.z],
+                }
+            })
+            .collect();
+        let marker_vertex = if marker_vertices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&marker_vertices);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("point markers"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+        let marker_index = if markers.indices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&markers.indices);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("point marker indices"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+
+        self.mesh = MeshBuffers {
+            geometry: Some(Arc::clone(geometry)),
+            vertex: vertex_buffer,
+            index: index_buffer,
+            wire: wire_buffer,
+            index_count: geometry.indices.len() as u32,
+            wire_count: wire_indices.len() as u32,
+            marker_vertex,
+            marker_index,
+            marker_count: markers.indices.len() as u32,
+        };
+    }
+
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        callback: &ViewportCallback,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let [width, height] = callback.size_px;
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.ensure_target(device, width, height);
+
+        match &callback.geometry {
+            Some(geometry) => {
+                let up_to_date = self
+                    .mesh
+                    .geometry
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, geometry));
+                if !up_to_date {
+                    self.upload(device, queue, geometry);
+                }
+            }
+            None => {
+                if self.mesh.geometry.is_some() {
+                    self.mesh = MeshBuffers::default();
+                }
+            }
+        }
+
+        let aspect = width as f32 / height as f32;
+        let (view_proj, eye) = match callback.camera_override {
+            Some(pose) => (pose.view_proj(aspect), pose.eye),
+            None => (callback.camera.view_proj(aspect), callback.camera.eye()),
+        };
+        let mut lights = [LightUniform::default(); 4];
+        for (index, light) in callback
+            .lights
+            .iter()
+            .take(callback.light_count)
+            .enumerate()
+        {
+            lights[index] = LightUniform {
+                position: [
+                    light.position.x,
+                    light.position.y,
+                    light.position.z,
+                    light.width,
+                ],
+                direction: [
+                    light.direction.x,
+                    light.direction.y,
+                    light.direction.z,
+                    light.height,
+                ],
+                color: [light.color.x, light.color.y, light.color.z, 1.0],
+                params: [light.kind as f32, light.intensity, light.cone, 0.0],
+            };
+        }
+        let uniform = CameraUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+            eye: [eye.x, eye.y, eye.z, 1.0],
+            light: [-0.35, 0.82, 0.44, 0.0],
+            viewport: [width as f32, height as f32, 0.0, 0.0],
+            lights,
+            light_count: [callback.light_count as f32, 0.0, 0.0, 0.0],
+        };
+        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+
+        let Some(target) = &self.target else {
+            return;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("viewport 3d pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.msaa_view,
+                depth_slice: None,
+                resolve_target: Some(&target.resolve_view),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.022,
+                        g: 0.023,
+                        b: 0.026,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        pass.set_scissor_rect(0, 0, width, height);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+
+        if callback.grid {
+            pass.set_pipeline(&self.grid_pipeline);
+            pass.draw(0..3, 0..1);
+        }
+
+        if let (Some(vertex), Some(index)) = (&self.mesh.vertex, &self.mesh.index) {
+            pass.set_pipeline(&self.mesh_pipeline);
+            pass.set_vertex_buffer(0, vertex.slice(..));
+            pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.mesh.index_count, 0, 0..1);
+        }
+
+        if callback.wireframe {
+            if let (Some(vertex), Some(wire)) = (&self.mesh.vertex, &self.mesh.wire) {
+                pass.set_pipeline(&self.wire_pipeline);
+                pass.set_vertex_buffer(0, vertex.slice(..));
+                pass.set_index_buffer(wire.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.mesh.wire_count, 0, 0..1);
+            }
+            // Point-only geometry (Line, Scatter) draws as little crosses.
+            if let (Some(vertex), Some(marker)) =
+                (&self.mesh.marker_vertex, &self.mesh.marker_index)
+            {
+                pass.set_pipeline(&self.wire_pipeline);
+                pass.set_vertex_buffer(0, vertex.slice(..));
+                pass.set_index_buffer(marker.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.mesh.marker_count, 0, 0..1);
+            }
+        }
+    }
+
+    fn paint(&self, pass: &mut wgpu::RenderPass<'static>) {
+        let Some(target) = &self.target else {
+            return;
+        };
+        pass.set_pipeline(&self.blit_pipeline);
+        pass.set_bind_group(0, &target.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// The per frame paint callback handed to egui.
+struct ViewportCallback {
+    camera: CameraSnapshot,
+    camera_override: Option<CameraPose>,
+    lights: [LightData; 4],
+    light_count: usize,
+    geometry: Option<Arc<Geometry>>,
+    wireframe: bool,
+    grid: bool,
+    size_px: [u32; 2],
+}
+
+impl egui_wgpu::CallbackTrait for ViewportCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
+            resources.prepare(device, queue, self, encoder);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(resources) = callback_resources.get::<ViewportResources>() {
+            resources.paint(render_pass);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CameraUniform, LightUniform};
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).expect("parse WGSL");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator.validate(&module).expect("validate WGSL");
+    }
+
+    #[test]
+    fn every_shader_is_valid_wgsl() {
+        validate(include_str!("shaders/mesh.wgsl"));
+        validate(include_str!("shaders/grid.wgsl"));
+        validate(include_str!("shaders/blit.wgsl"));
+    }
+
+    #[test]
+    fn camera_uniform_matches_the_wgsl_layout() {
+        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 448);
+    }
+}

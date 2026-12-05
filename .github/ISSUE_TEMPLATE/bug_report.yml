@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in Stream does not work as documented.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please check the README's Status section first:
+        solver contexts and a few shelf tools are reference entries by design,
+        and model import reads geometry only.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact message or the visual result.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a Torus
+        2. Set Radius to ...
+        3. Orbit the viewport
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Stream version
+      description: The release archive name, or `git describe` for a source build.
+      placeholder: Stream-0.1.0-windows-x64
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS, GPU and driver
+      placeholder: Windows 11 24H2, RTX 4070, driver 566.36
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build
+    attributes:
+      label: Build
+      options:
+        - Prebuilt release
+        - Built from source
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Drag in a screenshot or paste the terminal output. Remove anything private.
+    validations:
+      required: false

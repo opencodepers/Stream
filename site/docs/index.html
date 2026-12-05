@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Stream</title>
+  <meta name="description" content="Install, learn and reference Stream: the native procedural SOP workspace built with Rust, egui and wgpu.">
+  <meta name="theme-color" content="#08090b">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="../assets/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body class="docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="../index.html" aria-label="Stream home">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M16 2.8 27.4 9.3v13.4L16 29.2 4.6 22.7V9.3L16 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="m13 11.4 8.4 4.6-8.4 4.6v-9.2Z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span>Stream</span>
+      </a>
+
+      <nav class="nav__links" id="nav-links" aria-label="Primary">
+        <a class="nav__link" href="../index.html#features">Features</a>
+        <a class="nav__link" href="../index.html#workflow">Workflow</a>
+        <a class="nav__link" href="../index.html#stack">Under the hood</a>
+        <a class="nav__link" href="index.html" aria-current="page">Docs</a>
+      </nav>
+
+      <div class="nav__spacer"></div>
+      <div class="nav__actions">
+        <a class="button button--ghost" href="../index.html">Back to site</a>
+        <a class="button button--primary" href="#install">
+          Install
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6"/>
+          </svg>
+        </a>
+        <button class="menu-toggle" id="menu-toggle" type="button" aria-controls="nav-links" aria-expanded="false" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <header class="docs-hero">
+      <div class="wrap">
+        <div class="docs-hero__meta">
+          <span class="pill pill--blue">Documentation</span>
+          <span class="pill">Post-0.1.0</span>
+          <span class="pill">Pre-release</span>
+        </div>
+        <h1>Everything in the<br>one window.</h1>
+        <p>
+          Stream is a procedural SOP workspace: a node network evaluates geometry,
+          a live viewport shows the display flag, and a keyframe timeline plays the result.
+          This reference covers the controls, the 33 built-in operators and the file formats.
+        </p>
+      </div>
+    </header>
+
+    <div class="wrap docs-shell">
+      <aside class="docs-side">
+        <p class="docs-side__title">On this page</p>
+        <nav aria-label="Documentation">
+          <a href="#overview" class="is-active">Overview</a>
+          <a href="#install">Install and run</a>
+          <a href="#workspace">Workspace</a>
+          <a href="#nodes">Node library</a>
+          <a href="#viewport">Viewport</a>
+          <a href="#network">Network</a>
+          <a href="#animation">Animation</a>
+          <a href="#files">Files and export</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#cli">Command line</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#limits">Limits</a>
+        </nav>
+        <p class="docs-side__foot">
+          Written for the post-0.1.0 development tree.<br>
+          SOP engine. Interfaces may change before 1.0.
+        </p>
+      </aside>
+
+      <div class="docs-body">
+        <section id="overview">
+          <h2>Overview</h2>
+          <p>
+            Stream is a native desktop application for procedural modeling. You build a
+            network of <strong>SOPs</strong> — surface operators — from generators, modifiers
+            and combiners. The operator carrying the display flag is evaluated and drawn in
+            the viewport. Parameters can be animated over a frame range and exported as OBJ.
+          </p>
+          <p>
+            The app is a single Rust process with an immediate-mode egui interface and a wgpu
+            renderer. There is no embedded browser, no server and no account. The default
+            window is 1580 × 950 and the minimum is 1280 × 680.
+          </p>
+          <figure>
+            <img src="../assets/img/hero.png" width="1580" height="950" alt="Stream's Build workspace with a shaded torus, a Torus node in the network, parameter sliders and the timeline.">
+            <figcaption>The Build workspace: shelf, Scene View, Parameters, Network and the 108 px timeline.</figcaption>
+          </figure>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.1"/></svg>
+            <div><strong>Pre-release.</strong> Stream is an SOP graph with real Font, Platonic Solid, Camera and Light objects. Non-SOP contexts (including Vellum, DOP, LOP/USD, MPM, FEM, collision, particle, grain, rigging, viscous, ocean, Wires, crowd and Driven) open the nearest SOP toolshelf and name the missing solver or data model; they do not run one.</div>
+          </div>
+        </section>
+
+        <section id="install">
+          <h2>Install and run</h2>
+          <p>
+            Stream builds from source with Cargo. You need a stable Rust toolchain with
+            edition 2024 support (Rust 1.95 or newer) and a GPU that wgpu can use through
+            Vulkan, Metal or DirectX 12.
+          </p>
+          <h3>Requirements</h3>
+          <ul>
+            <li><strong>Rust:</strong> stable, 1.95+ with Cargo.</li>
+            <li><strong>Graphics:</strong> a Vulkan, Metal or DX12 capable GPU. Mesa’s software Vulkan driver also works for headless captures.</li>
+            <li><strong>Linux:</strong> X11 or Wayland and the usual windowing libraries (for example <code>libxkbcommon</code> and your distro’s Mesa packages).</li>
+            <li><strong>Disk:</strong> a debug build is large. Use <code>--release</code> for normal use.</li>
+          </ul>
+
+          <h3>Build</h3>
+          <p>From the root of the repository:</p>
+          <pre><code><span class="c"># build and open the app</span>
+cargo run <span class="p">--release</span>
+
+<span class="c"># or build a standalone binary at target/release/stream</span>
+cargo build <span class="p">--release</span></code></pre>
+
+          <h3>First network</h3>
+          <ol>
+            <li>Press <kbd>Tab</kbd> over the network, or click a primitive in the <strong>Create</strong> shelf.</li>
+            <li>Pick <strong>Torus</strong>. Stream adds the node and sets its display flag.</li>
+            <li>Click the viewport, press <kbd>H</kbd> to home the camera, then drag the viewport rails or press <kbd>2</kbd> to look from the top.</li>
+            <li>Select the node and edit Radius or Tube in <strong>Parameters</strong>.</li>
+            <li>Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save the scene as JSON.</li>
+          </ol>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m12 12 8-4.5M12 12v9M12 12 4 7.5"/></svg>
+            <div>No Rust yet? Install it from <a href="https://rustup.rs">rustup.rs</a>. The repository is the only distribution channel for now; there is no installer.</div>
+          </div>
+        </section>
+
+        <section id="workspace">
+          <h2>Workspace</h2>
+          <p>
+            The app uses a Houdini-style layout with a Wanted-inspired visual system. Two
+            workspaces share the same scene:
+          </p>
+          <table>
+            <thead><tr><th>Workspace</th><th>What it shows</th></tr></thead>
+            <tbody>
+              <tr><td>Build</td><td>Scene View plus the analysis tabs: Animation Editor, Composite View, Motion FX View and Geometry Spreadsheet. Parameters, Network, Tree View and Material Palette sit on the right.</td></tr>
+              <tr><td>Main</td><td>A focused layout with Scene View, Parameters, Network and Tree View. Use the Build / Main switch in the top-right.</td></tr>
+            </tbody>
+          </table>
+
+          <h3>The shell</h3>
+          <ul>
+            <li><strong>Top bar</strong> — File, Edit, Render, Assets, Windows and Help menus; the workspace switch; layout and help buttons.</li>
+            <li><strong>Shelf</strong> — 15 workflow tabs plus context tabs. Supported tools create their real node on click or when dragged onto the Network; contexts open their nearest real SOP shelf and the header names the missing solver or data model. Reference-only entries explain what they need instead of faking a node.</li>
+            <li><strong>Panes</strong> — dock tabs with a close control and an add menu. Drag tabs to rearrange; reset the layout from <strong>Windows → Reset Layout</strong>.</li>
+            <li><strong>Timeline</strong> — transport, current frame, playback mode, in/out range, FPS and the full-width ruler. Keys appear on the ruler and can be scrubbed.</li>
+            <li><strong>Status bar</strong> — the current hint, range toggle, sound placeholder, Auto Update and the help button.</li>
+          </ul>
+          <p>
+            The Scene View has two rails: creation and navigation tools on the left, view and
+            display controls on the right. The viewport toolbar floats over the top of the
+            view: View menu, transform tools, snapping, display and framing.
+          </p>
+        </section>
+
+        <section id="nodes">
+          <h2>Node library</h2>
+          <p>
+            Every operator is a SOP. Generators create geometry, modifiers take one upstream
+            input, and combiners take multiple inputs. Adding an operator from a shelf
+            connects it to the selected node when the input count allows. Geometry operators
+            move the display flag to the new node; Camera and Light are scene objects that
+            leave the display flag unchanged.
+          </p>
+
+          <div class="node-groups">
+            <div class="node-group">
+              <h4>Generators · 13</h4>
+              <ul>
+                <li>File</li><li>Box</li><li>Sphere</li><li>Grid</li><li>Torus</li><li>Tube</li><li>Cone</li><li>Circle</li><li>Line</li><li>Font</li><li>Platonic Solid</li><li>Camera</li><li>Light</li>
+              </ul>
+            </div>
+            <div class="node-group">
+              <h4>Modifiers · 12</h4>
+              <ul>
+                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li>
+              </ul>
+            </div>
+            <div class="node-group">
+              <h4>Combiners · 8</h4>
+              <ul>
+                <li>Merge</li><li>Copy to Points</li><li>Scatter</li><li>Switch</li><li>Null</li><li>Blast</li><li>Sweep</li><li>Extrude</li>
+              </ul>
+            </div>
+          </div>
+
+          <h3>What each one does</h3>
+          <table>
+            <thead><tr><th>Node</th><th>Role</th></tr></thead>
+            <tbody>
+              <tr><td>File</td><td>Reads a model from a path — OBJ, STL, glTF/GLB or FBX — and turns its meshes into geometry.</td></tr>
+              <tr><td>Box / Sphere / Grid</td><td>Parametric primitives with size, divisions and subdivisions.</td></tr>
+              <tr><td>Torus / Tube / Cone</td><td>Radial primitives with radius, tube/height, segments and caps.</td></tr>
+              <tr><td>Circle / Line</td><td>Point and line templates, useful for Sweep and Copy to Points.</td></tr>
+              <tr><td>Font</td><td>Extrudes editable text from the bundled Pretendard outlines, with weight, tracking, alignment and depth controls.</td></tr>
+              <tr><td>Platonic Solid</td><td>Tetrahedron, cube, octahedron, dodecahedron or icosahedron with flat-shaded faces.</td></tr>
+              <tr><td>Camera</td><td>A scene camera with position, target, focal length and sensor width. Bind it from the viewport's camera menu to look through it.</td></tr>
+              <tr><td>Light</td><td>Point, spot, distant, area, ambient or environment lighting. Up to four scene lights affect the viewport at once.</td></tr>
+              <tr><td>Transform</td><td>Translate, rotate and scale the input.</td></tr>
+              <tr><td>Mountain / Noise</td><td>Procedural height and noise displacement.</td></tr>
+              <tr><td>Twist / Bend / Taper</td><td>Non-destructive deformations over an axis.</td></tr>
+              <tr><td>Color</td><td>Writes vertex colors, either a gradient or a constant.</td></tr>
+              <tr><td>Normal</td><td>Recalculates or reverses normals.</td></tr>
+              <tr><td>Subdivide / Smooth</td><td>Refines topology and softens the result.</td></tr>
+              <tr><td>Mirror</td><td>Duplicates the input across an axis.</td></tr>
+              <tr><td>Attribute</td><td>Adds a named constant or random value to points.</td></tr>
+              <tr><td>Merge</td><td>Combines any number of inputs in order.</td></tr>
+              <tr><td>Copy to Points</td><td>Instances one input onto the points of another.</td></tr>
+              <tr><td>Scatter</td><td>Distributes points over the input surface.</td></tr>
+              <tr><td>Switch</td><td>Chooses between inputs.</td></tr>
+              <tr><td>Null</td><td>A pass-through operator for keeping a clean network and display point.</td></tr>
+              <tr><td>Blast</td><td>Removes primitives by pattern.</td></tr>
+              <tr><td>Sweep</td><td>Extrudes a profile along a point/line template.</td></tr>
+              <tr><td>Extrude</td><td>Adds depth to polygon faces.</td></tr>
+            </tbody>
+          </table>
+
+          <h3>Display and caching</h3>
+          <p>
+            The display flag is the single output of the network. Double-click a node or click
+            its flag to move it. Every node caches its evaluated geometry by revision and
+            frame; changing a parameter rebuilds that node and its downstream nodes only.
+          </p>
+        </section>
+
+        <section id="viewport">
+          <h2>Viewport</h2>
+          <p>
+            The viewport uses a free perspective camera until a <strong>Camera</strong> SOP is
+            selected from the “No cam” menu, which binds the view to that camera's position,
+            target, focal length and sensor width. Cameras draw a selectable body and frustum.
+            The fixed studio key light is joined by up to four scene lights from <strong>Light</strong>
+            SOPs: point, spot, distant, area, ambient and environment.
+          </p>
+
+          <h3>Navigate</h3>
+          <table>
+            <thead><tr><th>Input</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>Alt</kbd> + LMB</td><td>Tumble the camera.</td></tr>
+              <tr><td><kbd>Alt</kbd> + MMB</td><td>Pan.</td></tr>
+              <tr><td><kbd>Alt</kbd> + RMB</td><td>Dolly in and out.</td></tr>
+              <tr><td>Wheel</td><td>Zoom around the pointer.</td></tr>
+              <tr><td>MMB</td><td>Pan without a modifier.</td></tr>
+            </tbody>
+          </table>
+
+          <h3>Tools and display</h3>
+          <p>
+            The left rail holds Select, Move, Rotate, Scale and the creation tools. The magnet
+            snaps transforms to coarse increments. The right rail holds the view cube, Home,
+            grid, wireframe, shaded display, snapping, orthographic/perspective and help.
+          </p>
+          <ul>
+            <li><strong>Shaded</strong> is the default. <strong>Wireframe</strong> overlays the unique mesh edges; both can be on.</li>
+            <li>The ground grid is a backdrop: it never punches dark seams through geometry.</li>
+            <li><strong>F</strong> frames the display geometry, <strong>H</strong> returns to the home camera.</li>
+            <li><strong>1</strong> perspective, <strong>2</strong> top, <strong>3</strong> front, <strong>4</strong> right. Top/front/right switch the camera to orthographic.</li>
+          </ul>
+        </section>
+
+        <section id="network">
+          <h2>Network</h2>
+          <p>
+            The network pane is the scene. Nodes are SOPs; wires carry geometry downstream.
+            The display flag marks the node whose result the viewport shows.
+          </p>
+          <ul>
+            <li>Press <kbd>Tab</kbd> with the pointer over the network to open the add menu; press <kbd>Esc</kbd> to close it.</li>
+            <li>Drag from the output port on the bottom of a node to an input on another node, or drag to empty space and release.</li>
+            <li>Double-click a node to set the display flag. Right-click for rename, duplicate, display and delete.</li>
+            <li>Click a connected input port to disconnect it. Hold the output port and drag to empty space to leave a wire unconnected.</li>
+            <li><kbd>Home</kbd> frames the network. Scroll to zoom and drag empty space to pan.</li>
+            <li>The <strong>Go</strong> and <strong>Layout</strong> menus frame, arrange and select the display node.</li>
+          </ul>
+          <div class="callout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 14h6v6h-6zM10 7h4v10"/></svg>
+            <div>SOP networks are directed acyclic. Stream rejects a wire that would create a cycle, and input slots are ordered where the operator needs it (Merge, Copy to Points, Switch).</div>
+          </div>
+        </section>
+
+        <section id="animation">
+          <h2>Animation</h2>
+          <p>
+            The timeline is a frame range with a current frame, a playback rate and a loop
+            toggle. Numeric parameters can be keyed independently; vector parameters expose a
+            key diamond per component.
+          </p>
+          <h3>Playback</h3>
+          <ul>
+            <li><kbd>Space</kbd> plays or pauses. <kbd>←</kbd> and <kbd>→</kbd> step one frame.</li>
+            <li>The In and Out fields constrain the range. Click the ruler to scrub; Shift + right-click toggles the full range.</li>
+            <li>Loop is on by default. Use the Playback menu for Play once or Loop.</li>
+          </ul>
+          <h3>Keys</h3>
+          <ul>
+            <li>Click a parameter’s key diamond to set a key at the current frame. Keys appear in the ruler.</li>
+            <li>Editing an already-animated channel updates the key at the current frame.</li>
+            <li><kbd>Shift</kbd> + <kbd>K</kbd> keys every numeric channel on the selected node, including vector components, and the timeline reports the count.</li>
+            <li>Keys ease with a smoothstep between neighbours. Custom bezier handles are not exposed yet.</li>
+          </ul>
+        </section>
+
+        <section id="files">
+          <h2>Files and export</h2>
+          <p>
+            Stream has one scene format and one geometry export. Both are deliberately plain:
+            no packed binary, no embedded assets.
+          </p>
+
+          <h3>Scene JSON</h3>
+          <p>
+            <kbd>Ctrl</kbd> + <kbd>S</kbd> opens a path prompt. The saved document is JSON at
+            schema version 2:
+          </p>
+          <table>
+            <thead><tr><th>Field</th><th>Contents</th></tr></thead>
+            <tbody>
+              <tr><td>app</td><td>Always <code>"stream"</code>.</td></tr>
+              <tr><td>version</td><td>Scene schema version, currently <code>2</code>.</td></tr>
+              <tr><td>nodes</td><td>Title, kind, parameter values, position and animation curves.</td></tr>
+              <tr><td>edges</td><td>Source index, destination index and input slot.</td></tr>
+              <tr><td>display</td><td>Index of the node with the display flag.</td></tr>
+              <tr><td>playback</td><td>Start, end, fps and current frame.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            <kbd>Ctrl</kbd> + <kbd>O</kbd> opens a scene. Invalid or older documents report an
+            error without replacing the current scene.
+          </p>
+
+          <h3>Importing models</h3>
+          <p>
+            Drop an <code>.obj</code>, <code>.stl</code>, <code>.glb</code>,
+            <code>.gltf</code> or <code>.fbx</code> file onto the window, or choose
+            <strong>File → Import Model…</strong> (<kbd>Ctrl</kbd> + <kbd>I</kbd>). Stream adds a
+            File SOP carrying the path, sets it as the display operator and evaluates it once.
+            A file that cannot be read rolls the whole import back and reports why.
+          </p>
+          <table>
+            <thead><tr><th>Format</th><th>What is read</th></tr></thead>
+            <tbody>
+              <tr><td>OBJ</td><td><code>v</code>, <code>vn</code> and polygonal <code>f</code> faces (triangulated on import); texture coordinates are ignored.</td></tr>
+              <tr><td>STL</td><td>ASCII and binary solids; each unindexed triangle becomes its own three vertices.</td></tr>
+              <tr><td>glTF 2.0 / GLB</td><td>Mesh primitives with node transforms, external or embedded buffers, and 8-, 16- or 32-bit indices.</td></tr>
+              <tr><td>FBX 7.x</td><td>ASCII and binary model meshes with geometry/node transforms and normals, including deflate-compressed binary arrays.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            Import is geometry-only. Materials, textures, skinning, cameras and animation inside
+            the file are ignored, and an unsupported extension is rejected with the accepted
+            list. Files are capped at 512 MB, and a compressed FBX array that would expand past
+            256 MB is rejected rather than exhausting memory. Once loaded, the File SOP behaves
+            like any other generator: transform it, merge it or subdivide it.
+          </p>
+
+          <h3>OBJ export</h3>
+          <p>
+            <strong>File → Export OBJ…</strong> evaluates the display node and writes positions,
+            vertex colors, normals and triangle faces. Point-only results export as vertices
+            without faces. This is an export, not a round-trip format: opening an OBJ uses a
+            File SOP.
+          </p>
+        </section>
+
+        <section id="shortcuts">
+          <h2>Shortcuts</h2>
+          <table>
+            <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>Tab</kbd></td><td>Open the network add menu under the pointer.</td></tr>
+              <tr><td><kbd>Space</kbd></td><td>Play / pause playback.</td></tr>
+              <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Step one frame.</td></tr>
+              <tr><td><kbd>Home</kbd></td><td>Frame the network (in the network pane).</td></tr>
+              <tr><td><kbd>F</kbd> / <kbd>A</kbd></td><td>Frame the selection (all geometry when nothing is selected) / frame all geometry. Houdini chords also work: <kbd>Alt</kbd> + <kbd>F</kbd> or <kbd>G</kbd> selection, <kbd>Alt</kbd> + <kbd>A</kbd> or <kbd>Shift</kbd> + <kbd>A</kbd> all.</td></tr>
+              <tr><td><kbd>Shift</kbd> + <kbd>G</kbd></td><td>Frame the selected operator.</td></tr>
+              <tr><td><kbd>H</kbd> / <kbd>Alt</kbd> + <kbd>H</kbd></td><td>Reset to the home view (Houdini Home Grid: <kbd>Space</kbd> + <kbd>H</kbd>). Use <kbd>A</kbd> to frame all geometry.</td></tr>
+              <tr><td><kbd>S</kbd> / <kbd>T</kbd> / <kbd>R</kbd> / <kbd>E</kbd></td><td>Select, Move, Rotate and Scale tools, matching Houdini.</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>Switch to the View (orbit) tool, matching Houdini.</td></tr>
+              <tr><td><kbd>1</kbd> – <kbd>4</kbd></td><td>Perspective, top, front and right views.</td></tr>
+              <tr><td><kbd>G</kbd></td><td>Toggle the ground grid.</td></tr>
+              <tr><td><kbd>W</kbd></td><td>Toggle the wireframe overlay.</td></tr>
+              <tr><td><kbd>O</kbd></td><td>Toggle orthographic projection.</td></tr>
+              <tr><td><kbd>Shift</kbd> + <kbd>K</kbd></td><td>Key all channels on the selected node.</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>I</kbd></td><td>Import a model into a new File SOP.</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd> / <kbd>O</kbd></td><td>Save / open a scene.</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd></td><td>Undo / redo. <kbd>Ctrl</kbd> + <kbd>Y</kbd> is also accepted as redo.</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>V</kbd> / <kbd>D</kbd></td><td>Copy / paste / duplicate the selected node.</td></tr>
+              <tr><td><kbd>Delete</kbd></td><td>Delete the selected node.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            Tab is captured by the app when no text field has focus, because egui also uses it
+            for focus traversal. Click empty space before pressing it if a field is active.
+          </p>
+          <p>
+            The viewport keys follow the official
+            <a href="https://www.sidefx.com/docs/houdini/start/hotkeys.html">Houdini hotkey
+            reference</a> and <a href="https://www.sidefx.com/docs/houdini/basics/view.html">viewing
+            guide</a>. Houdini's temporary view-tool modifier is <kbd>Space</kbd> or
+            <kbd>Alt</kbd>; Stream keeps <kbd>Space</kbd> for playback, so the same chords use
+            <kbd>Alt</kbd>: <kbd>Alt</kbd> + <kbd>H</kbd> home, <kbd>Alt</kbd> + <kbd>A</kbd> /
+            <kbd>Shift</kbd> + <kbd>A</kbd> frame all, <kbd>Alt</kbd> + <kbd>G</kbd> or <kbd>F</kbd>
+            frame selected, <kbd>Alt</kbd> + <kbd>O</kbd> ortho, <kbd>Alt</kbd> + <kbd>1</kbd> –
+            <kbd>4</kbd> standard views. The same keys also work without <kbd>Alt</kbd>; plain
+            <kbd>G</kbd> toggles the grid.
+          </p>
+        </section>
+
+        <section id="cli">
+          <h2>Command line</h2>
+          <p>The binary accepts a small set of flags for captures and reviews:</p>
+          <pre><code><span class="c"># open the app</span>
+cargo run <span class="p">--release</span>
+
+<span class="c"># capture the window to a PNG at frame 60 and exit</span>
+cargo run <span class="p">--release -- --shot frame.png --frame 60</span>
+
+<span class="c"># print the available flags</span>
+cargo run <span class="p">--release -- --help</span></code></pre>
+          <table>
+            <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td>--shot &lt;path&gt;</td><td>Render the window, write a PNG and close the app.</td></tr>
+              <tr><td>--frame &lt;n&gt;</td><td>Frame used for the capture. Defaults to 1.</td></tr>
+              <tr><td>--export-icons</td><td>Regenerate <code>assets/stream.ico</code> from the shared Stream mark and exit.</td></tr>
+              <tr><td>-h, --help</td><td>Print the flag summary and exit.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            A GPU and a window server are still required. On a headless Linux machine, run
+            under Xvfb with a software Vulkan driver such as lavapipe.
+          </p>
+        </section>
+
+        <section id="architecture">
+          <h2>Architecture</h2>
+          <p>
+            The source is intentionally small and split by responsibility. The app is a
+            binary crate; modules are declared in <code>main.rs</code>.
+          </p>
+          <table>
+            <thead><tr><th>Module</th><th>Responsibility</th></tr></thead>
+            <tbody>
+              <tr><td>app.rs</td><td>Shell, workspaces, menus, shelf, timeline and actions.</td></tr>
+              <tr><td>panes.rs</td><td>Scene View, Parameters, Network, Tree View and the other pane bodies.</td></tr>
+              <tr><td>network.rs</td><td>Node graph canvas, ports, add menu and interaction.</td></tr>
+              <tr><td>graph.rs</td><td>Directed graph, display flag, revision cache and scene JSON.</td></tr>
+              <tr><td>nodes.rs</td><td>Operator definitions, parameter UI, evaluation and OBJ export.</td></tr>
+              <tr><td>import.rs</td><td>OBJ, STL, glTF/GLB and FBX importers.</td></tr>
+              <tr><td>text.rs</td><td>Font outline extraction, tessellation and extrusion.</td></tr>
+              <tr><td>geometry.rs</td><td>Mesh generation, bounds, winding and OBJ parsing.</td></tr>
+              <tr><td>logo.rs</td><td>Shared Stream mark, window icon and ICO export.</td></tr>
+              <tr><td>viewport.rs</td><td>wgpu renderer, camera, grid, mesh and wire passes.</td></tr>
+              <tr><td>theme.rs / icons.rs / lucide.rs</td><td>Design tokens, Lucide path data and shared widgets.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            The network cache hashes each node’s revision, its input signatures and the current
+            frame. A change therefore invalidates the edited node and everything downstream,
+            and nothing else. Geometry is shared through <code>Arc</code>, not cloned.
+          </p>
+        </section>
+
+        <section id="limits">
+          <h2>Limits and status</h2>
+          <p>Stream is honest about being early. The current build is a focused SOP workspace, not a full DCC.</p>
+          <ul>
+            <li><strong>SOP graph, not a solver host.</strong> Solver and data-model contexts (including LOP/USD, collision, particle, grain, Vellum, MPM, rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP shelf and name the missing solver or data model; solver simulation is not included.</li>
+            <li><strong>Four scene lights.</strong> Font, Platonic Solid, Camera and Light create real nodes; the shader evaluates at most four scene lights at once.</li>
+            <li><strong>Reference-only shelf entries.</strong> Curve Bezier and Path need editable curve/path SOPs and Draw Curve needs an interactive viewport curve tool. Geometry Light needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass and Portal Light needs portal importance sampling. These entries state the gap and do not create a fake node.</li>
+            <li><strong>No image textures or shader authoring.</strong> The Color SOP writes per-vertex color.</li>
+            <li><strong>Model import is geometry-only.</strong> OBJ, STL, glTF/GLB and FBX meshes load through a File SOP; materials, textures, skinning, cameras and animation are ignored. Scene open accepts Stream JSON only.</li>
+            <li><strong>No installers or auto-update.</strong> Build from source.</li>
+            <li><strong>Pre-1.0.</strong> The JSON schema is versioned, but UI and parameters can still change.</li>
+          </ul>
+          <p>
+            If you need to report a bug, include the scene JSON, the exact frame and whether the
+            problem is in the viewport, network or parameters. That is enough to reproduce most
+            graph and UI issues.
+          </p>
+
+          <div class="docs-next">
+            <a href="#overview"><span>Back to</span><strong>Overview</strong></a>
+            <a href="#install"><span>Next</span><strong>Install and run</strong></a>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer__top">
+        <div class="footer__brand">
+          <a class="brand" href="../index.html">
+            <span class="brand__mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M16 2.8 27.4 9.3v13.4L16 29.2 4.6 22.7V9.3L16 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <path d="m13 11.4 8.4 4.6-8.4 4.6v-9.2Z" fill="currentColor"/>
+              </svg>
+            </span>
+            <span>Stream</span>
+          </a>
+          <p>A procedural SOP workspace for people who think in networks.</p>
+        </div>
+        <div class="footer__links">
+          <div class="footer__col">
+            <strong>Docs</strong>
+            <a href="#install">Install</a>
+            <a href="#nodes">Node library</a>
+            <a href="#shortcuts">Shortcuts</a>
+          </div>
+          <div class="footer__col">
+            <strong>Product</strong>
+            <a href="../index.html#features">Features</a>
+            <a href="../index.html#workflow">Workflow</a>
+            <a href="../index.html#stack">Under the hood</a>
+          </div>
+          <div class="footer__col">
+            <strong>Built with</strong>
+            <span>Rust · egui · wgpu</span>
+            <span>Lucide icons · ISC</span>
+            <span>Pretendard · OFL</span>
+          </div>
+        </div>
+      </div>
+      <div class="footer__bottom">
+        <span>© 2026 Stream. Released under the MIT license.</span>
+        <span>Pre-release · SOP engine</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../assets/js/site.js" defer></script>
+</body>
+</html>

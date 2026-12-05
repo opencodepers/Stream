@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+/dist/
+/dist-test/
+
+# Release archives and the shipped Windows build. These are release assets, not
+# source; CI builds them from a tag. See docs/RELEASING.md.
+/release/
+/Stream.exe
+/Stream.sha256
+
+# Editor and OS noise
+*.rs.bk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

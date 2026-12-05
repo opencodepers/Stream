@@ -1,0 +1,3121 @@
+//! Application shell: Houdini-style workspace, Wanted Design System chrome,
+//! shelf, dockable panes, global timeline, key controls, prompts and capture.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui;
+use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath};
+
+use crate::anim::{Anim, Channel, Playback};
+use crate::geometry::Geometry;
+use crate::graph::{Graph, NodeId};
+use crate::icons::{self, Icon};
+use crate::network::NetworkEditor;
+use crate::nodes::{self, NodeKind, Value, Values};
+use crate::shelf::{self, ShelfTab, ShelfTool};
+use crate::theme;
+use crate::viewport::{View, Viewport, ViewportResources};
+
+pub struct ShotRequest {
+    pub path: PathBuf,
+    pub frame: f32,
+}
+
+/// A dockable workspace pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pane {
+    SceneView,
+    AnimationEditor,
+    CompositeView,
+    MotionFxView,
+    GeometrySpreadsheet,
+    Parameters,
+    Network,
+    TreeView,
+    MaterialPalette,
+}
+
+impl Pane {
+    pub const ALL: [Pane; 9] = [
+        Pane::SceneView,
+        Pane::AnimationEditor,
+        Pane::CompositeView,
+        Pane::MotionFxView,
+        Pane::GeometrySpreadsheet,
+        Pane::Parameters,
+        Pane::Network,
+        Pane::TreeView,
+        Pane::MaterialPalette,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Pane::SceneView => "Scene View",
+            Pane::AnimationEditor => "Animation Editor",
+            Pane::CompositeView => "Composite View",
+            Pane::MotionFxView => "Motion FX View",
+            Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
+            Pane::Parameters => "Parameters",
+            Pane::Network => "/obj",
+            Pane::TreeView => "Tree View",
+            Pane::MaterialPalette => "Material Palette",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceTab {
+    Build,
+    Main,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportTool {
+    Select,
+    Move,
+    Rotate,
+    Scale,
+    Box,
+    Sphere,
+    Tube,
+    Torus,
+    Grid,
+    Circle,
+    Line,
+    Null,
+    Orbit,
+    Dolly,
+    Hand,
+}
+
+impl ViewportTool {
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewportTool::Select => "Select",
+            ViewportTool::Move => "Move",
+            ViewportTool::Rotate => "Rotate",
+            ViewportTool::Scale => "Scale",
+            ViewportTool::Box => "Box",
+            ViewportTool::Sphere => "Sphere",
+            ViewportTool::Tube => "Tube",
+            ViewportTool::Torus => "Torus",
+            ViewportTool::Grid => "Grid",
+            ViewportTool::Circle => "Circle",
+            ViewportTool::Line => "Line",
+            ViewportTool::Null => "Null",
+            ViewportTool::Orbit => "Orbit view",
+            ViewportTool::Dolly => "Dolly view",
+            ViewportTool::Hand => "Pan view",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            ViewportTool::Select => Icon::Select,
+            ViewportTool::Move => Icon::Move,
+            ViewportTool::Rotate => Icon::Rotate,
+            ViewportTool::Scale => Icon::Scale,
+            ViewportTool::Box => Icon::Box,
+            ViewportTool::Sphere => Icon::Sphere,
+            ViewportTool::Tube => Icon::Tube,
+            ViewportTool::Torus => Icon::Torus,
+            ViewportTool::Grid => Icon::Grid,
+            ViewportTool::Circle => Icon::Circle,
+            ViewportTool::Line => Icon::Curve,
+            ViewportTool::Null => Icon::Null,
+            ViewportTool::Orbit => Icon::Compass,
+            ViewportTool::Dolly => Icon::Search,
+            ViewportTool::Hand => Icon::Hand,
+        }
+    }
+
+    pub fn node_kind(self) -> Option<NodeKind> {
+        match self {
+            ViewportTool::Box => Some(NodeKind::Box),
+            ViewportTool::Sphere => Some(NodeKind::Sphere),
+            ViewportTool::Tube => Some(NodeKind::Tube),
+            ViewportTool::Torus => Some(NodeKind::Torus),
+            ViewportTool::Grid => Some(NodeKind::Grid),
+            ViewportTool::Circle => Some(NodeKind::Circle),
+            ViewportTool::Line => Some(NodeKind::Line),
+            ViewportTool::Null => Some(NodeKind::Null),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpreadsheetMode {
+    Points,
+    Primitives,
+    Detail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    NewScene,
+    Save,
+    Load,
+    Import,
+    Export,
+    Quit,
+    Undo,
+    Redo,
+    DuplicateNode,
+    CopyNode,
+    PasteNode,
+    DeleteNode,
+    AddNode(NodeKind),
+    ReloadAssets,
+    FrameGeometry,
+    FrameSelected,
+    Home,
+    ViewPerspective,
+    ViewTop,
+    ViewFront,
+    ViewRight,
+    ToggleWireframe,
+    ToggleGrid,
+    ToggleOrtho,
+    KeyAllChannels,
+    OpenPane(Pane),
+    ResetLayout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptMode {
+    Save,
+    Load,
+    Import,
+    Export,
+}
+
+impl PromptMode {
+    fn title(self) -> &'static str {
+        match self {
+            PromptMode::Save => "Save scene",
+            PromptMode::Load => "Open scene",
+            PromptMode::Import => "Import model",
+            PromptMode::Export => "Export OBJ",
+        }
+    }
+
+    fn default_path(self) -> &'static str {
+        match self {
+            PromptMode::Export => "export.obj",
+            PromptMode::Import => "model.glb",
+            _ => "scene.json",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            PromptMode::Import => crate::import::FORMAT_HINT,
+            PromptMode::Export => "export.obj",
+            _ => "scene.json",
+        }
+    }
+
+    fn confirm_label(self) -> &'static str {
+        match self {
+            PromptMode::Save => "Save",
+            PromptMode::Load => "Open",
+            PromptMode::Import => "Import",
+            PromptMode::Export => "Export",
+        }
+    }
+}
+
+struct Prompt {
+    open: bool,
+    mode: PromptMode,
+    path: String,
+    error: Option<String>,
+}
+
+impl Default for Prompt {
+    fn default() -> Self {
+        Self {
+            open: false,
+            mode: PromptMode::Save,
+            path: PromptMode::Save.default_path().to_string(),
+            error: None,
+        }
+    }
+}
+
+impl Prompt {
+    fn open_as(&mut self, mode: PromptMode) {
+        if !self.open || self.mode != mode {
+            self.path = mode.default_path().to_string();
+        }
+        self.mode = mode;
+        self.open = true;
+        self.error = None;
+    }
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    graph: Graph,
+    selected: Option<NodeId>,
+    timeline: Playback,
+}
+
+#[derive(Clone)]
+struct Clip {
+    title: String,
+    kind: NodeKind,
+    params: Values,
+    anim: Anim,
+}
+
+struct Shot {
+    path: PathBuf,
+    frame: f32,
+    frames: u32,
+    requested: bool,
+}
+
+pub struct App {
+    dock: DockState<Pane>,
+    main_dock: DockState<Pane>,
+    graph: Graph,
+    selected: Option<NodeId>,
+    viewport: Viewport,
+    network: NetworkEditor,
+    prompt: Prompt,
+    hint: String,
+    snackbar: Option<(String, f64)>,
+    timeline: Playback,
+    playing: bool,
+    auto_update: bool,
+    loop_playback: bool,
+    last_time: f64,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    clipboard: Option<Clip>,
+    shot: Option<Shot>,
+    shelf_tab: ShelfTab,
+    context_tab: Option<usize>,
+    workspace_tab: WorkspaceTab,
+    active_tool: ViewportTool,
+    spreadsheet_mode: SpreadsheetMode,
+    scroll_shelf: bool,
+    range_memory: Option<(f32, f32)>,
+}
+
+fn undo_step(
+    undo: &mut Vec<Snapshot>,
+    redo: &mut Vec<Snapshot>,
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    timeline: &mut Playback,
+) -> bool {
+    let Some(snapshot) = undo.pop() else {
+        return false;
+    };
+    redo.push(Snapshot {
+        graph: graph.clone(),
+        selected: *selected,
+        timeline: *timeline,
+    });
+    *graph = snapshot.graph;
+    *selected = snapshot.selected;
+    *timeline = snapshot.timeline;
+    graph.set_frame(timeline.frame);
+    true
+}
+
+fn redo_step(
+    undo: &mut Vec<Snapshot>,
+    redo: &mut Vec<Snapshot>,
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    timeline: &mut Playback,
+) -> bool {
+    let Some(snapshot) = redo.pop() else {
+        return false;
+    };
+    undo.push(Snapshot {
+        graph: graph.clone(),
+        selected: *selected,
+        timeline: *timeline,
+    });
+    *graph = snapshot.graph;
+    *selected = snapshot.selected;
+    *timeline = snapshot.timeline;
+    graph.set_frame(timeline.frame);
+    true
+}
+
+impl App {
+    fn base() -> Self {
+        Self {
+            dock: build_dock(),
+            main_dock: build_main_dock(),
+            graph: Graph::new(),
+            selected: None,
+            viewport: Viewport::default(),
+            network: NetworkEditor::new(),
+            prompt: Prompt::default(),
+            hint: "Shift+RMB to toggle full range".to_string(),
+            snackbar: None,
+            timeline: Playback::default(),
+            playing: false,
+            auto_update: true,
+            loop_playback: true,
+            last_time: 0.0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            clipboard: None,
+            shot: None,
+            shelf_tab: ShelfTab::Create,
+            context_tab: None,
+            workspace_tab: WorkspaceTab::Build,
+            active_tool: ViewportTool::Select,
+            spreadsheet_mode: SpreadsheetMode::Points,
+            scroll_shelf: false,
+            range_memory: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn headless() -> Self {
+        Self::base()
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<ShotRequest>) -> Self {
+        theme::apply(&cc.egui_ctx);
+
+        if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+            let resources =
+                ViewportResources::new(&render_state.device, render_state.target_format);
+            render_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(resources);
+        }
+
+        let mut app = Self::base();
+
+        if let Some(request) = shot {
+            app.timeline.frame = request.frame;
+            app.graph.set_frame(request.frame);
+            app.shot = Some(Shot {
+                path: request.path,
+                frame: request.frame,
+                frames: 0,
+                requested: false,
+            });
+        }
+
+        app.viewport.camera.home(None);
+        if let Some(geometry) = app.graph.evaluate() {
+            app.viewport.camera.frame(&geometry);
+        }
+        app
+    }
+
+    fn notify(&mut self, ctx: &egui::Context, message: impl Into<String>) {
+        self.snackbar = Some((message.into(), ctx.input(|input| input.time) + 4.0));
+    }
+
+    fn record(&mut self, graph: Graph, selected: Option<NodeId>, timeline: Playback) {
+        self.undo.push(Snapshot {
+            graph,
+            selected,
+            timeline,
+        });
+        if self.undo.len() > 64 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn undo(&mut self, ctx: &egui::Context) {
+        if undo_step(
+            &mut self.undo,
+            &mut self.redo,
+            &mut self.graph,
+            &mut self.selected,
+            &mut self.timeline,
+        ) {
+            self.notify(ctx, "Undo");
+        } else {
+            self.notify(ctx, "Nothing to undo");
+        }
+    }
+
+    fn redo(&mut self, ctx: &egui::Context) {
+        if redo_step(
+            &mut self.undo,
+            &mut self.redo,
+            &mut self.graph,
+            &mut self.selected,
+            &mut self.timeline,
+        ) {
+            self.notify(ctx, "Redo");
+        } else {
+            self.notify(ctx, "Nothing to redo");
+        }
+    }
+
+    fn copy_selected(&mut self, ctx: &egui::Context) {
+        let Some(node) = self.selected.and_then(|id| self.graph.node(id)) else {
+            self.notify(ctx, "Select an operator to copy");
+            return;
+        };
+        self.clipboard = Some(Clip {
+            title: node.title.clone(),
+            kind: node.kind,
+            params: node.params.clone(),
+            anim: node.anim.clone(),
+        });
+        self.notify(ctx, format!("Copied {}", node.title));
+    }
+
+    fn duplicate_selected(&mut self, ctx: &egui::Context) -> bool {
+        let Some(id) = self.selected else {
+            self.notify(ctx, "Select an operator to duplicate");
+            return false;
+        };
+        let Some(duplicate) = self.graph.duplicate_node(id) else {
+            return false;
+        };
+        self.selected = Some(duplicate);
+        self.notify(ctx, "Duplicated the selected operator");
+        true
+    }
+
+    fn paste(&mut self, ctx: &egui::Context) -> bool {
+        let Some(clip) = self.clipboard.clone() else {
+            self.notify(ctx, "Nothing to paste");
+            return false;
+        };
+        let title = self.graph.unique_title(&clip.title);
+        let pos = self
+            .selected
+            .and_then(|id| self.graph.node(id))
+            .map(|node| [node.pos[0] + 28.0, node.pos[1] + 72.0])
+            .unwrap_or([120.0, 120.0]);
+        let id = self
+            .graph
+            .add_node_with(title, clip.kind, clip.params, clip.anim, pos);
+        self.selected = Some(id);
+        self.notify(ctx, "Pasted the operator");
+        true
+    }
+
+    fn delete_selected(&mut self, ctx: &egui::Context) -> bool {
+        let Some(id) = self.selected else {
+            self.notify(ctx, "Select an operator to delete");
+            return false;
+        };
+        if !self.graph.remove_node(id) {
+            return false;
+        }
+        self.selected = self.graph.display.or_else(|| self.graph.first_node());
+        self.notify(ctx, "Deleted the selected operator");
+        true
+    }
+
+    fn free_camera(&mut self) {
+        self.graph.active_camera = None;
+    }
+
+    fn free_view(&mut self, view: View) {
+        self.free_camera();
+        self.viewport.camera.set_view(view);
+    }
+
+    fn reframe(&mut self) {
+        self.free_camera();
+        if let Some(geometry) = self.graph.evaluate() {
+            self.viewport.camera.frame(&geometry);
+        }
+    }
+
+    fn home_camera(&mut self) {
+        self.free_camera();
+        // Houdini's Home Grid (Space+H / Alt+H) resets to the default view;
+        // framing the display geometry is Home All, which is A / Shift+A.
+        self.viewport.camera.home(None);
+    }
+
+    /// Frame the selected operator's geometry (Houdini's Home Selected is
+    /// Space+G/F; Stream uses Alt+G/F, F and the Shift+G alias).
+    fn frame_selected(&mut self) {
+        self.free_camera();
+        let target = self.selected.or(self.graph.display);
+        if let Some(id) = target {
+            if let Some(geometry) = self.graph.evaluate_node(id) {
+                self.viewport.camera.frame(&geometry);
+            }
+        }
+    }
+
+    fn key_all_channels(&mut self, ctx: &egui::Context) -> bool {
+        let Some(id) = self.selected else {
+            self.notify(ctx, "Select an operator to key its channels");
+            return false;
+        };
+        let Some(node) = self.graph.node(id) else {
+            return false;
+        };
+        let kind = node.kind;
+        let params = node.params.clone();
+        let mut anim = node.anim.clone();
+        let frame = self.timeline.frame;
+        let mut channels = 0;
+        let mut keys = 0;
+        for (index, schema) in nodes::def(kind).params.iter().enumerate() {
+            let components = match schema.default {
+                Value::Float(_) | Value::Int(_) => 1,
+                Value::Vec3(_) => schema.components.max(1),
+                _ => 0,
+            };
+            if components == 0 {
+                continue;
+            }
+            for component in 0..components {
+                let channel = crate::anim::channel(index, component);
+                let base = match params.0.get(index) {
+                    Some(Value::Float(value)) => *value,
+                    Some(Value::Int(value)) => *value as f32,
+                    Some(Value::Vec3(value)) => match component {
+                        0 => value.x,
+                        1 => value.y,
+                        _ => value.z,
+                    },
+                    _ => continue,
+                };
+                let value = anim
+                    .get(&channel)
+                    .and_then(|curve| curve.value(frame))
+                    .unwrap_or(base);
+                let curve = anim.entry(channel).or_insert_with(Channel::default);
+                if curve.set(frame, value) {
+                    keys += 1;
+                }
+                channels += 1;
+            }
+        }
+        if let Some(node) = self.graph.node_mut(id) {
+            node.anim = anim;
+        }
+        self.graph.touch(id);
+        self.notify(
+            ctx,
+            format!(
+                "Keyed {channels} channel{} · {keys} key{} at frame {:.0}",
+                if channels == 1 { "" } else { "s" },
+                if keys == 1 { "" } else { "s" },
+                frame
+            ),
+        );
+        channels > 0
+    }
+
+    fn channel_summary(&self) -> (usize, usize, usize) {
+        let Some(id) = self.selected else {
+            return (0, 0, 0);
+        };
+        let Some(node) = self.graph.node(id) else {
+            return (0, 0, 0);
+        };
+        let animated = node.anim.values().filter(|curve| !curve.is_empty()).count();
+        let keys: usize = node.anim.values().map(|curve| curve.keys.len()).sum();
+        let total: usize = nodes::def(node.kind)
+            .params
+            .iter()
+            .map(|param| match param.default {
+                Value::Float(_) | Value::Int(_) => 1,
+                Value::Vec3(_) => param.components.max(1),
+                _ => 0,
+            })
+            .sum();
+        (keys, animated, total)
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) -> bool {
+        let mut mutated = false;
+        match action {
+            Action::NewScene => {
+                self.graph = Graph::new();
+                self.timeline = Playback::default();
+                self.selected = None;
+                self.graph.active_camera = None;
+                self.playing = false;
+                self.undo.clear();
+                self.redo.clear();
+                self.hint = "Empty network · press Tab to add a SOP".to_string();
+                self.notify(ctx, "Started an empty scene");
+                mutated = true;
+            }
+            Action::Save => self.prompt.open_as(PromptMode::Save),
+            Action::Load => self.prompt.open_as(PromptMode::Load),
+            Action::Import => self.prompt.open_as(PromptMode::Import),
+            Action::Export => self.prompt.open_as(PromptMode::Export),
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Undo => self.undo(ctx),
+            Action::Redo => self.redo(ctx),
+            Action::DuplicateNode => mutated = self.duplicate_selected(ctx),
+            Action::CopyNode => self.copy_selected(ctx),
+            Action::PasteNode => mutated = self.paste(ctx),
+            Action::DeleteNode => mutated = self.delete_selected(ctx),
+            Action::AddNode(kind) => {
+                let id = create_sop(&mut self.graph, &mut self.selected, kind, None);
+                if kind == NodeKind::File {
+                    self.selected = Some(id);
+                }
+                self.notify(ctx, format!("Added {}", kind.label()));
+                mutated = true;
+            }
+            Action::ReloadAssets => {
+                let mut count = 0;
+                for id in self.graph.nodes() {
+                    if self
+                        .graph
+                        .node(id)
+                        .is_some_and(|node| node.kind == NodeKind::File)
+                    {
+                        self.graph.touch(id);
+                        count += 1;
+                    }
+                }
+                self.notify(
+                    ctx,
+                    format!(
+                        "Reloaded {count} file asset{}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                );
+                mutated = count > 0;
+            }
+            Action::FrameGeometry => {
+                self.reframe();
+                self.notify(ctx, "Framed the display geometry");
+            }
+            Action::FrameSelected => {
+                self.frame_selected();
+                self.notify(ctx, "Framed the selected operator");
+            }
+            Action::Home => {
+                self.home_camera();
+                self.notify(ctx, "Home view");
+            }
+            Action::ViewPerspective => self.free_view(View::Perspective),
+            Action::ViewTop => self.free_view(View::Top),
+            Action::ViewFront => self.free_view(View::Front),
+            Action::ViewRight => self.free_view(View::Right),
+            Action::ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
+            Action::ToggleGrid => self.viewport.grid = !self.viewport.grid,
+            Action::ToggleOrtho => {
+                self.free_camera();
+                self.viewport.camera.ortho = !self.viewport.camera.ortho;
+            }
+            Action::KeyAllChannels => mutated = self.key_all_channels(ctx),
+            Action::OpenPane(pane) => self.ensure_pane(pane),
+            Action::ResetLayout => {
+                self.dock = build_dock();
+                self.main_dock = build_main_dock();
+                self.notify(ctx, "Workspace layout reset");
+            }
+        }
+        mutated
+    }
+
+    fn active_dock(&self) -> &DockState<Pane> {
+        match self.workspace_tab {
+            WorkspaceTab::Build => &self.dock,
+            WorkspaceTab::Main => &self.main_dock,
+        }
+    }
+
+    fn active_dock_mut(&mut self) -> &mut DockState<Pane> {
+        match self.workspace_tab {
+            WorkspaceTab::Build => &mut self.dock,
+            WorkspaceTab::Main => &mut self.main_dock,
+        }
+    }
+
+    fn ensure_pane(&mut self, pane: Pane) {
+        let dock = self.active_dock_mut();
+        if let Some(path) = dock.find_tab(&pane) {
+            let _ = dock.set_active_tab(path);
+        } else {
+            dock.push_to_focused_leaf(pane);
+        }
+    }
+
+    fn focus_or_add_pane(&mut self, path: NodePath, pane: Pane) {
+        let dock = self.active_dock_mut();
+        if let Some(existing) = dock.find_tab(&pane) {
+            let _ = dock.set_active_tab(existing);
+        } else {
+            dock[path.surface].push_to_focused_leaf(pane);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.memory(|memory| memory.focused().is_some()) {
+            return false;
+        }
+        let mut mutated = false;
+        let (
+            space,
+            left,
+            right,
+            home,
+            frame_key,
+            letter_h,
+            letter_g,
+            letter_w,
+            letter_o,
+            letter_n,
+            key_all,
+        ) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::Space),
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+                input.key_pressed(egui::Key::Home),
+                input.key_pressed(egui::Key::F),
+                input.key_pressed(egui::Key::H),
+                input.key_pressed(egui::Key::G),
+                input.key_pressed(egui::Key::W),
+                input.key_pressed(egui::Key::O),
+                input.key_pressed(egui::Key::N),
+                input.modifiers.shift && input.key_pressed(egui::Key::K),
+            )
+        });
+        let (view_one, view_two, view_three, view_four) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::Num1),
+                input.key_pressed(egui::Key::Num2),
+                input.key_pressed(egui::Key::Num3),
+                input.key_pressed(egui::Key::Num4),
+            )
+        });
+        let (control, shift, z, y, s, o, c, v, d, i, delete) = ctx.input(|input| {
+            (
+                input.modifiers.command,
+                input.modifiers.shift,
+                input.key_pressed(egui::Key::Z),
+                input.key_pressed(egui::Key::Y),
+                input.key_pressed(egui::Key::S),
+                input.key_pressed(egui::Key::O),
+                input.key_pressed(egui::Key::C),
+                input.key_pressed(egui::Key::V),
+                input.key_pressed(egui::Key::D),
+                input.key_pressed(egui::Key::I),
+                input.key_pressed(egui::Key::Delete),
+            )
+        });
+        // Houdini's scene-view tool and framing keys. Houdini accepts Space or
+        // Alt as the temporary view modifier; Stream keeps Space for playback
+        // and supports the same chords with Alt.
+        let (
+            alt,
+            frame_all,
+            frame_selected,
+            alt_frame_selected,
+            select_tool,
+            move_tool,
+            rotate_tool,
+            scale_tool,
+            escape,
+        ) = ctx.input(|input| {
+            (
+                input.modifiers.alt,
+                input.key_pressed(egui::Key::A),
+                input.modifiers.shift && input.key_pressed(egui::Key::G),
+                input.modifiers.alt && input.key_pressed(egui::Key::G),
+                input.key_pressed(egui::Key::S),
+                input.key_pressed(egui::Key::T),
+                input.key_pressed(egui::Key::R),
+                input.key_pressed(egui::Key::E),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+
+        if control {
+            if z {
+                if shift {
+                    self.redo(ctx);
+                } else {
+                    self.undo(ctx);
+                }
+            } else if y {
+                self.redo(ctx);
+            } else if s {
+                self.prompt.open_as(PromptMode::Save);
+            } else if o {
+                self.prompt.open_as(PromptMode::Load);
+            } else if i {
+                self.prompt.open_as(PromptMode::Import);
+            } else if c {
+                self.copy_selected(ctx);
+            } else if v {
+                mutated |= self.paste(ctx);
+            } else if d {
+                mutated |= self.duplicate_selected(ctx);
+            } else if letter_n {
+                mutated |= self.apply(ctx, Action::NewScene);
+            }
+            return mutated;
+        }
+
+        if key_all {
+            mutated |= self.key_all_channels(ctx);
+        }
+        if space {
+            self.playing = !self.playing;
+            self.last_time = ctx.input(|input| input.time);
+        }
+        if left {
+            self.timeline.step(-1.0);
+            self.graph.set_frame(self.timeline.frame);
+        }
+        if right {
+            self.timeline.step(1.0);
+            self.graph.set_frame(self.timeline.frame);
+        }
+        if home {
+            self.network.fit = true;
+        }
+        if frame_all {
+            self.reframe();
+        }
+        if frame_key {
+            // Houdini's F frames the selection and falls back to everything.
+            if self.selected.is_some() {
+                self.frame_selected();
+            } else {
+                self.reframe();
+            }
+        }
+        if frame_selected || alt_frame_selected {
+            self.frame_selected();
+        }
+        if letter_h {
+            self.home_camera();
+        }
+        if letter_g && !shift && !alt {
+            self.viewport.grid = !self.viewport.grid;
+        }
+        if letter_w {
+            self.viewport.wireframe = !self.viewport.wireframe;
+        }
+        if letter_o {
+            self.free_camera();
+            self.viewport.camera.ortho = !self.viewport.camera.ortho;
+        }
+        if select_tool || move_tool || rotate_tool || scale_tool {
+            self.free_camera();
+            self.active_tool = if move_tool {
+                ViewportTool::Move
+            } else if rotate_tool {
+                ViewportTool::Rotate
+            } else if scale_tool {
+                ViewportTool::Scale
+            } else {
+                ViewportTool::Select
+            };
+        }
+        if escape {
+            // Houdini's Esc is the View tool, not Select.
+            self.free_camera();
+            self.active_tool = ViewportTool::Orbit;
+        }
+        if view_one {
+            self.free_view(View::Perspective);
+        }
+        if view_two {
+            self.free_view(View::Top);
+        }
+        if view_three {
+            self.free_view(View::Front);
+        }
+        if view_four {
+            self.free_view(View::Right);
+        }
+        if delete {
+            mutated |= self.delete_selected(ctx);
+        }
+        mutated
+    }
+
+    fn advance(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        let delta = (now - self.last_time).clamp(0.0, 0.25) as f32;
+        self.last_time = now;
+
+        if self.playing {
+            self.timeline.frame += delta * self.timeline.fps;
+            if self.timeline.frame > self.timeline.end + 0.999 {
+                if self.loop_playback {
+                    self.timeline.frame = self.timeline.start;
+                } else {
+                    self.timeline.frame = self.timeline.end;
+                    self.playing = false;
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some(shot) = &self.shot {
+            self.timeline.frame = shot.frame;
+        }
+        self.timeline.clamp();
+        if self.auto_update || self.shot.is_some() {
+            self.graph.set_frame(self.timeline.frame);
+        }
+    }
+
+    // ---- shell -------------------------------------------------------------
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action = None;
+        let open_panes: Vec<Pane> = self
+            .active_dock()
+            .iter_all_tabs()
+            .map(|(_, tab)| *tab)
+            .collect();
+        let width = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.set_min_width(width);
+            ui.set_max_height(26.0);
+            ui.spacing_mut().item_spacing.x = 1.0;
+
+            ui.add_space(1.0);
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
+            crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
+            ui.add_space(5.0);
+            ui.label(
+                RichText::new("Stream")
+                    .font(theme::semibold(12.5))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(7.0);
+            let (brand_rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+            ui.painter()
+                .rect_filled(brand_rule, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+            ui.add_space(6.0);
+
+            top_menu(ui, "File", |ui| {
+                if theme::menu_item_shortcut(ui, "New Scene", "") {
+                    action = Some(Action::NewScene);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Open Scene…", "Ctrl+O") {
+                    action = Some(Action::Load);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Save Scene…", "Ctrl+S") {
+                    action = Some(Action::Save);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Import Model…", "Ctrl+I") {
+                    action = Some(Action::Import);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Export OBJ…", "") {
+                    action = Some(Action::Export);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Quit", "") {
+                    action = Some(Action::Quit);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Edit", |ui| {
+                if theme::menu_item_shortcut(ui, "Undo", "Ctrl+Z") {
+                    action = Some(Action::Undo);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Redo", "Ctrl+Shift+Z") {
+                    action = Some(Action::Redo);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Copy Operator", "Ctrl+C") {
+                    action = Some(Action::CopyNode);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Paste Operator", "Ctrl+V") {
+                    action = Some(Action::PasteNode);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Duplicate Operator", "Ctrl+D") {
+                    action = Some(Action::DuplicateNode);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Delete Operator", "Delete") {
+                    action = Some(Action::DeleteNode);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Key All Channels", "Shift+K") {
+                    action = Some(Action::KeyAllChannels);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Render", |ui| {
+                if theme::menu_item_shortcut(ui, "Frame All Geometry", "A") {
+                    action = Some(Action::FrameGeometry);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Frame Selected Operator", "F") {
+                    action = Some(Action::FrameSelected);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Home View", "H") {
+                    action = Some(Action::Home);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Perspective View", "1") {
+                    action = Some(Action::ViewPerspective);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Top View", "2") {
+                    action = Some(Action::ViewTop);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Front View", "3") {
+                    action = Some(Action::ViewFront);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Right View", "4") {
+                    action = Some(Action::ViewRight);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Toggle Wireframe", "W") {
+                    action = Some(Action::ToggleWireframe);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Toggle Grid", "G") {
+                    action = Some(Action::ToggleGrid);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Toggle Orthographic", "O") {
+                    action = Some(Action::ToggleOrtho);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Export OBJ…", "") {
+                    action = Some(Action::Export);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Assets", |ui| {
+                if theme::menu_item_shortcut(ui, "Add File SOP", "") {
+                    action = Some(Action::AddNode(NodeKind::File));
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Reload File SOPs", "") {
+                    action = Some(Action::ReloadAssets);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Windows", |ui| {
+                for pane in Pane::ALL {
+                    let open = open_panes.contains(&pane);
+                    let label = if open {
+                        format!("✓ {}", pane.title())
+                    } else {
+                        pane.title().to_string()
+                    };
+                    if theme::menu_item(ui, &label) {
+                        action = Some(Action::OpenPane(pane));
+                        ui.close();
+                    }
+                }
+                theme::divider(ui);
+                if theme::menu_item(ui, "Reset Layout") {
+                    action = Some(Action::ResetLayout);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Help", |ui| {
+                help_contents(ui);
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(2.0);
+                let help = icons::icon_button(ui, Icon::Help, false, "Help");
+                egui::Popup::menu(&help).show(|ui| {
+                    ui.set_width(340.0);
+                    help_contents(ui);
+                });
+                ui.add_space(2.0);
+                let layout = icons::icon_button(ui, Icon::Layout, false, "Workspace layout");
+                egui::Popup::menu(&layout).show(|ui| {
+                    ui.set_width(190.0);
+                    ui.label(
+                        RichText::new("Panes")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    ui.add_space(2.0);
+                    for pane in Pane::ALL {
+                        let open = open_panes.contains(&pane);
+                        let label = if open {
+                            format!("✓ {}", pane.title())
+                        } else {
+                            pane.title().to_string()
+                        };
+                        if theme::menu_item(ui, &label) {
+                            action = Some(Action::OpenPane(pane));
+                            ui.close();
+                        }
+                    }
+                    theme::divider(ui);
+                    if theme::menu_item(ui, "Reset Layout") {
+                        action = Some(Action::ResetLayout);
+                        ui.close();
+                    }
+                });
+                ui.add_space(8.0);
+                let mut workspace = self.workspace_tab;
+                if theme::segmented(
+                    ui,
+                    &[(WorkspaceTab::Build, "Build"), (WorkspaceTab::Main, "Main")],
+                    &mut workspace,
+                ) {
+                    self.workspace_tab = workspace;
+                }
+            });
+        });
+        action
+    }
+
+    fn shelf_tabs(&mut self, ui: &mut egui::Ui) {
+        let wide = ui.available_width() > 1480.0;
+        let scroll_width = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(scroll_width, 25.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("shelf-tabs-scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                for tab in shelf::PRIMARY_TABS {
+                                    let active =
+                                        self.context_tab.is_none() && self.shelf_tab == tab;
+                                    let response =
+                                        shelf_tab_button(ui, tab.label(), active, false, wide);
+                                    if response.clicked() {
+                                        self.shelf_tab = tab;
+                                        self.context_tab = None;
+                                        self.hint = "Shift+RMB to toggle full range".to_string();
+                                    }
+                                    if active && self.scroll_shelf {
+                                        response.scroll_to_me(Some(Align::Center));
+                                    }
+                                }
+                                let plus = icons::icon_button_sized(
+                                    ui,
+                                    Icon::Plus,
+                                    22.0,
+                                    false,
+                                    "Shelf tabs",
+                                );
+                                egui::Popup::menu(&plus).show(|ui| {
+                                    ui.set_width(170.0);
+                                    for tab in shelf::PRIMARY_TABS {
+                                        if theme::menu_item(ui, tab.label()) {
+                                            self.shelf_tab = tab;
+                                            self.context_tab = None;
+                                            self.hint =
+                                                "Shift+RMB to toggle full range".to_string();
+                                            self.scroll_shelf = true;
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                                tab_divider(ui);
+                                for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+                                    let active = self.context_tab == Some(index);
+                                    let response = shelf_tab_button(ui, label, active, true, wide);
+                                    if response.clicked() {
+                                        self.context_tab = Some(index);
+                                        self.hint = shelf::context_hint(index).to_string();
+                                    }
+                                }
+                                let plus = icons::icon_button_sized(
+                                    ui,
+                                    Icon::Plus,
+                                    22.0,
+                                    false,
+                                    "Network contexts",
+                                );
+                                egui::Popup::menu(&plus).show(|ui| {
+                                    ui.set_width(160.0);
+                                    ui.label(
+                                        RichText::new("Contexts")
+                                            .font(theme::label_small())
+                                            .color(theme::ON_SURFACE_VARIANT),
+                                    );
+                                    for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+                                        if theme::menu_item(ui, label) {
+                                            self.context_tab = Some(index);
+                                            self.hint = shelf::context_hint(index).to_string();
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                },
+            );
+        });
+    }
+
+    fn shelf_tools(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
+        let context = self.context_tab;
+        let tools: &[ShelfTool] = match context {
+            Some(index) => shelf::tools(shelf::context_shelf(index)),
+            None => shelf::tools(self.shelf_tab),
+        };
+        let available = ui.available_width();
+        let max_label_width = if available > 1480.0 { 80.0 } else { 54.0 };
+        let row = shelf_tool_row(ui, tools, context, available, max_label_width);
+        if let Some(tool) = row.clicked {
+            return self.use_shelf_tool(ctx, tool);
+        }
+        false
+    }
+
+    fn use_shelf_tool(&mut self, ctx: &egui::Context, tool: ShelfTool) -> bool {
+        let (added, message) = shelf_tool_outcome(&mut self.graph, &mut self.selected, tool);
+        self.notify(ctx, message);
+        added
+    }
+
+    fn timeline_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
+        let rect = ui.max_rect();
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+
+        let key_frames = self.key_frames();
+        let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+        let top =
+            egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + 40.0));
+        let ruler_area = egui::Rect::from_min_max(
+            egui::pos2(inner.left(), top.bottom()),
+            egui::pos2(inner.right(), inner.bottom() - 8.0),
+        );
+
+        let mut timeline = self.timeline;
+        let mut playing = self.playing;
+        let mut frame_changed = false;
+        let mut toggle_range = false;
+        let mut key_all = false;
+        let (keys, channels, total) = self.channel_summary();
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(top)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if theme::transport(ui, theme::TransportIcon::ToStart, false).clicked() {
+                    timeline.frame = timeline.start;
+                    frame_changed = true;
+                }
+                if theme::transport(ui, theme::TransportIcon::StepBack, false).clicked() {
+                    timeline.step(-1.0);
+                    frame_changed = true;
+                }
+                if theme::transport(
+                    ui,
+                    if playing {
+                        theme::TransportIcon::Pause
+                    } else {
+                        theme::TransportIcon::Play
+                    },
+                    true,
+                )
+                .clicked()
+                {
+                    playing = !playing;
+                }
+                if theme::transport(ui, theme::TransportIcon::StepForward, false).clicked() {
+                    timeline.step(1.0);
+                    frame_changed = true;
+                }
+                if theme::transport(ui, theme::TransportIcon::ToEnd, false).clicked() {
+                    timeline.frame = timeline.end;
+                    frame_changed = true;
+                }
+                ui.add_space(10.0);
+                timeline_label(ui, "Frame");
+                if frame_field(ui, &mut timeline.frame, 66.0) {
+                    frame_changed = true;
+                }
+                ui.add_space(6.0);
+                if icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback").clicked()
+                {
+                    self.loop_playback = !self.loop_playback;
+                }
+                ui.add_space(4.0);
+                pill_menu(ui, "Playback", 86.0, |ui| {
+                    if theme::menu_item(ui, "Play once") {
+                        self.loop_playback = false;
+                        ui.close();
+                    }
+                    if theme::menu_item(ui, "Loop") {
+                        self.loop_playback = true;
+                        ui.close();
+                    }
+                });
+                vertical_rule(ui, 18.0);
+                timeline_label(ui, "In");
+                if frame_field(ui, &mut timeline.start, 58.0) {
+                    timeline.clamp();
+                    frame_changed = true;
+                }
+                ui.add_space(8.0);
+                timeline_label(ui, "Out");
+                if frame_field(ui, &mut timeline.end, 58.0) {
+                    timeline.clamp();
+                    frame_changed = true;
+                }
+                ui.add_space(8.0);
+                timeline_label(ui, "FPS");
+                let mut fps = timeline.fps;
+                if number_field(ui, &mut fps, 1.0, 1.0, 240.0, 46.0, 0) {
+                    timeline.fps = fps.clamp(1.0, 240.0);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(2.0);
+                    if status_button(ui, "Key All Channels", Icon::Key, 138.0) {
+                        key_all = true;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{keys} key{} · {channels}/{total} channels",
+                            if keys == 1 { "" } else { "s" }
+                        ))
+                        .font(theme::micro())
+                        .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+            },
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(ruler_area)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                let result = timeline_ruler(ui, ruler_area, &mut timeline, &key_frames);
+                frame_changed |= result.scrubbed;
+                toggle_range = result.toggle_range;
+            },
+        );
+
+        if toggle_range {
+            if let Some((start, end)) = self.range_memory.take() {
+                timeline.start = start;
+                timeline.end = end;
+                self.notify(ctx, "Restored the playback range");
+            } else {
+                self.range_memory = Some((timeline.start, timeline.end));
+                timeline.start = 1.0;
+                timeline.end = 240.0;
+                self.notify(ctx, "Full playback range");
+            }
+            frame_changed = true;
+        }
+
+        if frame_changed {
+            timeline.clamp();
+            if self.auto_update {
+                self.graph.set_frame(timeline.frame);
+            }
+        }
+        self.timeline = timeline;
+        self.playing = playing;
+        key_all
+    }
+
+    fn key_frames(&self) -> Vec<(f32, bool)> {
+        let mut frames: Vec<(f32, bool)> = Vec::new();
+        for id in self.graph.nodes() {
+            let Some(node) = self.graph.node(id) else {
+                continue;
+            };
+            let selected = self.selected == Some(id);
+            for curve in node.anim.values() {
+                for key in &curve.keys {
+                    frames.push((key.frame, selected));
+                }
+            }
+        }
+        frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+        frames.dedup_by(|a, b| (a.0 - b.0).abs() < 0.1 && a.1 == b.1);
+        if frames.len() > 160 {
+            frames.truncate(160);
+        }
+        frames
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.set_min_width(rect.width());
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&self.hint)
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                )
+                .truncate(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(10.0);
+                compact_toggle(ui, &mut self.auto_update, "Auto Update", 112.0);
+                ui.add_space(4.0);
+                crate::panes::disabled_icon(
+                    ui,
+                    Icon::Speaker,
+                    "Audio is not available in this build",
+                );
+                let loop_response =
+                    icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback");
+                if loop_response.clicked() {
+                    self.loop_playback = !self.loop_playback;
+                }
+            });
+        });
+    }
+
+    fn prompt_window(&mut self, ctx: &egui::Context) {
+        if !self.prompt.open {
+            return;
+        }
+        let mut open = self.prompt.open;
+        let mut confirm = false;
+        let mut cancel = false;
+
+        egui::Window::new(
+            RichText::new(self.prompt.mode.title())
+                .font(theme::headline_small())
+                .color(theme::ON_SURFACE),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .frame(
+            egui::Frame::new()
+                .fill(theme::SURFACE_CONTAINER)
+                .corner_radius(CornerRadius::same(theme::SHAPE_XL))
+                .inner_margin(Margin::same(24))
+                .shadow(theme::elevation3()),
+        )
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_min_width(400.0);
+            ui.label(
+                RichText::new(if self.prompt.mode == PromptMode::Import {
+                    "Model path, or drag a file into the window"
+                } else {
+                    "Path relative to the working directory"
+                })
+                .font(theme::body_medium())
+                .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.add_space(8.0);
+            theme::text_field(ui, &mut self.prompt.path, self.prompt.mode.hint());
+            if self.prompt.mode == PromptMode::Import {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Supported: {} · the import lands as a File SOP",
+                        crate::import::FORMAT_HINT
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            if let Some(error) = &self.prompt.error {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(error)
+                        .font(theme::body_small())
+                        .color(theme::ERROR),
+                );
+            }
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::button(
+                    ui,
+                    self.prompt.mode.confirm_label(),
+                    theme::ButtonKind::Filled,
+                )
+                .clicked()
+                {
+                    confirm = true;
+                }
+                if theme::button(ui, "Cancel", theme::ButtonKind::Outlined).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+        if cancel {
+            self.prompt.open = false;
+        }
+        if confirm {
+            self.finish_prompt(ctx);
+        }
+        if !open {
+            self.prompt.open = false;
+        }
+    }
+
+    fn finish_prompt(&mut self, ctx: &egui::Context) {
+        let path = self.prompt.path.trim().to_string();
+        if path.is_empty() {
+            self.prompt.error = Some("A file path is required".to_string());
+            return;
+        }
+
+        match self.prompt.mode {
+            PromptMode::Save => match self.graph.to_scene_json(&self.timeline) {
+                Ok(text) => match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        self.prompt.open = false;
+                        self.notify(ctx, format!("Saved scene to {path}"));
+                    }
+                    Err(error) => self.prompt.error = Some(error.to_string()),
+                },
+                Err(error) => self.prompt.error = Some(error),
+            },
+            PromptMode::Load => match std::fs::read_to_string(&path) {
+                Ok(text) => match Graph::from_scene_json(&text) {
+                    Ok((graph, playback)) => {
+                        self.graph = graph;
+                        self.timeline = playback;
+                        self.playing = false;
+                        self.selected = None;
+                        self.graph.active_camera = None;
+                        self.undo.clear();
+                        self.redo.clear();
+                        self.graph.set_frame(self.timeline.frame);
+                        self.hint = "Open network · select an operator to edit".to_string();
+                        self.reframe();
+                        self.prompt.open = false;
+                        self.notify(ctx, format!("Opened scene from {path}"));
+                    }
+                    Err(error) => self.prompt.error = Some(error),
+                },
+                Err(error) => self.prompt.error = Some(error.to_string()),
+            },
+            PromptMode::Import => {
+                let before = self.graph.clone();
+                let previous_selected = self.selected;
+                match self.import_model(ctx, &path) {
+                    Ok(_) => {
+                        self.record(before, previous_selected, self.timeline);
+                        self.prompt.open = false;
+                    }
+                    Err(error) => self.prompt.error = Some(error),
+                }
+            }
+            PromptMode::Export => {
+                let Some(geometry) = self.graph.evaluate() else {
+                    self.prompt.error =
+                        Some("The display operator produced no geometry".to_string());
+                    return;
+                };
+                let name = self
+                    .graph
+                    .display
+                    .and_then(|id| self.graph.node(id))
+                    .map(|node| node.title.clone())
+                    .unwrap_or_else(|| "geometry".to_string());
+                let text = nodes::to_obj(&geometry, &name);
+
+                if let Some(parent) = std::path::Path::new(&path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        self.prompt.open = false;
+                        self.notify(
+                            ctx,
+                            format!("Exported {} points to {path}", geometry.point_count()),
+                        );
+                    }
+                    Err(error) => self.prompt.error = Some(error.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Import a model as a File SOP, frame it and report what landed. Shared by
+    /// File → Import Model, Ctrl+I and drag-and-drop so every entry point
+    /// behaves the same way.
+    fn import_model(&mut self, ctx: &egui::Context, path: &str) -> Result<(String, usize), String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("A file path is required".to_string());
+        }
+        let Some(format) = crate::import::Format::from_path(path) else {
+            return Err(format!(
+                "unsupported model format · use {}",
+                crate::import::FORMAT_HINT
+            ));
+        };
+        let file = std::path::Path::new(path);
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(path)
+            .to_string();
+        let title = file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(|stem| stem.replace(['_', '-'], " "))
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "Import".to_string());
+
+        let before = self.graph.clone();
+        let previous_selected = self.selected;
+        let id = create_sop(
+            &mut self.graph,
+            &mut self.selected,
+            NodeKind::File,
+            Some(&title),
+        );
+        if let Some(node) = self.graph.node_mut(id) {
+            node.params.0[0] = Value::Text(path.to_string());
+        }
+        self.graph.touch(id);
+        self.graph.set_display(Some(id));
+
+        // Evaluate once so a broken or empty asset is reported instead of
+        // leaving an empty File SOP behind. The cache keeps the successful
+        // load, so the viewport does not read the file twice.
+        let geometry = self
+            .graph
+            .evaluate_node(id)
+            .filter(|geometry| geometry.tri_count() > 0);
+        let Some(geometry) = geometry else {
+            let error = nodes::file_status(path)
+                .unwrap_or_else(|| "no drawable triangles in the file".to_string());
+            self.graph = before;
+            self.selected = previous_selected;
+            return Err(error);
+        };
+
+        // The caller owns the undo entry: drag-and-drop records one snapshot
+        // for the whole frame, and the prompt records on success only.
+        nodes::remember_file_ok(path);
+        self.free_camera();
+        self.viewport.camera.frame(&geometry);
+        self.notify(
+            ctx,
+            format!(
+                "Imported {name} · {} · {} points",
+                format.label(),
+                geometry.point_count()
+            ),
+        );
+        Ok((name, geometry.point_count()))
+    }
+
+    /// Handle files dropped anywhere on the window, the fastest way to bring a
+    /// model into the network.
+    fn dropped_files(&mut self, ctx: &egui::Context) -> bool {
+        let files: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if files.is_empty() {
+            return false;
+        }
+        let mut mutated = false;
+        for path in files {
+            let text = path.to_string_lossy().into_owned();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("that file")
+                .to_string();
+            if crate::import::Format::from_path(&text).is_none() {
+                self.notify(
+                    ctx,
+                    format!(
+                        "{name} is not a supported model · use {}",
+                        crate::import::FORMAT_HINT
+                    ),
+                );
+                continue;
+            }
+            match self.import_model(ctx, &text) {
+                Ok(_) => mutated = true,
+                Err(error) => self.notify(ctx, format!("Could not import {name}: {error}")),
+            }
+        }
+        mutated
+    }
+
+    /// A drop target drawn over the workspace while files are hovering.
+    fn drop_overlay(&self, ctx: &egui::Context) {
+        let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        if !hovering {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("stream-drop-target"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::SURFACE_CONTAINER_HIGH)
+                    .stroke(Stroke::new(2.0, theme::PRIMARY))
+                    .corner_radius(CornerRadius::same(theme::SHAPE_XL))
+                    .inner_margin(Margin::same(22))
+                    .shadow(theme::elevation3())
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (mark, _) =
+                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                            crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Drop to import")
+                                        .font(theme::title_small())
+                                        .color(theme::ON_SURFACE),
+                                );
+                                ui.label(
+                                    RichText::new(crate::import::FORMAT_HINT)
+                                        .font(theme::body_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                            });
+                        });
+                    });
+            });
+    }
+
+    fn snackbar(&mut self, ctx: &egui::Context) {
+        let Some((text, until)) = self.snackbar.clone() else {
+            return;
+        };
+        let now = ctx.input(|input| input.time);
+        if now >= until {
+            self.snackbar = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("snackbar"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -118.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::SURFACE_CONTAINER)
+                    .stroke(Stroke::new(1.0, theme::OUTLINE_VARIANT))
+                    .corner_radius(CornerRadius::same(theme::SHAPE_M))
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .shadow(theme::elevation2())
+                    .show(ui, |ui| {
+                        ui.set_min_width(220.0);
+                        ui.set_max_width(540.0);
+                        ui.horizontal(|ui| {
+                            let (mark, _) =
+                                ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(mark, CornerRadius::same(2), theme::PRIMARY);
+                            ui.label(
+                                RichText::new(text)
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE),
+                            );
+                        });
+                    });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    fn capture(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else {
+            return;
+        };
+        shot.frames += 1;
+        if shot.requested {
+            ctx.request_repaint();
+            return;
+        }
+        if shot.frames < 24 {
+            ctx.request_repaint();
+            return;
+        }
+
+        let path = shot.path.clone();
+        let context = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            let [width, height] = image.resolution();
+            let mut rgba = Vec::with_capacity(width * height * 4);
+            for color in image.pixels() {
+                rgba.extend_from_slice(&[color.r(), color.g(), color.b(), color.a()]);
+            }
+            match crate::png::write(&path, width as u32, height as u32, &rgba) {
+                Ok(()) => eprintln!(
+                    "saved viewport capture to {} ({width}x{height})",
+                    path.display()
+                ),
+                Err(error) => eprintln!("could not save the viewport capture: {error}"),
+            }
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+            context.request_repaint();
+        });
+        shot.requested = true;
+        ctx.request_repaint();
+    }
+}
+
+fn help_contents(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let (mark, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new("Stream")
+                .font(theme::bold(15.0))
+                .color(theme::ON_SURFACE),
+        );
+    });
+    ui.label(
+        RichText::new(
+            "A procedural SOP workspace. The layout and viewport keys follow Houdini; the visual system follows Wanted.",
+        )
+        .font(theme::body_small())
+        .color(theme::ON_SURFACE_VARIANT),
+    );
+    theme::divider(ui);
+    help_section(
+        ui,
+        "Workspaces",
+        "Build keeps the analysis tabs; Main is the focused scene, parameters, network and tree layout.",
+    );
+    help_section(
+        ui,
+        "Viewport · Houdini keys",
+        "Alt + LMB tumble  ·  Alt + MMB track  ·  Alt + RMB dolly. Houdini's view modifier is Space or Alt; Stream keeps Space for playback, so the same view chords use Alt: Alt+H home grid, Alt+A / Shift+A home all, Alt+G or Alt+F home selected, Alt+O ortho, Alt+1–4 views. Plain H, A/F, O and 1–4 work too. W wireframe  ·  G grid  ·  S/T/R/E tools  ·  Esc View tool.",
+    );
+    help_section(
+        ui,
+        "Import",
+        "File → Import Model… (Ctrl+I) or drag a file onto the window. OBJ, STL, GLB, glTF and FBX land as a File SOP you can transform, merge and subdivide.",
+    );
+    help_section(
+        ui,
+        "Network",
+        "Tab or right-click to add (the Houdini Tab menu)  ·  drag ports to wire  ·  double-click for display  ·  Home frames",
+    );
+    ui.hyperlink_to(
+        "SideFX hotkey reference",
+        "https://www.sidefx.com/docs/houdini/start/hotkeys.html",
+    );
+    ui.hyperlink_to(
+        "SideFX: viewing the scene",
+        "https://www.sidefx.com/docs/houdini/basics/view.html",
+    );
+    ui.add_space(4.0);
+    help_section(
+        ui,
+        "Parameters",
+        "Select an operator  ·  click a key diamond to set a key  ·  Auto Key records edits",
+    );
+    help_section(
+        ui,
+        "Playbar",
+        "Space plays  ·  arrows step  ·  Shift+K keys all channels  ·  Shift+RMB toggles full range",
+    );
+}
+
+fn help_section(ui: &mut egui::Ui, title: &str, text: &str) {
+    ui.label(
+        RichText::new(title)
+            .font(theme::label_medium())
+            .color(theme::ON_SURFACE),
+    );
+    ui.label(
+        RichText::new(text)
+            .font(theme::body_small())
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+    ui.add_space(7.0);
+}
+
+/// A flat top-level menu in the Houdini menu bar.
+fn top_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.hovered.weak_bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.bg_stroke = Stroke::NONE;
+        widgets.active.weak_bg_fill = theme::FILL_NORMAL;
+        widgets.active.bg_fill = theme::FILL_NORMAL;
+        widgets.active.bg_stroke = Stroke::NONE;
+        ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
+        ui.menu_button(
+            RichText::new(label)
+                .font(theme::regular(12.0))
+                .color(theme::ON_SURFACE_VARIANT),
+            |ui| {
+                ui.set_width(250.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                add(ui)
+            },
+        )
+        .inner
+    })
+    .inner
+}
+
+fn shelf_tab_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    compact: bool,
+    wide: bool,
+) -> egui::Response {
+    let size = if compact {
+        if wide { 10.0 } else { 9.5 }
+    } else if wide {
+        11.5
+    } else {
+        10.5
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        if active {
+            theme::medium(size)
+        } else {
+            theme::regular(size)
+        },
+        if active {
+            theme::ON_SURFACE
+        } else {
+            theme::ON_SURFACE_VARIANT
+        },
+    );
+    let padding = if compact { 9.0 } else { 12.0 };
+    let width = galley.size().x + padding * 2.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let hovered = response.hovered();
+    if hovered && !active {
+        ui.painter().rect_filled(
+            rect.shrink2(Vec2::new(1.0, 2.0)),
+            CornerRadius::same(theme::SHAPE_S),
+            theme::FILL_SUBTLE,
+        );
+    }
+    ui.painter().galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        if active {
+            theme::ON_SURFACE
+        } else {
+            theme::ON_SURFACE_VARIANT
+        },
+    );
+    if active {
+        let underline = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + padding * 0.5, rect.bottom() - 2.0),
+            egui::pos2(rect.right() - padding * 0.5, rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(underline, CornerRadius::same(1), theme::PRIMARY);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn tab_divider(ui: &mut egui::Ui) {
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+    ui.add_space(6.0);
+}
+
+/// A Wanted pill button that opens a menu.
+fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_M),
+        if hovered {
+            theme::FIELD_HOVER
+        } else {
+            theme::FIELD_BG
+        },
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body_small(),
+        theme::ON_SURFACE,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            rect.right_center() - Vec2::new(11.0, 0.0),
+            Vec2::splat(12.0),
+        ),
+        Icon::ChevronDown,
+        theme::ON_SURFACE_VARIANT,
+    );
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_width(170.0);
+        add(ui);
+    });
+}
+
+/// Full-range ruler with an interactive playhead and animation keys.
+struct RulerResult {
+    scrubbed: bool,
+    toggle_range: bool,
+}
+
+fn timeline_ruler(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    timeline: &mut Playback,
+    keys: &[(f32, bool)],
+) -> RulerResult {
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with("global-timeline-ruler"),
+        Sense::click_and_drag(),
+    );
+    let mut result = RulerResult {
+        scrubbed: false,
+        toggle_range: false,
+    };
+    if response.secondary_clicked() && ui.input(|input| input.modifiers.shift) {
+        result.toggle_range = true;
+    }
+    if (response.clicked() || response.dragged())
+        && !ui.input(|input| input.modifiers.shift)
+        && let Some(position) = ui.input(|input| input.pointer.interact_pos())
+    {
+        let t = ((position.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let frame = (timeline.start + (timeline.end - timeline.start) * t).round();
+        if (frame - timeline.frame).abs() > 0.01 {
+            timeline.frame = frame;
+            result.scrubbed = true;
+        }
+    }
+
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_M),
+        theme::SURFACE_CONTAINER_LOW,
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+    let plot = rect.shrink2(Vec2::new(14.0, 0.0));
+    let rail_y = rect.top() + 37.0;
+    painter.hline(plot.x_range(), rail_y, Stroke::new(1.0, theme::FILL_NORMAL));
+
+    let span = (timeline.end - timeline.start).max(1.0);
+    let mut step = 24.0;
+    while span / step > (plot.width() / 74.0).max(2.0) {
+        step *= 2.0;
+    }
+    let first = (timeline.start / step).ceil() * step;
+    let mut tick = first;
+    while tick <= timeline.end + 0.01 {
+        let t = ((tick - timeline.start) / span).clamp(0.0, 1.0);
+        let x = plot.left() + plot.width() * t;
+        painter.vline(
+            x,
+            egui::Rangef::new(rail_y - 3.0, rail_y + 3.0),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        painter.text(
+            egui::pos2(x, rect.bottom() - 6.0),
+            Align2::CENTER_BOTTOM,
+            format!("{tick:.0}"),
+            theme::micro(),
+            theme::ON_SURFACE_VARIANT.gamma_multiply(0.78),
+        );
+        tick += step;
+    }
+
+    for (frame, selected) in keys {
+        if *frame < timeline.start || *frame > timeline.end {
+            continue;
+        }
+        let t = ((*frame - timeline.start) / span).clamp(0.0, 1.0);
+        let x = plot.left() + plot.width() * t;
+        let center = egui::pos2(x, rail_y);
+        let radius = if *selected { 3.4 } else { 2.6 };
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                center + Vec2::new(0.0, -radius),
+                center + Vec2::new(radius, 0.0),
+                center + Vec2::new(0.0, radius),
+                center + Vec2::new(-radius, 0.0),
+            ],
+            if *selected {
+                theme::TERTIARY
+            } else {
+                theme::ON_SURFACE_VARIANT.gamma_multiply(0.6)
+            },
+            Stroke::NONE,
+        ));
+    }
+
+    let t = ((timeline.frame - timeline.start) / span).clamp(0.0, 1.0);
+    let head_x = plot.left() + plot.width() * t;
+    painter.vline(
+        head_x,
+        egui::Rangef::new(rail_y - 12.0, rect.bottom() - 2.0),
+        Stroke::new(1.5, theme::PRIMARY),
+    );
+    painter.circle_filled(egui::pos2(head_x, rail_y), 4.5, theme::PRIMARY);
+    painter.circle_filled(egui::pos2(head_x, rail_y), 2.0, theme::ON_PRIMARY);
+
+    let label = format!("{:.0}", timeline.frame);
+    let galley = painter.layout_no_wrap(label, theme::readout(), theme::ON_PRIMARY);
+    let bubble = egui::Rect::from_center_size(
+        egui::pos2(
+            head_x.clamp(rect.left() + 24.0, rect.right() - 24.0),
+            rect.top() + 13.0,
+        ),
+        galley.size() + Vec2::new(14.0, 6.0),
+    );
+    painter.rect_filled(bubble, CornerRadius::same(theme::SHAPE_S), theme::PRIMARY);
+    painter.galley(
+        bubble.center() - galley.size() * 0.5,
+        galley,
+        theme::ON_PRIMARY,
+    );
+    result
+}
+
+fn frame_field(ui: &mut egui::Ui, value: &mut f32, width: f32) -> bool {
+    number_field(ui, value, 0.25, 0.0, 100_000.0, width, 0)
+}
+
+fn number_field(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    speed: f32,
+    min: f32,
+    max: f32,
+    width: f32,
+    decimals: usize,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_M),
+        theme::FIELD_BG,
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        egui::StrokeKind::Inside,
+    );
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    inner.style_mut().override_font_id = Some(theme::mono(10.5));
+    inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
+    inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
+    inner.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+    inner.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+    inner
+        .add_sized(
+            [width - 16.0, 20.0],
+            egui::DragValue::new(value)
+                .speed(speed)
+                .range(min..=max)
+                .custom_formatter(move |value, _| format!("{value:.decimals$}")),
+        )
+        .changed()
+}
+
+fn timeline_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::label_small())
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+    ui.add_space(4.0);
+}
+
+fn vertical_rule(ui: &mut egui::Ui, height: f32) {
+    ui.add_space(5.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+    ui.add_space(5.0);
+}
+
+fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let mut changed = false;
+    if response.clicked() {
+        *value = !*value;
+        changed = true;
+    }
+    let hovered = response.hovered();
+    let track = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 15.0, rect.center().y),
+        Vec2::new(30.0, 16.0),
+    );
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("compact-toggle"), *value, 0.12);
+    ui.painter().rect(
+        track,
+        CornerRadius::same(8),
+        theme::mix(theme::FIELD_BG, theme::PRIMARY, t),
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().circle_filled(
+        egui::pos2(
+            track.left() + 8.0 + (track.width() - 16.0) * t,
+            track.center().y,
+        ),
+        5.0,
+        theme::mix(theme::ON_SURFACE_VARIANT, theme::ON_PRIMARY, t),
+    );
+    ui.painter().text(
+        egui::pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body_small(),
+        if hovered {
+            theme::ON_SURFACE
+        } else {
+            theme::ON_SURFACE_VARIANT
+        },
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    changed
+}
+
+fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_S),
+        if hovered {
+            theme::FIELD_HOVER
+        } else {
+            theme::FIELD_BG
+        },
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        egui::StrokeKind::Inside,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.left_center() + Vec2::new(13.0, 0.0), Vec2::splat(14.0)),
+        icon,
+        if hovered {
+            theme::ON_SURFACE
+        } else {
+            theme::ON_SURFACE_VARIANT
+        },
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 24.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::label_medium(),
+        theme::ON_SURFACE,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The real shelf row, including its horizontal scroll container. Returns the
+/// clicked entry (if any); headless tests additionally collect drag starts and
+/// each cell's screen rectangle so they drive the same hit targets the user
+/// does.
+pub(crate) struct ShelfRow {
+    pub clicked: Option<ShelfTool>,
+    #[cfg(test)]
+    pub dragged: Option<ShelfTool>,
+    #[cfg(test)]
+    pub rects: Vec<(ShelfTool, egui::Rect)>,
+}
+
+pub(crate) fn shelf_tool_row(
+    ui: &mut egui::Ui,
+    tools: &[ShelfTool],
+    context: Option<usize>,
+    available: f32,
+    max_label_width: f32,
+) -> ShelfRow {
+    let mut row = ShelfRow {
+        clicked: None,
+        #[cfg(test)]
+        dragged: None,
+        #[cfg(test)]
+        rects: Vec::new(),
+    };
+    egui::ScrollArea::horizontal()
+        .id_salt("shelf-tools-scroll")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_min_width(available);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                if let Some(index) = context {
+                    ui.label(
+                        RichText::new(shelf::context_header(index))
+                            .font(theme::micro())
+                            .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.65)),
+                    );
+                    ui.add_space(4.0);
+                }
+                for tool in tools {
+                    let (_response, gesture) = tool.gesture(ui, max_label_width);
+                    #[cfg(test)]
+                    row.rects.push((*tool, _response.rect));
+                    match gesture {
+                        Some(shelf::ShelfGesture::Click(tool)) => row.clicked = Some(tool),
+                        #[cfg(test)]
+                        Some(shelf::ShelfGesture::Drag(tool)) => row.dragged = Some(tool),
+                        _ => {}
+                    }
+                }
+            });
+        });
+    row
+}
+
+fn next_sop_pos(graph: &Graph, selected: Option<NodeId>) -> [f32; 2] {
+    selected
+        .and_then(|id| graph.node(id))
+        .map(|node| [node.pos[0] + 26.0, node.pos[1] + 76.0])
+        .unwrap_or([32.0, 32.0])
+}
+
+/// Build a SOP from the shelf/rail and continue the selected chain.
+pub(crate) fn create_sop(
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    kind: NodeKind,
+    title: Option<&str>,
+) -> NodeId {
+    let pos = next_sop_pos(graph, *selected);
+    graph.insert_sop(selected, kind, title, None, pos)
+}
+
+/// The headless side of clicking or dropping a shelf tool: a supported entry
+/// creates a real node with its defaults (and Light preset); a reference-only
+/// entry creates nothing and returns the concrete missing capability.
+pub(crate) fn activate_shelf_tool(
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    tool: ShelfTool,
+) -> Result<NodeId, &'static str> {
+    let pos = next_sop_pos(graph, *selected);
+    tool.activate(graph, selected, pos)
+}
+
+/// What a shelf click should add to the graph and show in the snackbar. A
+/// supported entry creates its node and reports the title; a reference-only
+/// entry creates nothing and reports its concrete missing capability.
+pub(crate) fn shelf_tool_outcome(
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    tool: ShelfTool,
+) -> (bool, String) {
+    match activate_shelf_tool(graph, selected, tool) {
+        Ok(_) => (true, format!("Added {}", tool.title.unwrap_or(tool.label))),
+        Err(reason) => (false, reason.to_string()),
+    }
+}
+
+/// Panes are grouped the way the reference workspace groups them.
+fn build_dock() -> DockState<Pane> {
+    let mut state = DockState::new(vec![
+        Pane::SceneView,
+        Pane::AnimationEditor,
+        Pane::CompositeView,
+        Pane::MotionFxView,
+        Pane::GeometrySpreadsheet,
+    ]);
+    let surface = state.main_surface_mut();
+    let [_, right] = surface.split_right(NodeIndex::root(), 0.72, vec![Pane::Parameters]);
+    let [_, lower] = surface.split_below(
+        right,
+        0.60,
+        vec![Pane::Network, Pane::TreeView, Pane::MaterialPalette],
+    );
+    let _ = surface.set_active_tab(lower, 0);
+    state
+}
+
+/// Main is the focused desktop: one scene tab, the parameter sheet, the
+/// network and the scene tree. Build keeps the full review/analysis tab set.
+fn build_main_dock() -> DockState<Pane> {
+    let mut state = DockState::new(vec![Pane::SceneView]);
+    let surface = state.main_surface_mut();
+    let [_, right] = surface.split_right(NodeIndex::root(), 0.72, vec![Pane::Parameters]);
+    let [_, lower] = surface.split_below(right, 0.60, vec![Pane::Network, Pane::TreeView]);
+    let _ = surface.set_active_tab(lower, 0);
+    state
+}
+
+fn dock_style(style: &egui::Style) -> egui_dock::Style {
+    let mut dock = egui_dock::Style::from_egui(style);
+    dock.dock_area_padding = None;
+    dock.tab_bar.bg_fill = theme::SURFACE_DIM;
+    dock.tab_bar.height = 34.0;
+    dock.tab_bar.hline_color = theme::OUTLINE_VARIANT;
+    dock.tab_bar.corner_radius = CornerRadius::same(0);
+    dock.tab_bar.inner_margin = Margin::symmetric(6, 0);
+
+    dock.tab.hline_below_active_tab_name = false;
+    dock.tab.spacing = 2.0;
+    dock.tab.minimum_width = Some(0.0);
+    let active_radius = CornerRadius {
+        nw: 6,
+        ne: 6,
+        sw: 0,
+        se: 0,
+    };
+    dock.tab.active.bg_fill = theme::SURFACE;
+    dock.tab.active.text_color = theme::ON_SURFACE;
+    dock.tab.active.outline_color = Color32::TRANSPARENT;
+    dock.tab.active.corner_radius = active_radius;
+    dock.tab.focused.bg_fill = theme::SURFACE;
+    dock.tab.focused.text_color = theme::ON_SURFACE;
+    dock.tab.focused.outline_color = Color32::TRANSPARENT;
+    dock.tab.focused.corner_radius = active_radius;
+    dock.tab.inactive.bg_fill = Color32::TRANSPARENT;
+    dock.tab.inactive.text_color = theme::ON_SURFACE_VARIANT;
+    dock.tab.inactive.outline_color = Color32::TRANSPARENT;
+    dock.tab.inactive.corner_radius = active_radius;
+    dock.tab.hovered.bg_fill = theme::FILL_SUBTLE;
+    dock.tab.hovered.text_color = theme::ON_SURFACE;
+    dock.tab.hovered.outline_color = Color32::TRANSPARENT;
+    dock.tab.hovered.corner_radius = active_radius;
+    dock.tab.inactive_with_kb_focus.bg_fill = Color32::TRANSPARENT;
+    dock.tab.inactive_with_kb_focus.text_color = theme::ON_SURFACE_VARIANT;
+    dock.tab.inactive_with_kb_focus.corner_radius = active_radius;
+    dock.tab.active_with_kb_focus.bg_fill = theme::SURFACE;
+    dock.tab.active_with_kb_focus.text_color = theme::ON_SURFACE;
+    dock.tab.active_with_kb_focus.corner_radius = active_radius;
+    dock.tab.tab_body.bg_fill = theme::SURFACE;
+    dock.tab.tab_body.stroke = Stroke::NONE;
+    dock.tab.tab_body.corner_radius = CornerRadius::same(0);
+    dock.tab.tab_body.inner_margin = Margin::same(0);
+
+    dock.buttons.close_tab_color = theme::ON_SURFACE_VARIANT;
+    dock.buttons.close_tab_active_color = theme::ON_SURFACE;
+    dock.buttons.close_tab_bg_fill = Color32::TRANSPARENT;
+    dock.buttons.add_tab_color = theme::ON_SURFACE_VARIANT;
+    dock.buttons.add_tab_active_color = theme::PRIMARY;
+    dock.buttons.add_tab_bg_fill = Color32::TRANSPARENT;
+    dock.buttons.add_tab_border_color = Color32::TRANSPARENT;
+    dock.buttons.close_all_tabs_color = theme::ON_SURFACE_VARIANT;
+    dock.buttons.close_all_tabs_bg_fill = Color32::TRANSPARENT;
+    dock.buttons.close_all_tabs_border_color = Color32::TRANSPARENT;
+
+    dock.separator.width = 1.0;
+    dock.separator.extra_interact_width = 4.0;
+    dock.separator.color_idle = theme::OUTLINE_VARIANT;
+    dock.separator.color_hovered = theme::OUTLINE;
+    dock.separator.color_dragged = theme::PRIMARY;
+
+    dock.main_surface_border_stroke = Stroke::new(1.0, theme::OUTLINE_VARIANT);
+    dock.main_surface_border_rounding = CornerRadius::same(0);
+    dock
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let rect = ui.available_rect_before_wrap();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| self.workspace(ui),
+        );
+        self.capture(ui.ctx());
+        self.drop_overlay(ui.ctx());
+    }
+}
+
+impl App {
+    fn workspace(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.advance(&ctx);
+        if ctx.input(|input| input.key_pressed(egui::Key::Tab))
+            && ctx.memory(|memory| memory.focused().is_none())
+        {
+            self.network.tab_requested = true;
+        }
+
+        let before = self.graph.clone();
+        let before_selected = self.selected;
+        let before_timeline = self.timeline;
+        let mut mutated = self.shortcuts(&ctx);
+        mutated |= self.dropped_files(&ctx);
+
+        let mut action = None;
+        egui::Panel::top("menu-bar")
+            .exact_size(theme::MENU_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin::symmetric(10, 4)),
+            )
+            .show(ui, |ui| {
+                action = self.top_bar(ui);
+            });
+        if let Some(action) = action {
+            mutated |= self.apply(&ctx, action);
+        }
+
+        egui::Panel::top("shelf-tabs")
+            .exact_size(theme::SHELF_TABS_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE_CONTAINER_LOW)
+                    .inner_margin(Margin::symmetric(10, 3)),
+            )
+            .show(ui, |ui| {
+                self.shelf_tabs(ui);
+            });
+        self.scroll_shelf = false;
+
+        egui::Panel::top("shelf-tools")
+            .exact_size(theme::SHELF_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin::symmetric(10, 4)),
+            )
+            .show(ui, |ui| {
+                mutated |= self.shelf_tools(&ctx, ui);
+            });
+
+        egui::Panel::bottom("key-controls")
+            .exact_size(theme::STATUS_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin::symmetric(10, 2)),
+            )
+            .show(ui, |ui| {
+                self.status_bar(ui);
+            });
+
+        let mut key_all = false;
+        egui::Panel::bottom("global-timeline")
+            .exact_size(theme::TIMELINE_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ui, |ui| {
+                key_all = self.timeline_bar(&ctx, ui);
+            });
+        if key_all {
+            mutated |= self.key_all_channels(&ctx);
+        }
+
+        let geometry = self.graph.evaluate();
+        let open_panes: Vec<Pane> = self
+            .active_dock()
+            .iter_all_tabs()
+            .map(|(_, tab)| *tab)
+            .collect();
+
+        let (mutated_dock, feedback, pending, key_all_requested) = {
+            let App {
+                dock,
+                main_dock,
+                workspace_tab,
+                graph,
+                selected,
+                viewport,
+                network,
+                timeline,
+                active_tool,
+                spreadsheet_mode,
+                ..
+            } = self;
+            let dock = match workspace_tab {
+                WorkspaceTab::Build => dock,
+                WorkspaceTab::Main => main_dock,
+            };
+            let mut viewer = PaneViewer {
+                graph,
+                selected,
+                viewport,
+                network,
+                geometry,
+                timeline,
+                active_tool,
+                spreadsheet_mode,
+                open_panes,
+                pending_pane: None,
+                feedback: None,
+                key_all_requested: false,
+                mutated: false,
+            };
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::SURFACE)
+                        .inner_margin(Margin::same(0)),
+                )
+                .show(ui, |ui| {
+                    let style = dock_style(ui.style().as_ref());
+                    DockArea::new(dock)
+                        .style(style)
+                        .show_close_buttons(true)
+                        .show_leaf_close_all_buttons(false)
+                        .show_add_buttons(true)
+                        .show_add_popup(true)
+                        .show_leaf_collapse_buttons(false)
+                        .show_inside(ui, &mut viewer);
+                });
+            (
+                viewer.mutated,
+                viewer.feedback.take(),
+                viewer.pending_pane,
+                viewer.key_all_requested,
+            )
+        };
+
+        if let Some((path, pane)) = pending {
+            self.focus_or_add_pane(path, pane);
+        }
+        if key_all_requested {
+            mutated |= self.key_all_channels(&ctx);
+        }
+        if !self
+            .active_dock()
+            .iter_all_tabs()
+            .any(|(_, tab)| *tab == Pane::Network)
+        {
+            self.network.tab_requested = false;
+        }
+        if let Some(message) = feedback {
+            self.notify(&ctx, message);
+        }
+        mutated |= mutated_dock;
+
+        if self.auto_update {
+            self.graph.set_frame(self.timeline.frame);
+        }
+
+        self.prompt_window(&ctx);
+        self.snackbar(&ctx);
+
+        if mutated {
+            self.record(before, before_selected, before_timeline);
+        }
+    }
+}
+
+/// State shared with the pane implementations in `panes.rs`.
+pub(crate) struct PaneViewer<'a> {
+    pub(crate) graph: &'a mut Graph,
+    pub(crate) selected: &'a mut Option<NodeId>,
+    pub(crate) viewport: &'a mut Viewport,
+    pub(crate) network: &'a mut NetworkEditor,
+    pub(crate) geometry: Option<Arc<Geometry>>,
+    pub(crate) timeline: &'a mut Playback,
+    pub(crate) active_tool: &'a mut ViewportTool,
+    pub(crate) spreadsheet_mode: &'a mut SpreadsheetMode,
+    pub(crate) open_panes: Vec<Pane>,
+    pub(crate) pending_pane: Option<(NodePath, Pane)>,
+    pub(crate) feedback: Option<String>,
+    pub(crate) key_all_requested: bool,
+    pub(crate) mutated: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_harness::{
+        cell_rect, context_shelf_row_frame, pointer_button, raw_input, shelf_row_frame,
+    };
+
+    fn app_shelf_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> bool {
+        let mut clicked = false;
+        let mut output = ctx.run_ui(raw_input(time, events), |ui| {
+            let frame_ctx = ui.ctx().clone();
+            clicked = app.shelf_tools(&frame_ctx, ui);
+        });
+        output.textures_delta.clear();
+        clicked
+    }
+
+    fn app_click_cell(ctx: &egui::Context, app: &mut App, center: egui::Pos2, start: f64) -> bool {
+        app_shelf_frame(
+            ctx,
+            app,
+            start + 0.1,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        app_shelf_frame(ctx, app, start + 0.2, vec![pointer_button(center, true)]);
+        app_shelf_frame(ctx, app, start + 0.3, vec![pointer_button(center, false)])
+    }
+
+    #[test]
+    fn a_non_sop_context_shelf_click_notifies_and_creates_the_node() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut app = App::headless();
+        // Context 4 is the Vellum tab; it opens the Deform SOP shelf and says
+        // that no Vellum solver is included.
+        app.context_tab = Some(4);
+        let entries = shelf::tools(shelf::context_shelf(4));
+        let tool = *entries.first().expect("context shelf must expose a tool");
+        let row = context_shelf_row_frame(&ctx, entries, 4, 0.0, Vec::new());
+        let center = cell_rect(&row, tool).center();
+
+        assert!(
+            app_click_cell(&ctx, &mut app, center, 0.0),
+            "the real context shelf click must report a graph change"
+        );
+
+        assert_eq!(app.graph.nodes().len(), 1);
+        let id = app.graph.nodes()[0];
+        let node = app.graph.node(id).expect("created context-shelf node");
+        let kind = tool.kind.expect("context shelf should expose a real tool");
+        assert_eq!(node.kind, kind);
+        assert_eq!(node.params, crate::nodes::defaults(kind));
+        assert_eq!(app.selected, Some(id));
+        assert_eq!(app.graph.display, Some(id));
+        let (message, until) = app.snackbar.as_ref().expect("snackbar message");
+        assert_eq!(
+            message,
+            &format!("Added {}", tool.title.unwrap_or(tool.label))
+        );
+        assert!(*until > 0.0, "snackbar should be scheduled");
+    }
+
+    #[test]
+    fn a_reference_only_app_click_keeps_the_graph_empty_and_shows_the_reason() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut app = App::headless();
+        let entries = shelf::tools(ShelfTab::Create);
+        let tool = entries
+            .iter()
+            .copied()
+            .find(|tool| tool.label == "Curve Bezier")
+            .expect("Curve Bezier entry");
+        let row = shelf_row_frame(&ctx, entries, 0.0, Vec::new());
+        let center = cell_rect(&row, tool).center();
+
+        assert!(
+            !app_click_cell(&ctx, &mut app, center, 0.0),
+            "a reference-only click must not report a graph change"
+        );
+        assert!(app.graph.nodes().is_empty());
+        assert_eq!(app.selected, None);
+        assert_eq!(app.graph.display, None);
+        let (message, until) = app.snackbar.as_ref().expect("snackbar reason");
+        assert_eq!(message, tool.unavailable.expect("concrete reason"));
+        assert!(*until > 0.0, "snackbar reason should be scheduled");
+    }
+
+    #[test]
+    fn shelf_activation_continues_the_selected_chain() {
+        let mut graph = Graph::new();
+        let mut selected = None;
+        let box_id = create_sop(&mut graph, &mut selected, NodeKind::Box, None);
+        let transform = shelf::tools(ShelfTab::Modify)
+            .iter()
+            .copied()
+            .find(|tool| tool.kind == Some(NodeKind::Transform))
+            .expect("Transform shelf entry");
+        let id = activate_shelf_tool(&mut graph, &mut selected, transform)
+            .expect("Transform is a supported entry");
+        assert_eq!(graph.input(id, 0), Some(box_id));
+        assert_eq!(selected, Some(id));
+        assert_eq!(graph.display, Some(id));
+    }
+
+    #[test]
+    fn every_supported_shelf_entry_creates_a_real_node_with_defaults() {
+        let mut checked = 0;
+        for (source, tool) in shelf::test_entries() {
+            let Some(kind) = tool.kind else {
+                continue;
+            };
+            checked += 1;
+            let mut graph = Graph::new();
+            let mut selected = None;
+            let id = activate_shelf_tool(&mut graph, &mut selected, tool)
+                .unwrap_or_else(|reason| panic!("{source}/{}: {reason}", tool.label));
+
+            assert_eq!(selected, Some(id), "{source}/{}", tool.label);
+            let node = graph.node(id).expect("the shelf entry must create a node");
+            assert_eq!(node.kind, kind, "{source}/{}", tool.label);
+            assert_eq!(
+                node.title,
+                tool.title.unwrap_or(kind.label()),
+                "{source}/{} title",
+                tool.label
+            );
+
+            let mut expected = nodes::defaults(kind);
+            if kind == NodeKind::Light {
+                let last = nodes::def(kind)
+                    .params
+                    .first()
+                    .map_or(0, |param| param.options.len().saturating_sub(1));
+                expected.0[0] = Value::Enum(tool.preset.min(last));
+            }
+            assert_eq!(
+                node.params, expected,
+                "{source}/{} must use the node defaults",
+                tool.label
+            );
+            if !kind.is_scene_object() {
+                assert_eq!(graph.display, Some(id), "{source}/{}", tool.label);
+            }
+        }
+        assert!(
+            checked >= NodeKind::ALL.len(),
+            "every node kind must be reachable from a shelf entry"
+        );
+    }
+
+    #[test]
+    fn reference_only_shelf_entries_create_nothing_and_name_the_gap() {
+        let mut checked = 0;
+        for (source, tool) in shelf::test_entries() {
+            if tool.kind.is_some() {
+                continue;
+            }
+            checked += 1;
+            let mut graph = Graph::new();
+            let mut selected = None;
+            let reason = activate_shelf_tool(&mut graph, &mut selected, tool)
+                .expect_err("a reference-only entry must not create a node");
+            assert!(
+                graph.nodes().is_empty(),
+                "{source}/{} created a node",
+                tool.label
+            );
+            assert_eq!(selected, None, "{source}/{}", tool.label);
+            assert!(
+                reason.len() >= 30,
+                "{source}/{} has a vague reason: {reason}",
+                tool.label
+            );
+            assert!(
+                reason.contains("needs") || reason.contains("not implemented"),
+                "{source}/{} must name the missing capability: {reason}",
+                tool.label
+            );
+            assert!(
+                reason.starts_with(tool.label),
+                "{source}/{} snackbar text must identify the entry: {reason}",
+                tool.label
+            );
+            assert!(!reason.contains("is not available in Stream"));
+        }
+        assert!(checked > 0, "the suite must cover reference-only entries");
+    }
+
+    #[test]
+    fn the_viewport_line_tool_creates_a_line_titled_line() {
+        assert_eq!(ViewportTool::Line.label(), "Line");
+        assert_eq!(ViewportTool::Line.node_kind(), Some(NodeKind::Line));
+        let mut graph = Graph::new();
+        let mut selected = None;
+        let kind = ViewportTool::Line.node_kind().expect("Line tool kind");
+        let id = create_sop(&mut graph, &mut selected, kind, None);
+        let node = graph.node(id).expect("viewport Line tool node");
+        assert_eq!(node.kind, NodeKind::Line);
+        assert_eq!(node.title, "Line");
+    }
+
+    #[test]
+    fn scene_shelf_entries_do_not_become_display_on_an_empty_graph() {
+        let mut checked = 0;
+        for tool in shelf::tools(ShelfTab::Create) {
+            if !matches!(tool.kind, Some(NodeKind::Camera | NodeKind::Light)) {
+                continue;
+            }
+            checked += 1;
+            let mut graph = Graph::new();
+            let mut selected = None;
+            let id = activate_shelf_tool(&mut graph, &mut selected, *tool)
+                .unwrap_or_else(|reason| panic!("{}: {reason}", tool.label));
+            assert_eq!(graph.display, None, "{}", tool.label);
+            assert_eq!(selected, Some(id), "{}", tool.label);
+        }
+        assert!(
+            checked > 0,
+            "the Create shelf should expose the camera and light entries"
+        );
+    }
+
+    #[test]
+    fn shelf_light_presets_are_real_and_scene_objects_keep_the_display() {
+        let mut graph = Graph::new();
+        let mut selected = None;
+        let torus = create_sop(&mut graph, &mut selected, NodeKind::Torus, None);
+
+        let mut lights = 0;
+        let mut scene_objects = 0;
+        for tool in shelf::tools(ShelfTab::Create) {
+            if !matches!(tool.kind, Some(NodeKind::Camera | NodeKind::Light)) {
+                continue;
+            }
+            scene_objects += 1;
+            let id = activate_shelf_tool(&mut graph, &mut selected, *tool)
+                .unwrap_or_else(|reason| panic!("{}: {reason}", tool.label));
+            assert_eq!(graph.display, Some(torus), "{}", tool.label);
+            if tool.kind == Some(NodeKind::Light) {
+                lights += 1;
+                assert_eq!(
+                    graph.node(id).unwrap().params.0[0],
+                    Value::Enum(tool.preset),
+                    "{} preset",
+                    tool.label
+                );
+            }
+        }
+        assert!(
+            lights > 0,
+            "the Create shelf should expose real light types"
+        );
+        assert!(
+            scene_objects > lights,
+            "the Create shelf should expose the camera alongside the lights"
+        );
+    }
+
+    #[test]
+    fn adding_scene_objects_never_steals_the_display_flag() {
+        let mut graph = Graph::new();
+        let mut selected = None;
+        let torus = create_sop(&mut graph, &mut selected, NodeKind::Torus, None);
+        assert_eq!(graph.display, Some(torus));
+
+        let camera = create_sop(&mut graph, &mut selected, NodeKind::Camera, None);
+        assert_eq!(graph.display, Some(torus));
+        assert_eq!(selected, Some(camera));
+
+        let light = create_sop(&mut graph, &mut selected, NodeKind::Light, None);
+        assert_eq!(graph.display, Some(torus));
+        assert_eq!(selected, Some(light));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn undo_and_redo_restore_the_camera_and_timeline() {
+        let mut graph = Graph::new();
+        let camera = graph.add_node(NodeKind::Camera, [0.0, 0.0]);
+        graph.active_camera = Some(camera);
+        let mut selected = Some(camera);
+        let mut timeline = Playback::default();
+        let mut undo = vec![Snapshot {
+            graph,
+            selected,
+            timeline,
+        }];
+        let mut redo = Vec::new();
+
+        graph = Graph::new();
+        graph.add_node(NodeKind::Torus, [0.0, 0.0]);
+        selected = None;
+        timeline.frame = 24.0;
+
+        assert!(undo_step(
+            &mut undo,
+            &mut redo,
+            &mut graph,
+            &mut selected,
+            &mut timeline,
+        ));
+        assert_eq!(selected, Some(camera));
+        assert_eq!(graph.active_camera, Some(camera));
+        assert_eq!(timeline.frame, 1.0);
+
+        assert!(redo_step(
+            &mut undo,
+            &mut redo,
+            &mut graph,
+            &mut selected,
+            &mut timeline,
+        ));
+        assert_eq!(selected, None);
+        assert_eq!(graph.active_camera, None);
+        assert_eq!(timeline.frame, 24.0);
+    }
+}

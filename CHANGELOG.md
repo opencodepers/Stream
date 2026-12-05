@@ -1,0 +1,107 @@
+# Changelog
+
+All notable changes to Stream are documented in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Stream uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
+minor releases may change the scene JSON schema or keyboard behaviour.
+
+## [Unreleased]
+
+### Added
+
+- Supported shelf entries can be dragged onto the Network pane and create
+  their node at the drop point, in addition to the existing click-to-create
+  path.
+- Headless egui tests drive the real shelf row (including its horizontal
+  ScrollArea and a non-SOP context shelf through `App::shelf_tools`), the snackbar
+  outcome and the real Network drop handler: click and drag-start detection,
+  the drag payload, drop position and cancellation of a pending network fit.
+  Activation tests cover every supported and reference-only shelf entry and
+  every context shelf.
+
+### Changed
+
+- Font, Platonic Solid, Camera and Light shelf entries explicitly use the same
+  real-node creation path as the other SOP tools.
+- Reference-only shelf entries and non-SOP context tabs now name the concrete
+  missing capability (editable curves, volume/caustic/portal lighting, a USD
+  stage, a solver, or a rig/hair data model) instead of a generic notice.
+  Clicking a reference-only entry shows that explanation in the status
+  snackbar; it remains non-draggable and creates no node.
+- Camera and Light no longer become the display node when they are the first
+  nodes in an empty graph; scene objects leave the display flag unchanged.
+- The viewport rail's Curve tool is now labelled Line and creates a Line SOP
+  titled Line, matching the implemented simple-line operator.
+
+## [0.1.0] - 2026-12-05
+
+The first tagged release, not published yet: the next tag on the current tree
+will be the first one published as a GitHub release.
+
+### Added
+
+- A native workspace built with Rust, egui and wgpu: dockable panes, a Create
+  shelf, menus and a dark theme that does not follow the OS theme.
+- 33 SOP operators: File, Box, Sphere, Grid, Torus, Tube, Cone, Circle, Line,
+  Font, Platonic Solid, Camera, Light, Transform, Mountain, Noise, Twist, Bend,
+  Taper, Color, Normal, Subdivide, Smooth, Mirror, Attribute, Merge,
+  Copy to Points, Scatter, Switch, Null, Blast, Sweep and Extrude.
+- A wgpu viewport with shaded and wireframe display, two-sided shading, a ground
+  grid, perspective and top, front and right views, framed geometry and transform
+  tools.
+- A timeline with current frame, playback, play mode, In/Out range, FPS and keys
+  drawn on a full-width ruler.
+- Model import through the File SOP for OBJ, ASCII and binary STL, glTF 2.0
+  (embedded, external buffers and GLB) and ASCII/binary FBX meshes, including
+  multi-file drag and drop.
+- Scene save and open as versioned JSON (schema version 2), and OBJ export with
+  positions, vertex colours, normals and triangle faces.
+- Houdini-style navigation and shortcuts, including Alt view chords, Home Grid,
+  Home All, Home Selected, the Select, Move, Rotate and Scale tools, and the four
+  standard views. The README lists the full key table.
+- Camera and light scene objects: look-through cameras and point, spot, distant,
+  area, ambient and environment lights, with up to four evaluated at once.
+- Font text generated from the bundled Pretendard outlines, with weight,
+  tracking, alignment and depth controls.
+- A shared Stream mark used by the title bar, Help, window icon, taskbar icon,
+  website and Windows `.ico` resources, plus embedded Windows version metadata.
+- A static product site and reference documentation in `site/`.
+- GitHub Actions checks, a tagged release workflow, Dependabot updates, issue and
+  pull request templates, and this changelog.
+
+### Fixed
+
+- Sphere poles and degenerate triangles are handled explicitly.
+- Box, sphere and torus faces are wound outward, and the viewport renders both
+  sides of a face with correctly flipped shading normals, so surfaces no longer
+  appear hollow or shift while orbiting.
+- Extrude produces closed geometry for both positive and negative distances.
+- Menus and dropdowns stay dark and legible when Windows uses the light theme.
+- The window, taskbar and Explorer show the Stream name and icon instead of the
+  Cargo package name.
+- FBX transforms follow the file's Euler order, pre, post and geometric
+  rotations and pivot/offset conventions, and an inactive rotation stack no
+  longer applies a pre-rotation.
+- glTF loading validates node transforms and accessor and buffer-view bounds, and
+  repairs missing normals.
+
+### Security
+
+- Model imports are capped at 512 MB per file, FBX compressed arrays at 256 MB,
+  glTF accessors at four million rows, and glTF buffers are bounds-checked
+  against their buffer views before allocation.
+- Scene files are parsed as Stream JSON only; no code or external assets are
+  loaded from a scene.
+
+### Known limits
+
+- Stream is a SOP workspace. Solver contexts (Vellum, DOP, LOP/USD, MPM, FEM,
+  crowd and ocean) open their nearest real SOP toolshelf with an explicit notice;
+  they do not run a simulation.
+- Curve Bezier, Draw Curve, Path, Geometry Light, Volume Light, GL Light, Caustic
+  Light and Portal Light are reference shelf entries that report that they are
+  unavailable.
+- No image textures, shader authoring or simulation.
+- Model import reads geometry and node transforms only. Materials, textures,
+  skinning, cameras and animation in an FBX or glTF file are ignored.
+- The Windows build is not code-signed.

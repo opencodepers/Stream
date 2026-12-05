@@ -1,0 +1,2548 @@
+//! Pane content for the Houdini-style workspace: Scene View, Animation
+//! Editor, Composite View, Motion FX View, Geometry Spreadsheet, Parameters,
+//! the `/obj` network, Tree View and Material Palette.
+
+use std::sync::Arc;
+
+use eframe::egui;
+use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
+use egui_dock::{NodePath, TabViewer};
+
+use crate::anim::Channel;
+use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
+use crate::geometry::Geometry;
+use crate::graph::{Graph, NodeId};
+use crate::icons::{self, Icon};
+use crate::nodes::{self, NodeKind, Value};
+use crate::shelf;
+use crate::theme;
+use crate::viewport::View;
+
+impl TabViewer for PaneViewer<'_> {
+    type Tab = Pane;
+
+    fn id(&mut self, tab: &mut Pane) -> egui::Id {
+        egui::Id::unique(("workspace-pane", *tab))
+    }
+
+    fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
+        RichText::new(tab.title()).font(theme::medium(11.5)).into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
+        ui.painter()
+            .rect_filled(ui.max_rect(), CornerRadius::same(0), theme::SURFACE);
+        match tab {
+            Pane::SceneView => self.scene_view(ui),
+            Pane::AnimationEditor => self.animation_editor(ui),
+            Pane::CompositeView => self.composite_view(ui),
+            Pane::MotionFxView => self.motion_fx_view(ui),
+            Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
+            Pane::Parameters => self.parameters(ui),
+            Pane::Network => self.network_pane(ui),
+            Pane::TreeView => self.tree_view(ui),
+            Pane::MaterialPalette => self.material_palette(ui),
+        }
+    }
+
+    fn scroll_bars(&self, _tab: &Pane) -> [bool; 2] {
+        [false, false]
+    }
+
+    fn clear_background(&self, _tab: &Pane) -> bool {
+        false
+    }
+
+    fn add_popup(&mut self, ui: &mut egui::Ui, path: NodePath) {
+        ui.set_width(220.0);
+        ui.label(
+            RichText::new("Panes")
+                .font(theme::label_small())
+                .color(theme::ON_SURFACE_VARIANT),
+        );
+        ui.add_space(2.0);
+        for pane in Pane::ALL {
+            let open = self.open_panes.contains(&pane);
+            let label = if open {
+                format!("•  {}", pane.title())
+            } else {
+                format!("    {}", pane.title())
+            };
+            if theme::menu_item(ui, &label) {
+                self.pending_pane = Some((path, pane));
+                ui.close();
+            }
+        }
+    }
+}
+
+impl PaneViewer<'_> {
+    fn frame(&self) -> f32 {
+        self.timeline.frame
+    }
+
+    fn set_feedback(&mut self, message: impl Into<String>) {
+        self.feedback = Some(message.into());
+    }
+
+    // ---- scene view --------------------------------------------------------
+
+    fn scene_view(&mut self, ui: &mut egui::Ui) {
+        let body = ui.max_rect();
+        ui.painter()
+            .rect_filled(body, CornerRadius::same(0), theme::SURFACE);
+        ui.allocate_rect(body, Sense::hover());
+
+        let toolbar_rect =
+            egui::Rect::from_min_size(body.min, Vec2::new(body.width(), theme::TOOLBAR_HEIGHT));
+        ui.painter()
+            .rect_filled(toolbar_rect, CornerRadius::same(0), theme::SURFACE);
+        ui.painter().hline(
+            toolbar_rect.x_range(),
+            toolbar_rect.bottom(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        self.scene_toolbar(ui, toolbar_rect);
+
+        let content = egui::Rect::from_min_max(
+            egui::pos2(body.left(), toolbar_rect.bottom() + 1.0),
+            body.max,
+        );
+        let rail_width = 38.0;
+        let left_rect =
+            egui::Rect::from_min_size(content.min, Vec2::new(rail_width, content.height()));
+        let right_rect = egui::Rect::from_min_size(
+            egui::pos2(content.right() - rail_width, content.top()),
+            Vec2::new(rail_width, content.height()),
+        );
+        let viewport_rect = egui::Rect::from_min_max(
+            egui::pos2(left_rect.right(), content.top()),
+            egui::pos2(right_rect.left(), content.bottom()),
+        );
+
+        self.scene_left_rail(ui, left_rect);
+        self.scene_right_rail(ui, right_rect);
+
+        if self
+            .graph
+            .active_camera
+            .and_then(|id| self.graph.node(id))
+            .is_none_or(|node| node.kind != NodeKind::Camera)
+        {
+            self.graph.active_camera = None;
+        }
+        let frame = self.frame();
+        self.viewport.camera_override = self.graph.active_camera.and_then(|id| {
+            self.graph
+                .node(id)
+                .map(|node| nodes::camera_pose(&node.resolved(frame)))
+        });
+        self.viewport.lights = self
+            .graph
+            .nodes()
+            .into_iter()
+            .filter_map(|id| {
+                self.graph.node(id).and_then(|node| {
+                    (node.kind == NodeKind::Light).then(|| nodes::light_data(&node.resolved(frame)))
+                })
+            })
+            .take(4)
+            .collect();
+
+        let scene_geometry = scene_geometry(self.graph, frame);
+        let inner = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(viewport_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| self.viewport.ui(ui, scene_geometry),
+        );
+        let response = inner.inner;
+        self.viewport_overlay(ui, viewport_rect);
+
+        let pointer_in_view = ui.input(|input| {
+            input
+                .pointer
+                .interact_pos()
+                .is_some_and(|pos| pos.y > viewport_rect.top() + 38.0)
+        });
+        let (alt, shift) = ui.input(|input| (input.modifiers.alt, input.modifiers.shift));
+        let transform_mode = matches!(
+            self.active_tool,
+            ViewportTool::Move | ViewportTool::Rotate | ViewportTool::Scale
+        );
+        if pointer_in_view && !alt && !shift && transform_mode {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                self.ensure_transform_target();
+            }
+            if response.dragged_by(egui::PointerButton::Primary) {
+                let delta = ui.input(|input| input.pointer.delta());
+                if delta != Vec2::ZERO {
+                    self.drag_transform(delta);
+                }
+            }
+        } else if pointer_in_view
+            && !alt
+            && *self.active_tool == ViewportTool::Hand
+            && response.dragged_by(egui::PointerButton::Primary)
+        {
+            self.free_camera();
+            let delta = ui.input(|input| input.pointer.delta());
+            self.viewport.camera.pan(delta.x, delta.y);
+        } else if pointer_in_view
+            && !alt
+            && *self.active_tool == ViewportTool::Orbit
+            && response.dragged_by(egui::PointerButton::Primary)
+        {
+            self.free_camera();
+            let delta = ui.input(|input| input.pointer.delta());
+            self.viewport.camera.orbit(delta.x, delta.y);
+        } else if pointer_in_view
+            && !alt
+            && *self.active_tool == ViewportTool::Dolly
+            && response.dragged_by(egui::PointerButton::Primary)
+        {
+            self.free_camera();
+            let delta = ui.input(|input| input.pointer.delta());
+            self.viewport.camera.dolly(delta.y);
+        }
+
+        if response.clicked() && pointer_in_view && !alt && !shift {
+            if let Some(kind) = self.active_tool.node_kind() {
+                create_sop(self.graph, self.selected, kind, None);
+                self.set_feedback(format!(
+                    "Added {} from the viewport tool",
+                    self.active_tool.label()
+                ));
+                *self.active_tool = ViewportTool::Select;
+                self.mutated = true;
+            } else if *self.active_tool == ViewportTool::Select {
+                if let Some(display) = self.graph.display {
+                    *self.selected = Some(display);
+                }
+            }
+        }
+    }
+
+    /// Find a Transform SOP feeding the displayed chain, or append one so the
+    /// viewport Move/Rotate/Scale tools always have a real operator to edit.
+    fn ensure_transform_target(&mut self) {
+        if let Some(display) = self.graph.display {
+            if let Some(target) = transform_in_chain(self.graph, display) {
+                *self.selected = Some(target);
+                return;
+            }
+            if let Some(selected) = *self.selected {
+                if let Some(target) = transform_in_chain(self.graph, selected) {
+                    *self.selected = Some(target);
+                    return;
+                }
+            }
+            *self.selected = Some(display);
+            let id = create_sop(
+                self.graph,
+                self.selected,
+                NodeKind::Transform,
+                Some("Transform"),
+            );
+            self.graph.set_display(Some(id));
+            self.set_feedback("Added a Transform SOP for the viewport tool");
+            self.mutated = true;
+        } else {
+            self.set_feedback("Add geometry before using the viewport transform tools");
+        }
+    }
+
+    fn drag_transform(&mut self, delta: Vec2) {
+        let Some(target) = *self.selected else {
+            return;
+        };
+        if self.graph.node(target).map(|node| node.kind) != Some(NodeKind::Transform) {
+            return;
+        }
+        let mode = *self.active_tool;
+        let snap = self.viewport.snap;
+        let distance = self.viewport.camera.distance;
+        let Some(node) = self.graph.node_mut(target) else {
+            return;
+        };
+        match mode {
+            ViewportTool::Move => {
+                if let Some(Value::Vec3(value)) = node.params.0.get_mut(0) {
+                    let step = (distance * 0.0025).clamp(0.002, 0.18);
+                    value.x += delta.x * step;
+                    value.z += delta.y * step;
+                    if snap {
+                        value.x = (value.x * 2.0).round() * 0.5;
+                        value.z = (value.z * 2.0).round() * 0.5;
+                    }
+                }
+            }
+            ViewportTool::Rotate => {
+                if let Some(Value::Vec3(value)) = node.params.0.get_mut(1) {
+                    value.y += delta.x * 0.35;
+                    if snap {
+                        value.y = (value.y / 5.0).round() * 5.0;
+                    }
+                }
+            }
+            ViewportTool::Scale => {
+                if let Some(Value::Float(value)) = node.params.0.get_mut(3) {
+                    *value *= (1.0 + delta.x * 0.006).clamp(0.9, 1.1);
+                    *value = value.clamp(0.01, 10.0);
+                    if snap {
+                        *value = (*value * 10.0).round() * 0.1;
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.graph.touch(target);
+        self.mutated = true;
+    }
+
+    fn free_camera(&mut self) {
+        self.graph.active_camera = None;
+    }
+
+    fn free_view(&mut self, view: View) {
+        self.free_camera();
+        self.viewport.camera.set_view(view);
+    }
+
+    fn free_home(&mut self) {
+        self.free_camera();
+        // Houdini's Home Grid resets the view; A frames all geometry.
+        self.viewport.camera.home(None);
+    }
+
+    fn free_frame(&mut self) {
+        self.free_camera();
+        if let Some(geometry) = &self.geometry {
+            self.viewport.camera.frame(geometry);
+        }
+    }
+
+    fn free_frame_selected(&mut self) {
+        self.free_camera();
+        let target = (*self.selected).or(self.graph.display);
+        if let Some(id) = target {
+            if let Some(geometry) = self.graph.evaluate_node(id) {
+                self.viewport.camera.frame(&geometry);
+            }
+        }
+    }
+
+    fn scene_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(10.0, 5.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                disabled_icon(ui, Icon::ChevronLeft, "Previous context");
+                disabled_icon(ui, Icon::ChevronRight, "Next context");
+                ui.add_space(2.0);
+                path_pill(ui, self.graph, self.selected, 150.0, "obj");
+                ui.add_space(3.0);
+                if icons::icon_button(ui, Icon::Frame, false, "Frame all (A)").clicked() {
+                    self.free_frame();
+                }
+                if icons::icon_button(ui, Icon::Home, false, "Home view (H)").clicked() {
+                    self.free_home();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icons::icon_button(ui, Icon::Globe, false, "Perspective view").clicked() {
+                        self.free_view(View::Perspective);
+                    }
+                    if icons::icon_button(ui, Icon::Shaded, !self.viewport.wireframe, "Shaded")
+                        .clicked()
+                    {
+                        self.viewport.wireframe = false;
+                    }
+                    if icons::icon_button(
+                        ui,
+                        Icon::Wireframe,
+                        self.viewport.wireframe,
+                        "Wireframe overlay",
+                    )
+                    .clicked()
+                    {
+                        self.viewport.wireframe = !self.viewport.wireframe;
+                    }
+                    if icons::icon_button(ui, Icon::Grid, self.viewport.grid, "Ground grid (G)")
+                        .clicked()
+                    {
+                        self.viewport.grid = !self.viewport.grid;
+                    }
+                });
+            },
+        );
+    }
+
+    fn scene_left_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+        ui.painter().vline(
+            rect.right(),
+            rect.y_range(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(4.0, 6.0)))
+                .layout(Layout::top_down(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let compact = rect.height() < 540.0;
+                let size = if compact { 24.0 } else { 28.0 };
+                let tools = [
+                    ViewportTool::Select,
+                    ViewportTool::Move,
+                    ViewportTool::Rotate,
+                    ViewportTool::Scale,
+                ];
+                for tool in tools {
+                    if icons::icon_button_sized(
+                        ui,
+                        tool.icon(),
+                        size,
+                        *self.active_tool == tool,
+                        tool.label(),
+                    )
+                    .clicked()
+                    {
+                        *self.active_tool = tool;
+                    }
+                }
+                rail_rule(ui);
+                for tool in [
+                    ViewportTool::Box,
+                    ViewportTool::Sphere,
+                    ViewportTool::Tube,
+                    ViewportTool::Torus,
+                    ViewportTool::Grid,
+                    ViewportTool::Circle,
+                    ViewportTool::Line,
+                    ViewportTool::Null,
+                ] {
+                    if icons::icon_button_sized(
+                        ui,
+                        tool.icon(),
+                        size,
+                        *self.active_tool == tool,
+                        &format!("{} tool", tool.label()),
+                    )
+                    .clicked()
+                    {
+                        *self.active_tool = tool;
+                    }
+                }
+                rail_rule(ui);
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Magnet,
+                    size,
+                    self.viewport.snap,
+                    "Snap transforms",
+                )
+                .clicked()
+                {
+                    self.viewport.snap = !self.viewport.snap;
+                }
+                let navigation: &[ViewportTool] = if compact {
+                    &[ViewportTool::Hand]
+                } else {
+                    &[ViewportTool::Orbit, ViewportTool::Hand, ViewportTool::Dolly]
+                };
+                for &tool in navigation {
+                    if icons::icon_button_sized(
+                        ui,
+                        tool.icon(),
+                        size,
+                        *self.active_tool == tool,
+                        tool.label(),
+                    )
+                    .clicked()
+                    {
+                        *self.active_tool = tool;
+                    }
+                }
+                if !compact {
+                    rail_rule(ui);
+                    if icons::icon_button_sized(
+                        ui,
+                        Icon::Grid,
+                        size,
+                        self.viewport.grid,
+                        "Ground grid (G)",
+                    )
+                    .clicked()
+                    {
+                        self.viewport.grid = !self.viewport.grid;
+                    }
+                    if icons::icon_button_sized(
+                        ui,
+                        Icon::Wireframe,
+                        size,
+                        self.viewport.wireframe,
+                        "Wireframe overlay (W)",
+                    )
+                    .clicked()
+                    {
+                        self.viewport.wireframe = !self.viewport.wireframe;
+                    }
+                    if icons::icon_button_sized(ui, Icon::Frame, size, false, "Frame all (A)")
+                        .clicked()
+                    {
+                        self.free_frame();
+                    }
+                }
+            },
+        );
+    }
+
+    fn scene_right_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+        ui.painter().vline(
+            rect.left(),
+            rect.y_range(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(4.0, 6.0)))
+                .layout(Layout::top_down(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let compact = rect.height() < 540.0;
+                let size = if compact { 24.0 } else { 27.0 };
+                if icons::icon_button_sized(ui, Icon::Frame, size, false, "Frame geometry")
+                    .clicked()
+                {
+                    self.free_frame();
+                }
+                if icons::icon_button_sized(ui, Icon::Home, size, false, "Home view").clicked() {
+                    self.free_home();
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::FrameSelected,
+                    size,
+                    false,
+                    "Frame selected operator",
+                )
+                .clicked()
+                {
+                    self.free_camera();
+                    if let Some(id) = *self.selected {
+                        if let Some(geometry) = self.graph.evaluate_node(id) {
+                            self.viewport.camera.frame(&geometry);
+                        }
+                    }
+                }
+                rail_rule(ui);
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::ViewTop,
+                    size,
+                    self.viewport.camera.view == View::Top,
+                    "Top view",
+                )
+                .clicked()
+                {
+                    self.free_view(View::Top);
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::ViewFront,
+                    size,
+                    self.viewport.camera.view == View::Front,
+                    "Front view",
+                )
+                .clicked()
+                {
+                    self.free_view(View::Front);
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::ViewRight,
+                    size,
+                    self.viewport.camera.view == View::Right,
+                    "Right view",
+                )
+                .clicked()
+                {
+                    self.free_view(View::Right);
+                }
+                rail_rule(ui);
+                if icons::icon_button_sized(ui, Icon::Grid, size, self.viewport.grid, "Show grid")
+                    .clicked()
+                {
+                    self.viewport.grid = !self.viewport.grid;
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Wireframe,
+                    size,
+                    self.viewport.wireframe,
+                    "Wireframe overlay",
+                )
+                .clicked()
+                {
+                    self.viewport.wireframe = !self.viewport.wireframe;
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Shaded,
+                    size,
+                    !self.viewport.wireframe,
+                    "Shaded display",
+                )
+                .clicked()
+                {
+                    self.viewport.wireframe = false;
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Magnet,
+                    size,
+                    self.viewport.snap,
+                    "Snap transforms",
+                )
+                .clicked()
+                {
+                    self.viewport.snap = !self.viewport.snap;
+                }
+                rail_rule(ui);
+                if icons::icon_button_sized(ui, Icon::Compass, size, false, "Perspective view")
+                    .clicked()
+                {
+                    self.free_view(View::Perspective);
+                }
+                if icons::icon_button_sized(ui, Icon::Globe, size, false, "Orthographic projection")
+                    .clicked()
+                {
+                    self.free_camera();
+                    self.viewport.camera.ortho = !self.viewport.camera.ortho;
+                }
+                if !compact {
+                    ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
+                        let help = icons::icon_button_sized(
+                            ui,
+                            Icon::Help,
+                            size,
+                            false,
+                            "Viewport navigation help",
+                        );
+                        egui::Popup::menu(&help).show(|ui| {
+                            ui.set_width(250.0);
+                            ui.label(
+                                RichText::new("Viewport navigation")
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                            for line in [
+                                "Alt + LMB  tumble",
+                                "Alt + MMB  track",
+                                "Alt + RMB  dolly",
+                                "H  home grid  ·  A  home all  ·  F  home selected",
+                                "Alt + H / A / G / F / O / 1–4  Houdini chords",
+                                "Shift+G  also frames the selection",
+                                "W  wireframe  ·  G  grid  ·  O  ortho",
+                                "S/T/R/E  tools  ·  Esc  view tool",
+                                "1–4  perspective / top / front / right",
+                            ] {
+                                ui.label(
+                                    RichText::new(line)
+                                        .font(theme::body_small())
+                                        .color(theme::ON_SURFACE),
+                                );
+                            }
+                            ui.add_space(5.0);
+                            ui.hyperlink_to(
+                                "Houdini viewport docs",
+                                "https://www.sidefx.com/docs/houdini/basics/view.html",
+                            );
+                        });
+                    });
+                }
+            },
+        );
+    }
+
+    fn viewport_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let top = egui::Rect::from_min_size(
+            rect.left_top() + Vec2::new(10.0, 9.0),
+            Vec2::new(rect.width() - 20.0, 26.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(top)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (view, view_response) =
+                    ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::click());
+                paint_pill(ui, view, "View", false);
+                egui::Popup::menu(&view_response).show(|ui| {
+                    ui.set_width(224.0);
+                    if theme::menu_item_shortcut(ui, "Home grid", "H") {
+                        self.free_home();
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(ui, "Home all", "A") {
+                        self.free_frame();
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(ui, "Home selected", "F") {
+                        self.free_frame_selected();
+                        ui.close();
+                    }
+                    theme::divider(ui);
+                    if theme::menu_item_shortcut(
+                        ui,
+                        if self.viewport.grid {
+                            "Hide grid"
+                        } else {
+                            "Show grid"
+                        },
+                        "G",
+                    ) {
+                        self.viewport.grid = !self.viewport.grid;
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(
+                        ui,
+                        if self.viewport.wireframe {
+                            "Shaded only"
+                        } else {
+                            "Shaded + wireframe"
+                        },
+                        "W",
+                    ) {
+                        self.viewport.wireframe = !self.viewport.wireframe;
+                        ui.close();
+                    }
+                    theme::divider(ui);
+                    if theme::menu_item_shortcut(ui, "Perspective", "1") {
+                        self.free_view(View::Perspective);
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(ui, "Top", "2") {
+                        self.free_view(View::Top);
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(ui, "Front", "3") {
+                        self.free_view(View::Front);
+                        ui.close();
+                    }
+                    if theme::menu_item_shortcut(ui, "Right", "4") {
+                        self.free_view(View::Right);
+                        ui.close();
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let help = icons::icon_button_sized(
+                        ui,
+                        Icon::Help,
+                        22.0,
+                        false,
+                        "Viewport navigation help",
+                    );
+                    egui::Popup::menu(&help).show(|ui| {
+                        ui.set_width(268.0);
+                        ui.label(
+                            RichText::new("Viewport navigation · Houdini keys")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                        for line in [
+                            "Alt + LMB  tumble",
+                            "Alt + MMB  track",
+                            "Alt + RMB  dolly",
+                                                            "H  home grid  ·  A  home all  ·  F  home selected",
+                            "Alt + H / A / G / F / O / 1–4  Houdini chords",
+                            "Shift+G  also frames the selection",
+                            "W  wireframe  ·  G  grid  ·  O  ortho",
+                            "S/T/R/E  tools  ·  Esc  view tool",
+                            "1–4  perspective / top / front / right",
+                        ] {
+                            ui.label(
+                                RichText::new(line)
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Houdini's view modifier is Space or Alt. Stream keeps Space for playback, so use Alt with the same view keys.",
+                            )
+                            .font(theme::micro())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                        ui.hyperlink_to(
+                            "SideFX hotkey reference",
+                            "https://www.sidefx.com/docs/houdini/start/hotkeys.html",
+                        );
+                    });
+                    ui.add_space(4.0);
+                    let cameras: Vec<(NodeId, String)> = self
+                        .graph
+                        .nodes()
+                        .into_iter()
+                        .filter_map(|id| {
+                            self.graph.node(id).and_then(|node| {
+                                (node.kind == NodeKind::Camera).then(|| (id, node.title.clone()))
+                            })
+                        })
+                        .collect();
+                    let camera_label = self
+                        .graph
+                        .active_camera
+                        .and_then(|id| self.graph.node(id))
+                        .map(|node| node.title.clone())
+                        .unwrap_or_else(|| "No cam".to_string());
+                    let (no_cam, no_cam_response) =
+                        ui.allocate_exact_size(Vec2::new(78.0, 26.0), Sense::click());
+                    paint_pill(
+                        ui,
+                        no_cam,
+                        &camera_label,
+                        self.graph.active_camera.is_some(),
+                    );
+                    egui::Popup::menu(&no_cam_response).show(|ui| {
+                        ui.set_width(210.0);
+                        ui.label(
+                            RichText::new("Cameras")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                        if theme::menu_item(ui, "No cam") {
+                            self.graph.active_camera = None;
+                            ui.close();
+                        }
+                        if cameras.is_empty() {
+                            ui.label(
+                                RichText::new("No Camera SOPs in this network")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        for (id, title) in &cameras {
+                            let active = self.graph.active_camera == Some(*id);
+                            let label = if active {
+                                format!("✓ {title}")
+                            } else {
+                                format!("   {title}")
+                            };
+                            if theme::menu_item(ui, &label) {
+                                self.graph.active_camera = Some(*id);
+                                ui.close();
+                            }
+                        }
+                        theme::divider(ui);
+                        if theme::menu_item(ui, "Default perspective") {
+                            self.graph.active_camera = None;
+                            self.viewport.camera.set_view(View::Perspective);
+                            self.viewport.camera.home(self.geometry.as_deref());
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(3.0);
+                    let (persp, persp_response) =
+                        ui.allocate_exact_size(Vec2::new(76.0, 26.0), Sense::click());
+                    let label = match self.viewport.camera.view {
+                        View::Perspective => "Persp",
+                        View::Top => "Top",
+                        View::Front => "Front",
+                        View::Right => "Right",
+                    };
+                    paint_pill(ui, persp, label, true);
+                    egui::Popup::menu(&persp_response).show(|ui| {
+                        ui.set_width(170.0);
+                        if theme::menu_item(ui, "Persp") {
+                            self.free_view(View::Perspective);
+                            ui.close();
+                        }
+                        if theme::menu_item(ui, "Top") {
+                            self.free_view(View::Top);
+                            ui.close();
+                        }
+                        if theme::menu_item(ui, "Front") {
+                            self.free_view(View::Front);
+                            ui.close();
+                        }
+                        if theme::menu_item(ui, "Right") {
+                            self.free_view(View::Right);
+                            ui.close();
+                        }
+                        theme::divider(ui);
+                        let mut ortho = self.viewport.camera.ortho;
+                        if theme::switch(ui, &mut ortho, "Orthographic") {
+                            self.free_camera();
+                            self.viewport.camera.ortho = ortho;
+                        }
+                    });
+                });
+            },
+        );
+
+        self.viewport_toolbar(ui, rect);
+        axis_gizmo(ui, rect);
+    }
+
+    /// Houdini's floating viewport toolbar: transform tools, snapping and the
+    /// three display controls that matter in a SOP preview.
+    fn viewport_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let strip = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + 23.0),
+            Vec2::new(266.0, 30.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(strip)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                for tool in [
+                    ViewportTool::Select,
+                    ViewportTool::Move,
+                    ViewportTool::Rotate,
+                    ViewportTool::Scale,
+                ] {
+                    if icons::icon_button_sized(
+                        ui,
+                        tool.icon(),
+                        24.0,
+                        *self.active_tool == tool,
+                        tool.label(),
+                    )
+                    .clicked()
+                    {
+                        *self.active_tool = tool;
+                    }
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Magnet,
+                    24.0,
+                    self.viewport.snap,
+                    "Snap transforms",
+                )
+                .clicked()
+                {
+                    self.viewport.snap = !self.viewport.snap;
+                }
+                let (rule, _) = ui.allocate_exact_size(Vec2::new(7.0, 16.0), Sense::hover());
+                let line = egui::Rect::from_center_size(rule.center(), Vec2::new(1.0, 14.0));
+                ui.painter()
+                    .rect_filled(line, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Grid,
+                    24.0,
+                    false,
+                    if self.viewport.grid {
+                        "Hide ground grid (G)"
+                    } else {
+                        "Show ground grid (G)"
+                    },
+                )
+                .clicked()
+                {
+                    self.viewport.grid = !self.viewport.grid;
+                }
+                if icons::icon_button_sized(ui, Icon::Shaded, 24.0, false, "Shaded display")
+                    .clicked()
+                {
+                    self.viewport.wireframe = false;
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Wireframe,
+                    24.0,
+                    false,
+                    if self.viewport.wireframe {
+                        "Hide wireframe overlay (W)"
+                    } else {
+                        "Show wireframe overlay (W)"
+                    },
+                )
+                .clicked()
+                {
+                    self.viewport.wireframe = !self.viewport.wireframe;
+                }
+                if icons::icon_button_sized(ui, Icon::Frame, 24.0, false, "Frame all (A)").clicked()
+                {
+                    self.free_frame();
+                }
+            },
+        );
+    }
+
+    // ---- parameters --------------------------------------------------------
+
+    fn parameters(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Previous operator");
+            disabled_icon(ui, Icon::ChevronRight, "Next operator");
+            ui.add_space(2.0);
+            path_pill(ui, self.graph, self.selected, 190.0, "obj");
+            ui.add_space(3.0);
+            let search = icons::icon_button(ui, Icon::Search, false, "Operators");
+            egui::Popup::menu(&search)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| node_finder(ui, self.graph, self.selected));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icons::icon_button(ui, Icon::Key, false, "Key all channels").clicked() {
+                    self.key_all_requested = true;
+                }
+                if icons::icon_button(ui, Icon::Frame, false, "Frame selected geometry").clicked() {
+                    self.free_camera();
+                    if let Some(id) = *self.selected {
+                        if let Some(geometry) = self.graph.evaluate_node(id) {
+                            self.viewport.camera.frame(&geometry);
+                        }
+                    }
+                }
+            });
+        });
+
+        let Some(id) = *self.selected else {
+            empty_state(ui, "No Operator Selected", "");
+            return;
+        };
+        let Some(node) = self.graph.node(id) else {
+            *self.selected = None;
+            empty_state(ui, "No Operator Selected", "");
+            return;
+        };
+
+        let mut title = node.title.clone();
+        let kind = node.kind;
+        let mut params = node.params.clone();
+        let mut anim = node.anim.clone();
+        let mut displayed = self.graph.display == Some(id);
+        let frame = self.frame();
+        let path = format!("/obj/{}", title.to_lowercase().replace(' ', "_"));
+
+        let mut changed = false;
+        let mut display_change = false;
+        let mut reset = false;
+
+        let available = (ui.clip_rect().bottom() - ui.cursor().top()).max(120.0);
+        let short_pane = available < 340.0;
+        if short_pane {
+            // Floating scrollbars start fully transparent in egui. Force a
+            // persistent rail when the pane is too short to show every row.
+            ui.spacing_mut().scroll.floating = false;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("parameters-scroll")
+            .max_height(available)
+            .scroll_bar_visibility(if short_pane {
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            } else {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            })
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(14, 14))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        changed |= theme::name_field(ui, &mut title, "Operator name").changed();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&path)
+                                    .font(theme::mono(9.5))
+                                    .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.72)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&path);
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Parameters");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::text_button(ui, "Reset") {
+                                    reset = true;
+                                }
+                                if theme::chip(ui, "Display", displayed) {
+                                    displayed = !displayed;
+                                    display_change = true;
+                                }
+                            });
+                        });
+                        ui.style_mut().override_font_id = Some(theme::mono(10.5));
+                        changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
+
+                        if !anim.is_empty() {
+                            theme::divider(ui);
+                            theme::overline(ui, "Animation");
+                            let keys: usize = anim.values().map(|curve| curve.keys.len()).sum();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} channels · {} keys · frame {:.0}",
+                                    anim.len(),
+                                    keys,
+                                    frame
+                                ))
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                    });
+            });
+
+        if reset {
+            params = nodes::defaults(kind);
+            anim.clear();
+            changed = true;
+        }
+        if changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.title = title;
+                node.params = params;
+                node.anim = anim;
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
+        if display_change {
+            self.graph
+                .set_display(if displayed { Some(id) } else { None });
+            self.mutated = true;
+        }
+    }
+
+    // ---- network -----------------------------------------------------------
+
+    fn network_pane(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            ui.add_space(2.0);
+            path_pill(ui, self.graph, self.selected, 170.0, "obj");
+            ui.add_space(2.0);
+            if icons::icon_button(ui, Icon::Home, false, "Frame network (Home)").clicked() {
+                self.network.fit = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let search = icons::icon_button(ui, Icon::Search, false, "Find operator");
+                egui::Popup::menu(&search)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        node_finder(ui, self.graph, self.selected);
+                    });
+                let settings = icons::icon_button(ui, Icon::Settings, false, "Network options");
+                egui::Popup::menu(&settings).show(|ui| {
+                    ui.set_width(200.0);
+                    if theme::menu_item(ui, "Frame network") {
+                        self.network.fit = true;
+                        ui.close();
+                    }
+                    if theme::menu_item(ui, "Select display flag") {
+                        *self.selected = self.graph.display;
+                        ui.close();
+                    }
+                    if theme::menu_item(ui, "Arrange nodes") {
+                        arrange_nodes(self.graph);
+                        self.network.fit = true;
+                        self.mutated = true;
+                        ui.close();
+                    }
+                });
+            });
+        });
+
+        network_menu_row(ui, self);
+
+        // A dock pane can report more available space than its clipped body.
+        // Keep the graph inside the pane we actually paint, or fit_network
+        // centres nodes below the visible edge.
+        let bounds = ui.max_rect().intersect(ui.clip_rect());
+        let area = ui.available_rect_before_wrap().intersect(bounds);
+        let inner = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| self.network.ui(ui, self.graph, self.selected),
+        );
+        if inner.inner {
+            self.mutated = true;
+        }
+        ui.painter().text(
+            egui::pos2(area.right() - 14.0, area.top() + 10.0),
+            Align2::RIGHT_TOP,
+            "Objects",
+            theme::semibold(18.0),
+            theme::ON_SURFACE_VARIANT.gamma_multiply(0.28),
+        );
+    }
+
+    // ---- animation editor --------------------------------------------------
+
+    fn animation_editor(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 180.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Frame {:.0}  ·  {:.0}–{:.0}",
+                        self.timeline.frame, self.timeline.start, self.timeline.end
+                    ))
+                    .font(theme::mono(10.0))
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let Some(id) = *self.selected else {
+            empty_state(
+                ui,
+                "No Operator Selected",
+                "Select an operator to inspect its animation channels",
+            );
+            return;
+        };
+        let Some(node) = self.graph.node(id) else {
+            empty_state(ui, "No Operator Selected", "");
+            return;
+        };
+        let mut channels: Vec<(u32, Channel)> = node
+            .anim
+            .iter()
+            .filter(|(_, curve)| !curve.is_empty())
+            .map(|(channel, curve)| (*channel, curve.clone()))
+            .collect();
+        channels.sort_by_key(|(channel, _)| *channel);
+        if channels.is_empty() {
+            empty_state(
+                ui,
+                "No Animated Channels",
+                "Click a parameter key diamond to add a key",
+            );
+            return;
+        }
+
+        let kind = node.kind;
+        let title = node.title.clone();
+        let range = *self.timeline;
+        let selected_channel = channels.first().map(|(channel, _)| *channel);
+        let frame = self.timeline.frame;
+        let bounds = ui.max_rect().intersect(ui.clip_rect());
+        let available = ui.available_rect_before_wrap().intersect(bounds);
+        let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+
+        let chart = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 50.0, rect.top() + 44.0),
+            egui::pos2(rect.right() - 16.0, rect.bottom() - 22.0),
+        );
+        if chart.width() < 40.0 || chart.height() < 30.0 {
+            return;
+        }
+
+        let mut min_value = f32::INFINITY;
+        let mut max_value = f32::NEG_INFINITY;
+        for (_, curve) in &channels {
+            for key in &curve.keys {
+                min_value = min_value.min(key.value);
+                max_value = max_value.max(key.value);
+            }
+        }
+        if !min_value.is_finite() {
+            min_value = 0.0;
+            max_value = 1.0;
+        }
+        let padding = ((max_value - min_value) * 0.15).max(0.1);
+        min_value -= padding;
+        max_value += padding;
+        let value_span = (max_value - min_value).max(0.001);
+        let time_span = (range.end - range.start).max(1.0);
+
+        painter.rect_filled(
+            chart,
+            CornerRadius::same(theme::SHAPE_S),
+            theme::SURFACE_CONTAINER,
+        );
+        let grid = 4;
+        for index in 0..=grid {
+            let t = index as f32 / grid as f32;
+            let y = chart.bottom() - chart.height() * t;
+            painter.hline(
+                chart.x_range(),
+                y,
+                Stroke::new(
+                    1.0,
+                    if index == 0 || index == grid {
+                        theme::OUTLINE_VARIANT
+                    } else {
+                        theme::BORDER_SUBTLE
+                    },
+                ),
+            );
+            painter.text(
+                egui::pos2(chart.left() - 8.0, y),
+                Align2::RIGHT_CENTER,
+                format!("{:.2}", min_value + value_span * t),
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT.gamma_multiply(0.8),
+            );
+        }
+        let mut step = 24.0;
+        while time_span / step > (chart.width() / 80.0).max(2.0) {
+            step *= 2.0;
+        }
+        let mut tick = (range.start / step).ceil() * step;
+        while tick <= range.end + 0.01 {
+            let t = ((tick - range.start) / time_span).clamp(0.0, 1.0);
+            let x = chart.left() + chart.width() * t;
+            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.text(
+                egui::pos2(x, chart.bottom() + 5.0),
+                Align2::CENTER_TOP,
+                format!("{tick:.0}"),
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT.gamma_multiply(0.75),
+            );
+            tick += step;
+        }
+
+        let palette = [
+            theme::PRIMARY,
+            theme::TERTIARY,
+            theme::SUCCESS,
+            theme::ERROR,
+            theme::ON_SURFACE_VARIANT,
+        ];
+        for (index, (channel, curve)) in channels.iter().enumerate() {
+            let color = palette[index % palette.len()];
+            let samples = (chart.width() / 3.0).clamp(32.0, 700.0) as usize;
+            let mut points = Vec::with_capacity(samples + 1);
+            for sample in 0..=samples {
+                let t = sample as f32 / samples as f32;
+                let frame = range.start + time_span * t;
+                if let Some(value) = curve.value(frame) {
+                    let x = chart.left() + chart.width() * t;
+                    let y = chart.bottom()
+                        - ((value - min_value) / value_span).clamp(0.0, 1.0) * chart.height();
+                    points.push(egui::pos2(x, y));
+                }
+            }
+            if points.len() > 1 {
+                painter.add(egui::Shape::line(
+                    points,
+                    Stroke::new(1.6, color.gamma_multiply(0.9)),
+                ));
+            }
+            for key in &curve.keys {
+                let t = ((key.frame - range.start) / time_span).clamp(0.0, 1.0);
+                let x = chart.left() + chart.width() * t;
+                let y = chart.bottom()
+                    - ((key.value - min_value) / value_span).clamp(0.0, 1.0) * chart.height();
+                let r = 3.4;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(x, y - r),
+                        egui::pos2(x + r, y),
+                        egui::pos2(x, y + r),
+                        egui::pos2(x - r, y),
+                    ],
+                    if Some(*channel) == selected_channel {
+                        color
+                    } else {
+                        theme::SURFACE_CONTAINER_LOW
+                    },
+                    Stroke::new(1.2, color),
+                ));
+            }
+        }
+
+        let playhead_t = ((frame - range.start) / time_span).clamp(0.0, 1.0);
+        let playhead_x = chart.left() + chart.width() * playhead_t;
+        painter.vline(
+            playhead_x,
+            chart.y_range(),
+            Stroke::new(1.0, theme::ON_SURFACE),
+        );
+
+        let legend = format!("{}   ·   {}", title, nodes::def(kind).label);
+        painter.text(
+            egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
+            Align2::LEFT_TOP,
+            legend,
+            theme::title_small(),
+            theme::ON_SURFACE,
+        );
+        let mut legend_x = rect.left() + 14.0;
+        for (index, (channel, _)) in channels.iter().enumerate() {
+            let channel_label = channel_label(kind, *channel);
+            let color = palette[index % palette.len()];
+            let width = painter
+                .layout_no_wrap(
+                    channel_label.clone(),
+                    theme::micro(),
+                    theme::ON_SURFACE_VARIANT,
+                )
+                .size()
+                .x;
+            if legend_x + width > rect.right() - 16.0 {
+                break;
+            }
+            painter.circle_filled(egui::pos2(legend_x + 3.0, rect.top() + 30.0), 3.0, color);
+            painter.text(
+                egui::pos2(legend_x + 10.0, rect.top() + 25.0),
+                Align2::LEFT_TOP,
+                channel_label,
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+            legend_x += width + 24.0;
+        }
+
+        if (response.clicked() || response.dragged())
+            && let Some(position) = ui.input(|input| input.pointer.interact_pos())
+            && chart.contains(position)
+        {
+            let t = ((position.x - chart.left()) / chart.width()).clamp(0.0, 1.0);
+            self.timeline.frame = (range.start + (range.end - range.start) * t).round();
+        }
+    }
+
+    // ---- geometry spreadsheet ---------------------------------------------
+
+    fn geometry_spreadsheet(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 180.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Detail view")
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let mode_bar = egui::Rect::from_min_size(
+            ui.available_rect_before_wrap().min,
+            Vec2::new(ui.available_width(), 34.0),
+        );
+        ui.painter()
+            .rect_filled(mode_bar, CornerRadius::same(0), theme::SURFACE);
+        ui.painter().hline(
+            mode_bar.x_range(),
+            mode_bar.bottom(),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(mode_bar.shrink2(Vec2::new(10.0, 4.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                for (mode, label) in [
+                    (SpreadsheetMode::Points, "Points"),
+                    (SpreadsheetMode::Primitives, "Primitives"),
+                    (SpreadsheetMode::Detail, "Detail"),
+                ] {
+                    if theme::chip(ui, label, *self.spreadsheet_mode == mode) {
+                        *self.spreadsheet_mode = mode;
+                    }
+                }
+                ui.add_space(8.0);
+                let selected_label = self
+                    .selected
+                    .and_then(|id| self.graph.node(id))
+                    .map(|node| node.title.clone())
+                    .unwrap_or_else(|| "Display geometry".to_string());
+                ui.label(
+                    RichText::new(selected_label)
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            },
+        );
+        ui.allocate_rect(mode_bar, Sense::hover());
+
+        let geometry = self
+            .selected
+            .and_then(|id| self.graph.evaluate_node(id))
+            .or_else(|| self.geometry.clone());
+        let Some(geometry) = geometry else {
+            empty_state(
+                ui,
+                "No Geometry",
+                "Select an operator with display geometry",
+            );
+            return;
+        };
+        if geometry.is_empty() {
+            empty_state(
+                ui,
+                "No Geometry",
+                "The selected operator produced no points",
+            );
+            return;
+        }
+
+        match *self.spreadsheet_mode {
+            SpreadsheetMode::Points => points_table(ui, &geometry),
+            SpreadsheetMode::Primitives => primitives_table(ui, &geometry),
+            SpreadsheetMode::Detail => detail_view(ui, &geometry),
+        }
+    }
+
+    // ---- other views -------------------------------------------------------
+
+    fn composite_view(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 160.0, "img");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Composite")
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+        empty_state(
+            ui,
+            "No Composite Selected",
+            "Composite operators are not available in this SOP build",
+        );
+    }
+
+    fn motion_fx_view(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 160.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Motion FX")
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+        empty_state(
+            ui,
+            "No Motion FX Selected",
+            "Simulation operators are not available in this SOP build",
+        );
+    }
+
+    // ---- tree view ---------------------------------------------------------
+
+    fn tree_view(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 190.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{} objects", self.graph.nodes().len()))
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let mut mutated = false;
+        egui::ScrollArea::vertical()
+            .id_salt("tree-view-scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        let (row, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 27.0),
+                            Sense::click(),
+                        );
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                row,
+                                CornerRadius::same(theme::SHAPE_S),
+                                theme::FILL_SUBTLE,
+                            );
+                        }
+                        icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                row.left_center() + Vec2::new(12.0, 0.0),
+                                Vec2::splat(15.0),
+                            ),
+                            Icon::Globe,
+                            theme::PRIMARY,
+                        );
+                        ui.painter().text(
+                            egui::pos2(row.left() + 26.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            "/obj",
+                            theme::medium(11.5),
+                            theme::ON_SURFACE,
+                        );
+                        ui.painter().text(
+                            egui::pos2(row.right() - 10.0, row.center().y),
+                            Align2::RIGHT_CENTER,
+                            "SOP",
+                            theme::micro(),
+                            theme::ON_SURFACE_VARIANT,
+                        );
+                        if response.clicked() {
+                            *self.selected = None;
+                        }
+                        ui.add_space(4.0);
+                        let nodes = self.graph.nodes();
+                        for id in nodes {
+                            let Some(node) = self.graph.node(id) else {
+                                continue;
+                            };
+                            let title = node.title.clone();
+                            let kind = node.kind;
+                            let category = nodes::def(kind).category;
+                            let is_selected = *self.selected == Some(id);
+                            let is_display = self.graph.display == Some(id);
+                            let (row, response) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 26.0),
+                                Sense::click(),
+                            );
+                            if is_selected {
+                                ui.painter().rect_filled(
+                                    row,
+                                    CornerRadius::same(theme::SHAPE_S),
+                                    theme::PRIMARY_CONTAINER,
+                                );
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(
+                                    row,
+                                    CornerRadius::same(theme::SHAPE_S),
+                                    theme::FILL_SUBTLE,
+                                );
+                            }
+                            icons::paint(
+                                ui.painter(),
+                                egui::Rect::from_center_size(
+                                    row.left_center() + Vec2::new(27.0, 0.0),
+                                    Vec2::splat(14.0),
+                                ),
+                                shelf::node_icon(kind),
+                                theme::category_accent(category),
+                            );
+                            ui.painter().text(
+                                egui::pos2(row.left() + 40.0, row.center().y),
+                                Align2::LEFT_CENTER,
+                                &title,
+                                theme::body_small(),
+                                if is_selected {
+                                    theme::ON_SURFACE
+                                } else {
+                                    theme::ON_SURFACE_VARIANT
+                                },
+                            );
+                            if is_display {
+                                let flag = egui::Rect::from_center_size(
+                                    row.right_center() - Vec2::new(10.0, 0.0),
+                                    Vec2::splat(7.0),
+                                );
+                                ui.painter().rect_filled(
+                                    flag,
+                                    CornerRadius::same(2),
+                                    theme::PRIMARY,
+                                );
+                            }
+                            if response.clicked() {
+                                *self.selected = Some(id);
+                            }
+                            if response.double_clicked() {
+                                self.graph.set_display(Some(id));
+                                mutated = true;
+                            }
+                        }
+                        if self.graph.nodes().is_empty() {
+                            ui.add_space(24.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("Empty Network")
+                                        .font(theme::title_small())
+                                        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.7)),
+                                );
+                                ui.label(
+                                    RichText::new("Press Tab to Add Nodes")
+                                        .font(theme::body_small())
+                                        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.5)),
+                                );
+                            });
+                        }
+                    });
+            });
+        self.mutated |= mutated;
+    }
+
+    // ---- material palette --------------------------------------------------
+
+    fn material_palette(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 190.0, "mat");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Materials")
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let materials: [(&str, [f32; 3]); 8] = [
+            ("Slate", [0.23, 0.25, 0.30]),
+            ("Pearl", [0.80, 0.81, 0.83]),
+            ("Steel", [0.40, 0.48, 0.58]),
+            ("Clay", [0.62, 0.35, 0.26]),
+            ("Jade", [0.19, 0.53, 0.42]),
+            ("Amber", [0.84, 0.55, 0.18]),
+            ("Coral", [0.86, 0.33, 0.35]),
+            ("Blue", [0.18, 0.46, 0.91]),
+        ];
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("material-scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Material Palette")
+                                .font(theme::title_small())
+                                .color(theme::ON_SURFACE),
+                        );
+                        ui.label(
+                            RichText::new("Click a material to add a Color SOP")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                            for (name, color) in materials {
+                                let (rect, response) =
+                                    ui.allocate_exact_size(Vec2::new(88.0, 98.0), Sense::click());
+                                let hovered = response.hovered();
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(theme::SHAPE_M),
+                                    if hovered {
+                                        theme::SURFACE_CONTAINER
+                                    } else {
+                                        theme::SURFACE_CONTAINER_LOW
+                                    },
+                                );
+                                let swatch = egui::Rect::from_center_size(
+                                    egui::pos2(rect.center().x, rect.top() + 37.0),
+                                    Vec2::splat(44.0),
+                                );
+                                let color32 = color32(color);
+                                ui.painter().circle_filled(swatch.center(), 21.0, color32);
+                                ui.painter().circle_filled(
+                                    swatch.center() - Vec2::new(6.0, 7.0),
+                                    5.0,
+                                    Color32::from_white_alpha(35),
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rect.center().x, rect.bottom() - 23.0),
+                                    Align2::CENTER_CENTER,
+                                    name,
+                                    theme::body_small(),
+                                    theme::ON_SURFACE,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rect.center().x, rect.bottom() - 10.0),
+                                    Align2::CENTER_CENTER,
+                                    "Color SOP",
+                                    theme::micro(),
+                                    theme::ON_SURFACE_VARIANT,
+                                );
+                                if response.clicked() {
+                                    clicked = Some((name, color));
+                                }
+                            }
+                        });
+                    });
+            });
+
+        if let Some((name, color)) = clicked {
+            let id = create_sop(self.graph, self.selected, NodeKind::Color, None);
+            let title = self
+                .graph
+                .unique_title(&format!("mat_{}", name.to_lowercase()));
+            if let Some(node) = self.graph.node_mut(id) {
+                node.title = title;
+                node.params = nodes::Values(vec![
+                    Value::Color(glam::Vec3::new(color[0], color[1], color[2])),
+                    Value::Color(glam::Vec3::new(color[0], color[1], color[2])),
+                    Value::Enum(1),
+                    Value::Enum(1),
+                ]);
+            }
+            self.graph.set_display(Some(id));
+            self.graph.touch(id);
+            self.set_feedback(format!("Applied {name} material"));
+            self.mutated = true;
+        }
+    }
+}
+
+/// Cameras and lights are guides, not display geometry. Compose their gizmos
+/// alongside the displayed model so adding one never hides it, and omit the
+/// active camera while looking through its own lens.
+fn scene_geometry(graph: &mut Graph, frame: f32) -> Option<Arc<Geometry>> {
+    let mut scene = graph.evaluate().as_deref().cloned().unwrap_or_default();
+    for id in graph.nodes() {
+        if graph.display == Some(id) {
+            continue;
+        }
+        let Some(node) = graph.node(id) else {
+            continue;
+        };
+        if !node.kind.is_scene_object() {
+            continue;
+        }
+        if node.kind == NodeKind::Camera && graph.active_camera == Some(id) {
+            continue;
+        }
+        scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));
+    }
+    (!scene.is_empty()).then(|| Arc::new(scene))
+}
+
+// ---- pane helpers ----------------------------------------------------------
+
+fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, theme::TOOLBAR_HEIGHT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(10.0, 5.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui)
+        },
+    )
+    .inner
+}
+
+pub(crate) fn disabled_icon(ui: &mut egui::Ui, icon: Icon, tooltip: &str) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        icon,
+        theme::ON_SURFACE_VARIANT.gamma_multiply(0.34),
+    );
+    response.on_hover_text(tooltip);
+}
+
+fn rail_rule(ui: &mut egui::Ui) {
+    ui.add_space(5.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+    ui.add_space(5.0);
+}
+
+fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_M),
+        if interactive {
+            theme::SURFACE_CONTAINER_LOW
+        } else {
+            theme::SURFACE_CONTAINER
+        },
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::body_small(),
+        theme::ON_SURFACE,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            rect.right_center() - Vec2::new(11.0, 0.0),
+            Vec2::splat(12.0),
+        ),
+        Icon::ChevronDown,
+        theme::ON_SURFACE_VARIANT,
+    );
+}
+
+/// Path field used in every pane toolbar. It doubles as the operator picker.
+fn path_pill(
+    ui: &mut egui::Ui,
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    width: f32,
+    root: &str,
+) {
+    let label = selected
+        .and_then(|id| graph.node(id))
+        .map(|node| format!("{}/{}", root, node.title.to_lowercase().replace(' ', "_")))
+        .unwrap_or_else(|| root.to_string());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::SHAPE_M),
+        if hovered {
+            theme::FIELD_HOVER
+        } else {
+            theme::FIELD_BG
+        },
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        egui::StrokeKind::Inside,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(14.0)),
+        Icon::Tree,
+        theme::ON_SURFACE_VARIANT,
+    );
+    let text = truncate_middle(&label, 30);
+    ui.painter().text(
+        egui::pos2(rect.left() + 24.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::mono(10.0),
+        theme::ON_SURFACE,
+    );
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            rect.right_center() - Vec2::new(11.0, 0.0),
+            Vec2::splat(12.0),
+        ),
+        Icon::ChevronDown,
+        theme::ON_SURFACE_VARIANT,
+    );
+    let response = response.on_hover_text(label);
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(230.0);
+            node_finder(ui, graph, selected);
+        });
+}
+
+fn node_finder(ui: &mut egui::Ui, graph: &mut Graph, selected: &mut Option<NodeId>) {
+    let query_id = egui::Id::unique("stream-node-finder-query");
+    let mut query = ui
+        .data(|data| data.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    ui.label(
+        RichText::new("Operators")
+            .font(theme::label_small())
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+    ui.add_space(2.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut query)
+            .hint_text("Search operators")
+            .font(theme::body_small())
+            .desired_width(f32::INFINITY),
+    );
+    ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+    ui.add_space(3.0);
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() && theme::menu_item(ui, "obj") {
+        *selected = None;
+        ui.close();
+    }
+    let mut matched = 0usize;
+    egui::ScrollArea::vertical()
+        .max_height(320.0)
+        .show(ui, |ui| {
+            for id in graph.nodes() {
+                let Some(node) = graph.node(id) else {
+                    continue;
+                };
+                let label = format!("{}  ·  {}", node.title, nodes::def(node.kind).label);
+                if !needle.is_empty() && !label.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                matched += 1;
+                if theme::menu_item(ui, &label) {
+                    *selected = Some(id);
+                    ui.close();
+                }
+            }
+        });
+    if matched == 0 {
+        ui.label(
+            RichText::new(if needle.is_empty() {
+                "No operators in /obj yet"
+            } else {
+                "No matching operators"
+            })
+            .font(theme::body_small())
+            .color(theme::ON_SURFACE_VARIANT),
+        );
+    }
+}
+
+fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
+    let row = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        Vec2::new(ui.available_width(), 32.0),
+    );
+    ui.painter()
+        .rect_filled(row, CornerRadius::same(0), theme::SURFACE);
+    ui.painter().hline(
+        row.x_range(),
+        row.bottom(),
+        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row.shrink2(Vec2::new(10.0, 4.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            pane_menu(ui, "Add", |ui| {
+                ui.set_width(220.0);
+                ui.label(
+                    RichText::new("Add Operator")
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+                egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                    for kind in NodeKind::ALL {
+                        if theme::menu_item(ui, kind.label()) {
+                            create_sop(viewer.graph, viewer.selected, kind, None);
+                            viewer.mutated = true;
+                            viewer.set_feedback(format!("Added {}", kind.label()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            pane_menu(ui, "Edit", |ui| {
+                ui.set_width(200.0);
+                let selected = *viewer.selected;
+                if theme::menu_item_shortcut(ui, "Duplicate", "Ctrl+D") {
+                    if let Some(id) = selected {
+                        if let Some(duplicate) = viewer.graph.duplicate_node(id) {
+                            *viewer.selected = Some(duplicate);
+                            viewer.mutated = true;
+                        }
+                    }
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Delete", "Delete") {
+                    if let Some(id) = selected {
+                        viewer.graph.remove_node(id);
+                        *viewer.selected = viewer.graph.display.or_else(|| viewer.graph.first_node());
+                        viewer.mutated = true;
+                    }
+                    ui.close();
+                }
+            });
+            pane_menu(ui, "Go", |ui| {
+                ui.set_width(190.0);
+                if theme::menu_item(ui, "Frame Network") {
+                    viewer.network.fit = true;
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Display Operator") {
+                    viewer.network.fit = true;
+                    if let Some(id) = viewer.graph.display {
+                        *viewer.selected = Some(id);
+                    }
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Root /obj") {
+                    *viewer.selected = None;
+                    ui.close();
+                }
+            });
+            pane_menu(ui, "View", |ui| {
+                ui.set_width(200.0);
+                if theme::menu_item(ui, "Frame Network") {
+                    viewer.network.fit = true;
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Reset Zoom") {
+                    viewer.network.zoom = 1.0;
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Fit on Home") {
+                    viewer.network.fit = true;
+                    ui.close();
+                }
+            });
+            pane_menu(ui, "Tools", |ui| {
+                ui.set_width(210.0);
+                if theme::menu_item(ui, "Arrange Nodes") {
+                    arrange_nodes(viewer.graph);
+                    viewer.network.fit = true;
+                    viewer.mutated = true;
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Set Display Flag") {
+                    if let Some(id) = *viewer.selected {
+                        viewer.graph.set_display(Some(id));
+                        viewer.mutated = true;
+                    }
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Recook Network") {
+                    for id in viewer.graph.nodes() {
+                        viewer.graph.touch(id);
+                    }
+                    viewer.mutated = true;
+                    ui.close();
+                }
+            });
+            pane_menu(ui, "Layout", |ui| {
+                ui.set_width(200.0);
+                if theme::menu_item(ui, "Arrange Nodes") {
+                    arrange_nodes(viewer.graph);
+                    viewer.network.fit = true;
+                    viewer.mutated = true;
+                    ui.close();
+                }
+                if theme::menu_item(ui, "Frame Network") {
+                    viewer.network.fit = true;
+                    ui.close();
+                }
+            });
+            pane_menu(ui, "Help", |ui| {
+                ui.set_width(260.0);
+                ui.label(
+                    RichText::new("Network")
+                        .font(theme::label_medium())
+                        .color(theme::ON_SURFACE),
+                );
+                ui.label(
+                    RichText::new("Tab or right-click adds an operator. Drag output ports into inputs to connect. Double-click sets display.")
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(3.0);
+                if icons::icon_button(ui, Icon::Tree, false, "Tree pane").clicked() {
+                    viewer.pending_pane = Some((NodePath::MAIN_ROOT, Pane::TreeView));
+                }
+                if icons::icon_button(ui, Icon::Layout, false, "Arrange nodes").clicked() {
+                    arrange_nodes(viewer.graph);
+                    viewer.network.fit = true;
+                    viewer.mutated = true;
+                }
+            });
+        },
+    );
+    ui.allocate_rect(row, Sense::hover());
+}
+
+fn pane_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.hovered.weak_bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.bg_stroke = Stroke::NONE;
+        widgets.active.weak_bg_fill = theme::FILL_NORMAL;
+        widgets.active.bg_fill = theme::FILL_NORMAL;
+        widgets.active.bg_stroke = Stroke::NONE;
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+        ui.menu_button(
+            RichText::new(label)
+                .font(theme::body_small())
+                .color(theme::ON_SURFACE_VARIANT),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                add(ui)
+            },
+        )
+        .inner
+    })
+    .inner
+}
+
+fn arrange_nodes(graph: &mut Graph) {
+    let ids = graph.nodes();
+    for (index, id) in ids.into_iter().enumerate() {
+        if let Some(node) = graph.node_mut(id) {
+            node.pos = [
+                24.0 + (index % 4) as f32 * 184.0,
+                22.0 + (index / 4) as f32 * 98.0,
+            ];
+        }
+    }
+}
+
+fn transform_in_chain(graph: &Graph, start: NodeId) -> Option<NodeId> {
+    let mut current = Some(start);
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = current {
+        if !visited.insert(id) {
+            break;
+        }
+        if graph.node(id).map(|node| node.kind) == Some(NodeKind::Transform) {
+            return Some(id);
+        }
+        current = graph.input(id, 0);
+    }
+    None
+}
+
+fn empty_state(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let painter = ui.painter_at(rect);
+    let color = theme::ON_SURFACE_VARIANT.gamma_multiply(0.9);
+    let glyph = if title.contains("Network") || title.contains("Operator") {
+        Icon::Group
+    } else if title.contains("Composite") || title.contains("Motion") {
+        Icon::Layout
+    } else {
+        Icon::Box
+    };
+    icons::paint(
+        &painter,
+        egui::Rect::from_center_size(
+            if subtitle.is_empty() {
+                rect.center() - Vec2::new(0.0, 26.0)
+            } else {
+                rect.center() - Vec2::new(0.0, 42.0)
+            },
+            Vec2::splat(24.0),
+        ),
+        glyph,
+        theme::ON_SURFACE_VARIANT.gamma_multiply(0.4),
+    );
+    if subtitle.is_empty() {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            title,
+            theme::medium(12.5),
+            color,
+        );
+    } else {
+        painter.text(
+            rect.center() - Vec2::new(0.0, 9.0),
+            Align2::CENTER_CENTER,
+            title,
+            theme::semibold(13.0),
+            color,
+        );
+        painter.text(
+            rect.center() + Vec2::new(0.0, 12.0),
+            Align2::CENTER_CENTER,
+            subtitle,
+            theme::body_small(),
+            color.gamma_multiply(0.78),
+        );
+    }
+}
+
+fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
+    let shown = geometry.point_count().min(400);
+    egui::ScrollArea::both()
+        .id_salt("points-spreadsheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    egui::Grid::new("points-grid")
+                        .striped(true)
+                        .min_col_width(66.0)
+                        .spacing(Vec2::new(16.0, 3.0))
+                        .show(ui, |ui| {
+                            for title in [
+                                "Point", "P.x", "P.y", "P.z", "N.x", "N.y", "N.z", "Cd.r", "Cd.g",
+                                "Cd.b", "pscale",
+                            ] {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                            }
+                            ui.end_row();
+                            for index in 0..shown {
+                                let p = geometry.positions[index];
+                                let n = geometry.normals[index];
+                                let c = geometry.colors[index];
+                                for value in [
+                                    format!("{index}"),
+                                    format!("{:.3}", p.x),
+                                    format!("{:.3}", p.y),
+                                    format!("{:.3}", p.z),
+                                    format!("{:.3}", n.x),
+                                    format!("{:.3}", n.y),
+                                    format!("{:.3}", n.z),
+                                    format!("{:.3}", c.x),
+                                    format!("{:.3}", c.y),
+                                    format!("{:.3}", c.z),
+                                    format!("{:.3}", geometry.pscale[index]),
+                                ] {
+                                    ui.label(
+                                        RichText::new(value)
+                                            .font(theme::mono(9.5))
+                                            .color(theme::ON_SURFACE_VARIANT),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if shown < geometry.point_count() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Showing {shown} of {} points",
+                                geometry.point_count()
+                            ))
+                            .font(theme::micro())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+        });
+}
+
+fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
+    let rows = geometry.tri_count().min(400);
+    egui::ScrollArea::both()
+        .id_salt("primitives-spreadsheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    egui::Grid::new("primitives-grid")
+                        .striped(true)
+                        .min_col_width(74.0)
+                        .spacing(Vec2::new(18.0, 3.0))
+                        .show(ui, |ui| {
+                            for title in ["Primitive", "Vertex A", "Vertex B", "Vertex C"] {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                            }
+                            ui.end_row();
+                            for index in 0..rows {
+                                let tri = &geometry.indices[index * 3..index * 3 + 3];
+                                for value in [
+                                    format!("{index}"),
+                                    format!("{}", tri[0]),
+                                    format!("{}", tri[1]),
+                                    format!("{}", tri[2]),
+                                ] {
+                                    ui.label(
+                                        RichText::new(value)
+                                            .font(theme::mono(9.5))
+                                            .color(theme::ON_SURFACE_VARIANT),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if rows < geometry.tri_count() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Showing {rows} of {} primitives",
+                                geometry.tri_count()
+                            ))
+                            .font(theme::micro())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+        });
+}
+
+fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
+    let bounds = geometry.bounds();
+    let size = bounds.size();
+    egui::Frame::new()
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Geometry Detail")
+                    .font(theme::title_small())
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(8.0);
+            for (name, value) in [
+                ("Points", geometry.point_count().to_string()),
+                ("Primitives", geometry.tri_count().to_string()),
+                (
+                    "Bounds min",
+                    format!(
+                        "{:.3}  {:.3}  {:.3}",
+                        bounds.min.x, bounds.min.y, bounds.min.z
+                    ),
+                ),
+                (
+                    "Bounds max",
+                    format!(
+                        "{:.3}  {:.3}  {:.3}",
+                        bounds.max.x, bounds.max.y, bounds.max.z
+                    ),
+                ),
+                (
+                    "Size",
+                    format!("{:.3}  {:.3}  {:.3}", size.x, size.y, size.z),
+                ),
+                (
+                    "Center",
+                    format!(
+                        "{:.3}  {:.3}  {:.3}",
+                        bounds.center().x,
+                        bounds.center().y,
+                        bounds.center().z
+                    ),
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [130.0, 20.0],
+                        egui::Label::new(
+                            RichText::new(name)
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        ),
+                    );
+                    ui.label(
+                        RichText::new(value)
+                            .font(theme::mono(10.0))
+                            .color(theme::ON_SURFACE),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+        });
+}
+
+fn channel_label(kind: NodeKind, channel: u32) -> String {
+    let index = (channel / 4) as usize;
+    let component = (channel % 4) as usize;
+    let params = &nodes::def(kind).params;
+    let Some(param) = params.get(index) else {
+        return format!("Channel {channel}");
+    };
+    if param.components > 1 {
+        let suffix = ["X", "Y", "Z"].get(component).copied().unwrap_or("?");
+        format!("{}·{suffix}", param.label)
+    } else {
+        param.label.to_string()
+    }
+}
+
+fn axis_gizmo(ui: &egui::Ui, rect: egui::Rect) {
+    let center = rect.left_bottom() + Vec2::new(30.0, -32.0);
+    let painter = ui.painter_at(rect);
+    painter.circle_filled(center, 22.0, theme::SURFACE_CONTAINER_LOW);
+    painter.circle_stroke(center, 22.0, Stroke::new(1.0, theme::BORDER_SUBTLE));
+    let axes = [
+        (Vec2::new(13.5, 5.5), theme::ERROR, "X"),
+        (Vec2::new(0.0, -14.5), theme::SUCCESS, "Y"),
+        (Vec2::new(-10.5, 8.5), theme::PRIMARY, "Z"),
+    ];
+    for (vector, color, label) in axes {
+        let end = center + vector;
+        painter.line_segment([center, end], Stroke::new(1.5, color));
+        painter.circle_filled(end, 2.4, color);
+        painter.text(
+            end + vector.normalized() * 7.0,
+            Align2::CENTER_CENTER,
+            label,
+            theme::label_small(),
+            color,
+        );
+    }
+}
+
+fn truncate_middle(value: &str, max: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= max {
+        return value.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let start = keep / 2;
+    let end = keep - start;
+    format!(
+        "{}…{}",
+        chars[..start].iter().collect::<String>(),
+        chars[chars.len() - end..].iter().collect::<String>()
+    )
+}
+
+fn color32(color: [f32; 3]) -> Color32 {
+    let convert = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(convert(color[0]), convert(color[1]), convert(color[2]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Graph;
+
+    #[test]
+    fn scene_gizmos_never_replace_the_displayed_geometry() {
+        let mut graph = Graph::new();
+        let torus = graph.add_node(NodeKind::Torus, [0.0, 0.0]);
+        let torus_points = graph.evaluate().expect("torus display").point_count();
+
+        let camera = graph.add_node(NodeKind::Camera, [180.0, 0.0]);
+        assert_eq!(graph.display, Some(torus));
+        let composed = scene_geometry(&mut graph, 1.0).expect("torus plus camera gizmo");
+        assert!(composed.point_count() > torus_points);
+
+        graph.active_camera = Some(camera);
+        let through_camera = scene_geometry(&mut graph, 1.0).expect("torus through camera");
+        assert_eq!(through_camera.point_count(), torus_points);
+
+        let light = graph.add_node(NodeKind::Light, [360.0, 0.0]);
+        assert_eq!(graph.display, Some(torus));
+        let lit = scene_geometry(&mut graph, 1.0).expect("torus plus light gizmo");
+        assert!(lit.point_count() > torus_points);
+        assert_eq!(graph.active_camera, Some(camera));
+        assert_eq!(light, graph.nodes()[2]);
+    }
+}

@@ -1,0 +1,1493 @@
+//! Data-oriented, GPU-ready geometry buffers and the procedural operators
+//! that build and mutate them.
+//!
+//! Every generator in this module writes into the same contiguous, flat layout
+//! (parallel `Vec`s plus a triangle index list) so that upload to the vertex /
+//! index buffers in `viewport` is a straight `bytemuck::cast_slice`.
+
+use std::collections::HashMap;
+
+use glam::{Mat3, Mat4, Vec2, Vec3};
+use noise::NoiseFn;
+use serde::{Deserialize, Serialize};
+
+/// Hard ceiling for point generation, so a pathological network cannot
+/// exhaust memory while the UI thread is inside an evaluation.
+pub const MAX_POINTS: usize = 2_000_000;
+
+/// Axis aligned bounds of a point cloud.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Bounds {
+    pub fn size(&self) -> Vec3 {
+        self.max - self.min
+    }
+
+    pub fn center(&self) -> Vec3 {
+        (self.max + self.min) * 0.5
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.size().length() * 0.5
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.min.is_finite() && self.max.is_finite() && self.min.cmple(self.max).all()
+    }
+}
+
+/// A single geometry stream: the equivalent of a Houdini detail.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Geometry {
+    /// Point positions in object space.
+    pub positions: Vec<Vec3>,
+    /// Point normals (unit length where meaningful).
+    pub normals: Vec<Vec3>,
+    /// Point colour attribute, `Cd`.
+    pub colors: Vec<Vec3>,
+    /// Triangle soup, three indices per face.
+    pub indices: Vec<u32>,
+    /// Point scale attribute, used by Copy to Points.
+    pub pscale: Vec<f32>,
+}
+
+impl Geometry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capacity(points: usize, tris: usize) -> Self {
+        Self {
+            positions: Vec::with_capacity(points),
+            normals: Vec::with_capacity(points),
+            colors: Vec::with_capacity(points),
+            indices: Vec::with_capacity(tris * 3),
+            pscale: Vec::with_capacity(points),
+        }
+    }
+
+    pub fn point_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub fn tri_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+
+    pub fn add_point(&mut self, position: Vec3, normal: Vec3, color: Vec3, scale: f32) -> u32 {
+        let index = self.positions.len() as u32;
+        self.positions.push(position);
+        self.normals.push(normal);
+        self.colors.push(color);
+        self.pscale.push(scale);
+        index
+    }
+
+    pub fn add_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.extend_from_slice(&[a, b, c]);
+    }
+
+    /// Axis aligned bounds of all points.
+    pub fn bounds(&self) -> Bounds {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for p in &self.positions {
+            min = min.min(*p);
+            max = max.max(*p);
+        }
+        Bounds { min, max }
+    }
+
+    /// Area weighted smooth vertex normals from the current topology.
+    pub fn compute_normals(&mut self) {
+        let count = self.positions.len();
+        self.normals.clear();
+        self.normals.resize(count, Vec3::ZERO);
+        for tri in self.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if a >= count || b >= count || c >= count {
+                continue;
+            }
+            let pa = self.positions[a];
+            let pb = self.positions[b];
+            let pc = self.positions[c];
+            // Un-normalised normal is proportional to twice the triangle area,
+            // which gives the usual area weighted smoothing for free.
+            let face = (pb - pa).cross(pc - pa);
+            self.normals[a] += face;
+            self.normals[b] += face;
+            self.normals[c] += face;
+        }
+        for normal in &mut self.normals {
+            *normal = normal.normalize_or_zero();
+        }
+    }
+
+    /// Unique edges of every triangle, as a line list for the wireframe
+    /// overlay.
+    pub fn wireframe_indices(&self) -> Vec<u32> {
+        if self.indices.is_empty() {
+            return Vec::new();
+        }
+        let mut edges = Vec::with_capacity(self.indices.len() * 2);
+        let mut seen = std::collections::HashSet::with_capacity(self.indices.len() * 2);
+        for tri in self.indices.chunks_exact(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let key = if a < b {
+                    ((a as u64) << 32) | b as u64
+                } else {
+                    ((b as u64) << 32) | a as u64
+                };
+                if seen.insert(key) {
+                    edges.push(a);
+                    edges.push(b);
+                }
+            }
+        }
+        edges
+    }
+
+    /// Bake a matrix into positions and normals, returning a new stream.
+    pub fn transformed(&self, matrix: Mat4, tint: Vec3) -> Geometry {
+        let normal_matrix = Mat3::from_mat4(matrix).inverse().transpose();
+        let flip_winding = matrix.determinant() < 0.0;
+
+        let mut out = Geometry::with_capacity(self.point_count(), self.tri_count());
+        for i in 0..self.point_count() {
+            out.positions
+                .push(matrix.transform_point3(self.positions[i]));
+            out.normals.push(
+                (normal_matrix * self.normals[i])
+                    .normalize_or_zero()
+                    .max(Vec3::splat(-1.0)),
+            );
+            out.colors.push(self.colors[i] * tint);
+            out.pscale.push(self.pscale[i]);
+        }
+
+        out.indices = self.indices.clone();
+        if flip_winding {
+            for tri in out.indices.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+        }
+        out
+    }
+
+    /// Append another stream, offsetting its indices.
+    pub fn append(&mut self, other: &Geometry) {
+        let offset = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.colors.extend_from_slice(&other.colors);
+        self.pscale.extend_from_slice(&other.pscale);
+        self.indices
+            .extend(other.indices.iter().map(|i| i + offset));
+    }
+
+    /// Combine several streams into one.
+    pub fn merged(parts: &[&Geometry]) -> Geometry {
+        let points: usize = parts.iter().map(|g| g.point_count()).sum();
+        let tris: usize = parts.iter().map(|g| g.tri_count()).sum();
+        let mut out = Geometry::with_capacity(points, tris);
+        for part in parts {
+            out.append(part);
+        }
+        out
+    }
+
+    /// Crosses that make a point-only stream (a Line SOP, a Scatter result)
+    /// visible, as a standalone line geometry stream.
+    pub fn marker_geometry(&self) -> Geometry {
+        if self.positions.len() > 50_000 {
+            return Geometry::new();
+        }
+        let scale = (self.bounds().radius().max(0.001) * 0.015).clamp(0.002, 0.06);
+        let mut out = Geometry::with_capacity(self.point_count() * 6, 0);
+        for (i, point) in self.positions.iter().enumerate() {
+            let color = self.colors.get(i).copied().unwrap_or(Vec3::ONE);
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let base = out.positions.len() as u32;
+                out.add_point(*point - axis * scale, axis, color, 1.0);
+                out.add_point(*point + axis * scale, axis, color, 1.0);
+                out.indices.extend_from_slice(&[base, base + 1]);
+            }
+        }
+        out
+    }
+
+    /// A reflected copy across the `axis` plane at `offset`. Winding and
+    /// normals are flipped so the mirrored surface still faces outward.
+    pub fn reflected(&self, axis: usize, offset: f32) -> Geometry {
+        let mut out = self.clone();
+        if out.normals.len() != out.positions.len() {
+            out.compute_normals();
+        }
+        for point in &mut out.positions {
+            let component = match axis {
+                0 => &mut point.x,
+                1 => &mut point.y,
+                _ => &mut point.z,
+            };
+            *component = 2.0 * offset - *component;
+        }
+        for normal in &mut out.normals {
+            match axis {
+                0 => normal.x = -normal.x,
+                1 => normal.y = -normal.y,
+                _ => normal.z = -normal.z,
+            }
+        }
+        for tri in out.indices.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        out
+    }
+}
+
+/// Axis aligned box, optionally subdivided so that displacement can bend it.
+pub fn box_mesh(size: Vec3, divisions: u32) -> Geometry {
+    let steps = divisions.clamp(1, 64) as usize;
+    let size = size.max(Vec3::splat(0.001));
+    let mut geo = Geometry::new();
+
+    // (face normal, u axis, v axis) with `u x v == normal`, which guarantees
+    // counter-clockwise (front facing in wgpu) winding for every quad.
+    let faces: [(Vec3, Vec3, Vec3); 6] = [
+        (Vec3::X, -Vec3::Z, Vec3::Y),
+        (-Vec3::X, Vec3::Z, Vec3::Y),
+        (Vec3::Y, Vec3::X, -Vec3::Z),
+        (-Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (-Vec3::Z, -Vec3::X, Vec3::Y),
+    ];
+
+    for (normal, u, v) in faces {
+        let center = normal * (size * 0.5).dot(normal.abs());
+        let u_extent = (size * 0.5).dot(u.abs());
+        let v_extent = (size * 0.5).dot(v.abs());
+        let base = geo.positions.len() as u32;
+
+        for j in 0..=steps {
+            for i in 0..=steps {
+                let fu = i as f32 / steps as f32 - 0.5;
+                let fv = j as f32 / steps as f32 - 0.5;
+                let point = center + u * (fu * u_extent * 2.0) + v * (fv * v_extent * 2.0);
+                geo.add_point(point, normal, Vec3::ONE, 1.0);
+            }
+        }
+
+        let stride = (steps + 1) as u32;
+        for j in 0..steps as u32 {
+            for i in 0..steps as u32 {
+                let a = base + j * stride + i;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                geo.add_tri(a, b, d);
+                geo.add_tri(a, d, c);
+            }
+        }
+    }
+    geo
+}
+
+/// UV sphere. Normals are analytic, so it shades smoothly.
+pub fn sphere_mesh(radius: f32, subdivisions: u32) -> Geometry {
+    let rings = subdivisions.clamp(2, 128) as usize;
+    let segments = (rings * 2).clamp(3, 256);
+    let radius = radius.max(0.001);
+    let mut geo = Geometry::with_capacity((rings + 1) * (segments + 1), rings * segments * 2);
+
+    for j in 0..=rings {
+        let theta = std::f32::consts::PI * j as f32 / rings as f32;
+        for i in 0..=segments {
+            let phi = std::f32::consts::TAU * i as f32 / segments as f32;
+            let dir = Vec3::new(
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            );
+            geo.add_point(dir * radius, dir, Vec3::ONE, 1.0);
+        }
+    }
+
+    let stride = (segments + 1) as u32;
+    for j in 0..rings as u32 {
+        for i in 0..segments as u32 {
+            let a = j * stride + i;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            // Counter-clockwise seen from outside the sphere. The pole rings
+            // collapse to a point, so skip the degenerate half of each quad
+            // there instead of feeding zero-area triangles to the GPU.
+            if j > 0 {
+                geo.add_tri(a, b, d);
+            }
+            if j + 1 < rings as u32 {
+                geo.add_tri(a, d, c);
+            }
+        }
+    }
+    geo
+}
+
+/// Ground plane in XZ, facing +Y.
+pub fn grid_mesh(size: Vec2, rows: u32) -> Geometry {
+    let steps = rows.clamp(1, 256) as usize;
+    let size = size.max(Vec2::splat(0.001));
+    let mut geo = Geometry::with_capacity((steps + 1) * (steps + 1), steps * steps * 2);
+
+    for j in 0..=steps {
+        for i in 0..=steps {
+            let x = (i as f32 / steps as f32 - 0.5) * size.x;
+            let z = (j as f32 / steps as f32 - 0.5) * size.y;
+            geo.add_point(Vec3::new(x, 0.0, z), Vec3::Y, Vec3::ONE, 1.0);
+        }
+    }
+
+    let stride = (steps + 1) as u32;
+    for j in 0..steps as u32 {
+        for i in 0..steps as u32 {
+            let a = j * stride + i;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            geo.add_tri(a, c, d);
+            geo.add_tri(a, d, b);
+        }
+    }
+    geo
+}
+
+/// Torus around the Y axis with analytic normals.
+pub fn torus_mesh(radius: f32, tube: f32, segments: u32, sides: u32) -> Geometry {
+    let major = segments.clamp(3, 256) as usize;
+    let minor = sides.clamp(3, 128) as usize;
+    let radius = radius.max(0.001);
+    let tube = tube.clamp(0.001, radius.max(0.001) * 4.0);
+    let mut geo = Geometry::with_capacity((major + 1) * (minor + 1), major * minor * 2);
+
+    for i in 0..=major {
+        let u = std::f32::consts::TAU * i as f32 / major as f32;
+        let (su, cu) = u.sin_cos();
+        for j in 0..=minor {
+            let v = std::f32::consts::TAU * j as f32 / minor as f32;
+            let (sv, cv) = v.sin_cos();
+            let normal = Vec3::new(cv * cu, sv, cv * su);
+            let point = Vec3::new(
+                (radius + tube * cv) * cu,
+                tube * sv,
+                (radius + tube * cv) * su,
+            );
+            geo.add_point(point, normal, Vec3::ONE, 1.0);
+        }
+    }
+
+    let stride = (minor + 1) as u32;
+    for i in 0..major as u32 {
+        for j in 0..minor as u32 {
+            let a = i * stride + j;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            // The surface normal points away from the tube centre, which is
+            // the `a -> b -> d -> c` winding (the old order faced inward).
+            geo.add_tri(a, b, d);
+            geo.add_tri(a, d, c);
+        }
+    }
+    geo
+}
+
+/// Open or capped cylinder around Y.
+pub fn tube_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometry {
+    let segments = segments.clamp(3, 256) as usize;
+    let radius = radius.max(0.0005);
+    let half = height.max(0.001) * 0.5;
+    let ring_points = segments * 2 + if caps { segments * 2 + 2 } else { 0 };
+    let mut geo = Geometry::with_capacity(ring_points, segments * 4);
+
+    for ring in 0..2 {
+        let y = if ring == 0 { -half } else { half };
+        for i in 0..segments {
+            let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            let normal = Vec3::new(cos, 0.0, sin);
+            geo.add_point(
+                Vec3::new(cos * radius, y, sin * radius),
+                normal,
+                Vec3::ONE,
+                1.0,
+            );
+        }
+    }
+
+    for i in 0..segments {
+        let a = i as u32;
+        let b = ((i + 1) % segments) as u32;
+        let c = a + segments as u32;
+        let d = b + segments as u32;
+        geo.add_tri(a, c, d);
+        geo.add_tri(a, d, b);
+    }
+
+    if caps {
+        let top = geo.add_point(Vec3::new(0.0, half, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        let bottom = geo.add_point(Vec3::new(0.0, -half, 0.0), Vec3::NEG_Y, Vec3::ONE, 1.0);
+        let top_base = geo.positions.len() as u32;
+        for i in 0..segments {
+            let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            geo.add_point(
+                Vec3::new(cos * radius, half, sin * radius),
+                Vec3::Y,
+                Vec3::ONE,
+                1.0,
+            );
+        }
+        let bottom_base = geo.positions.len() as u32;
+        for i in 0..segments {
+            let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            geo.add_point(
+                Vec3::new(cos * radius, -half, sin * radius),
+                Vec3::NEG_Y,
+                Vec3::ONE,
+                1.0,
+            );
+        }
+        for i in 0..segments {
+            let a = i as u32;
+            let b = ((i + 1) % segments) as u32;
+            let top_a = top_base + a;
+            let top_b = top_base + b;
+            let bottom_a = bottom_base + a;
+            let bottom_b = bottom_base + b;
+            geo.add_tri(top, top_b, top_a);
+            geo.add_tri(bottom, bottom_a, bottom_b);
+        }
+    }
+    geo
+}
+
+/// Cone with its tip at +Y and its base at -Y.
+pub fn cone_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometry {
+    let segments = segments.clamp(3, 256) as usize;
+    let radius = radius.max(0.0005);
+    let half = height.max(0.001) * 0.5;
+    let mut geo = Geometry::with_capacity(segments + 3, segments * 2);
+
+    let apex = geo.add_point(Vec3::new(0.0, half, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+    let slope = height.max(0.001);
+    let base = geo.positions.len() as u32;
+    for i in 0..segments {
+        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+        let (sin, cos) = angle.sin_cos();
+        let normal = Vec3::new(cos * slope, radius, sin * slope).normalize_or(Vec3::Y);
+        geo.add_point(
+            Vec3::new(cos * radius, -half, sin * radius),
+            normal,
+            Vec3::ONE,
+            1.0,
+        );
+    }
+
+    for i in 0..segments {
+        let a = base + i as u32;
+        let b = base + ((i + 1) % segments) as u32;
+        geo.add_tri(apex, b, a);
+    }
+
+    if caps {
+        let center = geo.add_point(Vec3::new(0.0, -half, 0.0), Vec3::NEG_Y, Vec3::ONE, 1.0);
+        let cap_base = geo.positions.len() as u32;
+        for i in 0..segments {
+            let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            geo.add_point(
+                Vec3::new(cos * radius, -half, sin * radius),
+                Vec3::NEG_Y,
+                Vec3::ONE,
+                1.0,
+            );
+        }
+        for i in 0..segments {
+            let a = cap_base + i as u32;
+            let b = cap_base + ((i + 1) % segments) as u32;
+            geo.add_tri(center, a, b);
+        }
+    }
+    geo
+}
+
+/// Filled disc in the XZ plane, facing +Y.
+pub fn circle_mesh(radius: f32, segments: u32) -> Geometry {
+    let segments = segments.clamp(3, 512) as usize;
+    let radius = radius.max(0.0005);
+    let mut geo = Geometry::with_capacity(segments + 1, segments);
+
+    let center = geo.add_point(Vec3::ZERO, Vec3::Y, Vec3::ONE, 1.0);
+    for i in 0..segments {
+        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+        let (sin, cos) = angle.sin_cos();
+        geo.add_point(
+            Vec3::new(cos * radius, 0.0, sin * radius),
+            Vec3::Y,
+            Vec3::ONE,
+            1.0,
+        );
+    }
+    for i in 0..segments {
+        let a = 1 + i as u32;
+        let b = 1 + ((i + 1) % segments) as u32;
+        geo.add_tri(center, b, a);
+    }
+    geo
+}
+
+/// A straight point-only line centred on the origin along X, the template that
+/// Sweep turns into a tube and Copy to Points instances on. The viewport draws
+/// a small cross per point in wireframe mode.
+pub fn line_points(length: f32, points: u32) -> Geometry {
+    let count = points.clamp(2, 512) as usize;
+    let length = length.max(0.01);
+    let mut geo = Geometry::with_capacity(count, 0);
+    for i in 0..count {
+        let x = (i as f32 / (count - 1) as f32 - 0.5) * length;
+        geo.add_point(Vec3::new(x, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+    }
+    geo
+}
+
+/// A thin, three-sided tube between two points. Camera frustums and light
+/// gizmos use this instead of unbounded screen-space lines, so they depth-sort
+/// and shade like the rest of the scene.
+pub fn segment_mesh(a: Vec3, b: Vec3, radius: f32, sides: u32) -> Geometry {
+    let direction = (b - a).normalize_or_zero();
+    if direction == Vec3::ZERO {
+        return Geometry::new();
+    }
+    let sides = sides.clamp(3, 16) as usize;
+    let radius = radius.max(0.0005);
+    let reference = if direction.dot(Vec3::Y).abs() > 0.95 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let right = direction.cross(reference).normalize_or(Vec3::X);
+    let up = right.cross(direction).normalize_or(Vec3::Z);
+    let mut geo = Geometry::with_capacity(sides * 2 + 2, sides * 2);
+
+    let ring = |center: Vec3, geo: &mut Geometry| {
+        let mut first = 0;
+        for i in 0..sides {
+            let angle = std::f32::consts::TAU * i as f32 / sides as f32;
+            let normal = right * angle.cos() + up * angle.sin();
+            let index = geo.add_point(center + normal * radius, normal, Vec3::ONE, 1.0);
+            if i == 0 {
+                first = index;
+            }
+        }
+        first
+    };
+    let start = ring(a, &mut geo);
+    let end = ring(b, &mut geo);
+    for i in 0..sides as u32 {
+        let next = (i + 1) % sides as u32;
+        let a0 = start + i;
+        let b0 = start + next;
+        let a1 = end + i;
+        let b1 = end + next;
+        geo.add_tri(a0, b0, b1);
+        geo.add_tri(a0, b1, a1);
+    }
+    geo
+}
+
+/// The five Platonic solids, flat shaded and oriented outward.
+pub fn platonic_mesh(shape: usize, radius: f32) -> Geometry {
+    let radius = radius.max(0.001);
+    let (vertices, faces): (Vec<Vec3>, Vec<[u32; 3]>) = match shape {
+        1 => {
+            let side = radius * 2.0 / 3.0_f32.sqrt();
+            return box_mesh(Vec3::splat(side), 1);
+        }
+        2 => (
+            vec![
+                Vec3::X,
+                Vec3::NEG_X,
+                Vec3::Y,
+                Vec3::NEG_Y,
+                Vec3::Z,
+                Vec3::NEG_Z,
+            ],
+            vec![
+                [0, 2, 4],
+                [2, 1, 4],
+                [1, 3, 4],
+                [3, 0, 4],
+                [2, 0, 5],
+                [1, 2, 5],
+                [3, 1, 5],
+                [0, 3, 5],
+            ],
+        ),
+        3 => {
+            let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+            let r = 1.0 / t;
+            (
+                vec![
+                    Vec3::new(-1.0, -1.0, -1.0),
+                    Vec3::new(-1.0, -1.0, 1.0),
+                    Vec3::new(-1.0, 1.0, -1.0),
+                    Vec3::new(-1.0, 1.0, 1.0),
+                    Vec3::new(1.0, -1.0, -1.0),
+                    Vec3::new(1.0, -1.0, 1.0),
+                    Vec3::new(1.0, 1.0, -1.0),
+                    Vec3::new(1.0, 1.0, 1.0),
+                    Vec3::new(0.0, -r, -t),
+                    Vec3::new(0.0, -r, t),
+                    Vec3::new(0.0, r, -t),
+                    Vec3::new(0.0, r, t),
+                    Vec3::new(-r, -t, 0.0),
+                    Vec3::new(-r, t, 0.0),
+                    Vec3::new(r, -t, 0.0),
+                    Vec3::new(r, t, 0.0),
+                    Vec3::new(-t, 0.0, -r),
+                    Vec3::new(t, 0.0, -r),
+                    Vec3::new(-t, 0.0, r),
+                    Vec3::new(t, 0.0, r),
+                ],
+                vec![
+                    [3, 11, 7],
+                    [3, 7, 15],
+                    [3, 15, 13],
+                    [7, 19, 17],
+                    [7, 17, 6],
+                    [7, 6, 15],
+                    [17, 4, 8],
+                    [17, 8, 10],
+                    [17, 10, 6],
+                    [8, 0, 16],
+                    [8, 16, 2],
+                    [8, 2, 10],
+                    [0, 12, 1],
+                    [0, 1, 18],
+                    [0, 18, 16],
+                    [6, 10, 2],
+                    [6, 2, 13],
+                    [6, 13, 15],
+                    [2, 16, 18],
+                    [2, 18, 3],
+                    [2, 3, 13],
+                    [18, 1, 9],
+                    [18, 9, 11],
+                    [18, 11, 3],
+                    [4, 14, 12],
+                    [4, 12, 0],
+                    [4, 0, 8],
+                    [11, 9, 5],
+                    [11, 5, 19],
+                    [11, 19, 7],
+                    [19, 5, 14],
+                    [19, 14, 4],
+                    [19, 4, 17],
+                    [1, 12, 14],
+                    [1, 14, 5],
+                    [1, 5, 9],
+                ],
+            )
+        }
+        4 => {
+            let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+            (
+                vec![
+                    Vec3::new(-1.0, t, 0.0),
+                    Vec3::new(1.0, t, 0.0),
+                    Vec3::new(-1.0, -t, 0.0),
+                    Vec3::new(1.0, -t, 0.0),
+                    Vec3::new(0.0, -1.0, t),
+                    Vec3::new(0.0, 1.0, t),
+                    Vec3::new(0.0, -1.0, -t),
+                    Vec3::new(0.0, 1.0, -t),
+                    Vec3::new(t, 0.0, -1.0),
+                    Vec3::new(t, 0.0, 1.0),
+                    Vec3::new(-t, 0.0, -1.0),
+                    Vec3::new(-t, 0.0, 1.0),
+                ],
+                vec![
+                    [0, 11, 5],
+                    [0, 5, 1],
+                    [0, 1, 7],
+                    [0, 7, 10],
+                    [0, 10, 11],
+                    [1, 5, 9],
+                    [5, 11, 4],
+                    [11, 10, 2],
+                    [10, 7, 6],
+                    [7, 1, 8],
+                    [3, 9, 4],
+                    [3, 4, 2],
+                    [3, 2, 6],
+                    [3, 6, 8],
+                    [3, 8, 9],
+                    [4, 9, 5],
+                    [2, 4, 11],
+                    [6, 2, 10],
+                    [8, 6, 7],
+                    [9, 8, 1],
+                ],
+            )
+        }
+        _ => (
+            vec![
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(-1.0, -1.0, 1.0),
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(1.0, -1.0, -1.0),
+            ],
+            vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        ),
+    };
+
+    let mut geo = Geometry::with_capacity(faces.len() * 3, faces.len());
+    for face in faces {
+        let a = vertices[face[0] as usize].normalize_or_zero() * radius;
+        let mut b = vertices[face[1] as usize].normalize_or_zero() * radius;
+        let mut c = vertices[face[2] as usize].normalize_or_zero() * radius;
+        let mut normal = (b - a).cross(c - a).normalize_or_zero();
+        if normal.dot((a + b + c) / 3.0) < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+            normal = -normal;
+        }
+        if normal == Vec3::ZERO {
+            continue;
+        }
+        let base = geo.point_count() as u32;
+        geo.add_point(a, normal, Vec3::ONE, 1.0);
+        geo.add_point(b, normal, Vec3::ONE, 1.0);
+        geo.add_point(c, normal, Vec3::ONE, 1.0);
+        geo.add_tri(base, base + 1, base + 2);
+    }
+    geo
+}
+
+/// Linear (midpoint) subdivision, sharing edge midpoints so the surface has no
+/// cracks. Used to add detail before displacement.
+pub fn subdivide(geo: &mut Geometry, iterations: u32) {
+    for _ in 0..iterations.clamp(1, 3) {
+        if geo.tri_count() == 0 {
+            break;
+        }
+        if geo.positions.len() + geo.tri_count() * 3 > MAX_POINTS || geo.tri_count() * 4 > 1_500_000
+        {
+            break;
+        }
+        let old = std::mem::take(&mut geo.indices);
+        let mut cache: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut next = Vec::with_capacity(old.len() * 4);
+        for tri in old.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let ab = midpoint(geo, &mut cache, a, b);
+            let bc = midpoint(geo, &mut cache, b, c);
+            let ca = midpoint(geo, &mut cache, c, a);
+            next.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+        }
+        geo.indices = next;
+        geo.compute_normals();
+    }
+}
+
+fn midpoint(geo: &mut Geometry, cache: &mut HashMap<(u32, u32), u32>, a: u32, b: u32) -> u32 {
+    let key = if a < b { (a, b) } else { (b, a) };
+    if let Some(index) = cache.get(&key) {
+        return *index;
+    }
+    let position = (geo.positions[a as usize] + geo.positions[b as usize]) * 0.5;
+    let color = (geo.colors[a as usize] + geo.colors[b as usize]) * 0.5;
+    let pscale = (geo.pscale[a as usize] + geo.pscale[b as usize]) * 0.5;
+    let index = geo.add_point(position, Vec3::Y, color, pscale);
+    cache.insert(key, index);
+    index
+}
+
+/// Turn every triangle corner into its own point with the face normal, giving
+/// hard/faceted shading. Used by the Subdivide SOP when smooth normals are off.
+pub fn faceted(geo: &mut Geometry) {
+    if geo.tri_count() == 0 || geo.tri_count() * 3 > MAX_POINTS {
+        return;
+    }
+    let mut out = Geometry::with_capacity(geo.tri_count() * 3, geo.tri_count());
+    for tri in geo.indices.chunks_exact(3) {
+        let a = tri[0] as usize;
+        let b = tri[1] as usize;
+        let c = tri[2] as usize;
+        if a >= geo.positions.len() || b >= geo.positions.len() || c >= geo.positions.len() {
+            continue;
+        }
+        let normal = (geo.positions[b] - geo.positions[a])
+            .cross(geo.positions[c] - geo.positions[a])
+            .normalize_or_zero();
+        let base = out.positions.len() as u32;
+        for index in [a, b, c] {
+            out.positions.push(geo.positions[index]);
+            out.normals.push(normal);
+            out.colors.push(geo.colors[index]);
+            out.pscale.push(geo.pscale[index]);
+        }
+        out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    *geo = out;
+}
+
+/// Laplacian smoothing of the point positions.
+pub fn smooth(geo: &mut Geometry, iterations: u32, strength: f32) {
+    let strength = strength.clamp(0.0, 1.0);
+    if geo.is_empty() || strength <= 0.0 || geo.tri_count() == 0 {
+        return;
+    }
+    let count = geo.positions.len();
+    let mut neighbors: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for tri in geo.indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if (a as usize) < count && (b as usize) < count {
+                neighbors[a as usize].push(b);
+                neighbors[b as usize].push(a);
+            }
+        }
+    }
+    for _ in 0..iterations.clamp(1, 32) {
+        let mut next = geo.positions.clone();
+        for i in 0..count {
+            if neighbors[i].is_empty() {
+                continue;
+            }
+            let mut average = Vec3::ZERO;
+            for neighbor in &neighbors[i] {
+                average += geo.positions[*neighbor as usize];
+            }
+            average /= neighbors[i].len() as f32;
+            next[i] = geo.positions[i].lerp(average, strength);
+        }
+        geo.positions = next;
+    }
+    geo.compute_normals();
+}
+
+/// Taper the cross section along an axis.
+pub fn taper(geo: &mut Geometry, end_scale: f32, axis: usize) {
+    if geo.is_empty() {
+        return;
+    }
+    let end_scale = end_scale.max(0.001);
+    let bounds = geo.bounds();
+    let center = bounds.center();
+    let extent = match axis {
+        0 => bounds.size().x,
+        1 => bounds.size().y,
+        _ => bounds.size().z,
+    }
+    .max(0.0001);
+
+    for point in &mut geo.positions {
+        let t = ((axis_value(*point - center, axis)) / extent + 0.5).clamp(0.0, 1.0);
+        let factor = 1.0 + (end_scale - 1.0) * t;
+        match axis {
+            0 => {
+                point.y = center.y + (point.y - center.y) * factor;
+                point.z = center.z + (point.z - center.z) * factor;
+            }
+            1 => {
+                point.x = center.x + (point.x - center.x) * factor;
+                point.z = center.z + (point.z - center.z) * factor;
+            }
+            _ => {
+                point.x = center.x + (point.x - center.x) * factor;
+                point.y = center.y + (point.y - center.y) * factor;
+            }
+        }
+    }
+    geo.compute_normals();
+}
+
+/// Bend around the axis perpendicular to `axis`, more toward the ends.
+pub fn bend(geo: &mut Geometry, angle_degrees: f32, axis: usize) {
+    if geo.is_empty() || angle_degrees.abs() < 0.001 {
+        return;
+    }
+    let bounds = geo.bounds();
+    let center = bounds.center();
+    let extent = match axis {
+        0 => bounds.size().x,
+        1 => bounds.size().y,
+        _ => bounds.size().z,
+    }
+    .max(0.0001);
+    let (rotation_axis, axis_vector) = match axis {
+        0 => (Vec3::Z, Vec3::X),
+        1 => (Vec3::Z, Vec3::Y),
+        _ => (Vec3::X, Vec3::Z),
+    };
+
+    for i in 0..geo.point_count() {
+        let local = geo.positions[i] - center;
+        let t = local.dot(axis_vector) / extent;
+        let rotation = glam::Quat::from_axis_angle(rotation_axis, angle_degrees.to_radians() * t);
+        geo.positions[i] = center + rotation * local;
+        geo.normals[i] = (rotation * geo.normals[i]).normalize_or_zero();
+    }
+}
+
+fn axis_value(v: Vec3, axis: usize) -> f32 {
+    match axis {
+        0 => v.x,
+        1 => v.y,
+        _ => v.z,
+    }
+}
+
+/// Vector noise displacement, with three decorrelated Perlin fields.
+pub fn displace_vector(geo: &mut Geometry, amplitude: f32, frequency: f32, seed: u32) {
+    if geo.is_empty() || amplitude.abs() < 0.0001 {
+        return;
+    }
+    let x = noise::Perlin::new(seed);
+    let y = noise::Perlin::new(seed.wrapping_add(61));
+    let z = noise::Perlin::new(seed.wrapping_add(143));
+    for i in 0..geo.point_count() {
+        let p = geo.positions[i] * frequency;
+        let coords = [p.x as f64, p.y as f64, p.z as f64];
+        let offset = Vec3::new(
+            x.get(coords) as f32,
+            y.get(coords) as f32,
+            z.get(coords) as f32,
+        );
+        geo.positions[i] += offset * amplitude;
+    }
+    if geo.tri_count() > 0 {
+        geo.compute_normals();
+    }
+}
+
+/// Remove points (and their triangles) inside or outside a box.
+pub fn blast(geo: &Geometry, center: Vec3, size: Vec3, invert: bool) -> Geometry {
+    let half = (size.abs() * 0.5).max(Vec3::splat(0.0005));
+    let count = geo.positions.len();
+    let mut remap = vec![u32::MAX; count];
+    let mut out = Geometry::with_capacity(count, geo.tri_count());
+    for i in 0..count {
+        let inside = (geo.positions[i] - center).abs().cmple(half).all();
+        let keep = if invert { inside } else { !inside };
+        if keep {
+            remap[i] = out.add_point(
+                geo.positions[i],
+                geo.normals.get(i).copied().unwrap_or(Vec3::Y),
+                geo.colors.get(i).copied().unwrap_or(Vec3::ONE),
+                geo.pscale.get(i).copied().unwrap_or(1.0),
+            );
+        }
+    }
+    for tri in geo.indices.chunks_exact(3) {
+        let (a, b, c) = (
+            remap[tri[0] as usize],
+            remap[tri[1] as usize],
+            remap[tri[2] as usize],
+        );
+        if a != u32::MAX && b != u32::MAX && c != u32::MAX {
+            out.add_tri(a, b, c);
+        }
+    }
+    out
+}
+
+/// Sample random points on the surface of `geo` with their face normals.
+pub fn scatter(geo: &Geometry, count: usize, seed: u32) -> Geometry {
+    let tris = geo.tri_count();
+    if tris == 0 {
+        return Geometry::new();
+    }
+    let count = count.clamp(1, 100_000).min(MAX_POINTS);
+    let mut cdf = Vec::with_capacity(tris);
+    let mut total = 0.0f32;
+    for tri in geo.indices.chunks_exact(3) {
+        let a = geo.positions[tri[0] as usize];
+        let b = geo.positions[tri[1] as usize];
+        let c = geo.positions[tri[2] as usize];
+        total += (b - a).cross(c - a).length() * 0.5;
+        cdf.push(total);
+    }
+    if total <= 1e-9 {
+        return Geometry::new();
+    }
+
+    let mut rng = Rng::new(seed as u64);
+    let mut out = Geometry::with_capacity(count, 0);
+    for _ in 0..count {
+        let target = rng.next_f32() * total;
+        let index = cdf.partition_point(|value| *value < target).min(tris - 1);
+        let tri = &geo.indices[index * 3..index * 3 + 3];
+        let a = geo.positions[tri[0] as usize];
+        let b = geo.positions[tri[1] as usize];
+        let c = geo.positions[tri[2] as usize];
+        let r = rng.next_f32().sqrt();
+        let s = rng.next_f32();
+        let w0 = 1.0 - r;
+        let w1 = r * (1.0 - s);
+        let w2 = r * s;
+        let position = a * w0 + b * w1 + c * w2;
+        let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        let color = geo.colors[tri[0] as usize] * w0
+            + geo.colors[tri[1] as usize] * w1
+            + geo.colors[tri[2] as usize] * w2;
+        out.add_point(position, normal, color, 1.0);
+    }
+    out
+}
+
+/// Sweep a circle along an ordered path of points, the Tube-along-a-path
+/// operator: draw a Line and Sweep it into a curved tube.
+pub fn sweep(path: &Geometry, radius: f32, sides: u32, caps: bool) -> Geometry {
+    let path_points = path.point_count();
+    if path_points < 2 {
+        return Geometry::new();
+    }
+    let sides = sides.clamp(3, 64) as usize;
+    let radius = radius.max(0.0005);
+    if path_points.saturating_mul(sides) > MAX_POINTS {
+        return Geometry::new();
+    }
+    let mut geo = Geometry::with_capacity(path_points * sides + sides * 2, path_points * sides * 2);
+
+    for i in 0..path_points {
+        let tangent = if i == 0 {
+            path.positions[1] - path.positions[0]
+        } else if i + 1 == path_points {
+            path.positions[i] - path.positions[i - 1]
+        } else {
+            path.positions[i + 1] - path.positions[i - 1]
+        }
+        .normalize_or(Vec3::Y);
+        let rotation = glam::Quat::from_rotation_arc(Vec3::Y, tangent);
+        for j in 0..sides {
+            let angle = std::f32::consts::TAU * j as f32 / sides as f32;
+            let (sin, cos) = angle.sin_cos();
+            let local = Vec3::new(cos * radius, 0.0, sin * radius);
+            let normal = Vec3::new(cos, 0.0, sin);
+            geo.add_point(
+                path.positions[i] + rotation * local,
+                (rotation * normal).normalize_or_zero(),
+                path.colors[i],
+                path.pscale[i],
+            );
+        }
+    }
+
+    for i in 0..path_points - 1 {
+        for j in 0..sides {
+            let a = (i * sides + j) as u32;
+            let b = (i * sides + (j + 1) % sides) as u32;
+            let c = ((i + 1) * sides + j) as u32;
+            let d = ((i + 1) * sides + (j + 1) % sides) as u32;
+            geo.add_tri(a, c, d);
+            geo.add_tri(a, d, b);
+        }
+    }
+
+    if caps {
+        let start_tangent = (path.positions[1] - path.positions[0]).normalize_or(Vec3::Y);
+        let end_tangent = (path.positions[path_points - 1] - path.positions[path_points - 2])
+            .normalize_or(Vec3::Y);
+        let start_rotation = glam::Quat::from_rotation_arc(Vec3::Y, start_tangent);
+        let end_rotation = glam::Quat::from_rotation_arc(Vec3::Y, end_tangent);
+
+        let start_center = geo.add_point(path.positions[0], -start_tangent, path.colors[0], 1.0);
+        let start_base = geo.positions.len() as u32;
+        for j in 0..sides {
+            let angle = std::f32::consts::TAU * j as f32 / sides as f32;
+            let (sin, cos) = angle.sin_cos();
+            let local = Vec3::new(cos * radius, 0.0, sin * radius);
+            geo.add_point(
+                path.positions[0] + start_rotation * local,
+                -start_tangent,
+                path.colors[0],
+                1.0,
+            );
+        }
+        for j in 0..sides {
+            let a = start_base + j as u32;
+            let b = start_base + ((j + 1) % sides) as u32;
+            geo.add_tri(start_center, a, b);
+        }
+
+        let end_center = geo.add_point(
+            path.positions[path_points - 1],
+            end_tangent,
+            path.colors[path_points - 1],
+            1.0,
+        );
+        let end_base = geo.positions.len() as u32;
+        for j in 0..sides {
+            let angle = std::f32::consts::TAU * j as f32 / sides as f32;
+            let (sin, cos) = angle.sin_cos();
+            let local = Vec3::new(cos * radius, 0.0, sin * radius);
+            geo.add_point(
+                path.positions[path_points - 1] + end_rotation * local,
+                end_tangent,
+                path.colors[path_points - 1],
+                1.0,
+            );
+        }
+        for j in 0..sides {
+            let a = end_base + j as u32;
+            let b = end_base + ((j + 1) % sides) as u32;
+            geo.add_tri(end_center, b, a);
+        }
+    }
+    geo
+}
+
+/// PolyExtrude-style offset surface: move the surface along its normals and
+/// bridge the boundary with side walls, making a solid shell from an open
+/// surface (a grid or a disc) and an inflated shell from a closed one.
+pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
+    if geo.is_empty() || geo.tri_count() == 0 || distance.abs() < 1e-8 {
+        return geo.clone();
+    }
+    let mut source = geo.clone();
+    if source.normals.len() != source.positions.len() {
+        source.compute_normals();
+    }
+    let count = source.point_count();
+    let offset = count as u32;
+    let sign = if distance >= 0.0 { 1.0 } else { -1.0 };
+
+    // Closed shell: the authored surface becomes the back face (facing
+    // against the extrusion direction) and the offset surface the front.
+    // The offset is `position + normal * distance`, so `sign` describes which
+    // way that offset actually travels.
+    let mut out = source.clone();
+    for normal in &mut out.normals {
+        *normal *= -sign;
+    }
+    if sign > 0.0 {
+        reverse_triangles(&mut out.indices);
+    }
+    for i in 0..count {
+        out.add_point(
+            source.positions[i] + source.normals[i] * distance,
+            source.normals[i] * sign,
+            source.colors[i],
+            source.pscale[i],
+        );
+    }
+    for tri in source.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] + offset, tri[1] + offset, tri[2] + offset);
+        if sign > 0.0 {
+            out.add_tri(a, b, c);
+        } else {
+            out.add_tri(a, c, b);
+        }
+    }
+
+    // Directed edges that appear exactly once are the boundary of the surface.
+    let mut counts: HashMap<(u32, u32), u8> = HashMap::new();
+    for tri in source.indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            *counts
+                .entry(if a < b { (a, b) } else { (b, a) })
+                .or_insert(0) += 1;
+        }
+    }
+    for tri in source.indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if counts.get(&key).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            let pa = source.positions[a as usize];
+            let pb = source.positions[b as usize];
+            let na = source.normals[a as usize];
+            let nb = source.normals[b as usize];
+            // The side wall faces out of the surface: along a boundary edge
+            // the interior of a front-facing polygon lies to the left, so the
+            // outward side is the edge direction cross the surface normal.
+            // That stays outward for a negative distance too; only the bridge
+            // winding changes because the offset surface is then below the
+            // original.
+            let wall = (pb - pa).cross((na + nb) * 0.5).normalize_or_zero();
+            let base = out.point_count() as u32;
+            out.add_point(pa, wall, source.colors[a as usize], 1.0);
+            out.add_point(pb, wall, source.colors[b as usize], 1.0);
+            out.add_point(pb + nb * distance, wall, source.colors[b as usize], 1.0);
+            out.add_point(pa + na * distance, wall, source.colors[a as usize], 1.0);
+            if sign > 0.0 {
+                out.add_tri(base, base + 1, base + 2);
+                out.add_tri(base, base + 2, base + 3);
+            } else {
+                out.add_tri(base, base + 2, base + 1);
+                out.add_tri(base, base + 3, base + 2);
+            }
+        }
+    }
+    out
+}
+
+/// Reverse every triangle's winding in place.
+fn reverse_triangles(indices: &mut [u32]) {
+    for tri in indices.chunks_exact_mut(3) {
+        tri.swap(1, 2);
+    }
+}
+
+/// Parse Wavefront OBJ text into a triangle stream. The parser handles
+/// positions (with optional per-vertex colour), normals, faces of any size
+/// (fanned into triangles) and negative indices.
+pub fn parse_obj(text: &str) -> Result<Geometry, String> {
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut normals: Vec<Vec3> = Vec::new();
+    let mut colors: Vec<Vec3> = Vec::new();
+    let mut geo = Geometry::with_capacity(256, 256);
+    let mut map: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut faces = 0usize;
+    let mut needs_normals = false;
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("v") => {
+                let values: Vec<f32> = parts.filter_map(|value| value.parse().ok()).collect();
+                if values.len() >= 3 {
+                    positions.push(Vec3::new(values[0], values[1], values[2]));
+                    colors.push(if values.len() >= 6 {
+                        Vec3::new(values[3], values[4], values[5])
+                    } else {
+                        Vec3::ONE
+                    });
+                }
+            }
+            Some("vn") => {
+                let values: Vec<f32> = parts.filter_map(|value| value.parse().ok()).collect();
+                if values.len() >= 3 {
+                    normals.push(Vec3::new(values[0], values[1], values[2]));
+                }
+            }
+            Some("f") => {
+                let mut corners = Vec::new();
+                for corner in parts {
+                    let mut split = corner.split('/');
+                    let position = split.next().and_then(|value| value.parse::<i64>().ok());
+                    let _texture = split.next();
+                    let normal = split.next().and_then(|value| value.parse::<i64>().ok());
+                    let Some(position) = position else {
+                        continue;
+                    };
+                    corners.push((position, normal.unwrap_or(0)));
+                }
+                if corners.len() < 3 {
+                    continue;
+                }
+                let mut indices = Vec::with_capacity(corners.len());
+                for (position, normal) in corners {
+                    let position = resolve_index(position, positions.len());
+                    let normal = resolve_index(normal, normals.len());
+                    let Some(position) = position else {
+                        continue;
+                    };
+                    let normal_index = normal.filter(|normal| *normal < normals.len());
+                    let normal = normal_index
+                        .and_then(|normal| normals.get(normal).copied())
+                        .filter(|normal| normal.length_squared() > 1e-8);
+                    if normal.is_none() {
+                        needs_normals = true;
+                    }
+                    let key = (position, normal_index.unwrap_or(usize::MAX));
+                    let index = if let Some(index) = map.get(&key) {
+                        *index
+                    } else {
+                        let point = positions[position];
+                        let color = colors.get(position).copied().unwrap_or(Vec3::ONE);
+                        let index = geo.add_point(point, normal.unwrap_or(Vec3::Y), color, 1.0);
+                        map.insert(key, index);
+                        index
+                    };
+                    indices.push(index);
+                }
+                if indices.len() < 3 {
+                    continue;
+                }
+                for i in 1..indices.len() - 1 {
+                    geo.add_tri(indices[0], indices[i], indices[i + 1]);
+                }
+                faces += 1;
+            }
+            _ => {}
+        }
+    }
+
+    if faces == 0 || geo.is_empty() {
+        return Err("no faces in the OBJ file".to_string());
+    }
+    if needs_normals
+        || geo
+            .normals
+            .iter()
+            .all(|normal| normal.length_squared() < 1e-8)
+    {
+        geo.compute_normals();
+    }
+    Ok(geo)
+}
+
+fn resolve_index(index: i64, count: usize) -> Option<usize> {
+    if count == 0 || index == 0 {
+        return None;
+    }
+    let resolved = if index < 0 {
+        count as i64 + index
+    } else {
+        index - 1
+    };
+    if resolved < 0 || resolved as usize >= count {
+        return None;
+    }
+    Some(resolved as usize)
+}
+
+/// Small deterministic PRNG (PCG style), used by Scatter.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(6364136223846793005).wrapping_add(1))
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u32
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        self.next_u32() as f32 / u32::MAX as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Count triangles whose winding disagrees with the normals stored on
+    /// their corners. Outward-facing geometry must produce a geometric normal
+    /// in the same hemisphere as the vertex normals, otherwise backface
+    /// culling makes solids look hollow and the shaded side flickers as the
+    /// camera orbits.
+    fn winding_errors(geometry: &Geometry) -> usize {
+        geometry
+            .indices
+            .chunks_exact(3)
+            .filter(|tri| {
+                let a = geometry.positions[tri[0] as usize];
+                let b = geometry.positions[tri[1] as usize];
+                let c = geometry.positions[tri[2] as usize];
+                let face = (b - a).cross(c - a);
+                let normal = (geometry.normals[tri[0] as usize]
+                    + geometry.normals[tri[1] as usize]
+                    + geometry.normals[tri[2] as usize])
+                    .normalize_or_zero();
+                face.dot(normal) <= 0.0
+            })
+            .count()
+    }
+
+    #[test]
+    fn every_generator_winds_outward() {
+        let generators = [
+            ("box", box_mesh(Vec3::splat(2.0), 4)),
+            ("sphere", sphere_mesh(1.0, 16)),
+            ("grid", grid_mesh(Vec2::splat(2.0), 6)),
+            ("torus", torus_mesh(1.4, 0.45, 24, 12)),
+            ("tube", tube_mesh(0.6, 2.0, 16, true)),
+            ("cone", cone_mesh(0.7, 1.8, 16, true)),
+            ("circle", circle_mesh(1.0, 24)),
+            ("platonic icosahedron", platonic_mesh(2, 1.0)),
+        ];
+        for (name, geometry) in generators {
+            assert_eq!(
+                winding_errors(&geometry),
+                0,
+                "{name} has triangles wound against their normals"
+            );
+        }
+    }
+
+    #[test]
+    fn swept_and_extruded_surfaces_wind_outward() {
+        let path = line_points(4.0, 8);
+        let sweep = sweep(&path, 0.3, 10, true);
+        assert_eq!(winding_errors(&sweep), 0, "sweep winding");
+
+        for distance in [-0.5, 0.5] {
+            let shell = extrude(&grid_mesh(Vec2::splat(2.0), 3), distance);
+            assert_eq!(winding_errors(&shell), 0, "extrude winding {distance}");
+            assert!(shell.bounds().is_valid());
+            // A grid extruded into a slab is convex: every face, including the
+            // side walls, must point away from the slab centre. Checking the
+            // geometry rather than the stored normals catches a wall that is
+            // wound inward for a negative distance.
+            let centre = shell.bounds().center();
+            for tri in shell.indices.chunks_exact(3) {
+                let a = shell.positions[tri[0] as usize];
+                let b = shell.positions[tri[1] as usize];
+                let c = shell.positions[tri[2] as usize];
+                let face = (b - a).cross(c - a).normalize_or_zero();
+                let out = (a + b + c) / 3.0 - centre;
+                assert!(
+                    face.dot(out) > -1e-4,
+                    "extrude {distance} has an inward face at {a:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_platonic_solid_has_closed_flat_faces() {
+        for (shape, triangles, points) in [
+            (0, 4, 12),
+            (1, 12, 24),
+            (2, 8, 24),
+            (3, 36, 108),
+            (4, 20, 60),
+        ] {
+            let geo = platonic_mesh(shape, 1.0);
+            assert_eq!(geo.tri_count(), triangles, "shape {shape}");
+            assert_eq!(geo.point_count(), points, "shape {shape}");
+            let bounds = geo.bounds();
+            assert!(bounds.is_valid(), "shape {shape}");
+            assert!(bounds.radius() > 0.5, "shape {shape}");
+        }
+    }
+
+    #[test]
+    fn segment_mesh_has_end_rings() {
+        let geo = segment_mesh(Vec3::ZERO, Vec3::X * 2.0, 0.05, 4);
+        assert_eq!(geo.point_count(), 8);
+        assert_eq!(geo.tri_count(), 8);
+        assert!(geo.bounds().is_valid());
+    }
+}

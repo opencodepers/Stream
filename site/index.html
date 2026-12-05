@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stream — Procedural 3D, node by node</title>
+  <meta name="description" content="Stream is a native procedural modeling workspace for people who think in networks. Wire SOPs, shape geometry live, and key the shot in one fast Rust app.">
+  <meta name="theme-color" content="#08090b">
+  <meta property="og:title" content="Stream — Procedural 3D, node by node">
+  <meta property="og:description" content="A fast, focused SOP workspace built with Rust, egui and wgpu.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/img/hero.png">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="index.html" aria-label="Stream home">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M16 2.8 27.4 9.3v13.4L16 29.2 4.6 22.7V9.3L16 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="m13 11.4 8.4 4.6-8.4 4.6v-9.2Z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span>Stream</span>
+      </a>
+
+      <nav class="nav__links" id="nav-links" aria-label="Primary">
+        <a class="nav__link" href="#features">Features</a>
+        <a class="nav__link" href="#workflow">Workflow</a>
+        <a class="nav__link" href="#stack">Under the hood</a>
+        <a class="nav__link" href="docs/index.html">Docs</a>
+      </nav>
+
+      <div class="nav__spacer"></div>
+      <div class="nav__actions">
+        <a class="button button--ghost" href="docs/index.html#install">Build from source</a>
+        <a class="button button--primary" href="docs/index.html">
+          Read the docs
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6"/>
+          </svg>
+        </a>
+        <button class="menu-toggle" id="menu-toggle" type="button" aria-controls="nav-links" aria-expanded="false" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero__grid">
+        <div class="hero__copy" data-reveal>
+          <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Procedural 3D, native</p>
+          <h1>Build worlds,<br><span class="grad">node by node.</span></h1>
+          <p class="hero__lede">
+            Stream is a focused procedural modeling workspace for people who think in networks.
+            Wire <strong>SOPs</strong>, bring in OBJ, STL, glTF or FBX models, shape geometry in
+            a live viewport, and key the shot — in one fast app that starts in a second.
+          </p>
+          <div class="hero__cta">
+            <a class="button button--primary button--lg" href="docs/index.html">
+              Read the docs
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
+              </svg>
+            </a>
+            <a class="button button--ghost button--lg" href="#features">See what’s inside</a>
+          </div>
+          <dl class="hero__stats">
+            <div><dt>33</dt><dd>operators built in</dd></div>
+            <div><dt>01</dt><dd>native process</dd></div>
+            <div><dt>0</dt><dd>sign-ins</dd></div>
+          </dl>
+        </div>
+
+        <div class="hero__visual" data-reveal>
+          <div class="window">
+            <div class="window__bar" aria-hidden="true">
+              <span class="window__dot"></span>
+              <span class="window__dot"></span>
+              <span class="window__dot"></span>
+              <span class="window__title">Stream — Build workspace</span>
+              <span class="window__tag">0.1</span>
+            </div>
+            <img src="assets/img/hero.png" width="1580" height="950" alt="The Stream workspace showing a shaded torus, SOP network, parameter sliders and a wide timeline." fetchpriority="high">
+          </div>
+          <div class="float-card float-card--sop" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="3" width="16" height="6" rx="1.4"/><rect x="4" y="15" width="16" height="6" rx="1.4"/><path d="M12 9v6"/>
+            </svg>
+            33 operators, with cameras and lights
+          </div>
+          <div class="float-card float-card--gpu" aria-hidden="true">
+            <span class="live-dot"></span>Live wgpu viewport
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="spec-strip" aria-label="Product summary">
+      <div class="wrap spec-strip__inner">
+        <span>Generators</span>
+        <span>Modifiers</span>
+        <span>Combiners</span>
+        <span>Keyframes</span>
+        <span>Model import</span>
+        <span>OBJ export</span>
+        <span>JSON scenes</span>
+        <span>Rust + wgpu</span>
+      </div>
+    </div>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="kicker">A small, sharp toolset</span>
+          <h2>Everything between the primitive and the final frame.</h2>
+          <p>
+            No hidden modes. No browser wrapped around a renderer. Stream keeps the whole
+            procedural loop in one window, with controls that stay out of the way.
+          </p>
+        </div>
+
+        <div class="bento">
+          <article class="card card--network" data-reveal>
+            <h3>The network is the interface.</h3>
+            <p>Drop an operator, wire the output to the next input, and double-click to set the display flag. The graph is the scene.</p>
+            <span class="card__hint">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 2 4.5 13H11l-1 9 8.5-11H12l1-9Z"/>
+              </svg>
+              Tab to add · Home to frame
+            </span>
+
+            <div class="node-map" aria-hidden="true">
+              <svg class="node-map__edges" viewBox="0 0 630 258" preserveAspectRatio="none" fill="none">
+                <path d="M86 76 C86 118 275 70 275 104" stroke="rgba(255,255,255,.2)" stroke-width="1"/>
+                <path d="M275 158 C275 202 464 138 464 171" stroke="rgba(91,155,255,.55)" stroke-width="1.3"/>
+                <circle cx="86" cy="76" r="2.6" fill="#5b9bff"/>
+                <circle cx="275" cy="104" r="2.6" fill="#5b9bff"/>
+                <circle cx="275" cy="158" r="2.6" fill="#5b9bff"/>
+                <circle cx="464" cy="171" r="2.6" fill="#5b9bff"/>
+              </svg>
+              <div class="node node--a">
+                <span class="node__name">grid</span>
+                <span class="node__meta">generator</span>
+              </div>
+              <div class="node node--b">
+                <span class="node__name">mountain</span>
+                <span class="node__meta">modifier</span>
+              </div>
+              <div class="node node--c">
+                <span class="node__name">color</span>
+                <span class="node__meta">display</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="card card--viewport" data-reveal>
+            <div class="card__media card__media--viewport">
+              <img src="assets/img/viewport.png" width="1048" height="658" alt="Shaded viewport in Stream with a torus and viewport rails.">
+            </div>
+            <div class="card__overlay">
+              <h3>Shade it while you shape it.</h3>
+              <p>A real-time wgpu viewport with selection, transform tools, grid and wireframe display.</p>
+            </div>
+          </article>
+
+          <article class="card card--tall" data-reveal>
+            <div class="card__body card__body--cache">
+              <h3>Edit one node. Rebuild one branch.</h3>
+              <p>Every SOP caches geometry by revision, frame and upstream signature. A slider edit only re-evaluates the nodes downstream of it.</p>
+              <div class="cache-flow" aria-hidden="true">
+                <span class="cache-chip">revision 12</span>
+                <span class="cache-arrow">+</span>
+                <span class="cache-chip">frame 1</span>
+                <span class="cache-arrow">=</span>
+                <span class="cache-hit">cache hit</span>
+              </div>
+              <p class="cache-note">Unchanged geometry is shared, not copied.</p>
+              <div class="cache-graph" aria-hidden="true">
+                <span class="cg-node">grid</span>
+                <span class="cg-link"></span>
+                <span class="cg-node">mountain</span>
+                <span class="cg-link"></span>
+                <span class="cg-node cg-node--dirty">color</span>
+                <span class="cg-link"></span>
+                <span class="cg-node">null</span>
+              </div>
+              <span class="cache-caption">dirty node · downstream rebuild</span>
+            </div>
+          </article>
+
+          <article class="card card--tall" data-reveal>
+            <div class="card__body card__body--ruler">
+              <h3>A timeline with room to breathe.</h3>
+              <p>Transport, range and FPS sit on one line. The ruler gets the rest of the width — 108 pixels of it.</p>
+              <div class="mini-ruler" aria-hidden="true">
+                <div class="mini-ruler__ticks">
+                  <span style="--n:1"></span><span style="--n:24"></span><span style="--n:48"></span><span style="--n:72"></span><span style="--n:96"></span><span style="--n:120"></span><span style="--n:144"></span><span style="--n:168"></span><span style="--n:192"></span><span style="--n:216"></span><span style="--n:240"></span>
+                </div>
+                <div class="mini-ruler__head">
+                  <span>1</span>
+                </div>
+                <div class="mini-ruler__labels"><span>1</span><span>48</span><span>96</span><span>144</span><span>192</span><span>240</span></div>
+              </div>
+              <div class="mini-fields" aria-hidden="true">
+                <span><em>In</em> 1</span>
+                <span><em>Out</em> 240</span>
+                <span><em>FPS</em> 24</span>
+              </div>
+              <div class="mini-keylane" aria-hidden="true">
+                <span style="--p:2%"></span>
+                <span style="--p:40%"></span>
+                <span style="--p:80%"></span>
+              </div>
+              <p class="mini-note">Three keys · one animated channel</p>
+            </div>
+          </article>
+
+          <article class="card card--tall" data-reveal>
+            <div class="card__body card__body--json">
+              <h3>Scenes are just JSON.</h3>
+              <p>Every node, wire and key is plain data. Read it, diff it, generate it — no lock-in, no binary blob.</p>
+              <pre class="json-sample" aria-label="Example scene JSON"><code>{
+  <span class="j-key">"app"</span>: <span class="j-str">"stream"</span>,
+  <span class="j-key">"version"</span>: <span class="j-num">2</span>,
+  <span class="j-key">"nodes"</span>: [
+    { <span class="j-key">"kind"</span>: <span class="j-str">"Torus"</span> },
+    { <span class="j-key">"kind"</span>: <span class="j-str">"Transform"</span> }
+  ],
+  <span class="j-key">"display"</span>: <span class="j-num">1</span>
+}</code></pre>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--tight" id="workflow">
+      <div class="wrap">
+        <div class="section-head" data-reveal>
+          <span class="kicker">The loop</span>
+          <h2>Three moves. Then the shot.</h2>
+        </div>
+
+        <div class="workflow" data-reveal>
+          <article class="step">
+            <span class="step__number">01</span>
+            <h3>Drop a primitive.</h3>
+            <p>Start with a box, sphere, tube, torus or a grid, or drop an OBJ, STL, glTF or FBX model onto the window. Everything new lands on the grid, centred and ready to edit.</p>
+            <span class="step__tag">Shelf · <kbd>Tab</kbd> · drag a model in</span>
+          </article>
+          <article class="step">
+            <span class="step__number">02</span>
+            <h3>Wire the network.</h3>
+            <p>Stack modifiers, merge branches, scatter copies. The display flag decides what the viewport shows.</p>
+            <span class="step__tag">Drag ports · double-click to display</span>
+          </article>
+          <article class="step">
+            <span class="step__number">03</span>
+            <h3>Key it and go.</h3>
+            <p>Animate any parameter, play the range, then export the evaluated geometry as OBJ or save the scene as JSON.</p>
+            <span class="step__tag"><kbd>Shift</kbd> + <kbd>K</kbd> keys every channel</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <div class="craft">
+          <div class="craft__copy" data-reveal>
+            <span class="kicker">Craft, not chrome</span>
+            <h2>The details are the product.</h2>
+            <p>
+              Stream borrows the discipline of a professional DCC and the restraint of a
+              modern desktop app: one border where you need one, none where you don’t.
+            </p>
+            <ul class="checklist">
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+                <span><strong>One icon language.</strong> Lucide geometry throughout the rails, shelves and toolbars — never a mixed set.</span>
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+                <span><strong>Borders that mean something.</strong> Inputs are fields, not ghosts. Panels meet at a single quiet line.</span>
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+                <span><strong>A timeline with presence.</strong> The transport stays compact; the ruler owns the width it deserves.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="craft__media" data-reveal>
+            <div class="shot shot--timeline">
+              <img src="assets/img/timeline.png" width="1580" height="132" alt="Stream timeline showing transport controls, frame fields, playback and a full-width ruler.">
+            </div>
+            <div class="detail-row">
+              <div class="shot">
+                <img src="assets/img/parameters.png" width="506" height="332" alt="Stream parameter pane with sliders, key diamonds and a display flag.">
+              </div>
+              <div class="shot">
+                <img src="assets/img/network.png" width="506" height="328" alt="Stream network pane with a Torus node and its output port.">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--tight" id="stack">
+      <div class="wrap">
+        <div class="stack" data-reveal>
+          <div>
+            <span class="kicker">Under the hood</span>
+            <h2>Small stack.<br>Serious output.</h2>
+            <p>
+              A native Rust binary with an immediate-mode UI and a GPU renderer.
+              No Electron, no webview, no daemon. One process, one window, one scene.
+            </p>
+            <div class="hero__cta">
+              <a class="button button--primary" href="docs/index.html#install">Build Stream</a>
+              <a class="text-link" href="docs/index.html#architecture">
+                Read the architecture
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </a>
+            </div>
+          </div>
+          <div class="stack__list" aria-label="Stream technology stack">
+            <div class="stack__item"><strong>Rust</strong><span>native binary</span></div>
+            <div class="stack__item"><strong>egui</strong><span>immediate-mode UI</span></div>
+            <div class="stack__item"><strong>wgpu</strong><span>live 3D viewport</span></div>
+            <div class="stack__item"><strong>serde</strong><span>JSON scenes</span></div>
+            <div class="stack__item"><strong>petgraph</strong><span>SOP network</span></div>
+            <div class="stack__item"><strong>Lucide</strong><span>icon system</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--tight">
+      <div class="wrap">
+        <div class="docs-call" data-reveal>
+          <div class="docs-call__grid">
+            <div>
+              <span class="kicker">From zero to a shaded torus</span>
+              <h2>Start in under a minute.</h2>
+              <p>
+                If you have Rust installed, you already have everything you need.
+                Clone the repository, build, and Stream opens to an empty SOP network.
+              </p>
+              <div class="hero__cta">
+                <a class="button button--primary button--lg" href="docs/index.html#install">Install guide</a>
+                <a class="button button--ghost button--lg" href="docs/index.html#viewport">Learn the viewport</a>
+              </div>
+            </div>
+            <div class="terminal" role="img" aria-label="Terminal commands: cargo run --release; cargo run -- --shot frame.png">
+              <div class="terminal__bar" aria-hidden="true"><span></span><span></span><span></span><em>shell</em></div>
+              <pre><span class="prompt">$</span> <span class="cmd">cargo run</span> <span class="flag">--release</span>
+<span class="prompt">›</span> <span class="cmd">stream</span> · press <span class="flag">Tab</span> in the network
+<span class="prompt">$</span> <span class="cmd">cargo run</span> <span class="flag">-- --shot frame.png</span></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer__top">
+        <div class="footer__brand">
+          <a class="brand" href="index.html">
+            <span class="brand__mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path d="M16 2.8 27.4 9.3v13.4L16 29.2 4.6 22.7V9.3L16 2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <path d="m13 11.4 8.4 4.6-8.4 4.6v-9.2Z" fill="currentColor"/>
+              </svg>
+            </span>
+            <span>Stream</span>
+          </a>
+          <p>A procedural SOP workspace for people who think in networks.</p>
+        </div>
+        <div class="footer__links">
+          <div class="footer__col">
+            <strong>Product</strong>
+            <a href="#features">Features</a>
+            <a href="#workflow">Workflow</a>
+            <a href="#stack">Under the hood</a>
+          </div>
+          <div class="footer__col">
+            <strong>Reference</strong>
+            <a href="docs/index.html">Documentation</a>
+            <a href="docs/index.html#nodes">Node library</a>
+            <a href="docs/index.html#shortcuts">Shortcuts</a>
+          </div>
+          <div class="footer__col">
+            <strong>Built with</strong>
+            <span>Rust · egui · wgpu</span>
+            <span>Lucide icons · ISC</span>
+            <span>Pretendard · OFL</span>
+          </div>
+        </div>
+      </div>
+      <div class="footer__bottom">
+        <span>© 2026 Stream. Released under the MIT license.</span>
+        <span>Pre-release · SOP engine</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/site.js" defer></script>
+</body>
+</html>

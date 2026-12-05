@@ -1,0 +1,749 @@
+//! Directed acyclic node graph with revision based dirty-flag caching and
+//! frame aware animation evaluation.
+//!
+//! Each node owns a monotonically increasing `revision`, bumped whenever its
+//! parameters change. A node's cache signature is derived from its own revision,
+//! the current frame and the signatures of its inputs, so a single edit (or a
+//! timeline scrub) invalidates exactly the affected node and everything
+//! downstream of it, and nothing else. Unchanged geometry is shared as
+//! `Arc<Geometry>` instead of being cloned or recomputed.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use petgraph::Direction;
+use petgraph::stable_graph::{NodeIndex, StableDiGraph};
+use petgraph::visit::EdgeRef;
+use serde::{Deserialize, Serialize};
+
+use crate::anim::{Anim, Playback};
+use crate::geometry::Geometry;
+use crate::nodes::{self, NodeKind, Value, Values};
+
+pub type NodeId = NodeIndex;
+
+/// A single SOP in the network.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub title: String,
+    pub kind: NodeKind,
+    pub params: Values,
+    pub anim: Anim,
+    /// Node position in graph space.
+    pub pos: [f32; 2],
+    /// Bumped on every parameter or structural change.
+    revision: u64,
+}
+
+impl Node {
+    pub fn new(kind: NodeKind, pos: [f32; 2]) -> Self {
+        Self {
+            title: kind.label().to_string(),
+            kind,
+            params: nodes::defaults(kind),
+            anim: Anim::new(),
+            pos,
+            revision: 0,
+        }
+    }
+
+    /// Parameter values resolved at `frame`.
+    pub fn resolved(&self, frame: f32) -> Values {
+        nodes::resolve(&self.params, &self.anim, frame)
+    }
+
+    pub fn max_inputs(&self) -> usize {
+        nodes::max_inputs(self.kind, &self.params)
+    }
+}
+
+#[derive(Clone)]
+struct CacheEntry {
+    signature: u64,
+    geometry: Arc<Geometry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SceneNode {
+    title: String,
+    kind: NodeKind,
+    params: Values,
+    pos: [f32; 2],
+    #[serde(default)]
+    anim: Anim,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SceneEdge {
+    from: usize,
+    to: usize,
+    slot: u32,
+}
+
+const SCENE_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct Scene {
+    app: String,
+    version: u32,
+    nodes: Vec<SceneNode>,
+    edges: Vec<SceneEdge>,
+    display: Option<usize>,
+    #[serde(default)]
+    active_camera: Option<usize>,
+    #[serde(default)]
+    playback: Playback,
+}
+
+/// The node network. Edge weights are the input slot index on the downstream
+/// node, which is what gives Copy to Points its ordered inputs.
+#[derive(Clone)]
+pub struct Graph {
+    pub g: StableDiGraph<Node, u32>,
+    pub display: Option<NodeId>,
+    pub active_camera: Option<NodeId>,
+    cache: HashMap<NodeId, CacheEntry>,
+    frame: f32,
+}
+
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Graph {
+    pub fn new() -> Self {
+        Self {
+            g: StableDiGraph::new(),
+            display: None,
+            active_camera: None,
+            cache: HashMap::new(),
+            frame: 1.0,
+        }
+    }
+
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.g.node_weight(id)
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.g.node_weight_mut(id)
+    }
+
+    pub fn nodes(&self) -> Vec<NodeId> {
+        self.g.node_indices().collect()
+    }
+
+    pub fn set_frame(&mut self, frame: f32) {
+        self.frame = frame;
+    }
+
+    pub fn set_display(&mut self, id: Option<NodeId>) {
+        self.display = id;
+    }
+
+    pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
+        let mut node = Node::new(kind, pos);
+        node.title = self.unique_title(kind.label());
+        let id = self.g.add_node(node);
+        if self.display.is_none() && !kind.is_scene_object() {
+            self.display = Some(id);
+        }
+        id
+    }
+
+    pub fn add_node_with(
+        &mut self,
+        title: String,
+        kind: NodeKind,
+        params: Values,
+        anim: Anim,
+        pos: [f32; 2],
+    ) -> NodeId {
+        let mut node = Node::new(kind, pos);
+        node.title = self.unique_title(&title);
+        node.params = params;
+        node.anim = anim;
+        let id = self.g.add_node(node);
+        if self.display.is_none() && !kind.is_scene_object() {
+            self.display = Some(id);
+        }
+        id
+    }
+
+    /// Add a SOP from a shelf entry, viewport tool, palette or shelf drop. The new node
+    /// continues the chain from `selected`, applies an optional preset (the
+    /// Light type today), and becomes the selected node and, for geometry,
+    /// the display node. Camera and Light remain scene objects.
+    pub fn insert_sop(
+        &mut self,
+        selected: &mut Option<NodeId>,
+        kind: NodeKind,
+        title: Option<&str>,
+        preset: Option<usize>,
+        pos: [f32; 2],
+    ) -> NodeId {
+        let id = if let Some(title) = title {
+            self.add_node_with(
+                title.to_string(),
+                kind,
+                nodes::defaults(kind),
+                Anim::new(),
+                pos,
+            )
+        } else {
+            self.add_node(kind, pos)
+        };
+        if let Some(previous) = *selected
+            && previous != id
+            && self.node(id).is_some_and(|node| node.max_inputs() > 0)
+        {
+            self.connect(previous, id, 0);
+        }
+        if kind == NodeKind::Light {
+            let last = nodes::def(kind)
+                .params
+                .first()
+                .map_or(0, |param| param.options.len().saturating_sub(1));
+            let preset = preset.unwrap_or_default().min(last);
+            if let Some(node) = self.node_mut(id) {
+                node.params.0[0] = Value::Enum(preset);
+            }
+            self.touch(id);
+        }
+        if !kind.is_scene_object() {
+            self.set_display(Some(id));
+        }
+        *selected = Some(id);
+        id
+    }
+
+    /// Return a title that no node uses yet: `Box`, `Box1`, `Box2`, …
+    pub fn unique_title(&self, base: &str) -> String {
+        let mut count = 0;
+        loop {
+            let title = if count == 0 {
+                base.to_string()
+            } else {
+                format!("{base}{count}")
+            };
+            let taken = self.g.node_weights().any(|node| node.title == title);
+            if !taken {
+                return title;
+            }
+            count += 1;
+        }
+    }
+
+    /// Copy a node (parameters, animation and title) next to itself.
+    pub fn duplicate_node(&mut self, id: NodeId) -> Option<NodeId> {
+        let node = self.g.node_weight(id)?.clone();
+        let title = self.unique_title(&node.title);
+        let pos = [node.pos[0] + 34.0, node.pos[1] + 28.0];
+        let mut copy = Node::new(node.kind, pos);
+        copy.title = title;
+        copy.params = node.params;
+        copy.anim = node.anim;
+        Some(self.g.add_node(copy))
+    }
+
+    pub fn remove_node(&mut self, id: NodeId) -> bool {
+        if self.g.node_weight(id).is_none() {
+            return false;
+        }
+        self.g.remove_node(id);
+        self.cache.remove(&id);
+        if self.display == Some(id) {
+            self.display = self.g.node_indices().next();
+        }
+        if self.active_camera == Some(id) {
+            self.active_camera = None;
+        }
+        true
+    }
+
+    /// The upstream node feeding `slot`, if any.
+    pub fn input(&self, dest: NodeId, slot: u32) -> Option<NodeId> {
+        self.g
+            .edges_directed(dest, Direction::Incoming)
+            .find(|edge| *edge.weight() == slot)
+            .map(|edge| edge.source())
+    }
+
+    /// True when adding `source -> dest` would create a cycle (including
+    /// self connections).
+    pub fn would_cycle(&self, source: NodeId, dest: NodeId) -> bool {
+        if source == dest {
+            return true;
+        }
+        if !self.g.contains_node(source) || !self.g.contains_node(dest) {
+            return true;
+        }
+        let mut stack = vec![dest];
+        let mut seen = HashSet::new();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            if current == source {
+                return true;
+            }
+            for edge in self.g.edges_directed(current, Direction::Outgoing) {
+                stack.push(edge.target());
+            }
+        }
+        false
+    }
+
+    /// Connect `source` into the `slot` of `dest`, replacing any existing link
+    /// on that slot.
+    pub fn connect(&mut self, source: NodeId, dest: NodeId, slot: u32) -> bool {
+        if self.would_cycle(source, dest) {
+            return false;
+        }
+        let max_inputs = match self.node(dest) {
+            Some(node) => node.max_inputs(),
+            None => return false,
+        };
+        if slot as usize >= max_inputs {
+            return false;
+        }
+        self.disconnect_slot(dest, slot);
+        self.g.add_edge(source, dest, slot);
+        self.cache.clear();
+        self.touch(dest);
+        true
+    }
+
+    pub fn disconnect_slot(&mut self, dest: NodeId, slot: u32) {
+        let existing: Vec<_> = self
+            .g
+            .edges_directed(dest, Direction::Incoming)
+            .filter(|edge| *edge.weight() == slot)
+            .map(|edge| edge.id())
+            .collect();
+        for edge in existing {
+            self.g.remove_edge(edge);
+        }
+        self.cache.clear();
+        self.touch(dest);
+    }
+
+    /// Bump a node's revision and invalidate it plus every downstream node.
+    pub fn touch(&mut self, id: NodeId) {
+        if let Some(node) = self.g.node_weight_mut(id) {
+            node.revision = node.revision.wrapping_add(1);
+        }
+        let mut stack = vec![id];
+        let mut seen = HashSet::new();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            self.cache.remove(&current);
+            let downstream: Vec<NodeId> = self
+                .g
+                .edges_directed(current, Direction::Outgoing)
+                .map(|edge| edge.target())
+                .collect();
+            stack.extend(downstream);
+        }
+    }
+
+    /// Every node that `root` depends on, including `root`.
+    fn dependencies(&self, root: NodeId) -> HashSet<NodeId> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            for edge in self.g.edges_directed(current, Direction::Incoming) {
+                stack.push(edge.source());
+            }
+        }
+        seen
+    }
+
+    /// Kahn topological order over the dependency set of `root`.
+    fn evaluation_order(&self, root: NodeId) -> Vec<NodeId> {
+        let deps = self.dependencies(root);
+        let mut indegree: HashMap<NodeId, usize> = deps.iter().map(|id| (*id, 0)).collect();
+        for id in &deps {
+            for edge in self.g.edges_directed(*id, Direction::Incoming) {
+                if deps.contains(&edge.source()) {
+                    *indegree.entry(*id).or_default() += 1;
+                }
+            }
+        }
+        let mut ready: Vec<NodeId> = indegree
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        ready.sort_by_key(|id| id.index());
+
+        let mut order = Vec::with_capacity(deps.len());
+        while let Some(id) = ready.pop() {
+            order.push(id);
+            for edge in self.g.edges_directed(id, Direction::Outgoing) {
+                let target = edge.target();
+                if let Some(count) = indegree.get_mut(&target) {
+                    if *count > 0 {
+                        *count -= 1;
+                        if *count == 0 {
+                            ready.push(target);
+                        }
+                    }
+                }
+            }
+        }
+        order
+    }
+
+    fn signature(&self, id: NodeId, inputs: &[(u32, u64)]) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.index().hash(&mut hasher);
+        if let Some(node) = self.g.node_weight(id) {
+            node.revision.hash(&mut hasher);
+            // Only animated nodes depend on the playhead directly. Their
+            // changed signature already propagates to every downstream node,
+            // so static branches stay cached while scrubbing the timeline.
+            if !node.anim.is_empty() {
+                self.frame.to_bits().hash(&mut hasher);
+            }
+            // A File SOP is also a function of the asset on disk, so an
+            // external edit invalidates exactly that node and its downstream.
+            if node.kind == NodeKind::File {
+                if let Some(Value::Text(path)) = node.params.0.first() {
+                    if let Ok(metadata) = std::fs::metadata(path.trim()) {
+                        metadata.len().hash(&mut hasher);
+                        if let Ok(modified) = metadata.modified() {
+                            if let Ok(age) = modified.duration_since(std::time::UNIX_EPOCH) {
+                                age.as_nanos().hash(&mut hasher);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (slot, signature) in inputs {
+            slot.hash(&mut hasher);
+            signature.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Evaluate the display node's subtree, reusing cached `Arc<Geometry>` for
+    /// every node whose signature is unchanged.
+    pub fn evaluate(&mut self) -> Option<Arc<Geometry>> {
+        self.evaluate_branch(self.display)
+    }
+
+    /// Evaluate a single node's subtree, used by the inspector's info card.
+    pub fn evaluate_node(&mut self, id: NodeId) -> Option<Arc<Geometry>> {
+        self.evaluate_branch(Some(id))
+    }
+
+    fn evaluate_branch(&mut self, root: Option<NodeId>) -> Option<Arc<Geometry>> {
+        let root = root?;
+        if self.g.node_weight(root).is_none() {
+            return None;
+        }
+        let order = self.evaluation_order(root);
+        let mut signatures: HashMap<NodeId, u64> = HashMap::new();
+        let mut evaluated: HashMap<NodeId, Arc<Geometry>> = HashMap::new();
+
+        for id in order {
+            let max_inputs = match self.g.node_weight(id) {
+                Some(node) => node.max_inputs(),
+                None => continue,
+            };
+
+            let mut input_signatures: Vec<(u32, u64)> = Vec::new();
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                if let Some(signature) = signatures.get(&edge.source()) {
+                    input_signatures.push((*edge.weight(), *signature));
+                }
+            }
+            input_signatures.sort_unstable();
+
+            let signature = self.signature(id, &input_signatures);
+            if let Some(entry) = self.cache.get(&id) {
+                if entry.signature == signature {
+                    evaluated.insert(id, Arc::clone(&entry.geometry));
+                    signatures.insert(id, signature);
+                    continue;
+                }
+            }
+
+            let mut inputs: Vec<Option<Arc<Geometry>>> = vec![None; max_inputs];
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                let slot = *edge.weight() as usize;
+                if slot < inputs.len() {
+                    inputs[slot] = evaluated.get(&edge.source()).cloned();
+                }
+            }
+
+            let Some(geometry) = self.compute(id, &inputs) else {
+                continue;
+            };
+            self.cache.insert(
+                id,
+                CacheEntry {
+                    signature,
+                    geometry: Arc::clone(&geometry),
+                },
+            );
+            evaluated.insert(id, geometry);
+            signatures.insert(id, signature);
+        }
+
+        evaluated.get(&root).cloned()
+    }
+
+    /// The pure, per-node geometry operation at the current frame.
+    fn compute(&self, id: NodeId, inputs: &[Option<Arc<Geometry>>]) -> Option<Arc<Geometry>> {
+        let node = self.g.node_weight(id)?;
+        let values = node.resolved(self.frame);
+
+        // Pass-through nodes keep sharing the upstream geometry buffer.
+        match node.kind {
+            NodeKind::Null => inputs.first().and_then(|input| input.clone()),
+            NodeKind::Switch => {
+                let count = nodes::max_inputs(node.kind, &node.params).max(1);
+                let index = values.iv(1).clamp(0, count as i32 - 1) as usize;
+                inputs.get(index).and_then(|input| input.clone())
+            }
+            _ => {
+                let slices: Vec<Option<&Geometry>> =
+                    inputs.iter().map(|input| input.as_deref()).collect();
+                Some(Arc::new(nodes::evaluate(node.kind, &slices, &values)))
+            }
+        }
+    }
+
+    pub fn to_scene_json(&self, playback: &Playback) -> Result<String, String> {
+        let nodes = self.nodes();
+        let index_of: HashMap<NodeId, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect();
+
+        let scene_nodes: Vec<SceneNode> = nodes
+            .iter()
+            .filter_map(|id| {
+                self.g.node_weight(*id).map(|node| SceneNode {
+                    title: node.title.clone(),
+                    kind: node.kind,
+                    params: node.params.clone(),
+                    pos: node.pos,
+                    anim: node.anim.clone(),
+                })
+            })
+            .collect();
+
+        let mut edges = Vec::new();
+        for dest in &nodes {
+            for edge in self.g.edges_directed(*dest, Direction::Incoming) {
+                if let (Some(from), Some(to)) = (index_of.get(&edge.source()), index_of.get(dest)) {
+                    edges.push(SceneEdge {
+                        from: *from,
+                        to: *to,
+                        slot: *edge.weight(),
+                    });
+                }
+            }
+        }
+
+        let scene = Scene {
+            app: "stream".to_string(),
+            version: SCENE_VERSION,
+            nodes: scene_nodes,
+            edges,
+            display: self.display.and_then(|id| index_of.get(&id).copied()),
+            active_camera: self.active_camera.and_then(|id| index_of.get(&id).copied()),
+            playback: *playback,
+        };
+
+        serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
+    }
+
+    pub fn from_scene_json(text: &str) -> Result<(Graph, Playback), String> {
+        let scene: Scene = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if scene.app != "stream" {
+            return Err(format!("Not a Stream scene (found app {:?})", scene.app));
+        }
+        if scene.version != SCENE_VERSION {
+            return Err(format!(
+                "Unsupported scene version {}; this build reads version {}",
+                scene.version, SCENE_VERSION
+            ));
+        }
+
+        let mut graph = Graph::new();
+        let mut ids = Vec::with_capacity(scene.nodes.len());
+        for node in &scene.nodes {
+            let mut created = Node::new(node.kind, node.pos);
+            created.title = node.title.clone();
+            created.params = nodes::sanitize(node.kind, node.params.clone());
+            created.anim = node.anim.clone();
+            ids.push(graph.g.add_node(created));
+        }
+        for edge in &scene.edges {
+            let (Some(source), Some(dest)) = (ids.get(edge.from), ids.get(edge.to)) else {
+                continue;
+            };
+            if !graph.would_cycle(*source, *dest) {
+                graph.g.add_edge(*source, *dest, edge.slot);
+            }
+        }
+        graph.cache.clear();
+        graph.display = scene
+            .display
+            .and_then(|index| ids.get(index).copied())
+            .or_else(|| ids.first().copied());
+        graph.active_camera = scene
+            .active_camera
+            .and_then(|index| ids.get(index).copied())
+            .filter(|id| {
+                graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Camera)
+            });
+
+        let mut playback = scene.playback;
+        playback.clamp();
+        graph.set_frame(playback.frame);
+        Ok((graph, playback))
+    }
+
+    /// Any node other than the display node, used to seed a fresh scene.
+    pub fn first_node(&self) -> Option<NodeId> {
+        self.g.node_indices().next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_scene_round_trips() {
+        let graph = Graph::new();
+        let playback = Playback::default();
+        let text = graph.to_scene_json(&playback).expect("serialize scene");
+        let (restored, restored_playback) =
+            Graph::from_scene_json(&text).expect("deserialize scene");
+
+        assert!(restored.nodes().is_empty());
+        assert_eq!(restored_playback.start, playback.start);
+        assert_eq!(restored_playback.end, playback.end);
+        assert_eq!(restored_playback.fps, playback.fps);
+    }
+
+    #[test]
+    fn rejects_unknown_scene_versions_and_apps() {
+        let unknown_version = r#"{
+            "app": "stream",
+            "version": 99,
+            "nodes": [],
+            "edges": [],
+            "display": null
+        }"#;
+        let error = match Graph::from_scene_json(unknown_version) {
+            Ok(_) => panic!("unknown scene version was accepted"),
+            Err(error) => error,
+        };
+        assert!(error.contains("Unsupported scene version 99"));
+
+        let foreign_scene = r#"{
+            "app": "something-else",
+            "version": 2,
+            "nodes": [],
+            "edges": [],
+            "display": null
+        }"#;
+        let error = match Graph::from_scene_json(foreign_scene) {
+            Ok(_) => panic!("foreign scene was accepted"),
+            Err(error) => error,
+        };
+        assert!(error.contains("Not a Stream scene"));
+    }
+
+    #[test]
+    fn scene_survives_a_real_file_write_and_read() {
+        let mut graph = Graph::new();
+        let light = graph.add_node(NodeKind::Light, [10.0, 20.0]);
+        let camera = graph.add_node(NodeKind::Camera, [10.0, 120.0]);
+        graph.active_camera = Some(camera);
+        graph.set_display(Some(light));
+        if let Some(node) = graph.node_mut(camera) {
+            node.params.0[2] = crate::nodes::Value::Float(85.0);
+        }
+        graph.touch(camera);
+        let playback = Playback {
+            frame: 12.0,
+            ..Playback::default()
+        };
+        let text = graph.to_scene_json(&playback).expect("serialize");
+        let path = std::env::temp_dir().join(format!(
+            "stream-scene-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::write(&path, &text).expect("write scene");
+        let read = std::fs::read_to_string(&path).expect("read scene");
+        let _ = std::fs::remove_file(&path);
+        let (restored, restored_playback) = Graph::from_scene_json(&read).expect("open scene");
+        assert_eq!(restored.nodes().len(), 2);
+        assert_eq!(restored.display, Some(light));
+        assert_eq!(restored.active_camera, Some(camera));
+        assert_eq!(restored_playback.frame, 12.0);
+        assert_eq!(
+            restored.node(camera).map(|node| node.kind),
+            Some(NodeKind::Camera)
+        );
+    }
+
+    #[test]
+    fn camera_light_font_and_platonic_round_trip() {
+        let mut graph = Graph::new();
+        let font = graph.add_node(NodeKind::Font, [0.0, 0.0]);
+        let platonic = graph.add_node(NodeKind::Platonic, [0.0, 100.0]);
+        let camera = graph.add_node(NodeKind::Camera, [0.0, 200.0]);
+        let light = graph.add_node(NodeKind::Light, [0.0, 300.0]);
+        graph.active_camera = Some(camera);
+        graph.set_display(Some(platonic));
+
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize");
+        let (restored, _) = Graph::from_scene_json(&text).expect("deserialize");
+        assert_eq!(restored.nodes().len(), 4);
+        assert_eq!(
+            restored.node(font).map(|node| node.kind),
+            Some(NodeKind::Font)
+        );
+        assert_eq!(
+            restored.node(platonic).map(|node| node.kind),
+            Some(NodeKind::Platonic)
+        );
+        assert_eq!(
+            restored.node(camera).map(|node| node.kind),
+            Some(NodeKind::Camera)
+        );
+        assert_eq!(
+            restored.node(light).map(|node| node.kind),
+            Some(NodeKind::Light)
+        );
+        assert_eq!(restored.display, Some(platonic));
+        assert_eq!(restored.active_camera, Some(camera));
+    }
+}
