@@ -1017,6 +1017,146 @@ pub fn attribute_transfer(
     out
 }
 
+/// A capsule around the origin: a cylinder of `height` with hemispherical
+/// caps of `radius`, the Capsule SOP.
+pub fn capsule_mesh(radius: f32, height: f32, segments: usize) -> Geometry {
+    let radius = radius.abs().max(1e-4);
+    let half = height.abs() * 0.5;
+    let segments = segments.clamp(4, 128);
+    let rings = (segments / 2).max(2);
+    let mut geo = Geometry::new();
+    let mut latitudes: Vec<Vec<u32>> = Vec::with_capacity(rings * 2);
+    for step in 0..=rings * 2 {
+        let angle =
+            -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * step as f32 / (rings * 2) as f32;
+        let (sin, cos) = angle.sin_cos();
+        let ring_radius = radius * cos;
+        // The poles are single points, added after the rings.
+        if ring_radius.abs() < 1e-4 {
+            continue;
+        }
+        let y = if sin < 0.0 {
+            -half + radius * sin
+        } else {
+            half + radius * sin
+        };
+        let mut ring = Vec::with_capacity(segments);
+        for around in 0..segments {
+            let theta = std::f32::consts::TAU * around as f32 / segments as f32;
+            let (sin_theta, cos_theta) = theta.sin_cos();
+            let position = Vec3::new(ring_radius * cos_theta, y, ring_radius * sin_theta);
+            let normal = Vec3::new(cos * cos_theta, sin, cos * sin_theta).normalize_or(Vec3::Y);
+            ring.push(geo.add_point(position, normal, Vec3::ONE, 1.0));
+        }
+        latitudes.push(ring);
+    }
+    for pair in latitudes.windows(2) {
+        let (bottom, top) = (&pair[0], &pair[1]);
+        for step in 0..segments {
+            let next = (step + 1) % segments;
+            geo.add_tri(bottom[step], top[step], bottom[next]);
+            geo.add_tri(bottom[next], top[step], top[next]);
+        }
+    }
+    let first = latitudes.first().cloned().unwrap_or_default();
+    let last = latitudes.last().cloned().unwrap_or_default();
+    let bottom = geo.add_point(
+        Vec3::new(0.0, -half - radius, 0.0),
+        -Vec3::Y,
+        Vec3::ONE,
+        1.0,
+    );
+    for step in 0..first.len() {
+        let next = (step + 1) % first.len();
+        geo.add_tri(bottom, first[step], first[next]);
+    }
+    let top = geo.add_point(Vec3::new(0.0, half + radius, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+    for step in 0..last.len() {
+        let next = (step + 1) % last.len();
+        geo.add_tri(top, last[next], last[step]);
+    }
+    geo
+}
+
+/// Points read from a list of `x y z` triples, the Add SOP. With `polygon`
+/// set and at least three points, they form one polygon fanned into
+/// triangles.
+pub fn add_mesh(text: &str, polygon: bool) -> Geometry {
+    let mut geo = Geometry::new();
+    let numbers: Vec<f32> = text
+        .split(|character: char| {
+            !(character.is_ascii_digit()
+                || character == '.'
+                || character == '-'
+                || character == '+')
+        })
+        .filter(|piece| !piece.is_empty())
+        .filter_map(|piece| piece.parse::<f32>().ok())
+        .collect();
+    let mut points = Vec::with_capacity(numbers.len() / 3);
+    for triple in numbers.chunks_exact(3) {
+        points.push(geo.add_point(Vec3::from_slice(triple), Vec3::Y, Vec3::ONE, 1.0));
+    }
+    if polygon && points.len() >= 3 {
+        for corner in 1..points.len() - 1 {
+            geo.add_tri(points[0], points[corner], points[corner + 1]);
+        }
+        geo.compute_normals();
+    }
+    geo
+}
+
+/// Remove degenerate and duplicate triangles, and with `unused` the points
+/// no triangle uses, the Clean SOP.
+pub fn clean(geo: &Geometry, tolerance: f32, unused: bool) -> Geometry {
+    let fused = if tolerance > f32::EPSILON {
+        fuse(geo, tolerance)
+    } else {
+        geo.clone()
+    };
+    let points = fused.point_count();
+    let mut kept: Vec<[u32; 3]> = Vec::with_capacity(fused.tri_count());
+    for tri in fused.indices.chunks_exact(3) {
+        let indices = [tri[0], tri[1], tri[2]];
+        if indices.iter().any(|index| *index as usize >= points) {
+            continue;
+        }
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0] {
+            continue;
+        }
+        let (pa, _, _) = vertex(&fused, tri[0] as usize);
+        let (pb, _, _) = vertex(&fused, tri[1] as usize);
+        let (pc, _, _) = vertex(&fused, tri[2] as usize);
+        if (pb - pa).cross(pc - pa).length_squared() < 1e-14 {
+            continue;
+        }
+        kept.push(indices);
+    }
+    if !unused {
+        let mut out = fused;
+        out.indices.clear();
+        for tri in &kept {
+            out.add_tri(tri[0], tri[1], tri[2]);
+        }
+        return out;
+    }
+    let mut remap = vec![u32::MAX; points];
+    let mut out = Geometry::with_capacity(points, kept.len());
+    for tri in &kept {
+        let mut mapped = [0_u32; 3];
+        for (slot, index) in tri.iter().enumerate() {
+            if remap[*index as usize] == u32::MAX {
+                let (position, normal, color) = vertex(&fused, *index as usize);
+                let scale = fused.pscale.get(*index as usize).copied().unwrap_or(1.0);
+                remap[*index as usize] = out.add_point(position, normal, color, scale);
+            }
+            mapped[slot] = remap[*index as usize];
+        }
+        out.add_tri(mapped[0], mapped[1], mapped[2]);
+    }
+    out
+}
+
 /// Extrude the faces whose three points are all in `spec` along their
 /// normals by `distance`, the PolyExtrude SOP. A face on the boundary of the
 /// selected region gets side walls and a shared interior edge gets none.
@@ -2542,6 +2682,8 @@ mod tests {
             ("cone", cone_mesh(0.7, 1.8, 16, true)),
             ("circle", circle_mesh(1.0, 24)),
             ("platonic icosahedron", platonic_mesh(2, 1.0)),
+            ("capsule", capsule_mesh(0.5, 1.2, 16)),
+            ("add polygon", add_mesh("0 0 0 1 0 0 0 1 0", true)),
         ];
         for (name, geometry) in generators {
             assert_eq!(
@@ -2737,6 +2879,43 @@ mod tests {
             .insert("height".to_string(), vec![7.0]);
         let kept = attribute_transfer(&far, &source, "height", 0.1);
         assert_eq!(kept.attributes.float("height", 0), Some(7.0));
+    }
+
+    #[test]
+    fn capsule_is_a_closed_shell() {
+        let capsule = capsule_mesh(0.5, 1.0, 16);
+        assert!(capsule.tri_count() > 0);
+        assert_eq!(capsule.indices.len() % 3, 0);
+        let bounds = capsule.bounds();
+        assert!((bounds.max.y - 1.0).abs() < 0.01);
+        assert!((bounds.min.y + 1.0).abs() < 0.01);
+        assert!((bounds.max.x - 0.5).abs() < 0.01);
+        // Every edge is shared by two triangles, so the shell is closed.
+        let mut edges = std::collections::HashMap::new();
+        for tri in capsule.indices.chunks_exact(3) {
+            for edge in 0..3 {
+                let a = tri[edge];
+                let b = tri[(edge + 1) % 3];
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        assert!(edges.values().all(|used| *used == 2), "capsule is closed");
+    }
+
+    #[test]
+    fn add_reads_points_and_cleans_degenerate_triangles() {
+        let added = add_mesh("0 0 0; 1 0 0; 0 1 0", true);
+        assert_eq!(added.point_count(), 3);
+        assert_eq!(added.tri_count(), 1);
+        let points = add_mesh("0 0 0 1 0 0 0 1 0 1 1 0", false);
+        assert_eq!(points.point_count(), 4);
+        assert_eq!(points.tri_count(), 0);
+
+        let mut duplicated = added.clone();
+        duplicated.add_tri(0, 0, 1);
+        let cleaned = clean(&duplicated, 0.0, true);
+        assert_eq!(cleaned.tri_count(), 1);
+        assert_eq!(cleaned.point_count(), 3);
     }
 
     #[test]

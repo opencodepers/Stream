@@ -75,6 +75,9 @@ pub enum NodeKind {
     PolyReduce,
     PolyCap,
     PolyExtrude,
+    Capsule,
+    Add,
+    Clean,
     AttributeBlur,
     GroupRename,
     GroupDelete,
@@ -106,7 +109,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 62] = [
+    pub const ALL: [NodeKind; 65] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -158,6 +161,9 @@ impl NodeKind {
         NodeKind::PolyReduce,
         NodeKind::PolyCap,
         NodeKind::PolyExtrude,
+        NodeKind::Capsule,
+        NodeKind::Add,
+        NodeKind::Clean,
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
         NodeKind::GroupDelete,
@@ -224,6 +230,9 @@ impl NodeKind {
             NodeKind::PolyReduce => "PolyReduce",
             NodeKind::PolyCap => "PolyCap",
             NodeKind::PolyExtrude => "PolyExtrude",
+            NodeKind::Capsule => "Capsule",
+            NodeKind::Add => "Add",
+            NodeKind::Clean => "Clean",
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
             NodeKind::GroupDelete => "Group Delete",
@@ -258,8 +267,9 @@ impl NodeKind {
             | NodeKind::Path
             | NodeKind::Font
             | NodeKind::Platonic
-            | NodeKind::Camera
-            | NodeKind::Light => Category::Generator,
+            | NodeKind::Capsule
+            | NodeKind::Add => Category::Generator,
+            NodeKind::Camera | NodeKind::Light => Category::Generator,
             NodeKind::Transform
             | NodeKind::Mountain
             | NodeKind::Noise
@@ -295,6 +305,7 @@ impl NodeKind {
             | NodeKind::PolyReduce
             | NodeKind::PolyCap
             | NodeKind::PolyExtrude
+            | NodeKind::Clean
             | NodeKind::AttributeBlur
             | NodeKind::GroupRename
             | NodeKind::GroupDelete => Category::Modifier,
@@ -834,6 +845,24 @@ fn eval_group_expand(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     geometry::group_expand(geometry, p.string(0), p.string(1), p.iv(2))
+}
+
+fn eval_capsule(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 radius, 1 height, 2 segments
+    geometry::capsule_mesh(p.f(0), p.f(1), p.iv(2).max(0) as usize)
+}
+
+fn eval_add(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 points, 1 polygon
+    geometry::add_mesh(p.string(0), p.bv(1))
+}
+
+fn eval_clean(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 tolerance, 1 delete unused points
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::clean(geometry, p.f(0), p.bv(1))
 }
 
 fn eval_poly_extrude(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1640,6 +1669,37 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("VEXpression", "@height = @P.y + 1;")],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::Capsule,
+            label: "Capsule",
+            category: Category::Generator,
+            params: vec![
+                float("Radius", 0.5, 0.001, 100.0),
+                float("Height", 1.0, 0.0, 100.0),
+                int("Segments", 16, 4, 128),
+            ],
+            eval: eval_capsule,
+        },
+        NodeDef {
+            kind: NodeKind::Add,
+            label: "Add",
+            category: Category::Generator,
+            params: vec![
+                text("Points", "0 0 0 1 0 0 0 1 0"),
+                boolean("Polygon", true),
+            ],
+            eval: eval_add,
+        },
+        NodeDef {
+            kind: NodeKind::Clean,
+            label: "Clean",
+            category: Category::Modifier,
+            params: vec![
+                float("Tolerance", 0.001, 0.0, 10.0),
+                boolean("Delete unused points", true),
+            ],
+            eval: eval_clean,
         },
         NodeDef {
             kind: NodeKind::PolyExtrude,
