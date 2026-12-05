@@ -307,8 +307,8 @@ impl PaneViewer<'_> {
             self.viewport.camera.dolly(delta.y);
         }
 
-        if response.clicked() && pointer_in_view && !alt && !shift {
-            if let Some(kind) = self.active_tool.node_kind() {
+        if response.clicked() && pointer_in_view && !alt {
+            if let Some(kind) = self.active_tool.node_kind().filter(|_| !shift) {
                 create_sop(self.graph, self.selected, kind, None);
                 self.set_feedback(format!(
                     "Added {} from the viewport tool",
@@ -328,10 +328,35 @@ impl PaneViewer<'_> {
                         .map(|point| (point, Arc::clone(geometry))),
                     _ => None,
                 };
+                // A plain click replaces the selection; Shift adds to it, and
+                // Shift-clicking a selected point again deselects it.
                 if let Some((point, geometry)) = picked {
-                    self.viewport.picked = vec![point];
+                    let same_geometry = self
+                        .viewport
+                        .picked_geometry
+                        .as_ref()
+                        .is_some_and(|picked| Arc::ptr_eq(picked, &geometry));
+                    if shift && same_geometry {
+                        match self
+                            .viewport
+                            .picked
+                            .iter()
+                            .position(|picked| *picked == point)
+                        {
+                            Some(index) => {
+                                self.viewport.picked.remove(index);
+                            }
+                            None => self.viewport.picked.push(point),
+                        }
+                    } else {
+                        self.viewport.picked = vec![point];
+                    }
                     self.viewport.picked_geometry = Some(geometry);
-                    self.set_feedback(format!("Point {point} selected"));
+                    let count = self.viewport.picked.len();
+                    self.set_feedback(format!(
+                        "{count} point{} selected",
+                        if count == 1 { "" } else { "s" }
+                    ));
                 } else {
                     self.viewport.clear_picked();
                 }
