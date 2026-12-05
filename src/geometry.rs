@@ -2644,15 +2644,437 @@ impl Rng {
     }
 }
 
+/// BSP-tree clipping behind the Boolean SOP. Every triangle is a convex
+/// polygon, so a plane can split it into pieces wholly on one side; the two
+/// trees then discard the pieces buried inside the other mesh.
+mod bsp {
+    use super::{Geometry, Vec3, vertex};
+
+    const EPSILON: f32 = 1e-5;
+    const MAX_DEPTH: usize = 32;
+
+    #[derive(Clone)]
+    struct Vertex {
+        position: Vec3,
+        normal: Vec3,
+        color: Vec3,
+    }
+
+    #[derive(Clone)]
+    struct Polygon {
+        vertices: Vec<Vertex>,
+        normal: Vec3,
+        offset: f32,
+    }
+
+    impl Polygon {
+        fn flip(&mut self) {
+            self.vertices.reverse();
+            for vertex in &mut self.vertices {
+                vertex.normal = -vertex.normal;
+            }
+            self.normal = -self.normal;
+            self.offset = -self.offset;
+        }
+    }
+
+    /// Split one polygon across a plane into the front and back lists, the
+    /// core of every CSG operation.
+    #[derive(Default)]
+    struct Split {
+        coplanar_front: Vec<Polygon>,
+        coplanar_back: Vec<Polygon>,
+        front: Vec<Polygon>,
+        back: Vec<Polygon>,
+    }
+
+    fn split(normal: Vec3, offset: f32, polygon: &Polygon) -> Split {
+        let mut split = Split::default();
+        const COPLANAR: u8 = 0;
+        const FRONT: u8 = 1;
+        const BACK: u8 = 2;
+        const SPANNING: u8 = 3;
+        let mut kind = COPLANAR;
+        let mut sides = Vec::with_capacity(polygon.vertices.len());
+        for vertex in &polygon.vertices {
+            let distance = normal.dot(vertex.position) - offset;
+            let side = if distance < -EPSILON {
+                BACK
+            } else if distance > EPSILON {
+                FRONT
+            } else {
+                COPLANAR
+            };
+            kind |= side;
+            sides.push(side);
+        }
+        match kind {
+            COPLANAR => {
+                if normal.dot(polygon.normal) > 0.0 {
+                    split.coplanar_front.push(polygon.clone());
+                } else {
+                    split.coplanar_back.push(polygon.clone());
+                }
+            }
+            FRONT => split.front.push(polygon.clone()),
+            BACK => split.back.push(polygon.clone()),
+            _ => {
+                let mut front_vertices: Vec<Vertex> = Vec::new();
+                let mut back_vertices: Vec<Vertex> = Vec::new();
+                let count = polygon.vertices.len();
+                for index in 0..count {
+                    let next = (index + 1) % count;
+                    let (side, next_side) = (sides[index], sides[next]);
+                    let (vertex, following) = (&polygon.vertices[index], &polygon.vertices[next]);
+                    if side != BACK {
+                        front_vertices.push(vertex.clone());
+                    }
+                    if side != FRONT {
+                        back_vertices.push(vertex.clone());
+                    }
+                    if (side | next_side) == SPANNING {
+                        let direction = following.position - vertex.position;
+                        let denominator = normal.dot(direction);
+                        let ratio = if denominator.abs() < 1e-9 {
+                            0.5
+                        } else {
+                            (offset - normal.dot(vertex.position)) / denominator
+                        };
+                        let ratio = ratio.clamp(0.0, 1.0);
+                        let crossing = Vertex {
+                            position: vertex.position.lerp(following.position, ratio),
+                            normal: vertex
+                                .normal
+                                .lerp(following.normal, ratio)
+                                .normalize_or(Vec3::Y),
+                            color: vertex.color.lerp(following.color, ratio),
+                        };
+                        front_vertices.push(crossing.clone());
+                        back_vertices.push(crossing);
+                    }
+                }
+                if front_vertices.len() >= 3 {
+                    split.front.push(Polygon {
+                        vertices: front_vertices,
+                        normal: polygon.normal,
+                        offset: polygon.offset,
+                    });
+                }
+                if back_vertices.len() >= 3 {
+                    split.back.push(Polygon {
+                        vertices: back_vertices,
+                        normal: polygon.normal,
+                        offset: polygon.offset,
+                    });
+                }
+            }
+        }
+        split
+    }
+
+    #[derive(Default)]
+    struct Node {
+        plane: Option<(Vec3, f32)>,
+        front: Option<Box<Node>>,
+        back: Option<Box<Node>>,
+        polygons: Vec<Polygon>,
+    }
+
+    impl Node {
+        fn build(&mut self, polygons: Vec<Polygon>, depth: usize) {
+            if polygons.is_empty() || depth >= MAX_DEPTH {
+                self.polygons.extend(polygons);
+                return;
+            }
+            if self.plane.is_none() {
+                self.plane = Some((polygons[0].normal, polygons[0].offset));
+            }
+            let (normal, offset) = self.plane.unwrap_or((Vec3::Y, 0.0));
+            let mut front = Vec::new();
+            let mut back = Vec::new();
+            for polygon in polygons {
+                let mut split = split(normal, offset, &polygon);
+                self.polygons.append(&mut split.coplanar_front);
+                self.polygons.append(&mut split.coplanar_back);
+                front.append(&mut split.front);
+                back.append(&mut split.back);
+            }
+            if !front.is_empty() {
+                self.front
+                    .get_or_insert_with(Default::default)
+                    .build(front, depth + 1);
+            }
+            if !back.is_empty() {
+                self.back
+                    .get_or_insert_with(Default::default)
+                    .build(back, depth + 1);
+            }
+        }
+
+        fn clip(&self, polygons: Vec<Polygon>, depth: usize) -> Vec<Polygon> {
+            let Some((normal, offset)) = self.plane else {
+                return polygons;
+            };
+            if depth >= MAX_DEPTH {
+                return polygons;
+            }
+            let mut front = Vec::new();
+            let mut back = Vec::new();
+            for polygon in polygons {
+                let mut split = split(normal, offset, &polygon);
+                front.append(&mut split.front);
+                front.append(&mut split.coplanar_front);
+                back.append(&mut split.back);
+                back.append(&mut split.coplanar_back);
+            }
+            let mut result = match &self.front {
+                Some(node) => node.clip(front, depth + 1),
+                None => front,
+            };
+            if let Some(node) = &self.back {
+                result.extend(node.clip(back, depth + 1));
+            }
+            result
+        }
+
+        fn clip_to(&mut self, other: &Node) {
+            self.polygons = other.clip(self.polygons.clone(), 0);
+            if let Some(front) = &mut self.front {
+                front.clip_to(other);
+            }
+            if let Some(back) = &mut self.back {
+                back.clip_to(other);
+            }
+        }
+
+        fn invert(&mut self) {
+            for polygon in &mut self.polygons {
+                polygon.flip();
+            }
+            if let Some((normal, offset)) = &mut self.plane {
+                *normal = -*normal;
+                *offset = -*offset;
+            }
+            if let Some(front) = &mut self.front {
+                front.invert();
+            }
+            if let Some(back) = &mut self.back {
+                back.invert();
+            }
+            std::mem::swap(&mut self.front, &mut self.back);
+        }
+
+        fn all_polygons(&self) -> Vec<Polygon> {
+            let mut polygons = Vec::new();
+            self.collect(&mut polygons);
+            polygons
+        }
+
+        fn collect(&self, polygons: &mut Vec<Polygon>) {
+            polygons.extend(self.polygons.iter().cloned());
+            if let Some(front) = &self.front {
+                front.collect(polygons);
+            }
+            if let Some(back) = &self.back {
+                back.collect(polygons);
+            }
+        }
+    }
+
+    fn polygons(geo: &Geometry) -> Vec<Polygon> {
+        let points = geo.point_count();
+        let mut out = Vec::with_capacity(geo.tri_count());
+        for tri in geo.indices.chunks_exact(3) {
+            if tri.iter().any(|index| *index as usize >= points) {
+                continue;
+            }
+            let a = vertex(geo, tri[0] as usize);
+            let b = vertex(geo, tri[1] as usize);
+            let c = vertex(geo, tri[2] as usize);
+            let normal = (b.0 - a.0).cross(c.0 - a.0).normalize_or_zero();
+            if normal == Vec3::ZERO {
+                continue;
+            }
+            out.push(Polygon {
+                vertices: vec![
+                    Vertex {
+                        position: a.0,
+                        normal: a.1,
+                        color: a.2,
+                    },
+                    Vertex {
+                        position: b.0,
+                        normal: b.1,
+                        color: b.2,
+                    },
+                    Vertex {
+                        position: c.0,
+                        normal: c.1,
+                        color: c.2,
+                    },
+                ],
+                normal,
+                offset: normal.dot(a.0),
+            });
+        }
+        out
+    }
+
+    fn to_geometry(polygons: &[Polygon]) -> Geometry {
+        let mut geo = Geometry::new();
+        for polygon in polygons {
+            if polygon.vertices.len() < 3 {
+                continue;
+            }
+            let first = &polygon.vertices[0];
+            let first = geo.add_point(first.position, first.normal, first.color, 1.0);
+            for corner in 1..polygon.vertices.len() - 1 {
+                let middle = &polygon.vertices[corner];
+                let last = &polygon.vertices[corner + 1];
+                let middle = geo.add_point(middle.position, middle.normal, middle.color, 1.0);
+                let last = geo.add_point(last.position, last.normal, last.color, 1.0);
+                geo.add_tri(first, middle, last);
+            }
+        }
+        geo
+    }
+
+    pub(super) fn boolean(first: &Geometry, second: &Geometry, mode: usize) -> Geometry {
+        let mut a = Node::default();
+        a.build(polygons(first), 0);
+        let mut b = Node::default();
+        b.build(polygons(second), 0);
+        match mode {
+            // Difference: the first minus the second.
+            1 => {
+                a.invert();
+                a.clip_to(&b);
+                b.clip_to(&a);
+                b.invert();
+                b.clip_to(&a);
+                b.invert();
+                a.build(b.all_polygons(), 0);
+                a.invert();
+            }
+            // Intersection: the pieces inside both.
+            2 => {
+                a.invert();
+                b.clip_to(&a);
+                b.invert();
+                a.clip_to(&b);
+                b.clip_to(&a);
+                a.build(b.all_polygons(), 0);
+                a.invert();
+            }
+            // Union: the pieces outside either.
+            _ => {
+                a.clip_to(&b);
+                b.clip_to(&a);
+                b.invert();
+                b.clip_to(&a);
+                b.invert();
+                a.build(b.all_polygons(), 0);
+            }
+        }
+        to_geometry(&a.all_polygons())
+    }
+}
+
+/// Combine two closed meshes with a BSP tree, the Boolean SOP: `0` unions
+/// them, `1` subtracts the second from the first and `2` keeps the pieces
+/// inside both. A pair over four thousand triangles keeps its first input.
+pub fn boolean_mesh(first: &Geometry, second: &Geometry, mode: usize) -> Geometry {
+    if first.tri_count() == 0
+        || second.tri_count() == 0
+        || first.tri_count() + second.tri_count() > 4000
+    {
+        return first.clone();
+    }
+    bsp::boolean(first, second, mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Signed volume of a closed triangle mesh, used to prove the boolean
+    /// results against the boxes they cut.
+    fn volume(geometry: &Geometry) -> f32 {
+        let mut total = 0.0;
+        for tri in geometry.indices.chunks_exact(3) {
+            let a = geometry.positions[tri[0] as usize];
+            let b = geometry.positions[tri[1] as usize];
+            let c = geometry.positions[tri[2] as usize];
+            total += a.dot(b.cross(c)) / 6.0;
+        }
+        total
+    }
+
+    #[test]
+    fn boolean_unions_subtracts_and_intersects_two_boxes() {
+        let first = box_mesh(Vec3::ONE, 1);
+        let mut second = box_mesh(Vec3::ONE, 1);
+        for position in &mut second.positions {
+            position.x += 0.5;
+        }
+        second.compute_normals();
+
+        let union = boolean_mesh(&first, &second, 0);
+        assert!(
+            (volume(&union) - 1.5).abs() < 1e-3,
+            "union {}",
+            volume(&union)
+        );
+        let difference = boolean_mesh(&first, &second, 1);
+        assert!(
+            (volume(&difference) - 0.5).abs() < 1e-3,
+            "difference {}",
+            volume(&difference)
+        );
+        let intersection = boolean_mesh(&first, &second, 2);
+        assert!(
+            (volume(&intersection) - 0.5).abs() < 1e-3,
+            "intersection {}",
+            volume(&intersection)
+        );
+
+        // A cube shifted by a whole edge keeps a quarter of either inside.
+        let mut quarter = box_mesh(Vec3::splat(2.0), 1);
+        for position in &mut quarter.positions {
+            position.x += 1.0;
+        }
+        quarter.compute_normals();
+        let union = boolean_mesh(&first, &quarter, 0);
+        // A unit cube and a cube of size two overlapping on half a cube: the
+        // union adds 7.5, the difference and the intersection keep 0.5.
+        assert!(
+            (volume(&union) - 8.5).abs() < 1e-2,
+            "union {}",
+            volume(&union)
+        );
+        let difference = boolean_mesh(&first, &quarter, 1);
+        assert!(
+            (volume(&difference) - 0.5).abs() < 1e-2,
+            "difference {}",
+            volume(&difference)
+        );
+        let intersection = boolean_mesh(&first, &quarter, 2);
+        assert!(
+            (volume(&intersection) - 0.5).abs() < 1e-2,
+            "intersection {}",
+            volume(&intersection)
+        );
+        // Every result is wound with its normals, so the shading stays right.
+        assert_eq!(winding_errors(&union), 0, "union winding");
+        assert_eq!(winding_errors(&difference), 0, "difference winding");
+        assert_eq!(winding_errors(&intersection), 0, "intersection winding");
+    }
+
     /// Count triangles whose winding disagrees with the normals stored on
-    /// their corners. Outward-facing geometry must produce a geometric normal
-    /// in the same hemisphere as the vertex normals, otherwise backface
-    /// culling makes solids look hollow and the shaded side flickers as the
-    /// camera orbits.
+    /// their corners. Outward-facing geometry must produce a geometric
+    /// normal in the same hemisphere as the vertex normals, otherwise
+    /// backface culling makes solids look hollow and the shaded side
+    /// flickers as the camera orbits.
     fn winding_errors(geometry: &Geometry) -> usize {
         geometry
             .indices

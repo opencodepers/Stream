@@ -25,6 +25,13 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   expression;` with `+ - * /`, parentheses, unary minus and references such as
   `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
   pane and the node returns its input unchanged.
+- Boolean: a BSP tree clips two closed meshes into a union, a difference
+  or an intersection, keeping one copy of overlapping coplanar faces.
+- `D` opens a display options dialog (wireframe, ground grid,
+  orthographic, playback range and FPS, framing commands) and `Q` repeats
+  the last tool placed from the shelf.
+- Boolean unions, subtracts and intersects two closed meshes with a BSP
+  tree, splitting crossing triangles along the other mesh's planes.
 - Group Copy and Enumerate, and the wrangle gains constants (`pi`, `e`)
   and functions (`sin`, `sqrt`, `clamp`, `lerp`, `pow`, `length(@P)`,
   `distance(@P, @Cd)`, `dot(@P, @Cd)` and friends).

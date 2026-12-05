@@ -83,6 +83,7 @@ pub enum NodeKind {
     GroupDelete,
     GroupCopy,
     Enumerate,
+    Boolean,
     Merge,
     CopyToPoints,
     Scatter,
@@ -111,7 +112,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 67] = [
+    pub const ALL: [NodeKind; 68] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -171,6 +172,7 @@ impl NodeKind {
         NodeKind::GroupDelete,
         NodeKind::GroupCopy,
         NodeKind::Enumerate,
+        NodeKind::Boolean,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -242,6 +244,7 @@ impl NodeKind {
             NodeKind::GroupDelete => "Group Delete",
             NodeKind::GroupCopy => "Group Copy",
             NodeKind::Enumerate => "Enumerate",
+            NodeKind::Boolean => "Boolean",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -325,7 +328,8 @@ impl NodeKind {
             | NodeKind::Null
             | NodeKind::Blast
             | NodeKind::Sweep
-            | NodeKind::Extrude => Category::Combiner,
+            | NodeKind::Extrude
+            | NodeKind::Boolean => Category::Combiner,
         }
     }
 }
@@ -444,6 +448,7 @@ const PLATONIC_SHAPES: [&str; 5] = [
 ];
 const LIGHT_TYPES: [&str; 6] = ["Point", "Spot", "Distant", "Area", "Ambient", "Environment"];
 const GROUP_MODES: [&str; 3] = ["Union", "Intersection", "Subtract"];
+const BOOLEAN_MODES: [&str; 3] = ["Union", "Subtract", "Intersect"];
 
 fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     Param {
@@ -640,7 +645,7 @@ pub fn sanitize(kind: NodeKind, values: Values) -> Values {
 pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
     match kind {
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
-        NodeKind::CopyToPoints | NodeKind::AttributeTransfer => 2,
+        NodeKind::CopyToPoints | NodeKind::AttributeTransfer | NodeKind::Boolean => 2,
         _ => match kind.category() {
             Category::Generator => 0,
             _ => 1,
@@ -897,6 +902,17 @@ fn eval_group_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let mut out = geometry.clone();
     out.groups.rename_group(p.string(0), p.string(1));
     out
+}
+
+fn eval_boolean(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 operation, with the first input and the second input next to it
+    let Some(first) = slot(inputs, 0) else {
+        return Geometry::new();
+    };
+    let Some(second) = slot(inputs, 1) else {
+        return first.clone();
+    };
+    geometry::boolean_mesh(first, second, p.ev(0))
 }
 
 fn eval_group_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1750,6 +1766,13 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("Attribute", "height"), int("Iterations", 1, 0, 64)],
             eval: eval_attribute_blur,
+        },
+        NodeDef {
+            kind: NodeKind::Boolean,
+            label: "Boolean",
+            category: Category::Combiner,
+            params: vec![choice("Operation", 0, &BOOLEAN_MODES)],
+            eval: eval_boolean,
         },
         NodeDef {
             kind: NodeKind::GroupCopy,
