@@ -49,6 +49,29 @@ impl Attributes {
         }
     }
 
+    /// Drop a named float or vector attribute.
+    pub fn remove(&mut self, name: &str) {
+        self.floats.remove(name);
+        self.vectors.remove(name);
+    }
+
+    /// Move a named attribute to `to`, dropping any attribute already there,
+    /// the Attribute Rename SOP. A name is enough to find the column, so a
+    /// float and a vector cannot share one.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(column) = self.floats.remove(from) {
+            self.floats.insert(to.to_string(), column);
+        }
+        if let Some(column) = self.vectors.remove(from) {
+            self.vectors.insert(to.to_string(), column);
+        }
+    }
+
     /// Every attribute name, floats first and then vectors, for the
     /// spreadsheet's attribute list.
     pub fn names(&self) -> Vec<String> {

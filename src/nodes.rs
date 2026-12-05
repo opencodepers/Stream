@@ -55,6 +55,11 @@ pub enum NodeKind {
     Resample,
     Carve,
     Reverse,
+    Delete,
+    Fuse,
+    AttributeDelete,
+    AttributeRename,
+    AttributeNoise,
     Merge,
     CopyToPoints,
     Scatter,
@@ -83,7 +88,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 39] = [
+    pub const ALL: [NodeKind; 44] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -115,6 +120,11 @@ impl NodeKind {
         NodeKind::Resample,
         NodeKind::Carve,
         NodeKind::Reverse,
+        NodeKind::Delete,
+        NodeKind::Fuse,
+        NodeKind::AttributeDelete,
+        NodeKind::AttributeRename,
+        NodeKind::AttributeNoise,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -158,6 +168,11 @@ impl NodeKind {
             NodeKind::Resample => "Resample",
             NodeKind::Carve => "Carve",
             NodeKind::Reverse => "Reverse",
+            NodeKind::Delete => "Delete",
+            NodeKind::Fuse => "Fuse",
+            NodeKind::AttributeDelete => "Attribute Delete",
+            NodeKind::AttributeRename => "Attribute Rename",
+            NodeKind::AttributeNoise => "Attribute Noise",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -207,7 +222,12 @@ impl NodeKind {
             | NodeKind::GroupCreate
             | NodeKind::Resample
             | NodeKind::Carve
-            | NodeKind::Reverse => Category::Modifier,
+            | NodeKind::Reverse
+            | NodeKind::Delete
+            | NodeKind::Fuse
+            | NodeKind::AttributeDelete
+            | NodeKind::AttributeRename
+            | NodeKind::AttributeNoise => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -660,6 +680,66 @@ fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let points = out.point_count();
     let indices = attributes::parse_group(p.string(2), points);
     out.attributes.set_float(name, points, &indices, p.f(1));
+    out
+}
+
+fn eval_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::delete_points(geometry, p.string(0))
+}
+
+fn eval_fuse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::fuse(geometry, p.f(0))
+}
+
+fn eval_attribute_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.attributes.remove(p.string(0).trim());
+    out
+}
+
+fn eval_attribute_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 from, 1 to
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.attributes.rename(p.string(0), p.string(1));
+    out
+}
+
+fn eval_attribute_noise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 amplitude, 2 frequency, 3 seed
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let name = p.string(0).trim();
+    let mut out = geometry.clone();
+    if name.is_empty() {
+        return out;
+    }
+    let points = out.point_count();
+    let amplitude = p.f(1);
+    let frequency = p.f(2).max(0.01);
+    let seed = p.iv(3) as f32 * 37.0;
+    let mut column = Vec::with_capacity(points);
+    for point in 0..points {
+        let value = out.attributes.float(name, point).unwrap_or(0.0);
+        let phase = point as f32 * frequency + seed;
+        column.push(value + amplitude * phase.sin());
+    }
+    out.attributes.floats.insert(name.to_string(), column);
     out
 }
 
@@ -1281,6 +1361,46 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![],
             eval: eval_reverse,
+        },
+        NodeDef {
+            kind: NodeKind::Delete,
+            label: "Delete",
+            category: Category::Modifier,
+            params: vec![text("Group", "")],
+            eval: eval_delete,
+        },
+        NodeDef {
+            kind: NodeKind::Fuse,
+            label: "Fuse",
+            category: Category::Modifier,
+            params: vec![float("Distance", 0.0001, 0.0, 1.0)],
+            eval: eval_fuse,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeDelete,
+            label: "Attribute Delete",
+            category: Category::Modifier,
+            params: vec![text("Attribute", "height")],
+            eval: eval_attribute_delete,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeRename,
+            label: "Attribute Rename",
+            category: Category::Modifier,
+            params: vec![text("From", "height"), text("To", "elevation")],
+            eval: eval_attribute_rename,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeNoise,
+            label: "Attribute Noise",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                float("Amplitude", 0.5, -10.0, 10.0),
+                float("Frequency", 1.0, 0.01, 20.0),
+                int("Seed", 3, 0, 9999),
+            ],
+            eval: eval_attribute_noise,
         },
         NodeDef {
             kind: NodeKind::Font,

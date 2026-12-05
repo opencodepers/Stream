@@ -291,6 +291,8 @@ pub struct App {
     snackbar: Option<(String, f64)>,
     timeline: Playback,
     playing: bool,
+    space_down: bool,
+    space_chord: bool,
     auto_update: bool,
     loop_playback: bool,
     last_time: f64,
@@ -365,6 +367,8 @@ impl App {
             snackbar: None,
             timeline: Playback::default(),
             playing: false,
+            space_down: false,
+            space_chord: false,
             auto_update: true,
             loop_playback: true,
             last_time: 0.0,
@@ -767,7 +771,7 @@ impl App {
         }
         let mut mutated = false;
         let (
-            space,
+            _space,
             left,
             right,
             home,
@@ -873,10 +877,55 @@ impl App {
         if key_all {
             mutated |= self.key_all_channels(ctx);
         }
-        if space {
-            self.playing = !self.playing;
-            self.last_time = ctx.input(|input| input.time);
+        // Houdini holds Space for the view tool and its chords, and Stream's
+        // bare Space is playback. A tap only counts when Space comes up
+        // without a chord, so Space+H never also starts playback.
+        let (space_down, space_home, space_all, space_selected, space_ortho, space_view) = ctx
+            .input(|input| {
+                let held = input.key_down(egui::Key::Space);
+                (
+                    held,
+                    held && input.key_pressed(egui::Key::H),
+                    held && input.key_pressed(egui::Key::A),
+                    held && input.key_pressed(egui::Key::G),
+                    held && input.key_pressed(egui::Key::O),
+                    [
+                        held && input.key_pressed(egui::Key::Num1),
+                        held && input.key_pressed(egui::Key::Num2),
+                        held && input.key_pressed(egui::Key::Num3),
+                        held && input.key_pressed(egui::Key::Num4),
+                    ],
+                )
+            });
+        if space_down {
+            if !self.space_down {
+                self.space_down = true;
+                self.space_chord = false;
+            }
+            if space_home
+                || space_all
+                || space_selected
+                || space_ortho
+                || space_view.into_iter().any(|chord| chord)
+            {
+                self.space_chord = true;
+            }
+        } else if self.space_down {
+            self.space_down = false;
+            if !self.space_chord {
+                self.playing = !self.playing;
+                self.last_time = ctx.input(|input| input.time);
+            }
         }
+        let home = home || space_home;
+        let frame_all = frame_all || space_all;
+        let frame_selected = frame_selected || space_selected;
+        let letter_o = letter_o || space_ortho;
+        let view_one = view_one || space_view[0];
+        let view_two = view_two || space_view[1];
+        let view_three = view_three || space_view[2];
+        let view_four = view_four || space_view[3];
+
         if left {
             self.timeline.step(-1.0);
             self.graph.set_frame(self.timeline.frame);

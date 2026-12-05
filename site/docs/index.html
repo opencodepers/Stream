@@ -62,7 +62,7 @@
         <p>
           Stream is a procedural SOP workspace: a node network evaluates geometry,
           a live viewport shows the display flag, and a keyframe timeline plays the result.
-          This reference covers the controls, the 39 built-in operators and the file formats.
+          This reference covers the controls, the 44 built-in operators and the file formats.
         </p>
       </div>
     </header>
@@ -198,9 +198,9 @@ cargo build <span class="p">--release</span></code></pre>
               </ul>
             </div>
             <div class="node-group">
-              <h4>Modifiers · 17</h4>
+              <h4>Modifiers · 22</h4>
               <ul>
-                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li>
+                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li><li>Delete</li><li>Fuse</li><li>Attribute Delete</li><li>Attribute Rename</li><li>Attribute Noise</li>
               </ul>
             </div>
             <div class="node-group">
@@ -220,6 +220,11 @@ cargo build <span class="p">--release</span></code></pre>
               <tr><td>Torus / Tube / Cone</td><td>Radial primitives with radius, tube/height, segments and caps.</td></tr>
               <tr><td>Circle / Line</td><td>Point and line templates, useful for Sweep and Copy to Points.</td></tr>
               <tr><td>Attribute Adjust</td><td>Writes a named point float attribute on every point or only on a group, so later operators and the spreadsheet can read it.</td></tr>
+              <tr><td>Delete</td><td>Deletes the points a group spec names and drops the triangles that used them, renumbering whatever survives. An empty spec keeps the geometry instead of deleting everything.</td></tr>
+              <tr><td>Fuse</td><td>Welds points closer than a distance into one averaged point, dropping the triangles that collapse.</td></tr>
+              <tr><td>Attribute Delete</td><td>Removes a named point attribute.</td></tr>
+              <tr><td>Attribute Rename</td><td>Moves a named attribute to a new name.</td></tr>
+              <tr><td>Attribute Noise</td><td>Adds sine noise to a float attribute, with amplitude, frequency and seed.</td></tr>
               <tr><td>Resample</td><td>Redistributes a point path at an even arc length, so a Path's uneven control spans become evenly spaced points before Sweep.</td></tr>
               <tr><td>Carve</td><td>Keeps the part of a point path between two arc-length fractions, from 0 to 1.</td></tr>
               <tr><td>Reverse</td><td>Reverses the point order of a path, renumbering attribute columns and point groups so a group still names the same points.</td></tr>

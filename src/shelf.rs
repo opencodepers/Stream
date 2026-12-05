@@ -324,7 +324,7 @@ const CREATE: [ShelfTool; 26] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 16] = [
+const MODIFY: [ShelfTool; 21] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -341,6 +341,11 @@ const MODIFY: [ShelfTool; 16] = [
     tool("Resample", Icon::Grid, NodeKind::Resample),
     tool("Carve", Icon::Curve, NodeKind::Carve),
     tool("Reverse", Icon::Line, NodeKind::Reverse),
+    tool("Delete", Icon::Close, NodeKind::Delete),
+    tool("Fuse", Icon::Group, NodeKind::Fuse),
+    tool("Attribute Delete", Icon::Tree, NodeKind::AttributeDelete),
+    tool("Attribute Rename", Icon::Tree, NodeKind::AttributeRename),
+    tool("Attribute Noise", Icon::Spray, NodeKind::AttributeNoise),
 ];
 
 const MODEL: [ShelfTool; 13] = [
@@ -442,7 +447,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 39] = [
+const NEW: [ShelfTool; 44] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -474,6 +479,11 @@ const NEW: [ShelfTool; 39] = [
     tool("Resample", Icon::Grid, NodeKind::Resample),
     tool("Carve", Icon::Curve, NodeKind::Carve),
     tool("Reverse", Icon::Line, NodeKind::Reverse),
+    tool("Delete", Icon::Close, NodeKind::Delete),
+    tool("Fuse", Icon::Group, NodeKind::Fuse),
+    tool("Attribute Delete", Icon::Tree, NodeKind::AttributeDelete),
+    tool("Attribute Rename", Icon::Tree, NodeKind::AttributeRename),
+    tool("Attribute Noise", Icon::Spray, NodeKind::AttributeNoise),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -538,6 +548,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Resample => Icon::Grid,
         NodeKind::Carve => Icon::Curve,
         NodeKind::Reverse => Icon::Line,
+        NodeKind::Delete => Icon::Close,
+        NodeKind::Fuse => Icon::Group,
+        NodeKind::AttributeDelete => Icon::Tree,
+        NodeKind::AttributeRename => Icon::Tree,
+        NodeKind::AttributeNoise => Icon::Spray,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,

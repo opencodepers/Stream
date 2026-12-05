@@ -44,7 +44,7 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 
 ## Why Stream
 
-- **The network is the interface.** 39 operators across generators, modifiers and
+- **The network is the interface.** 44 operators across generators, modifiers and
   combiners, with ordered inputs, cycle rejection and a single display flag.
 - **A real viewport.** Shaded and wireframe display, a ground grid, transform tools,
   orthographic views and framed geometry — rendered with wgpu.
@@ -103,7 +103,9 @@ window (or use **File → Import Model…**, <kbd>Ctrl</kbd> + <kbd>I</kbd>).
 | Input | Action |
 | --- | --- |
 | <kbd>Tab</kbd> | Open the network add menu under the pointer. |
-| <kbd>Space</kbd> | Play / pause playback. |
+| <kbd>Space</kbd> | Play / pause playback. A tap toggles playback; held with a key below it is Houdini's view chord. |
+| <kbd>Space</kbd> + <kbd>H</kbd> / <kbd>A</kbd> / <kbd>G</kbd> / <kbd>O</kbd> | Home grid / home all / home selected / orthographic, matching Houdini. |
+| <kbd>Space</kbd> + <kbd>1</kbd>–<kbd>4</kbd> | Perspective, top, front and right views, matching Houdini. |
 | <kbd>←</kbd> / <kbd>→</kbd> | Step one frame. |
 | <kbd>Home</kbd> | Frame the network (while the network pane is focused). |
 | <kbd>F</kbd> / <kbd>A</kbd> / <kbd>H</kbd> | Frame the selected node (or all geometry when nothing is selected) / frame all / reset to the home view. Houdini's chords also work with <kbd>Alt</kbd>: <kbd>Alt</kbd>+<kbd>F</kbd> or <kbd>Alt</kbd>+<kbd>G</kbd> frame selected, <kbd>Alt</kbd>+<kbd>A</kbd> (or <kbd>Shift</kbd>+<kbd>A</kbd>) frames all, <kbd>Alt</kbd>+<kbd>H</kbd> is Home Grid. |
@@ -187,7 +189,7 @@ python3 -m http.server 3000 --directory site
 ```
 
 - `site/index.html` — product landing page
-- `site/docs/index.html` — reference covering the workspace, all 39 operators, viewport,
+- `site/docs/index.html` — reference covering the workspace, all 44 operators, viewport,
   network, animation, files, shortcuts, CLI, architecture and current limits
 
 The site is not deployed by the build. Point any static host at `site/` when you want it
