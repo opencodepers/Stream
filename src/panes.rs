@@ -651,7 +651,6 @@ impl PaneViewer<'_> {
                                 "Shift+G  also frames the selection",
                                 "W  wireframe  ·  G  grid  ·  O  ortho",
                                 "S/T/R/E  tools  ·  Esc  view tool",
-                            "D  display options  ·  Q  repeat tool",
                                 "D  display options  ·  Q  repeat tool",
                                 "1–4  perspective / top / front / right",
                             ] {
