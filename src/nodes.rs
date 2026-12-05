@@ -63,6 +63,7 @@ pub enum NodeKind {
     AttributeDelete,
     AttributeRename,
     AttributeNoise,
+    AttributeWrangle,
     Merge,
     CopyToPoints,
     Scatter,
@@ -91,7 +92,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 47] = [
+    pub const ALL: [NodeKind; 48] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -131,6 +132,7 @@ impl NodeKind {
         NodeKind::AttributeDelete,
         NodeKind::AttributeRename,
         NodeKind::AttributeNoise,
+        NodeKind::AttributeWrangle,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -182,6 +184,7 @@ impl NodeKind {
             NodeKind::AttributeDelete => "Attribute Delete",
             NodeKind::AttributeRename => "Attribute Rename",
             NodeKind::AttributeNoise => "Attribute Noise",
+            NodeKind::AttributeWrangle => "Attribute Wrangle",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -239,7 +242,8 @@ impl NodeKind {
             | NodeKind::UvProject
             | NodeKind::AttributeDelete
             | NodeKind::AttributeRename
-            | NodeKind::AttributeNoise => Category::Modifier,
+            | NodeKind::AttributeNoise
+            | NodeKind::AttributeWrangle => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -733,6 +737,15 @@ fn eval_fuse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     geometry::fuse(geometry, p.f(0))
+}
+
+fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 expression
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let (out, _error) = crate::vex::run(p.string(0), geometry);
+    out
 }
 
 fn eval_attribute_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1439,6 +1452,13 @@ fn build_defs() -> Vec<NodeDef> {
             eval: eval_fuse,
         },
         NodeDef {
+            kind: NodeKind::AttributeWrangle,
+            label: "Attribute Wrangle",
+            category: Category::Modifier,
+            params: vec![text("VEXpression", "@height = @P.y + 1;")],
+            eval: eval_attribute_wrangle,
+        },
+        NodeDef {
             kind: NodeKind::AttributeDelete,
             label: "Attribute Delete",
             category: Category::Modifier,
@@ -1830,6 +1850,17 @@ pub fn params_ui(
                         ui.label(
                             egui::RichText::new(format!(
                                 "{error} · this node renders empty geometry"
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                        );
+                    }
+                }
+                if kind == NodeKind::AttributeWrangle && !value.trim().is_empty() {
+                    if let Err(error) = crate::vex::compile(value) {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{error} · this node returns its input unchanged"
                             ))
                             .font(theme::body_small())
                             .color(theme::ERROR),

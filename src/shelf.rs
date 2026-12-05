@@ -324,7 +324,7 @@ const CREATE: [ShelfTool; 26] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 24] = [
+const MODIFY: [ShelfTool; 25] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -353,6 +353,7 @@ const MODIFY: [ShelfTool; 24] = [
         NodeKind::CopyAndTransform,
     ),
     tool("UV Project", Icon::Grid, NodeKind::UvProject),
+    tool("Attribute Wrangle", Icon::Line, NodeKind::AttributeWrangle),
 ];
 
 const MODEL: [ShelfTool; 13] = [
@@ -454,7 +455,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 47] = [
+const NEW: [ShelfTool; 48] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -498,6 +499,7 @@ const NEW: [ShelfTool; 47] = [
         NodeKind::CopyAndTransform,
     ),
     tool("UV Project", Icon::Grid, NodeKind::UvProject),
+    tool("Attribute Wrangle", Icon::Line, NodeKind::AttributeWrangle),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -570,6 +572,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Peak => Icon::Scale,
         NodeKind::CopyAndTransform => Icon::CopyToPoints,
         NodeKind::UvProject => Icon::Grid,
+        NodeKind::AttributeWrangle => Icon::Line,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,
