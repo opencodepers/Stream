@@ -49,27 +49,6 @@ impl Attributes {
         }
     }
 
-    /// Write `value` on `indices`, the vector counterpart of `set_float`.
-    pub fn set_vector(&mut self, name: &str, points: usize, indices: &[u32], value: Vec3) {
-        let name = name.trim();
-        if name.is_empty() || points == 0 {
-            return;
-        }
-        let column = self.vectors.entry(name.to_string()).or_default();
-        column.resize(points, Vec3::ZERO);
-        for &index in indices {
-            if let Some(slot) = column.get_mut(index as usize) {
-                *slot = value;
-            }
-        }
-    }
-
-    /// Drop every column, used when an operator replaces the geometry.
-    pub fn clear(&mut self) {
-        self.floats.clear();
-        self.vectors.clear();
-    }
-
     /// Every attribute name, floats first and then vectors, for the
     /// spreadsheet's attribute list.
     pub fn names(&self) -> Vec<String> {
@@ -90,11 +69,6 @@ impl Groups {
         self.points
             .get(name)
             .is_some_and(|members| members.binary_search(&(point as u32)).is_ok())
-    }
-
-    /// Read a group as a member list, `None` when it does not exist.
-    pub fn members(&self, name: &str) -> Option<&[u32]> {
-        self.points.get(name).map(Vec::as_slice)
     }
 }
 
@@ -177,14 +151,15 @@ mod tests {
     }
 
     #[test]
-    fn vector_attributes_follow_the_point_count() {
+    fn vector_attributes_read_by_point() {
         let mut attributes = Attributes::default();
-        attributes.set_vector("rest", 2, &[0], Vec3::X);
-        assert_eq!(attributes.vectors["rest"], vec![Vec3::X, Vec3::ZERO]);
+        attributes
+            .vectors
+            .insert("rest".to_string(), vec![Vec3::X, Vec3::ZERO]);
         assert_eq!(attributes.vector("rest", 0), Some(Vec3::X));
         assert_eq!(attributes.vector("rest", 1), Some(Vec3::ZERO));
-        attributes.clear();
-        assert!(attributes.vectors.is_empty());
+        assert_eq!(attributes.vector("rest", 2), None);
+        assert_eq!(attributes.names(), vec!["rest".to_string()]);
     }
 
     #[test]
@@ -196,7 +171,6 @@ mod tests {
         assert!(groups.is_member("group1", 1));
         assert!(!groups.is_member("group1", 3));
         assert!(!groups.is_member("missing", 1));
-        assert_eq!(groups.members("group1").map(|m| m.len()), Some(3));
-        assert_eq!(groups.members("missing"), None);
+        assert_eq!(groups.points["group1"].len(), 3);
     }
 }

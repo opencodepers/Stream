@@ -52,6 +52,9 @@ pub enum NodeKind {
     Attribute,
     AttributeAdjust,
     GroupCreate,
+    Resample,
+    Carve,
+    Reverse,
     Merge,
     CopyToPoints,
     Scatter,
@@ -80,7 +83,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 36] = [
+    pub const ALL: [NodeKind; 39] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -109,6 +112,9 @@ impl NodeKind {
         NodeKind::Attribute,
         NodeKind::AttributeAdjust,
         NodeKind::GroupCreate,
+        NodeKind::Resample,
+        NodeKind::Carve,
+        NodeKind::Reverse,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -149,6 +155,9 @@ impl NodeKind {
             NodeKind::Attribute => "Attribute",
             NodeKind::AttributeAdjust => "Attribute Adjust",
             NodeKind::GroupCreate => "Group Create",
+            NodeKind::Resample => "Resample",
+            NodeKind::Carve => "Carve",
+            NodeKind::Reverse => "Reverse",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -195,7 +204,10 @@ impl NodeKind {
             | NodeKind::Mirror
             | NodeKind::Attribute
             | NodeKind::AttributeAdjust
-            | NodeKind::GroupCreate => Category::Modifier,
+            | NodeKind::GroupCreate
+            | NodeKind::Resample
+            | NodeKind::Carve
+            | NodeKind::Reverse => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -649,6 +661,29 @@ fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let indices = attributes::parse_group(p.string(2), points);
     out.attributes.set_float(name, points, &indices, p.f(1));
     out
+}
+
+fn eval_resample(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 points
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::resample(geometry, p.iv(0).max(2) as u32)
+}
+
+fn eval_carve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 first, 1 last
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::carve(geometry, p.f(0), p.f(1))
+}
+
+fn eval_reverse(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::reverse(geometry)
 }
 
 fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1225,6 +1260,27 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("Group", "group1"), text("Points", "0-24")],
             eval: eval_group_create,
+        },
+        NodeDef {
+            kind: NodeKind::Resample,
+            label: "Resample",
+            category: Category::Modifier,
+            params: vec![int("Points", 32, 2, 512)],
+            eval: eval_resample,
+        },
+        NodeDef {
+            kind: NodeKind::Carve,
+            label: "Carve",
+            category: Category::Modifier,
+            params: vec![float("First", 0.0, 0.0, 1.0), float("Last", 1.0, 0.0, 1.0)],
+            eval: eval_carve,
+        },
+        NodeDef {
+            kind: NodeKind::Reverse,
+            label: "Reverse",
+            category: Category::Modifier,
+            params: vec![],
+            eval: eval_reverse,
         },
         NodeDef {
             kind: NodeKind::Font,

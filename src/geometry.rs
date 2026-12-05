@@ -682,6 +682,137 @@ pub fn path_points(points: &[Vec3], smooth: bool, divisions: u32, closed: bool) 
     geo
 }
 
+/// Add `position` unless it repeats the previous point, so a walk that visits a
+/// shared segment end does not create a double point.
+fn push_point(out: &mut Geometry, position: Vec3) {
+    let duplicate = out
+        .positions
+        .last()
+        .is_some_and(|last| last.distance_squared(position) < 1e-12);
+    if !duplicate {
+        out.add_point(position, Vec3::Y, Vec3::ONE, 1.0);
+    }
+}
+
+/// Total arc length of a point path.
+fn path_length(path: &Geometry) -> f32 {
+    let mut length = 0.0;
+    for pair in path.positions.windows(2) {
+        length += pair[0].distance(pair[1]);
+    }
+    length
+}
+
+/// Resample a point path at `points` even arc lengths, the Resample SOP.
+pub fn resample(path: &Geometry, points: u32) -> Geometry {
+    let positions = &path.positions;
+    if positions.len() < 2 {
+        return path.clone();
+    }
+    let count = points.clamp(2, 512) as usize;
+    let total = path_length(path);
+    if total <= f32::EPSILON {
+        return path.clone();
+    }
+    let mut out = Geometry::with_capacity(count, 0);
+    let mut index = 0;
+    let mut walked = 0.0;
+    for step in 0..count {
+        let target = total * step as f32 / (count - 1) as f32;
+        while index + 2 < positions.len() {
+            let segment = positions[index].distance(positions[index + 1]);
+            if walked + segment >= target {
+                break;
+            }
+            walked += segment;
+            index += 1;
+        }
+        let segment = positions[index].distance(positions[index + 1]);
+        let t = if segment > f32::EPSILON {
+            ((target - walked) / segment).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        out.add_point(
+            positions[index].lerp(positions[index + 1], t),
+            Vec3::Y,
+            Vec3::ONE,
+            1.0,
+        );
+    }
+    out
+}
+
+/// Keep the part of a point path between two arc-length fractions, the Carve
+/// SOP: `0..0.5` keeps the first half of the path.
+pub fn carve(path: &Geometry, first: f32, last: f32) -> Geometry {
+    let positions = &path.positions;
+    if positions.len() < 2 {
+        return path.clone();
+    }
+    let total = path_length(path);
+    if total <= f32::EPSILON {
+        return path.clone();
+    }
+    let low = first.min(last).clamp(0.0, 1.0) * total;
+    let high = first.max(last).clamp(0.0, 1.0) * total;
+    let mut out = Geometry::with_capacity(positions.len() + 2, 0);
+    let mut walked = 0.0;
+    for pair in positions.windows(2) {
+        let segment = pair[0].distance(pair[1]);
+        let start = walked;
+        let end = walked + segment;
+        walked = end;
+        if end < low || start > high {
+            continue;
+        }
+        let t = |value: f32| {
+            if segment > f32::EPSILON {
+                ((value - start) / segment).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let first_point = if start < low {
+            pair[0].lerp(pair[1], t(low))
+        } else {
+            pair[0]
+        };
+        let last_point = if end > high {
+            pair[0].lerp(pair[1], t(high))
+        } else {
+            pair[1]
+        };
+        push_point(&mut out, first_point);
+        push_point(&mut out, last_point);
+    }
+    out
+}
+
+/// Reverse the point order of a path, the Reverse SOP. Attribute columns and
+/// point group indices are reversed too, so a group still names the same points.
+pub fn reverse(path: &Geometry) -> Geometry {
+    let mut out = path.clone();
+    out.positions.reverse();
+    out.normals.reverse();
+    out.colors.reverse();
+    out.pscale.reverse();
+    for column in out.attributes.floats.values_mut() {
+        column.reverse();
+    }
+    for column in out.attributes.vectors.values_mut() {
+        column.reverse();
+    }
+    let count = out.point_count() as u32;
+    for members in out.groups.points.values_mut() {
+        for index in members.iter_mut() {
+            *index = count.saturating_sub(1).saturating_sub(*index);
+        }
+        members.reverse();
+    }
+    out
+}
+
 /// A thin, three-sided tube between two points. Camera frustums and light
 /// gizmos use this instead of unbounded screen-space lines, so they depth-sort
 /// and shade like the rest of the scene.
@@ -1588,6 +1719,41 @@ mod tests {
         let single = path_points(&points[..1], true, 8, false);
         assert_eq!(single.point_count(), 1);
         assert!(!sweep(&smooth, 0.1, 6, false).is_empty(), "sweep a path");
+    }
+
+    #[test]
+    fn curve_operators_resample_carve_and_reverse_a_path() {
+        let points = control_points("-2, 0, 0; 0, 0, 0; 2, 0, 0");
+        let path = path_points(&points, false, 1, false);
+        assert_eq!(path.point_count(), 3);
+
+        // Resample keeps both ends and lands on even spacing.
+        let resampled = resample(&path, 5);
+        assert_eq!(resampled.point_count(), 5);
+        assert!(resampled.positions[0].distance(path.positions[0]) < 1e-4);
+        assert!(resampled.positions[4].distance(path.positions[2]) < 1e-4);
+        assert!(resampled.positions[1].distance(Vec3::new(-1.0, 0.0, 0.0)) < 1e-4);
+
+        // Carve keeps the first half, then a middle window.
+        let first_half = carve(&path, 0.0, 0.5);
+        assert!(first_half.positions[0].distance(Vec3::new(-2.0, 0.0, 0.0)) < 1e-4);
+        let end = first_half.positions[first_half.point_count() - 1];
+        assert!(end.distance(Vec3::ZERO) < 1e-4);
+        let middle = carve(&path, 0.25, 0.75);
+        assert!(middle.positions[0].distance(Vec3::new(-1.0, 0.0, 0.0)) < 1e-4);
+        assert!(middle.bounds().is_valid());
+
+        // Reverse keeps the shape and moves groups to the same points.
+        let mut grouped = path.clone();
+        grouped.groups.points.insert(
+            "group1".to_string(),
+            crate::attributes::parse_group("0", path.point_count()),
+        );
+        let reversed = reverse(&grouped);
+        assert!(reversed.positions[0].distance(path.positions[2]) < 1e-4);
+        assert!(reversed.positions[2].distance(path.positions[0]) < 1e-4);
+        assert!(reversed.groups.is_member("group1", 2));
+        assert!(!reversed.groups.is_member("group1", 0));
     }
 
     #[test]
