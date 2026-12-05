@@ -68,6 +68,9 @@ pub enum NodeKind {
     Measure,
     Sort,
     GroupCombine,
+    AttributeTransfer,
+    Clip,
+    GroupExpand,
     Merge,
     CopyToPoints,
     Scatter,
@@ -96,7 +99,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 52] = [
+    pub const ALL: [NodeKind; 55] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -141,6 +144,9 @@ impl NodeKind {
         NodeKind::Measure,
         NodeKind::Sort,
         NodeKind::GroupCombine,
+        NodeKind::AttributeTransfer,
+        NodeKind::Clip,
+        NodeKind::GroupExpand,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -197,6 +203,9 @@ impl NodeKind {
             NodeKind::Measure => "Measure",
             NodeKind::Sort => "Sort",
             NodeKind::GroupCombine => "Group Combine",
+            NodeKind::AttributeTransfer => "Attribute Transfer",
+            NodeKind::Clip => "Clip",
+            NodeKind::GroupExpand => "Group Expand",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -259,7 +268,9 @@ impl NodeKind {
             | NodeKind::AttributeCopy
             | NodeKind::Measure
             | NodeKind::Sort
-            | NodeKind::GroupCombine => Category::Modifier,
+            | NodeKind::GroupCombine
+            | NodeKind::GroupExpand => Category::Modifier,
+            NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -582,7 +593,7 @@ pub fn sanitize(kind: NodeKind, values: Values) -> Values {
 pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
     match kind {
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
-        NodeKind::CopyToPoints => 2,
+        NodeKind::CopyToPoints | NodeKind::AttributeTransfer => 2,
         _ => match kind.category() {
             Category::Generator => 0,
             _ => 1,
@@ -764,6 +775,37 @@ fn eval_attribute_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let mut out = geometry.clone();
     out.attributes.copy(p.string(0), p.string(1));
     out
+}
+
+fn eval_attribute_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 target, 1 source, 2 attribute, 3 distance
+    let Some(target) = slot(inputs, 0) else {
+        return Geometry::new();
+    };
+    let Some(source) = slot(inputs, 1) else {
+        return target.clone();
+    };
+    geometry::attribute_transfer(target, source, p.string(2).trim(), p.f(3))
+}
+
+fn eval_clip(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 axis, 1 position, 2 keep the positive side
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let axis = AXES
+        .iter()
+        .position(|name| *name == p.string(0).trim())
+        .unwrap_or(1);
+    geometry::clip(geometry, axis, p.f(1), p.bv(2))
+}
+
+fn eval_group_expand(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 spec, 1 group, 2 steps
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::group_expand(geometry, p.string(0), p.string(1), p.iv(2))
 }
 
 fn eval_measure(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
@@ -1510,6 +1552,38 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("VEXpression", "@height = @P.y + 1;")],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeTransfer,
+            label: "Attribute Transfer",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                float("Distance", 0.0, 0.0, 1000.0),
+            ],
+            eval: eval_attribute_transfer,
+        },
+        NodeDef {
+            kind: NodeKind::Clip,
+            label: "Clip",
+            category: Category::Modifier,
+            params: vec![
+                choice("Axis", 1, &AXES),
+                float("Position", 0.0, -1000.0, 1000.0),
+                boolean("Keep positive side", true),
+            ],
+            eval: eval_clip,
+        },
+        NodeDef {
+            kind: NodeKind::GroupExpand,
+            label: "Group Expand",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", "group1"),
+                text("Name", "expanded"),
+                int("Steps", 1, -16, 16),
+            ],
+            eval: eval_group_expand,
         },
         NodeDef {
             kind: NodeKind::AttributeCopy,

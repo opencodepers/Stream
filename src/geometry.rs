@@ -813,6 +813,210 @@ pub fn reverse(path: &Geometry) -> Geometry {
     out
 }
 
+fn vertex(geo: &Geometry, index: usize) -> (Vec3, Vec3, Vec3) {
+    (
+        geo.positions[index],
+        geo.normals.get(index).copied().unwrap_or(Vec3::Y),
+        geo.colors.get(index).copied().unwrap_or(Vec3::ONE),
+    )
+}
+
+fn interpolate(geo: &Geometry, a: usize, b: usize, t: f32) -> (Vec3, Vec3, Vec3) {
+    let (pa, na, ca) = vertex(geo, a);
+    let (pb, nb, cb) = vertex(geo, b);
+    (
+        pa.lerp(pb, t),
+        na.lerp(nb, t).normalize_or(Vec3::Y),
+        ca.lerp(cb, t),
+    )
+}
+
+/// Cut the geometry against the plane `axis = value`, keeping the positive or
+/// negative side, the Clip SOP. A triangle that crosses the plane is split
+/// through its edges, so the cut edge is flat instead of jagged.
+pub fn clip(geo: &Geometry, axis: usize, value: f32, positive: bool) -> Geometry {
+    let points = geo.point_count();
+    let mut out = Geometry::with_capacity(points, geo.tri_count() * 2);
+    if points == 0 {
+        return out;
+    }
+    let signed = |index: usize| -> f32 {
+        let position = geo.positions[index];
+        let coordinate = match axis {
+            1 => position.y,
+            2 => position.z,
+            _ => position.x,
+        };
+        let distance = coordinate - value;
+        if positive { distance } else { -distance }
+    };
+    for tri in geo.indices.chunks_exact(3) {
+        let indices = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        if indices.iter().any(|index| *index >= points) {
+            continue;
+        }
+        let distances = [signed(indices[0]), signed(indices[1]), signed(indices[2])];
+        let inside = distances
+            .iter()
+            .filter(|distance| **distance >= 0.0)
+            .count();
+        if inside == 3 {
+            let a = vertex(geo, indices[0]);
+            let b = vertex(geo, indices[1]);
+            let c = vertex(geo, indices[2]);
+            let (a, b, c) = (
+                out.add_point(a.0, a.1, a.2, 1.0),
+                out.add_point(b.0, b.1, b.2, 1.0),
+                out.add_point(c.0, c.1, c.2, 1.0),
+            );
+            out.add_tri(a, b, c);
+            continue;
+        }
+        if inside == 0 {
+            continue;
+        }
+        let mut ring: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(4);
+        for edge in 0..3 {
+            let next = (edge + 1) % 3;
+            let (current_index, next_index) = (indices[edge], indices[next]);
+            let (current, following) = (distances[edge], distances[next]);
+            if current >= 0.0 {
+                ring.push(vertex(geo, current_index));
+            }
+            if (current >= 0.0) != (following >= 0.0) {
+                let t = (current / (current - following)).clamp(0.0, 1.0);
+                ring.push(interpolate(geo, current_index, next_index, t));
+            }
+        }
+        let mut fan: Vec<u32> = Vec::with_capacity(ring.len());
+        for (position, normal, color) in &ring {
+            fan.push(out.add_point(*position, *normal, *color, 1.0));
+        }
+        for corner in 1..fan.len().saturating_sub(1) {
+            out.add_tri(fan[0], fan[corner], fan[corner + 1]);
+        }
+    }
+    out
+}
+
+/// Grow or shrink a point group across triangle edges, the Group Expand and
+/// Group Shrink SOP: a positive count grows the group, a negative count
+/// shrinks it, and the result is stored under `name`.
+pub fn group_expand(geo: &Geometry, spec: &str, name: &str, steps: i32) -> Geometry {
+    let points = geo.point_count();
+    let mut out = geo.clone();
+    let name = name.trim();
+    if points == 0 || name.is_empty() {
+        return out;
+    }
+    let mut members = vec![false; points];
+    for index in crate::attributes::parse_group(spec, points) {
+        if let Some(slot) = members.get_mut(index as usize) {
+            *slot = true;
+        }
+    }
+    let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); points];
+    for tri in geo.indices.chunks_exact(3) {
+        for edge in 0..3 {
+            let a = tri[edge] as usize;
+            let b = tri[(edge + 1) % 3] as usize;
+            if a >= points || b >= points {
+                continue;
+            }
+            neighbours[a].push(b as u32);
+            neighbours[b].push(a as u32);
+        }
+    }
+    let steps = steps.clamp(-16, 16);
+    if steps >= 0 {
+        for _ in 0..steps {
+            let mut grown = members.clone();
+            for point in 0..points {
+                if !members[point] {
+                    continue;
+                }
+                for neighbour in &neighbours[point] {
+                    if let Some(slot) = grown.get_mut(*neighbour as usize) {
+                        *slot = true;
+                    }
+                }
+            }
+            members = grown;
+        }
+    } else {
+        for _ in 0..(-steps) {
+            let mut shrunk = members.clone();
+            for point in 0..points {
+                if !members[point] {
+                    continue;
+                }
+                if neighbours[point]
+                    .iter()
+                    .any(|neighbour| members[*neighbour as usize])
+                {
+                    shrunk[point] = false;
+                }
+            }
+            members = shrunk;
+        }
+    }
+    let result: Vec<u32> = members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| **member)
+        .map(|(index, _)| index as u32)
+        .collect();
+    out.groups.points.insert(name.to_string(), result);
+    out
+}
+
+/// Copy a float attribute from the nearest point of `source` onto every point
+/// of `target`, the Attribute Transfer SOP. Points further than `distance`
+/// keep their value, and a zero distance copies from the nearest point
+/// whatever its distance.
+pub fn attribute_transfer(
+    target: &Geometry,
+    source: &Geometry,
+    name: &str,
+    distance: f32,
+) -> Geometry {
+    let points = target.point_count();
+    let sources = source.point_count();
+    let mut out = target.clone();
+    if points == 0 || sources == 0 || name.trim().is_empty() {
+        return out;
+    }
+    // The nearest-point search is quadratic, so a large pair of meshes keeps
+    // its input rather than stalling the UI thread.
+    if points.saturating_mul(sources) > 4_000_000 {
+        return out;
+    }
+    let limit = distance.max(0.0);
+    let limit_squared = limit * limit;
+    let mut column = Vec::with_capacity(points);
+    for point in 0..points {
+        let position = target.positions[point];
+        let mut nearest = None;
+        let mut best = f32::INFINITY;
+        for candidate in 0..sources {
+            let squared = (position - source.positions[candidate]).length_squared();
+            if squared < best {
+                best = squared;
+                nearest = Some(candidate);
+            }
+        }
+        let value = match nearest {
+            Some(candidate) if limit <= f32::EPSILON || best <= limit_squared => {
+                source.attributes.float(name, candidate).unwrap_or(0.0)
+            }
+            _ => target.attributes.float(name, point).unwrap_or(0.0),
+        };
+        column.push(value);
+    }
+    out.attributes.floats.insert(name.to_string(), column);
+    out
+}
+
 /// Write a per-point `area` attribute: a third of the summed area of the
 /// triangles that use each point, the Measure SOP in its area mode.
 pub fn measure_area(geo: &Geometry) -> Geometry {
@@ -2084,6 +2288,97 @@ mod tests {
         assert!(fused.tri_count() > 0);
         // A zero distance leaves the geometry alone.
         assert_eq!(fuse(&both, 0.0).point_count(), both.point_count());
+    }
+
+    #[test]
+    fn clip_splits_a_triangle_that_crosses_the_plane() {
+        let mut geo = Geometry::new();
+        let a = geo.add_point(Vec3::new(-1.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        let b = geo.add_point(Vec3::new(1.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        let c = geo.add_point(Vec3::new(0.0, 1.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        geo.add_tri(a, b, c);
+
+        let clipped = clip(&geo, 0, 0.0, true);
+        assert_eq!(clipped.point_count(), 4);
+        assert_eq!(clipped.tri_count(), 2);
+        assert!(clipped.positions.iter().all(|position| position.x >= -1e-4));
+
+        // Keeping the other side leaves the same two triangles sewn the other way.
+        let negative = clip(&geo, 0, 0.0, false);
+        assert_eq!(negative.tri_count(), 2);
+        assert!(negative.positions.iter().all(|position| position.x <= 1e-4));
+    }
+
+    #[test]
+    fn measure_writes_a_third_of_each_using_triangle() {
+        let mut geo = Geometry::new();
+        let a = geo.add_point(Vec3::ZERO, Vec3::Y, Vec3::ONE, 1.0);
+        let b = geo.add_point(Vec3::X, Vec3::Y, Vec3::ONE, 1.0);
+        let c = geo.add_point(Vec3::Y, Vec3::Y, Vec3::ONE, 1.0);
+        geo.add_tri(a, b, c);
+
+        let measured = measure_area(&geo);
+        let area = measured.attributes.float("area", 0).unwrap_or(0.0);
+        assert!(
+            (area - 0.5 / 3.0).abs() < 1e-6,
+            "half a unit triangle, shared"
+        );
+    }
+
+    #[test]
+    fn sort_orders_points_and_their_attributes() {
+        let mut geo = Geometry::new();
+        geo.add_point(Vec3::new(2.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        geo.add_point(Vec3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        geo.add_tri(0, 1, 0);
+        geo.attributes
+            .floats
+            .insert("height".to_string(), vec![2.0, 0.0]);
+
+        let sorted = sort_by_attribute(&geo, "height", false);
+        assert_eq!(sorted.positions[0].x, 0.0);
+        assert_eq!(sorted.attributes.float("height", 0), Some(0.0));
+        assert_eq!(sorted.tri_count(), 1);
+    }
+
+    #[test]
+    fn group_expand_grows_across_shared_edges() {
+        let mut geo = Geometry::new();
+        for x in [0.0, 1.0, 0.0, 1.0] {
+            geo.add_point(Vec3::new(x, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        }
+        geo.add_tri(0, 1, 2);
+        geo.add_tri(1, 3, 2);
+
+        let grown = group_expand(&geo, "0", "grown", 1);
+        assert_eq!(
+            grown.groups.points.get("grown"),
+            Some(&vec![0, 1, 2]),
+            "one step reaches the points that share an edge with 0"
+        );
+    }
+
+    #[test]
+    fn attribute_transfer_reads_the_nearest_point() {
+        let mut target = Geometry::new();
+        target.add_point(Vec3::new(0.5, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        let mut source = Geometry::new();
+        source.add_point(Vec3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        source.add_point(Vec3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+        source
+            .attributes
+            .floats
+            .insert("height".to_string(), vec![1.0, 9.0]);
+
+        let transferred = attribute_transfer(&target, &source, "height", 0.0);
+        assert_eq!(transferred.attributes.float("height", 0), Some(1.0));
+        // A distance shorter than the nearest point keeps the target value.
+        let mut far = target.clone();
+        far.attributes
+            .floats
+            .insert("height".to_string(), vec![7.0]);
+        let kept = attribute_transfer(&far, &source, "height", 0.1);
+        assert_eq!(kept.attributes.float("height", 0), Some(7.0));
     }
 
     #[test]
