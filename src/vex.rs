@@ -1,11 +1,13 @@
 //! A small VEX-style expression language for the Attribute Wrangle SOP.
 //!
 //! Supported today: a sequence of `@name = expression;` assignments with
-//! `+ - * /`, parentheses, unary minus, numbers and references to the
-//! geometry (`@P.x`, `@Cd.r`, `@uv.u`) or to a named attribute (`@height`).
-//! A plain name writes a float attribute; `@P`, `@Cd` and any other vector
-//! name need a component. A parse error leaves the geometry untouched, so a
-//! half-written expression never empties the network.
+//! `+ - * /`, parentheses, unary minus, numbers, constants (`pi`, `e`),
+//! function calls (`sin`, `sqrt`, `clamp`, `length(@P)`, `distance(@P, @Cd)`,
+//! ...) and references to the geometry (`@P.x`, `@Cd.r`, `@uv.u`) or to a
+//! named attribute (`@height`). A plain name writes a float attribute;
+//! `@P`, `@Cd` and any other vector name need a component, or a function
+//! that reads the whole vector. A parse error leaves the geometry untouched,
+//! so a half-written expression never empties the network.
 
 use glam::Vec3;
 
@@ -26,12 +28,16 @@ enum Expr {
     Subtract(Box<Expr>, Box<Expr>),
     Multiply(Box<Expr>, Box<Expr>),
     Divide(Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+    Vector(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Number(f32),
     Reference(String, Option<usize>),
+    Identifier(String),
+    Comma,
     Assign,
     Semicolon,
     Plus,
@@ -85,8 +91,21 @@ pub fn run(source: &str, geometry: &Geometry) -> (Geometry, Option<String>) {
 }
 
 fn validate(expression: &Expr) -> Result<(), String> {
+    validate_argument(expression, false)
+}
+
+fn validate_argument(expression: &Expr, argument: bool) -> Result<(), String> {
     match expression {
         Expr::Number(_) => Ok(()),
+        Expr::Vector(name) => {
+            if argument {
+                Ok(())
+            } else {
+                Err(format!(
+                    "@{name} is a vector: use @{name}.x, .y or .z, or length(@{name})"
+                ))
+            }
+        }
         Expr::Reference(name, component) => {
             if component.is_none() && matches!(name.as_str(), "P" | "Cd" | "uv" | "rest") {
                 Err(format!("@{name} is a vector: use @{name}.x, .y or .z"))
@@ -94,10 +113,31 @@ fn validate(expression: &Expr) -> Result<(), String> {
                 Ok(())
             }
         }
-        Expr::Negate(inner) => validate(inner),
+        Expr::Negate(inner) => validate_argument(inner, false),
         Expr::Add(a, b) | Expr::Subtract(a, b) | Expr::Multiply(a, b) | Expr::Divide(a, b) => {
-            validate(a)?;
-            validate(b)
+            validate_argument(a, false)?;
+            validate_argument(b, false)
+        }
+        Expr::Call(name, arguments) => {
+            let arity = match name.as_str() {
+                "sin" | "cos" | "tan" | "atan" | "abs" | "sqrt" | "floor" | "ceil" | "round"
+                | "exp" | "log" | "radians" | "degrees" | "length" => 1,
+                "pow" | "min" | "max" | "atan2" | "dot" | "distance" => 2,
+                "clamp" | "lerp" => 3,
+                _ => return Err(format!("unknown function: {name}")),
+            };
+            if arguments.len() != arity {
+                return Err(format!("{name} takes {arity} argument(s)"));
+            }
+            for argument in arguments {
+                if matches!(argument, Expr::Vector(_))
+                    && !matches!(name.as_str(), "length" | "distance" | "dot")
+                {
+                    return Err(format!("{name} takes a float: use @P.x, .y or .z"));
+                }
+                validate_argument(argument, true)?;
+            }
+            Ok(())
         }
     }
 }
@@ -118,6 +158,58 @@ fn evaluate(expression: &Expr, geometry: &Geometry, point: usize) -> f32 {
                 evaluate(a, geometry, point) / divisor
             }
         }
+        // A vector is only reachable as an argument of length, distance or
+        // dot, where the call reads it whole; anywhere else it is rejected.
+        Expr::Vector(name) => read_vector(geometry, name, point).length(),
+        Expr::Call(name, arguments) => call(name, arguments, geometry, point),
+    }
+}
+
+fn call(name: &str, arguments: &[Expr], geometry: &Geometry, point: usize) -> f32 {
+    let scalar = |index: usize| -> f32 { evaluate(&arguments[index], geometry, point) };
+    let vector = |index: usize| -> Vec3 {
+        match &arguments[index] {
+            Expr::Vector(name) => read_vector(geometry, name, point),
+            other => Vec3::splat(evaluate(other, geometry, point)),
+        }
+    };
+    match name {
+        "sin" => scalar(0).sin(),
+        "cos" => scalar(0).cos(),
+        "tan" => scalar(0).tan(),
+        "atan" => scalar(0).atan(),
+        "atan2" => scalar(0).atan2(scalar(1)),
+        "abs" => scalar(0).abs(),
+        "sqrt" => scalar(0).max(0.0).sqrt(),
+        "floor" => scalar(0).floor(),
+        "ceil" => scalar(0).ceil(),
+        "round" => scalar(0).round(),
+        "exp" => scalar(0).exp(),
+        "log" => scalar(0).max(1e-20).ln(),
+        "radians" => scalar(0).to_radians(),
+        "degrees" => scalar(0).to_degrees(),
+        "pow" => scalar(0).powf(scalar(1)),
+        "min" => scalar(0).min(scalar(1)),
+        "max" => scalar(0).max(scalar(1)),
+        "clamp" => scalar(0).clamp(scalar(1), scalar(2)),
+        "lerp" => scalar(0) + (scalar(1) - scalar(0)) * scalar(2),
+        "length" => vector(0).length(),
+        "distance" => (vector(0) - vector(1)).length(),
+        "dot" => vector(0).dot(vector(1)),
+        _ => 0.0,
+    }
+}
+
+fn read_vector(geometry: &Geometry, name: &str, point: usize) -> Vec3 {
+    match name {
+        "P" => geometry.positions.get(point).copied().unwrap_or(Vec3::ZERO),
+        "Cd" => geometry.colors.get(point).copied().unwrap_or(Vec3::ONE),
+        "N" => geometry.normals.get(point).copied().unwrap_or(Vec3::ZERO),
+        "uv" | "rest" => geometry
+            .attributes
+            .vector(name, point)
+            .unwrap_or(Vec3::ZERO),
+        name => Vec3::splat(geometry.attributes.float(name, point).unwrap_or(0.0)),
     }
 }
 
@@ -238,6 +330,19 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             '=' => {
                 tokens.push(Token::Assign);
                 index += 1;
+            }
+            ',' => {
+                tokens.push(Token::Comma);
+                index += 1;
+            }
+            character if character.is_ascii_alphabetic() || character == '_' => {
+                let mut end = index;
+                while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+                    end += 1;
+                }
+                let name: String = chars[index..end].iter().collect();
+                tokens.push(Token::Identifier(name));
+                index = end;
             }
             '@' => {
                 let mut end = index + 1;
@@ -374,7 +479,37 @@ impl Parser {
     fn primary(&mut self) -> Result<Expr, String> {
         match self.next() {
             Some(Token::Number(value)) => Ok(Expr::Number(value)),
-            Some(Token::Reference(name, component)) => Ok(Expr::Reference(name, component)),
+            Some(Token::Reference(name, component)) => match component {
+                Some(_) => Ok(Expr::Reference(name, component)),
+                None if matches!(name.as_str(), "P" | "Cd" | "N" | "uv" | "rest") => {
+                    Ok(Expr::Vector(name))
+                }
+                None => Ok(Expr::Reference(name, None)),
+            },
+            Some(Token::Identifier(name)) => {
+                if let Some(Token::Open) = self.peek() {
+                    self.index += 1;
+                    let mut arguments = Vec::new();
+                    if let Some(Token::Close) = self.peek() {
+                        return Err(format!("{name} needs an argument"));
+                    }
+                    loop {
+                        arguments.push(self.expression()?);
+                        match self.next() {
+                            Some(Token::Comma) => continue,
+                            Some(Token::Close) => break,
+                            _ => return Err(format!("expected , or ) in {name}")),
+                        }
+                    }
+                    Ok(Expr::Call(name, arguments))
+                } else {
+                    match name.as_str() {
+                        "pi" => Ok(Expr::Number(std::f32::consts::PI)),
+                        "e" => Ok(Expr::Number(std::f32::consts::E)),
+                        _ => Err(format!("unknown name: {name}")),
+                    }
+                }
+            }
             Some(Token::Open) => {
                 let expression = self.expression()?;
                 match self.next() {
@@ -416,6 +551,42 @@ mod tests {
         let (zero, error) = run("@scale = 1 / 0;", &geometry);
         assert!(error.is_none());
         assert_eq!(zero.attributes.float("scale", 0), Some(0.0));
+    }
+
+    #[test]
+    fn functions_and_constants_compute() {
+        let geometry = box_mesh(Vec3::splat(2.0), 1);
+        let (out, error) = run("@height = sin(pi / 2);", &geometry);
+        assert!(error.is_none(), "{error:?}");
+        assert!((out.attributes.float("height", 0).unwrap_or(0.0) - 1.0).abs() < 1e-5);
+
+        let (out, error) = run(
+            "@height = sqrt(16) + max(1, 5) + clamp(9, 0, 2);",
+            &geometry,
+        );
+        assert!(error.is_none(), "{error:?}");
+        assert!((out.attributes.float("height", 0).unwrap_or(0.0) - 11.0).abs() < 1e-5);
+
+        let (out, error) = run("@radius = length(@P);", &geometry);
+        assert!(error.is_none(), "{error:?}");
+        let expected = geometry.positions[0].length();
+        assert!((out.attributes.float("radius", 0).unwrap_or(0.0) - expected).abs() < 1e-5);
+
+        let (out, error) = run("@height = lerp(1, 3, 0.5) + pow(2, 3);", &geometry);
+        assert!(error.is_none(), "{error:?}");
+        assert!((out.attributes.float("height", 0).unwrap_or(0.0) - 10.0).abs() < 1e-5);
+
+        assert!(compile("@height = sin();").is_err(), "missing argument");
+        assert!(compile("@height = nope(1);").is_err(), "unknown function");
+        assert!(
+            compile("@height = sin(@P);").is_err(),
+            "a vector needs a dot"
+        );
+        assert!(
+            compile("@height = length(@P);").is_ok(),
+            "length reads a vector"
+        );
+        assert!(compile("@height = unknown + 1;").is_err(), "unknown name");
     }
 
     #[test]

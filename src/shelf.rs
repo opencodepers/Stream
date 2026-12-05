@@ -470,7 +470,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 65] = [
+const NEW: [ShelfTool; 67] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -536,6 +536,8 @@ const NEW: [ShelfTool; 65] = [
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
     tool("Group Delete", Icon::Close, NodeKind::GroupDelete),
+    tool("Group Copy", Icon::Group, NodeKind::GroupCopy),
+    tool("Enumerate", Icon::Tree, NodeKind::Enumerate),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -626,6 +628,8 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,
         NodeKind::GroupDelete => Icon::Close,
+        NodeKind::GroupCopy => Icon::Group,
+        NodeKind::Enumerate => Icon::Tree,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,

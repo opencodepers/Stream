@@ -102,6 +102,18 @@ pub struct Groups {
 }
 
 impl Groups {
+    /// Duplicate a group under another name, the Group Copy SOP.
+    pub fn copy_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.points.get(from) {
+            self.points.insert(to.to_string(), members.clone());
+        }
+    }
+
     /// Move a group to another name, the Group Rename SOP.
     pub fn rename_group(&mut self, from: &str, to: &str) {
         let from = from.trim();

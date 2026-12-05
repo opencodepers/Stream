@@ -81,6 +81,8 @@ pub enum NodeKind {
     AttributeBlur,
     GroupRename,
     GroupDelete,
+    GroupCopy,
+    Enumerate,
     Merge,
     CopyToPoints,
     Scatter,
@@ -109,7 +111,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 65] = [
+    pub const ALL: [NodeKind; 67] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -167,6 +169,8 @@ impl NodeKind {
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
         NodeKind::GroupDelete,
+        NodeKind::GroupCopy,
+        NodeKind::Enumerate,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -236,6 +240,8 @@ impl NodeKind {
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
             NodeKind::GroupDelete => "Group Delete",
+            NodeKind::GroupCopy => "Group Copy",
+            NodeKind::Enumerate => "Enumerate",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -308,7 +314,9 @@ impl NodeKind {
             | NodeKind::Clean
             | NodeKind::AttributeBlur
             | NodeKind::GroupRename
-            | NodeKind::GroupDelete => Category::Modifier,
+            | NodeKind::GroupDelete
+            | NodeKind::GroupCopy
+            | NodeKind::Enumerate => Category::Modifier,
             NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
@@ -888,6 +896,34 @@ fn eval_group_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     };
     let mut out = geometry.clone();
     out.groups.rename_group(p.string(0), p.string(1));
+    out
+}
+
+fn eval_group_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 from, 1 to
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.groups.copy_group(p.string(0), p.string(1));
+    out
+}
+
+fn eval_enumerate(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 start, 2 step
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let name = p.string(0).trim();
+    if name.is_empty() {
+        return geometry.clone();
+    }
+    let (start, step) = (p.f(1), p.f(2));
+    let mut out = geometry.clone();
+    let column: Vec<f32> = (0..out.point_count())
+        .map(|point| start + step * point as f32)
+        .collect();
+    out.attributes.floats.insert(name.to_string(), column);
     out
 }
 
@@ -1714,6 +1750,24 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("Attribute", "height"), int("Iterations", 1, 0, 64)],
             eval: eval_attribute_blur,
+        },
+        NodeDef {
+            kind: NodeKind::GroupCopy,
+            label: "Group Copy",
+            category: Category::Modifier,
+            params: vec![text("From", "group1"), text("To", "group2")],
+            eval: eval_group_copy,
+        },
+        NodeDef {
+            kind: NodeKind::Enumerate,
+            label: "Enumerate",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "index"),
+                float("Start at", 0.0, -1e6, 1e6),
+                float("Step", 1.0, -1e6, 1e6),
+            ],
+            eval: eval_enumerate,
         },
         NodeDef {
             kind: NodeKind::GroupRename,
