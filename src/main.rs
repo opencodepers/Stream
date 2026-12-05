@@ -29,6 +29,7 @@ mod shelf;
 mod test_harness;
 mod text;
 mod theme;
+mod vex;
 mod viewport;
 
 fn main() -> eframe::Result<()> {

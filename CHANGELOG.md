@@ -21,6 +21,10 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 - Delete removes the points a group spec names and the triangles that used
   them; Fuse welds points closer than a distance; Attribute Delete, Attribute
   Rename and Attribute Noise edit named attributes.
+- Attribute Wrangle: a small VEX-style expression language (`@name =
+  expression;` with `+ - * /`, parentheses, unary minus and references such as
+  `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
+  pane and the node returns its input unchanged.
 - Peak pushes points along their normals, Copy and Transform repeats the
   geometry with stepped translate, rotate and scale, and UV Project writes a
   planar `uv` vector attribute along X, Y or Z.
