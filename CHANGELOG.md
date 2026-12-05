@@ -25,6 +25,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   expression;` with `+ - * /`, parentheses, unary minus and references such as
   `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
   pane and the node returns its input unchanged.
+- Capsule (latitude rings and poles), Add (points from an x y z list,
+  optionally one polygon) and Clean (drop degenerate triangles and unused
+  points).
 - PolyExtrude (lift a face group with side walls), Attribute Blur (average
   a float attribute across edges), Group Rename and Group Delete.
 - Divide (a triangle splits into (cuts + 1)<sup>2</sup>), PolyReduce (weld

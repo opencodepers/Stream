@@ -470,7 +470,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 62] = [
+const NEW: [ShelfTool; 65] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -530,6 +530,9 @@ const NEW: [ShelfTool; 62] = [
     tool("PolyReduce", Icon::Polyhedron, NodeKind::PolyReduce),
     tool("PolyCap", Icon::Frame, NodeKind::PolyCap),
     tool("PolyExtrude", Icon::Box, NodeKind::PolyExtrude),
+    tool("Capsule", Icon::Tube, NodeKind::Capsule),
+    tool("Add", Icon::Line, NodeKind::Add),
+    tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
     tool("Group Delete", Icon::Close, NodeKind::GroupDelete),
@@ -617,6 +620,9 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::PolyReduce => Icon::Polyhedron,
         NodeKind::PolyCap => Icon::Frame,
         NodeKind::PolyExtrude => Icon::Box,
+        NodeKind::Capsule => Icon::Tube,
+        NodeKind::Add => Icon::Line,
+        NodeKind::Clean => Icon::Spray,
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,
         NodeKind::GroupDelete => Icon::Close,
