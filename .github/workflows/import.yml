@@ -29,11 +29,15 @@ jobs:
           tree=$(git rev-parse refs/remotes/import/main^{tree})
           export GIT_INDEX_FILE=/tmp/import-index
           git read-tree "$tree"
-          git rm --cached -r --quiet .github/workflows || true
+          git rm --cached -r -f --quiet .github/workflows
+          for f in ci.yml release.yml; do
+            blob=$(git rev-parse "HEAD:.github/workflows/$f")
+            git update-index --add --cacheinfo "100644,$blob,.github/workflows/$f"
+          done
           new_tree=$(git write-tree)
           echo "tree=$new_tree"
           git config user.name "opencodepers"
           git config user.email "opencodepers@users.noreply.github.com"
-          commit=$(git commit-tree "$new_tree" -p HEAD -m "docs: prepare the 0.1.0 release page and fix the macOS runner label")
+          commit=$(git commit-tree "$new_tree" -p HEAD -m "docs: prepare the 0.1.0 release page")
           echo "commit=$commit"
           git push origin "$commit:refs/heads/main"
