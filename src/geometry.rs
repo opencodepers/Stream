@@ -813,6 +813,154 @@ pub fn reverse(path: &Geometry) -> Geometry {
     out
 }
 
+/// Delete the points a group spec names, keeping the triangles that survive
+/// with their remaining corners renumbered, the Delete SOP. Attribute columns
+/// shrink with the point list either way.
+pub fn delete_points(geo: &Geometry, spec: &str) -> Geometry {
+    let count = geo.point_count();
+    if count == 0 {
+        return Geometry::new();
+    }
+    // An empty pattern deletes nothing, which is what Delete does with an
+    // empty group field, unlike a group field elsewhere where empty means all.
+    if spec.trim().is_empty() {
+        return geo.clone();
+    }
+    let doomed = crate::attributes::parse_group(spec, count);
+    if doomed.is_empty() {
+        return geo.clone();
+    }
+    let mut keep = vec![true; count];
+    for index in &doomed {
+        if let Some(slot) = keep.get_mut(*index as usize) {
+            *slot = false;
+        }
+    }
+    let mut remap = vec![u32::MAX; count];
+    let mut out = Geometry::with_capacity(count.saturating_sub(doomed.len()), geo.tri_count());
+    for point in 0..count {
+        if !keep[point] {
+            continue;
+        }
+        let normal = geo.normals.get(point).copied().unwrap_or(Vec3::Y);
+        let color = geo.colors.get(point).copied().unwrap_or(Vec3::ONE);
+        let scale = geo.pscale.get(point).copied().unwrap_or(1.0);
+        remap[point] = out.add_point(geo.positions[point], normal, color, scale);
+    }
+    for tri in geo.indices.chunks_exact(3) {
+        let (a, b, c) = (
+            remap[tri[0] as usize],
+            remap[tri[1] as usize],
+            remap[tri[2] as usize],
+        );
+        if a != u32::MAX && b != u32::MAX && c != u32::MAX {
+            out.add_tri(a, b, c);
+        }
+    }
+    for (name, column) in &geo.attributes.floats {
+        for point in 0..count {
+            if keep[point] {
+                let value = column.get(point).copied().unwrap_or(0.0);
+                let name = name.as_str();
+                out.attributes
+                    .floats
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(value);
+            }
+        }
+    }
+    for (name, column) in &geo.attributes.vectors {
+        for point in 0..count {
+            if keep[point] {
+                let value = column.get(point).copied().unwrap_or(Vec3::ZERO);
+                out.attributes
+                    .vectors
+                    .entry(name.clone())
+                    .or_default()
+                    .push(value);
+            }
+        }
+    }
+    for (name, members) in &geo.groups.points {
+        let mut kept = Vec::with_capacity(members.len());
+        for index in members {
+            if let Some(mapped) = remap.get(*index as usize) {
+                if *mapped != u32::MAX {
+                    kept.push(*mapped);
+                }
+            }
+        }
+        kept.sort_unstable();
+        kept.dedup();
+        out.groups.points.insert(name.clone(), kept);
+    }
+    out
+}
+
+/// Weld points closer than `distance` into one point with averaged position
+/// and normals, the Fuse SOP with its unique-points mode.
+pub fn fuse(geo: &Geometry, distance: f32) -> Geometry {
+    let count = geo.point_count();
+    if count == 0 {
+        return Geometry::new();
+    }
+    let tolerance = distance.max(0.0);
+    if tolerance <= f32::EPSILON {
+        return geo.clone();
+    }
+    // Greedy welding: the first point keeps the merged value, later points
+    // within tolerance join it.
+    let mut target = vec![usize::MAX; count];
+    let mut positions: Vec<Vec3> = Vec::with_capacity(count);
+    let mut totals: Vec<(Vec3, Vec3, usize)> = Vec::with_capacity(count);
+    for point in 0..count {
+        let position = geo.positions[point];
+        let mut merged = None;
+        for (index, existing) in positions.iter().enumerate() {
+            if existing.distance(position) <= tolerance {
+                merged = Some(index);
+                break;
+            }
+        }
+        let index = match merged {
+            Some(index) => index,
+            None => {
+                positions.push(position);
+                totals.push((Vec3::ZERO, Vec3::ZERO, 0));
+                positions.len() - 1
+            }
+        };
+        target[point] = index;
+        let normal = geo.normals.get(point).copied().unwrap_or(Vec3::Y);
+        let entry = &mut totals[index];
+        entry.0 += position;
+        entry.1 += normal;
+        entry.2 += 1;
+    }
+    let mut out = Geometry::with_capacity(positions.len(), geo.tri_count());
+    for (position, normal, weight) in &totals {
+        let weight = (*weight).max(1) as f32;
+        out.add_point(
+            *position / weight,
+            normal.normalize_or(Vec3::Y),
+            Vec3::ONE,
+            1.0,
+        );
+    }
+    for tri in geo.indices.chunks_exact(3) {
+        let (a, b, c) = (
+            target[tri[0] as usize] as u32,
+            target[tri[1] as usize] as u32,
+            target[tri[2] as usize] as u32,
+        );
+        if a != b && b != c && a != c {
+            out.add_tri(a, b, c);
+        }
+    }
+    out
+}
+
 /// A thin, three-sided tube between two points. Camera frustums and light
 /// gizmos use this instead of unbounded screen-space lines, so they depth-sort
 /// and shade like the rest of the scene.
@@ -1754,6 +1902,26 @@ mod tests {
         assert!(reversed.positions[2].distance(path.positions[0]) < 1e-4);
         assert!(reversed.groups.is_member("group1", 2));
         assert!(!reversed.groups.is_member("group1", 0));
+    }
+
+    #[test]
+    fn delete_and_fuse_keep_the_surviving_triangles() {
+        let grid = grid_mesh(Vec2::splat(2.0), 3);
+        let triangles = grid.tri_count();
+        let deleted = delete_points(&grid, "0-1");
+        assert!(deleted.point_count() < grid.point_count());
+        assert!(deleted.tri_count() < triangles);
+        // Delete with an empty group spec is a no-op, not a delete-everything.
+        assert_eq!(delete_points(&grid, "   ").tri_count(), triangles);
+
+        // Two copies of a box share every position, so Fuse welds them in half.
+        let block = box_mesh(Vec3::splat(2.0), 1);
+        let both = Geometry::merged(&[&block, &block]);
+        let fused = fuse(&both, 0.01);
+        assert!(fused.point_count() < both.point_count());
+        assert!(fused.tri_count() > 0);
+        // A zero distance leaves the geometry alone.
+        assert_eq!(fuse(&both, 0.0).point_count(), both.point_count());
     }
 
     #[test]

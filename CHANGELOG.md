@@ -18,6 +18,12 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 - Resample redistributes a point path at an even arc length, Carve keeps the
   part between two arc-length fractions, and Reverse flips a path while
   renumbering its attribute columns and point groups.
+- Delete removes the points a group spec names and the triangles that used
+  them; Fuse welds points closer than a distance; Attribute Delete, Attribute
+  Rename and Attribute Noise edit named attributes.
+- Held <kbd>Space</kbd> is Houdini's view chord: Space+H/A/G frame grid, all
+  and selected, Space+O toggles orthographic and Space+1–4 pick a view. A bare
+  Space tap is still playback.
 
 - A Path SOP: a point-only polyline through a `Points` list of `x, y, z`
   triples separated by semicolons or newlines, either straight or smoothed
