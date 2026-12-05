@@ -216,6 +216,8 @@ pub struct Viewport {
     pub picked: Vec<u32>,
     /// The geometry those points belong to; a new display clears them.
     pub picked_geometry: Option<Arc<Geometry>>,
+    /// The marquee rectangle's origin while a box drag is in progress.
+    pub marquee: Option<egui::Pos2>,
 }
 
 impl Default for Viewport {
@@ -230,6 +232,7 @@ impl Default for Viewport {
             radial: None,
             picked: Vec::new(),
             picked_geometry: None,
+            marquee: None,
         }
     }
 }
@@ -367,6 +370,18 @@ impl Viewport {
             }
         }
         best.map(|(_, index)| index)
+    }
+
+    /// The points whose projection lands inside `area`, Houdini's marquee.
+    pub fn points_in(&self, rect: egui::Rect, geometry: &Geometry, area: egui::Rect) -> Vec<u32> {
+        let limit = geometry.positions.len().min(500_000);
+        (0..limit)
+            .filter(|index| {
+                self.screen_position(rect, geometry.positions[*index])
+                    .is_some_and(|screen| area.contains(screen))
+            })
+            .map(|index| index as u32)
+            .collect()
     }
 
     /// Drop the component selection, Houdini clears it with the display.
@@ -1125,6 +1140,26 @@ mod tests {
             .expect("the orbit target is in front");
         assert!((screen.x - 100.0).abs() < 0.5, "{screen:?}");
         assert!((screen.y - 50.0).abs() < 0.5, "{screen:?}");
+    }
+
+    #[test]
+    fn the_marquee_catches_the_points_inside_it() {
+        use crate::geometry::Geometry;
+        use glam::Vec3;
+
+        let viewport = Viewport::default();
+        let mut geometry = Geometry::with_capacity(1, 0);
+        geometry.add_point(
+            viewport.camera.target,
+            Vec3::Y,
+            Vec3::new(1.0, 1.0, 1.0),
+            1.0,
+        );
+        let centre = frame().center();
+        let area = egui::Rect::from_center_size(centre, egui::vec2(20.0, 20.0));
+        assert_eq!(viewport.points_in(frame(), &geometry, area), vec![0]);
+        let corner = egui::Rect::from_min_size(frame().min, egui::vec2(10.0, 10.0));
+        assert!(viewport.points_in(frame(), &geometry, corner).is_empty());
     }
 
     #[test]
