@@ -813,6 +813,100 @@ pub fn reverse(path: &Geometry) -> Geometry {
     out
 }
 
+/// Write a per-point `area` attribute: a third of the summed area of the
+/// triangles that use each point, the Measure SOP in its area mode.
+pub fn measure_area(geo: &Geometry) -> Geometry {
+    let mut out = geo.clone();
+    let points = out.point_count();
+    if points == 0 {
+        return out;
+    }
+    let mut areas = vec![0.0_f32; points];
+    for tri in geo.indices.chunks_exact(3) {
+        if tri.iter().any(|index| *index as usize >= points) {
+            continue;
+        }
+        let a = geo.positions[tri[0] as usize];
+        let b = geo.positions[tri[1] as usize];
+        let c = geo.positions[tri[2] as usize];
+        let area = (b - a).cross(c - a).length() * 0.5;
+        for index in tri {
+            areas[*index as usize] += area / 3.0;
+        }
+    }
+    out.attributes.floats.insert("area".to_string(), areas);
+    out
+}
+
+/// Sort points by a float attribute and renumber everything that names a
+/// point, the Sort SOP in its attribute mode.
+pub fn sort_by_attribute(geo: &Geometry, name: &str, descending: bool) -> Geometry {
+    let points = geo.point_count();
+    if points == 0 {
+        return geo.clone();
+    }
+    let values: Vec<f32> = (0..points)
+        .map(|point| geo.attributes.float(name, point).unwrap_or(0.0))
+        .collect();
+    let mut order: Vec<usize> = (0..points).collect();
+    order.sort_by(|left, right| {
+        let ordering = values[*left]
+            .partial_cmp(&values[*right])
+            .unwrap_or(std::cmp::Ordering::Equal);
+        if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    let mut remap = vec![0_u32; points];
+    for (new, old) in order.iter().enumerate() {
+        remap[*old] = new as u32;
+    }
+    let mut out = Geometry::with_capacity(points, geo.tri_count());
+    for old in &order {
+        let normal = geo.normals.get(*old).copied().unwrap_or(Vec3::Y);
+        let color = geo.colors.get(*old).copied().unwrap_or(Vec3::ONE);
+        let scale = geo.pscale.get(*old).copied().unwrap_or(1.0);
+        out.add_point(geo.positions[*old], normal, color, scale);
+    }
+    for tri in geo.indices.chunks_exact(3) {
+        if tri.iter().any(|index| *index as usize >= points) {
+            continue;
+        }
+        out.add_tri(
+            remap[tri[0] as usize],
+            remap[tri[1] as usize],
+            remap[tri[2] as usize],
+        );
+    }
+    for (attribute, column) in &geo.attributes.floats {
+        let mut sorted = Vec::with_capacity(points);
+        for old in &order {
+            sorted.push(column.get(*old).copied().unwrap_or(0.0));
+        }
+        out.attributes.floats.insert(attribute.clone(), sorted);
+    }
+    for (attribute, column) in &geo.attributes.vectors {
+        let mut sorted = Vec::with_capacity(points);
+        for old in &order {
+            sorted.push(column.get(*old).copied().unwrap_or(Vec3::ZERO));
+        }
+        out.attributes.vectors.insert(attribute.clone(), sorted);
+    }
+    for (group, members) in &geo.groups.points {
+        let mut mapped: Vec<u32> = members
+            .iter()
+            .filter(|index| (**index as usize) < points)
+            .map(|index| remap[*index as usize])
+            .collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        out.groups.points.insert(group.clone(), mapped);
+    }
+    out
+}
+
 /// Push every point along its normal by `distance`, the Peak SOP. A negative
 /// distance peaks inward.
 pub fn peak(geo: &Geometry, distance: f32) -> Geometry {

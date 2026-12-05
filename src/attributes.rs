@@ -55,6 +55,20 @@ impl Attributes {
         self.vectors.remove(name);
     }
 
+    /// Copy one attribute column to another name, the Attribute Copy SOP.
+    pub fn copy(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(column) = self.floats.get(from) {
+            self.floats.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.vectors.get(from) {
+            self.vectors.insert(to.to_string(), column.clone());
+        }
+    }
+
     /// Move a named attribute to `to`, dropping any attribute already there,
     /// the Attribute Rename SOP. A name is enough to find the column, so a
     /// float and a vector cannot share one.
@@ -88,6 +102,38 @@ pub struct Groups {
 }
 
 impl Groups {
+    /// Combine two groups into `target`, the Group Combine SOP: `0` is a
+    /// union, `1` an intersection and `2` a difference of the first minus the
+    /// second. A missing source reads as an empty group.
+    pub fn combine(&mut self, first: &str, second: &str, target: &str, mode: usize) {
+        let target = target.trim();
+        if target.is_empty() {
+            return;
+        }
+        let left = self.points.get(first).cloned().unwrap_or_default();
+        let right = self.points.get(second).cloned().unwrap_or_default();
+        let members = match mode {
+            1 => left
+                .iter()
+                .copied()
+                .filter(|index| right.binary_search(index).is_ok())
+                .collect(),
+            2 => left
+                .iter()
+                .copied()
+                .filter(|index| right.binary_search(index).is_err())
+                .collect(),
+            _ => {
+                let mut members = left.clone();
+                members.extend(right);
+                members.sort_unstable();
+                members.dedup();
+                members
+            }
+        };
+        self.points.insert(target.to_string(), members);
+    }
+
     pub fn is_member(&self, name: &str, point: usize) -> bool {
         self.points
             .get(name)
