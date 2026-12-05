@@ -470,7 +470,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 67] = [
+const NEW: [ShelfTool; 68] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -538,6 +538,7 @@ const NEW: [ShelfTool; 67] = [
     tool("Group Delete", Icon::Close, NodeKind::GroupDelete),
     tool("Group Copy", Icon::Group, NodeKind::GroupCopy),
     tool("Enumerate", Icon::Tree, NodeKind::Enumerate),
+    tool("Boolean", Icon::Polyhedron, NodeKind::Boolean),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -630,6 +631,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::GroupDelete => Icon::Close,
         NodeKind::GroupCopy => Icon::Group,
         NodeKind::Enumerate => Icon::Tree,
+        NodeKind::Boolean => Icon::Polyhedron,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,
