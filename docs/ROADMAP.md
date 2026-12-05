@@ -65,17 +65,17 @@ implicit.
 
 | Houdini | Stream today | Gap |
 | --- | --- | --- |
-| `Space` held = temporary view tool | `Alt` held; `Space` is playback | Space-tap playback vs Space-held view needs a hold test |
-| `Space`+`H` / `A` / `G` home grid / all / selected | `H` / `A` / `F` (and `Shift+G`, `Alt+G`) | Add the `Space`-held chords |
-| `Space`+`1`–`5` perspective / top / front / right / UV | `1`–`4` plain | Add the `Space`-held chords, keep plain 1–4 as aliases |
-| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | none | Needs component selection (M3) |
-| `F8` object/component toggle | none | Needs component selection (M3) |
+| `Space` held = temporary view tool | `Space`-held chords work; `Space` alone is playback on release | A held `Space` with no chord should tumble the view |
+| `Space`+`H` / `A` / `G` home grid / all / selected | supported, plus plain `H` / `A` / `F` | done |
+| `Space`+`1`–`5` perspective / top / front / right / UV | `Space`+`1`–`4` and plain `1`–`4` | No UV view yet; needs UVs (M4) |
+| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | the Select tool picks points and marquees; no explicit mode keys | Needs edges/primitives/vertices and the mode keys (M3) |
+| `F8` object/component toggle | none | Needs component selection modes (M3) |
 | `Space`+`B` single/quad viewports, `Space`+`E` view all | none | Needs multi-view layout mode |
-| `D` display options | none | Needs a display options window |
-| `Q` repeat last tool | none | Needs a tool history |
-| `Enter` node handles, `C` radial menu | none | Needs handles and a radial menu |
-| `X`/`C`/`V` grid/primitive/point snapping | none | Needs viewport snapping (M3) |
-| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab` only | M5 adds network boxes, notes and the `=` shortcut |
+| `D` display options | supported | done |
+| `Q` repeat last tool | supported | done |
+| `Enter` node handles, `C` radial menu | `C` radial menu over the scene view | Node handles still missing |
+| `X`/`C`/`V` grid/primitive/point snapping | magnet toggle; `C` is the radial menu | Needs the modifier keys during a tool drag |
+| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab`, `Home`, the node menu, display and bypass flags | M5 adds network boxes, notes and the `=` shortcut |
 
 The rule for closing these: a row is only ticked when the chord behaves like
 Houdini's, including the modifier and the pointer context, and a test covers it.
