@@ -307,6 +307,66 @@ impl PaneViewer<'_> {
             self.viewport.camera.dolly(delta.y);
         }
 
+        // Houdini's marquee selection: drag a box with the Select tool and
+        // every point inside it is selected on release.
+        if *self.active_tool == ViewportTool::Select && pointer_in_view && !alt {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                self.viewport.marquee = ui.input(|input| input.pointer.interact_pos());
+            }
+            let pointer = ui.input(|input| input.pointer.interact_pos());
+            if let (Some(origin), Some(pointer)) = (self.viewport.marquee, pointer) {
+                let area = egui::Rect::from_two_pos(origin, pointer);
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        area,
+                        CornerRadius::same(0),
+                        theme::PRIMARY.gamma_multiply(0.12),
+                    );
+                    painter.rect_stroke(
+                        area,
+                        CornerRadius::same(0),
+                        Stroke::new(1.0, theme::PRIMARY),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    self.viewport.marquee = None;
+                    let additive = ui.input(|input| input.modifiers.shift);
+                    let picked = match &self.geometry {
+                        Some(geometry) if area.width() > 2.0 && area.height() > 2.0 => {
+                            self.viewport.points_in(viewport_rect, geometry, area)
+                        }
+                        _ => Vec::new(),
+                    };
+                    if let (false, Some(geometry)) = (picked.is_empty(), &self.geometry) {
+                        let same = self
+                            .viewport
+                            .picked_geometry
+                            .as_ref()
+                            .is_some_and(|picked| Arc::ptr_eq(picked, geometry));
+                        if additive && same {
+                            for point in picked {
+                                if !self.viewport.picked.contains(&point) {
+                                    self.viewport.picked.push(point);
+                                }
+                            }
+                        } else {
+                            self.viewport.picked = picked;
+                        }
+                        self.viewport.picked_geometry = Some(Arc::clone(geometry));
+                    } else if !additive {
+                        self.viewport.clear_picked();
+                    }
+                    let count = self.viewport.picked.len();
+                    self.set_feedback(format!(
+                        "{count} point{} selected",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                }
+            }
+        }
+
         if response.clicked() && pointer_in_view && !alt {
             if let Some(kind) = self.active_tool.node_kind().filter(|_| !shift) {
                 create_sop(self.graph, self.selected, kind, None);

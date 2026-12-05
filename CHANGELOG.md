@@ -27,6 +27,7 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   pane and the node returns its input unchanged.
 - Boolean: a BSP tree clips two closed meshes into a union, a difference
   or an intersection, keeping one copy of overlapping coplanar faces.
+- A Select-tool drag marquee selects every point inside the box it draws.
 - Component selection: click a point with the Select tool to select it,
   Shift-click adds or removes points, the viewport draws the dots, the
   status bar counts them and a new display clears them.
