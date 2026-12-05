@@ -62,7 +62,7 @@
         <p>
           Stream is a procedural SOP workspace: a node network evaluates geometry,
           a live viewport shows the display flag, and a keyframe timeline plays the result.
-          This reference covers the controls, the 33 built-in operators and the file formats.
+          This reference covers the controls, the 34 built-in operators and the file formats.
         </p>
       </div>
     </header>
@@ -192,9 +192,9 @@ cargo build <span class="p">--release</span></code></pre>
 
           <div class="node-groups">
             <div class="node-group">
-              <h4>Generators · 13</h4>
+              <h4>Generators · 14</h4>
               <ul>
-                <li>File</li><li>Box</li><li>Sphere</li><li>Grid</li><li>Torus</li><li>Tube</li><li>Cone</li><li>Circle</li><li>Line</li><li>Font</li><li>Platonic Solid</li><li>Camera</li><li>Light</li>
+                <li>File</li><li>Box</li><li>Sphere</li><li>Grid</li><li>Torus</li><li>Tube</li><li>Cone</li><li>Circle</li><li>Line</li><li>Path</li><li>Font</li><li>Platonic Solid</li><li>Camera</li><li>Light</li>
               </ul>
             </div>
             <div class="node-group">
@@ -219,6 +219,7 @@ cargo build <span class="p">--release</span></code></pre>
               <tr><td>Box / Sphere / Grid</td><td>Parametric primitives with size, divisions and subdivisions.</td></tr>
               <tr><td>Torus / Tube / Cone</td><td>Radial primitives with radius, tube/height, segments and caps.</td></tr>
               <tr><td>Circle / Line</td><td>Point and line templates, useful for Sweep and Copy to Points.</td></tr>
+              <tr><td>Path</td><td>A point-only polyline or Catmull-Rom curve through an <code>x, y, z</code> control list, straight or smoothed per span, optionally closed. Sweep turns it into a curved tube.</td></tr>
               <tr><td>Font</td><td>Extrudes editable text from the bundled Pretendard outlines, with weight, tracking, alignment and depth controls.</td></tr>
               <tr><td>Platonic Solid</td><td>Tetrahedron, cube, octahedron, dodecahedron or icosahedron with flat-shaded faces.</td></tr>
               <tr><td>Camera</td><td>A scene camera with position, target, focal length and sensor width. Bind it from the viewport's camera menu to look through it.</td></tr>
@@ -495,7 +496,7 @@ cargo run <span class="p">--release -- --help</span></code></pre>
           <ul>
             <li><strong>SOP graph, not a solver host.</strong> Solver and data-model contexts (including LOP/USD, collision, particle, grain, Vellum, MPM, rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP shelf and name the missing solver or data model; solver simulation is not included.</li>
             <li><strong>Four scene lights.</strong> Font, Platonic Solid, Camera and Light create real nodes; the shader evaluates at most four scene lights at once.</li>
-            <li><strong>Reference-only shelf entries.</strong> Curve Bezier and Path need editable curve/path SOPs and Draw Curve needs an interactive viewport curve tool. Geometry Light needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass and Portal Light needs portal importance sampling. These entries state the gap and do not create a fake node.</li>
+            <li><strong>Reference-only shelf entries.</strong> Curve Bezier needs an editable Bezier-curve SOP and Draw Curve needs an interactive viewport curve tool. Geometry Light needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass and Portal Light needs portal importance sampling. These entries state the gap and do not create a fake node.</li>
             <li><strong>No image textures or shader authoring.</strong> The Color SOP writes per-vertex color.</li>
             <li><strong>Model import is geometry-only.</strong> OBJ, STL, glTF/GLB and FBX meshes load through a File SOP; materials, textures, skinning, cameras and animation are ignored. Scene open accepts Stream JSON only.</li>
             <li><strong>No installers or auto-update.</strong> Build from source.</li>

@@ -5,6 +5,17 @@ All notable changes to Stream are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
 minor releases may change the scene JSON schema or keyboard behaviour.
 
+## [Unreleased]
+
+### Added
+
+- A Path SOP: a point-only polyline through a `Points` list of `x, y, z`
+  triples separated by semicolons or newlines, either straight or smoothed
+  with Catmull-Rom and sampled `Divisions` times per span, and optionally
+  closed. It feeds Sweep, Copy to Points and the viewport's point crosses. The
+  Create shelf's reference-only Path entry is now this real operator; Curve
+  Bezier still needs an editable Bezier-curve SOP.
+
 ## [0.1.1] - 2026-12-05
 
 A dependency update: no scene format, operator or shortcut behaviour changed.

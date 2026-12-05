@@ -569,6 +569,108 @@ pub fn line_points(length: f32, points: u32) -> Geometry {
     geo
 }
 
+/// Ceiling for a Path SOP's control points, so a pasted list cannot make the
+/// curve sampler walk for minutes.
+pub const MAX_CONTROL_POINTS: usize = 512;
+
+/// Parse a Path SOP's `Points` text: each point is three numbers separated by
+/// commas or spaces, and points are separated by semicolons or newlines, for
+/// example `-2, 0, 0; 0, 1.4, 0; 2, 0, 0`. Tokens that do not form a full
+/// triple are ignored.
+pub fn control_points(list: &str) -> Vec<Vec3> {
+    let mut points = Vec::with_capacity(16);
+    for group in list.split([';', '\n']) {
+        let numbers = group
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|token| !token.is_empty())
+            .filter_map(|token| token.parse::<f32>().ok());
+        let mut triple = [0.0_f32; 3];
+        for (index, number) in numbers.enumerate() {
+            triple[index % 3] = number;
+            if index % 3 == 2 {
+                points.push(Vec3::new(triple[0], triple[1], triple[2]));
+                if points.len() >= MAX_CONTROL_POINTS {
+                    return points;
+                }
+            }
+        }
+    }
+    points
+}
+
+/// Cubic Catmull-Rom interpolation between `p1` and `p2`, with `p0` and `p3`
+/// as the neighbouring controls.
+fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    (p1 * 2.0
+        + (p2 - p0) * t
+        + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+        + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
+        * 0.5
+}
+
+/// A point-only polyline through `points`, the Path SOP's operator: straight
+/// segments when `smooth` is off, otherwise a Catmull-Rom curve sampled
+/// `divisions` times per span. Sweep, Copy to Points and the wireframe point
+/// crosses consume the point list without a special case.
+pub fn path_points(points: &[Vec3], smooth: bool, divisions: u32, closed: bool) -> Geometry {
+    let count = points.len();
+    let Some(&first) = points.first() else {
+        return Geometry::new();
+    };
+    if count == 1 {
+        let mut geo = Geometry::with_capacity(1, 0);
+        geo.add_point(first, Vec3::Y, Vec3::ONE, 1.0);
+        return geo;
+    }
+    let samples = if smooth {
+        divisions.clamp(1, 64) as usize
+    } else {
+        1
+    };
+    let spans = if closed { count } else { count - 1 };
+    if spans.saturating_mul(samples).saturating_add(1) > MAX_POINTS {
+        return Geometry::new();
+    }
+    let mut geo = Geometry::with_capacity(spans * samples + 1, 0);
+    for span in 0..spans {
+        let p1 = points[span];
+        let p2 = points[(span + 1) % count];
+        if samples == 1 {
+            geo.add_point(p1, Vec3::Y, Vec3::ONE, 1.0);
+            continue;
+        }
+        let p0 = if span == 0 {
+            if closed { points[count - 1] } else { points[0] }
+        } else {
+            points[span - 1]
+        };
+        let p3 = if span + 2 < count {
+            points[span + 2]
+        } else if closed {
+            points[(span + 2) % count]
+        } else {
+            points[count - 1]
+        };
+        for step in 0..samples {
+            let t = step as f32 / samples as f32;
+            geo.add_point(catmull_rom(p0, p1, p2, p3, t), Vec3::Y, Vec3::ONE, 1.0);
+        }
+    }
+    // Finish the curve: the closing point for a closed path, the last control
+    // for an open one. Skip it when the final span already landed there.
+    let last = if closed { first } else { points[count - 1] };
+    let duplicate = geo
+        .positions
+        .last()
+        .is_some_and(|position| position.distance_squared(last) < 1e-12);
+    if !duplicate {
+        geo.add_point(last, Vec3::Y, Vec3::ONE, 1.0);
+    }
+    geo
+}
+
 /// A thin, three-sided tube between two points. Camera frustums and light
 /// gizmos use this instead of unbounded screen-space lines, so they depth-sort
 /// and shade like the rest of the scene.
@@ -1434,6 +1536,47 @@ mod tests {
                 "{name} has triangles wound against their normals"
             );
         }
+    }
+
+    #[test]
+    fn a_path_samples_its_control_points() {
+        let points = control_points("-2, 0, 0; 0, 1.4, 0; 2, 0, 0");
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[1], Vec3::new(0.0, 1.4, 0.0));
+        // Empty text, junk tokens and partial triples are ignored.
+        assert!(control_points("").is_empty());
+        assert_eq!(control_points("1, 2, 3; 4, 5, 6\n7 8 9").len(), 3);
+        assert_eq!(control_points("1, 2; nope; 3, 4, 5").len(), 1);
+
+        // Straight: one point per control, no triangles.
+        let straight = path_points(&points, false, 8, false);
+        assert_eq!(straight.point_count(), 3);
+        assert_eq!(straight.tri_count(), 0);
+        assert_eq!(straight.positions[0], points[0]);
+        assert_eq!(straight.positions[2], points[2]);
+
+        // Smooth: `divisions` samples per span, then the last control.
+        let smooth = path_points(&points, true, 4, false);
+        assert_eq!(smooth.point_count(), 2 * 4 + 1);
+        assert!(smooth.bounds().is_valid());
+        let end = smooth.positions[smooth.point_count() - 1];
+        assert!(
+            end.distance(points[2]) < 1e-4,
+            "an open path must end on its last control"
+        );
+
+        // Closed: the curve comes back to its first control.
+        let closed = path_points(&points, true, 4, true);
+        let end = closed.positions[closed.point_count() - 1];
+        assert!(
+            end.distance(points[0]) < 1e-4,
+            "a closed path must end on its first control"
+        );
+
+        // One control is one point, and Sweep still accepts the path.
+        let single = path_points(&points[..1], true, 8, false);
+        assert_eq!(single.point_count(), 1);
+        assert!(!sweep(&smooth, 0.1, 6, false).is_empty(), "sweep a path");
     }
 
     #[test]

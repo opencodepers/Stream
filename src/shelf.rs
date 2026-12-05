@@ -286,11 +286,7 @@ const CREATE: [ShelfTool; 26] = [
         Icon::Pencil,
         "Draw Curve needs an interactive viewport curve-editing tool; it is not implemented",
     ),
-    unavailable(
-        "Path",
-        Icon::Path,
-        "Path needs an editable waypoint/path SOP; it is not implemented",
-    ),
+    tool("Path", Icon::Path, NodeKind::Path),
     alias("Spray Paint", Icon::Spray, NodeKind::Scatter, "Spray Paint"),
     tool("Font", Icon::Text, NodeKind::Font),
     tool("Platonic Solid", Icon::Polyhedron, NodeKind::Platonic),
@@ -441,7 +437,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 33] = [
+const NEW: [ShelfTool; 34] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -451,6 +447,7 @@ const NEW: [ShelfTool; 33] = [
     tool("Cone", Icon::Polyhedron, NodeKind::Cone),
     tool("Circle", Icon::Circle, NodeKind::Circle),
     tool("Line", Icon::Line, NodeKind::Line),
+    tool("Path", Icon::Path, NodeKind::Path),
     tool("Font", Icon::Text, NodeKind::Font),
     tool("Platonic Solid", Icon::Polyhedron, NodeKind::Platonic),
     tool("Camera", Icon::Camera, NodeKind::Camera),
@@ -509,6 +506,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Cone => Icon::Polyhedron,
         NodeKind::Circle => Icon::Circle,
         NodeKind::Line => Icon::Line,
+        NodeKind::Path => Icon::Path,
         NodeKind::Font => Icon::Text,
         NodeKind::Platonic => Icon::Polyhedron,
         NodeKind::Camera => Icon::Camera,
@@ -723,13 +721,12 @@ mod tests {
 
     #[test]
     fn reference_only_reasons_name_their_specific_capability() {
-        let expected: [(&str, &[&str]); 8] = [
+        let expected: [(&str, &[&str]); 7] = [
             ("Curve Bezier", &["Bezier", "Line", "Circle"]),
             (
                 "Draw Curve",
                 &["viewport", "curve-editing", "not implemented"],
             ),
-            ("Path", &["waypoint", "not implemented"]),
             ("Geometry Light", &["mesh-area", "analytic"]),
             ("Volume Light", &["participating-volume", "volume pass"]),
             ("GL Light", &["GL light shader", "wgpu"]),
