@@ -307,6 +307,8 @@ pub struct App {
     spreadsheet_mode: SpreadsheetMode,
     scroll_shelf: bool,
     range_memory: Option<(f32, f32)>,
+    display_options: bool,
+    last_tool: Option<ShelfTool>,
 }
 
 fn undo_step(
@@ -383,6 +385,8 @@ impl App {
             spreadsheet_mode: SpreadsheetMode::Points,
             scroll_shelf: false,
             range_memory: None,
+            display_options: false,
+            last_tool: None,
         }
     }
 
@@ -797,6 +801,14 @@ impl App {
                 input.modifiers.shift && input.key_pressed(egui::Key::K),
             )
         });
+        // Houdini's D opens the display options and Q repeats the last tool
+        // that was placed, with no modifier on either.
+        let (letter_d, letter_q) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::D) && !input.modifiers.command,
+                input.key_pressed(egui::Key::Q) && !input.modifiers.command,
+            )
+        });
         let (view_one, view_two, view_three, view_four) = ctx.input(|input| {
             (
                 input.key_pressed(egui::Key::Num1),
@@ -981,6 +993,14 @@ impl App {
             self.free_camera();
             self.active_tool = ViewportTool::Orbit;
         }
+        if letter_d {
+            self.display_options = !self.display_options;
+        }
+        if letter_q {
+            if let Some(tool) = self.last_tool {
+                mutated |= self.use_shelf_tool(ctx, tool);
+            }
+        }
         if view_one {
             self.free_view(View::Perspective);
         }
@@ -997,6 +1017,85 @@ impl App {
             mutated |= self.delete_selected(ctx);
         }
         mutated
+    }
+
+    /// The Display options window, Houdini's `D`: the view toggles, the
+    /// playback range and the framing commands in one small dialog.
+    fn display_options_window(&mut self, ctx: &egui::Context) {
+        if !self.display_options {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(
+            RichText::new("Display options")
+                .font(theme::headline_small())
+                .color(theme::ON_SURFACE),
+        )
+        .id(egui::Id::new("display-options"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(260.0)
+        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 56.0))
+        .frame(
+            egui::Frame::new()
+                .fill(theme::SURFACE_CONTAINER)
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(14)),
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("View")
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.checkbox(&mut self.viewport.wireframe, "Wireframe");
+            ui.checkbox(&mut self.viewport.grid, "Ground grid");
+            ui.checkbox(&mut self.viewport.camera.ortho, "Orthographic");
+            ui.separator();
+            ui.label(
+                RichText::new("Playback")
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.checkbox(&mut self.loop_playback, "Loop playback");
+            ui.horizontal(|ui| {
+                ui.label("Range");
+                ui.add(
+                    egui::DragValue::new(&mut self.timeline.start)
+                        .speed(1.0)
+                        .range(0.0..=1e6),
+                );
+                ui.label("to");
+                ui.add(
+                    egui::DragValue::new(&mut self.timeline.end)
+                        .speed(1.0)
+                        .range(1.0..=1e6),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("FPS");
+                ui.add(
+                    egui::DragValue::new(&mut self.timeline.fps)
+                        .speed(1.0)
+                        .range(1.0..=240.0),
+                );
+            });
+            self.timeline.clamp();
+            self.graph.set_frame(self.timeline.frame);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Frame all").clicked() {
+                    self.reframe();
+                }
+                if ui.button("Home view").clicked() {
+                    self.home_camera();
+                }
+            });
+        });
+        if !open {
+            self.display_options = false;
+        }
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
@@ -1352,6 +1451,7 @@ impl App {
     }
 
     fn use_shelf_tool(&mut self, ctx: &egui::Context, tool: ShelfTool) -> bool {
+        self.last_tool = Some(tool);
         let (added, message) = shelf_tool_outcome(&mut self.graph, &mut self.selected, tool);
         self.notify(ctx, message);
         added
@@ -2643,6 +2743,7 @@ impl eframe::App for App {
                 .layout(Layout::top_down(Align::Min)),
             |ui| self.workspace(ui),
         );
+        self.display_options_window(ui.ctx());
         self.capture(ui.ctx());
         self.drop_overlay(ui.ctx());
     }
