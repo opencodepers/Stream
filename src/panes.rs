@@ -165,6 +165,83 @@ impl PaneViewer<'_> {
                 .interact_pos()
                 .is_some_and(|pos| pos.y > viewport_rect.top() + 38.0)
         });
+        // Houdini's C opens a radial menu of the scene-view tools: hold C,
+        // point at a wedge and release to switch, or press Esc to cancel.
+        const RADIAL_TOOLS: [ViewportTool; 5] = [
+            ViewportTool::Orbit,
+            ViewportTool::Select,
+            ViewportTool::Move,
+            ViewportTool::Rotate,
+            ViewportTool::Scale,
+        ];
+        let radial_held = ui.input(|input| {
+            input.key_down(egui::Key::C)
+                && !input.modifiers.alt
+                && !input.modifiers.command
+                && !input.modifiers.shift
+        });
+        if radial_held && pointer_in_view {
+            let pointer = ui.input(|input| input.pointer.hover_pos());
+            if self.viewport.radial.is_none() {
+                self.viewport.radial = pointer.map(|center| crate::viewport::RadialMenu {
+                    center,
+                    highlighted: None,
+                });
+            }
+            if let (Some(radial), Some(pointer)) = (self.viewport.radial.as_mut(), pointer) {
+                let offset = pointer - radial.center;
+                let angle = offset.y.atan2(offset.x) + std::f32::consts::FRAC_PI_2;
+                let slot = (angle.rem_euclid(std::f32::consts::TAU)
+                    / (std::f32::consts::TAU / RADIAL_TOOLS.len() as f32))
+                    .floor() as usize;
+                radial.highlighted =
+                    (offset.length() > 30.0).then_some(slot.min(RADIAL_TOOLS.len() - 1));
+                let painter = ui.painter();
+                painter.circle_filled(
+                    radial.center,
+                    86.0,
+                    theme::SURFACE_CONTAINER.gamma_multiply(0.94),
+                );
+                painter.circle_stroke(radial.center, 86.0, Stroke::new(1.0, theme::OUTLINE));
+                for (index, tool) in RADIAL_TOOLS.iter().enumerate() {
+                    let wedge = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * index as f32 / RADIAL_TOOLS.len() as f32;
+                    let position = radial.center + Vec2::new(wedge.cos(), wedge.sin()) * 58.0;
+                    let active = radial.highlighted == Some(index);
+                    if active {
+                        painter.circle_filled(position, 21.0, theme::PRIMARY.gamma_multiply(0.3));
+                    }
+                    icons::paint(
+                        painter,
+                        egui::Rect::from_center_size(position, Vec2::splat(18.0)),
+                        tool.icon(),
+                        if active {
+                            theme::ON_SURFACE
+                        } else {
+                            theme::ON_SURFACE_VARIANT
+                        },
+                    );
+                    painter.text(
+                        position + Vec2::new(0.0, 13.0),
+                        Align2::CENTER_TOP,
+                        tool.label(),
+                        theme::micro(),
+                        if active {
+                            theme::ON_SURFACE
+                        } else {
+                            theme::ON_SURFACE_VARIANT
+                        },
+                    );
+                }
+            }
+        } else if let Some(radial) = self.viewport.radial.take() {
+            if let Some(slot) = radial.highlighted {
+                let tool = RADIAL_TOOLS[slot];
+                *self.active_tool = tool;
+                self.set_feedback(format!("{} tool", tool.label()));
+            }
+        }
+
         let (alt, shift) = ui.input(|input| (input.modifiers.alt, input.modifiers.shift));
         let transform_mode = matches!(
             self.active_tool,
@@ -652,6 +729,7 @@ impl PaneViewer<'_> {
                                 "W  wireframe  ·  G  grid  ·  O  ortho",
                                 "S/T/R/E  tools  ·  Esc  view tool",
                                 "D  display options  ·  Q  repeat tool",
+                                "C  radial tool menu",
                                 "1–4  perspective / top / front / right",
                             ] {
                                 ui.label(
