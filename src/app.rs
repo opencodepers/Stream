@@ -1041,7 +1041,7 @@ impl App {
                 .font(theme::headline_small())
                 .color(theme::ON_SURFACE),
         )
-        .id(egui::Id::new("display-options"))
+        .id(egui::Id::unique("display-options"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -1692,6 +1692,14 @@ impl App {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
+                if !self.viewport.picked.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} points", self.viewport.picked.len()))
+                            .font(theme::body_small())
+                            .color(theme::PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                }
                 compact_toggle(ui, &mut self.auto_update, "Auto Update", 112.0);
                 ui.add_space(4.0);
                 crate::panes::disabled_icon(
