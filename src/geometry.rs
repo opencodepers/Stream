@@ -1017,6 +1017,220 @@ pub fn attribute_transfer(
     out
 }
 
+/// Split every triangle into `(cuts + 1)^2` smaller ones on its edges,
+/// the Divide SOP in its bricker mode.
+pub fn divide(geo: &Geometry, cuts: i32) -> Geometry {
+    let cuts = cuts.clamp(0, 8) as usize;
+    let points = geo.point_count();
+    if points == 0 || cuts == 0 {
+        return geo.clone();
+    }
+    let mut out = Geometry::with_capacity(points, geo.tri_count() * (cuts + 1) * (cuts + 1));
+    let steps = cuts + 1;
+    for tri in geo.indices.chunks_exact(3) {
+        let indices = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        if indices.iter().any(|index| *index >= points) {
+            continue;
+        }
+        // Barycentric grid: row i and column j land at a + (b - a)i + (c - a)j.
+        let (origin, normal, color) = vertex(geo, indices[0]);
+        let (to_b, normal_b, color_b) = vertex(geo, indices[1]);
+        let (to_c, normal_c, color_c) = vertex(geo, indices[2]);
+        let mut grid: Vec<Vec<u32>> = Vec::with_capacity(steps + 1);
+        for row in 0..=steps {
+            let mut line = Vec::with_capacity(steps + 1 - row);
+            for column in 0..=(steps - row) {
+                let i = row as f32 / steps as f32;
+                let j = column as f32 / steps as f32;
+                let a = 1.0 - i - j;
+                let position = origin * a + to_b * i + to_c * j;
+                let normal = (normal * a + normal_b * i + normal_c * j).normalize_or(Vec3::Y);
+                let color = color * a + color_b * i + color_c * j;
+                line.push(out.add_point(position, normal, color, 1.0));
+            }
+            grid.push(line);
+        }
+        for row in 0..steps {
+            for column in 0..grid[row + 1].len().saturating_sub(1) {
+                out.add_tri(
+                    grid[row][column],
+                    grid[row + 1][column],
+                    grid[row][column + 1],
+                );
+                out.add_tri(
+                    grid[row + 1][column],
+                    grid[row + 1][column + 1],
+                    grid[row][column + 1],
+                );
+            }
+            let last = grid[row].len() - 2;
+            out.add_tri(grid[row][last], grid[row + 1][last], grid[row][last + 1]);
+        }
+    }
+    out
+}
+
+/// Weld progressively closer points until the triangle count falls to
+/// `percent` of the input, the PolyReduce SOP in its percentage mode.
+pub fn poly_reduce(geo: &Geometry, percent: f32) -> Geometry {
+    let triangles = geo.tri_count();
+    if triangles == 0 || geo.point_count() > 1500 {
+        return geo.clone();
+    }
+    let percent = percent.clamp(1.0, 100.0);
+    let target = ((triangles as f32) * percent / 100.0).round().max(1.0) as usize;
+    if target >= triangles {
+        return geo.clone();
+    }
+    let diagonal = geo.bounds().size().length().max(1e-4);
+    let mut tolerance = diagonal * 1e-3;
+    let mut out = geo.clone();
+    for _ in 0..20 {
+        let reduced = fuse(&out, tolerance);
+        // Welding leaves zero-area triangles behind, so drop them before
+        // measuring the reduction.
+        let mut cleaned = Geometry::with_capacity(reduced.point_count(), reduced.tri_count());
+        for index in 0..reduced.point_count() {
+            let (position, normal, color) = vertex(&reduced, index);
+            let scale = reduced.pscale.get(index).copied().unwrap_or(1.0);
+            cleaned.add_point(position, normal, color, scale);
+        }
+        for tri in reduced.indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            if a == b || b == c || c == a {
+                continue;
+            }
+            let (pa, _, _) = vertex(&reduced, a as usize);
+            let (pb, _, _) = vertex(&reduced, b as usize);
+            let (pc, _, _) = vertex(&reduced, c as usize);
+            if (pb - pa).cross(pc - pa).length_squared() < 1e-14 {
+                continue;
+            }
+            cleaned.add_tri(a, b, c);
+        }
+        if cleaned.tri_count() <= target {
+            return cleaned;
+        }
+        out = cleaned;
+        tolerance *= 1.5;
+    }
+    out
+}
+
+/// Close every open boundary loop with a fan around its centroid, the
+/// PolyCap SOP. An empty `spec` caps every loop; a group spec caps only the
+/// loops whose points are in the group.
+pub fn poly_cap(geo: &Geometry, spec: &str) -> Geometry {
+    use std::collections::{HashMap, HashSet};
+
+    let points = geo.point_count();
+    let mut out = geo.clone();
+    if points == 0 {
+        return out;
+    }
+    let mut member = vec![true; points];
+    if !spec.trim().is_empty() {
+        member = vec![false; points];
+        for index in crate::attributes::parse_group(spec, points) {
+            if let Some(slot) = member.get_mut(index as usize) {
+                *slot = true;
+            }
+        }
+    }
+    let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in geo.indices.chunks_exact(3) {
+        for edge in 0..3 {
+            let a = tri[edge];
+            let b = tri[(edge + 1) % 3];
+            if a as usize >= points || b as usize >= points {
+                continue;
+            }
+            *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let mut boundary: HashMap<u32, Vec<u32>> = HashMap::new();
+    for ((a, b), used) in &edges {
+        if *used != 1 || !member[*a as usize] || !member[*b as usize] {
+            continue;
+        }
+        boundary.entry(*a).or_default().push(*b);
+        boundary.entry(*b).or_default().push(*a);
+    }
+    let mut visited: HashSet<(u32, u32)> = HashSet::new();
+    for start in boundary.keys().copied().collect::<Vec<_>>() {
+        let Some(first) = boundary
+            .get(&start)
+            .and_then(|neighbours| neighbours.first().copied())
+        else {
+            continue;
+        };
+        if visited.contains(&(start.min(first), start.max(first))) {
+            continue;
+        }
+        let mut loop_points = vec![start];
+        let mut previous = start;
+        let mut current = first;
+        while current != start && loop_points.len() <= points {
+            visited.insert((previous.min(current), previous.max(current)));
+            loop_points.push(current);
+            let Some(neighbours) = boundary.get(&current) else {
+                break;
+            };
+            let Some(next) = neighbours.iter().copied().find(|next| *next != previous) else {
+                break;
+            };
+            previous = current;
+            current = next;
+        }
+        visited.insert((previous.min(current), previous.max(current)));
+        if loop_points.len() < 3 {
+            continue;
+        }
+        let mut centroid = Vec3::ZERO;
+        let mut normal = Vec3::ZERO;
+        let mut color = Vec3::ZERO;
+        for point in &loop_points {
+            let (position, point_normal, point_color) = vertex(geo, *point as usize);
+            centroid += position;
+            normal += point_normal;
+            color += point_color;
+        }
+        let count = loop_points.len() as f32;
+        let centroid = centroid / count;
+        let normal = normal.normalize_or(Vec3::Y);
+        let color = color / count;
+        // Order the loop counter-clockwise around the centroid so every fan
+        // triangle faces the same way as the surface it closes.
+        let axis = {
+            let first = geo.positions[loop_points[0] as usize] - centroid;
+            let mut axis = first - normal * first.dot(normal);
+            if axis.length_squared() < 1e-12 {
+                axis = if normal.x.abs() < 0.9 {
+                    normal.cross(Vec3::X)
+                } else {
+                    normal.cross(Vec3::Y)
+                };
+            }
+            axis.normalize()
+        };
+        let side = normal.cross(axis);
+        loop_points.sort_by(|left, right| {
+            let left = geo.positions[*left as usize] - centroid;
+            let right = geo.positions[*right as usize] - centroid;
+            let left = left.dot(side).atan2(left.dot(axis));
+            let right = right.dot(side).atan2(right.dot(axis));
+            left.partial_cmp(&right)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let center = out.add_point(centroid, normal, color, 1.0);
+        for corner in 0..loop_points.len() {
+            let next = (corner + 1) % loop_points.len();
+            out.add_tri(center, loop_points[corner], loop_points[next]);
+        }
+    }
+    out
+}
+
 /// Write a per-point `area` attribute: a third of the summed area of the
 /// triangles that use each point, the Measure SOP in its area mode.
 pub fn measure_area(geo: &Geometry) -> Geometry {
@@ -2379,6 +2593,54 @@ mod tests {
             .insert("height".to_string(), vec![7.0]);
         let kept = attribute_transfer(&far, &source, "height", 0.1);
         assert_eq!(kept.attributes.float("height", 0), Some(7.0));
+    }
+
+    #[test]
+    fn divide_splits_each_triangle_into_smaller_ones() {
+        let mut geo = Geometry::new();
+        let a = geo.add_point(Vec3::ZERO, Vec3::Y, Vec3::ONE, 1.0);
+        let b = geo.add_point(Vec3::X, Vec3::Y, Vec3::ONE, 1.0);
+        let c = geo.add_point(Vec3::Y, Vec3::Y, Vec3::ONE, 1.0);
+        geo.add_tri(a, b, c);
+
+        let divided = divide(&geo, 1);
+        assert_eq!(divided.point_count(), 6);
+        assert_eq!(divided.tri_count(), 4);
+        // Every smaller triangle still faces the original way.
+        for tri in divided.indices.chunks_exact(3) {
+            let a = divided.positions[tri[0] as usize];
+            let b = divided.positions[tri[1] as usize];
+            let c = divided.positions[tri[2] as usize];
+            assert!((b - a).cross(c - a).dot(Vec3::Z) > 0.0, "winding");
+        }
+    }
+
+    #[test]
+    fn poly_reduce_welds_down_to_the_percentage() {
+        let grid = grid_mesh(Vec2::splat(2.0), 4);
+        let reduced = poly_reduce(&grid, 50.0);
+        assert!(reduced.tri_count() < grid.tri_count());
+        assert!(reduced.tri_count() > 0);
+        // A hundred percent keeps the mesh alone.
+        assert_eq!(poly_reduce(&grid, 100.0).tri_count(), grid.tri_count());
+    }
+
+    #[test]
+    fn poly_cap_closes_the_open_boundary_of_a_triangle() {
+        let mut open = Geometry::new();
+        let a = open.add_point(Vec3::ZERO, Vec3::Y, Vec3::ONE, 1.0);
+        let b = open.add_point(Vec3::X, Vec3::Y, Vec3::ONE, 1.0);
+        let c = open.add_point(Vec3::Y, Vec3::Y, Vec3::ONE, 1.0);
+        open.add_tri(a, b, c);
+
+        // One triangle has a single boundary loop, capped into three more.
+        let capped = poly_cap(&open, "");
+        assert_eq!(capped.tri_count(), 4);
+        assert_eq!(capped.point_count(), 4);
+
+        // Capping a welded closed box adds nothing.
+        let block = fuse(&box_mesh(Vec3::splat(2.0), 1), 1e-4);
+        assert_eq!(poly_cap(&block, "").tri_count(), block.tri_count());
     }
 
     #[test]

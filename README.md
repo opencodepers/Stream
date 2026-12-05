@@ -44,7 +44,7 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 
 ## Why Stream
 
-- **The network is the interface.** 55 operators across generators, modifiers and
+- **The network is the interface.** 58 operators across generators, modifiers and
   combiners, with ordered inputs, cycle rejection and a single display flag.
 - **A real viewport.** Shaded and wireframe display, a ground grid, transform tools,
   orthographic views and framed geometry — rendered with wgpu.
@@ -189,7 +189,7 @@ python3 -m http.server 3000 --directory site
 ```
 
 - `site/index.html` — product landing page
-- `site/docs/index.html` — reference covering the workspace, all 55 operators, viewport,
+- `site/docs/index.html` — reference covering the workspace, all 58 operators, viewport,
   network, animation, files, shortcuts, CLI, architecture and current limits
 
 The site is not deployed by the build. Point any static host at `site/` when you want it
