@@ -62,7 +62,7 @@
         <p>
           Stream is a procedural SOP workspace: a node network evaluates geometry,
           a live viewport shows the display flag, and a keyframe timeline plays the result.
-          This reference covers the controls, the 55 built-in operators and the file formats.
+          This reference covers the controls, the 58 built-in operators and the file formats.
         </p>
       </div>
     </header>
@@ -198,9 +198,9 @@ cargo build <span class="p">--release</span></code></pre>
               </ul>
             </div>
             <div class="node-group">
-              <h4>Modifiers · 33</h4>
+              <h4>Modifiers · 36</h4>
               <ul>
-                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li><li>Delete</li><li>Fuse</li><li>Peak</li><li>Copy and Transform</li><li>UV Project</li><li>Attribute Delete</li><li>Attribute Rename</li><li>Attribute Noise</li><li>Attribute Wrangle</li><li>Attribute Copy</li><li>Measure</li><li>Sort</li><li>Group Combine</li><li>Attribute Transfer</li><li>Clip</li><li>Group Expand</li>
+                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li><li>Delete</li><li>Fuse</li><li>Peak</li><li>Copy and Transform</li><li>UV Project</li><li>Attribute Delete</li><li>Attribute Rename</li><li>Attribute Noise</li><li>Attribute Wrangle</li><li>Attribute Copy</li><li>Measure</li><li>Sort</li><li>Group Combine</li><li>Attribute Transfer</li><li>Clip</li><li>Group Expand</li><li>Divide</li><li>PolyReduce</li><li>PolyCap</li>
               </ul>
             </div>
             <div class="node-group">
@@ -225,6 +225,9 @@ cargo build <span class="p">--release</span></code></pre>
               <tr><td>Sort</td><td>Sorts points by a float attribute, ascending or descending, renumbering the triangles, attribute columns and point groups.</td></tr>
               <tr><td>Attribute Transfer</td><td>Takes two inputs and copies a float attribute from the nearest point of the second onto every point of the first; points further than the distance keep their value and a zero distance uses the nearest point. A pair of meshes over about four million point pairs keeps its input.</td></tr>
               <tr><td>Clip</td><td>Cuts the geometry against the plane <code>axis = position</code>, keeping the positive or the negative side, and splits crossing triangles through their edges so the cut edge is flat.</td></tr>
+              <tr><td>Divide</td><td>Splits every triangle into (cuts + 1)<sup>2</sup> smaller ones on its edges, in the bricker mode.</td></tr>
+              <tr><td>PolyReduce</td><td>Welds progressively closer points until the triangle count falls to the percentage, dropping the zero-area triangles welding leaves behind.</td></tr>
+              <tr><td>PolyCap</td><td>Closes every open boundary loop with a fan around its centroid, ordered counter-clockwise so the cap faces outward; a group spec caps only loops in the group.</td></tr>
               <tr><td>Group Expand</td><td>Grows or shrinks a point group by N steps across triangle edges, the Group Expand and Group Shrink SOP.</td></tr>
               <tr><td>Group Combine</td><td>Unions, intersects or subtracts two point groups into a third.</td></tr>
               <tr><td>Attribute Wrangle</td><td>A small VEX-style expression language: <code>@name = expression;</code> with <code>+ - * /</code>, parentheses, unary minus and references like <code>@P.x</code>, <code>@Cd.r</code> or <code>@height</code>. A bad expression shows the error and returns its input unchanged.</td></tr>

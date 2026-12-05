@@ -71,6 +71,9 @@ pub enum NodeKind {
     AttributeTransfer,
     Clip,
     GroupExpand,
+    Divide,
+    PolyReduce,
+    PolyCap,
     Merge,
     CopyToPoints,
     Scatter,
@@ -99,7 +102,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 55] = [
+    pub const ALL: [NodeKind; 58] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -147,6 +150,9 @@ impl NodeKind {
         NodeKind::AttributeTransfer,
         NodeKind::Clip,
         NodeKind::GroupExpand,
+        NodeKind::Divide,
+        NodeKind::PolyReduce,
+        NodeKind::PolyCap,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -206,6 +212,9 @@ impl NodeKind {
             NodeKind::AttributeTransfer => "Attribute Transfer",
             NodeKind::Clip => "Clip",
             NodeKind::GroupExpand => "Group Expand",
+            NodeKind::Divide => "Divide",
+            NodeKind::PolyReduce => "PolyReduce",
+            NodeKind::PolyCap => "PolyCap",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -269,7 +278,10 @@ impl NodeKind {
             | NodeKind::Measure
             | NodeKind::Sort
             | NodeKind::GroupCombine
-            | NodeKind::GroupExpand => Category::Modifier,
+            | NodeKind::GroupExpand
+            | NodeKind::Divide
+            | NodeKind::PolyReduce
+            | NodeKind::PolyCap => Category::Modifier,
             NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
@@ -806,6 +818,30 @@ fn eval_group_expand(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     geometry::group_expand(geometry, p.string(0), p.string(1), p.iv(2))
+}
+
+fn eval_divide(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 cuts
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::divide(geometry, p.iv(0))
+}
+
+fn eval_poly_reduce(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 percent
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::poly_reduce(geometry, p.f(0))
+}
+
+fn eval_poly_cap(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::poly_cap(geometry, p.string(0))
 }
 
 fn eval_measure(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
@@ -1552,6 +1588,27 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("VEXpression", "@height = @P.y + 1;")],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::Divide,
+            label: "Divide",
+            category: Category::Modifier,
+            params: vec![int("Cuts", 1, 0, 8)],
+            eval: eval_divide,
+        },
+        NodeDef {
+            kind: NodeKind::PolyReduce,
+            label: "PolyReduce",
+            category: Category::Modifier,
+            params: vec![float("Percent", 50.0, 1.0, 100.0)],
+            eval: eval_poly_reduce,
+        },
+        NodeDef {
+            kind: NodeKind::PolyCap,
+            label: "PolyCap",
+            category: Category::Modifier,
+            params: vec![text("Group", "")],
+            eval: eval_poly_cap,
         },
         NodeDef {
             kind: NodeKind::AttributeTransfer,
