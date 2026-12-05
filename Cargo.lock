@@ -2398,7 +2398,7 @@ dependencies = [
  "egui_dock",
  "glam",
  "lyon",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "naga",
  "noise",
  "petgraph",
