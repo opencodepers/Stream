@@ -383,7 +383,7 @@ const MODEL: [ShelfTool; 13] = [
     tool("Extrude", Icon::Box, NodeKind::Extrude),
 ];
 
-const POLYGONS: [ShelfTool; 11] = [
+const POLYGONS: [ShelfTool; 12] = [
     tool("Subdivide", Icon::Grid, NodeKind::Subdivide),
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
     tool("Blast", Icon::Close, NodeKind::Blast),
@@ -394,6 +394,7 @@ const POLYGONS: [ShelfTool; 11] = [
     tool("Divide", Icon::Grid, NodeKind::Divide),
     tool("PolyReduce", Icon::Polyhedron, NodeKind::PolyReduce),
     tool("PolyCap", Icon::Frame, NodeKind::PolyCap),
+    tool("PolyExtrude", Icon::Box, NodeKind::PolyExtrude),
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
@@ -469,7 +470,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 58] = [
+const NEW: [ShelfTool; 62] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -528,6 +529,10 @@ const NEW: [ShelfTool; 58] = [
     tool("Divide", Icon::Grid, NodeKind::Divide),
     tool("PolyReduce", Icon::Polyhedron, NodeKind::PolyReduce),
     tool("PolyCap", Icon::Frame, NodeKind::PolyCap),
+    tool("PolyExtrude", Icon::Box, NodeKind::PolyExtrude),
+    tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
+    tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
+    tool("Group Delete", Icon::Close, NodeKind::GroupDelete),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -611,6 +616,10 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Divide => Icon::Grid,
         NodeKind::PolyReduce => Icon::Polyhedron,
         NodeKind::PolyCap => Icon::Frame,
+        NodeKind::PolyExtrude => Icon::Box,
+        NodeKind::AttributeBlur => Icon::Spray,
+        NodeKind::GroupRename => Icon::Tree,
+        NodeKind::GroupDelete => Icon::Close,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,
