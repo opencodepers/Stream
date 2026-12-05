@@ -27,6 +27,8 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   pane and the node returns its input unchanged.
 - Boolean: a BSP tree clips two closed meshes into a union, a difference
   or an intersection, keeping one copy of overlapping coplanar faces.
+- Component selection: click a point with the Select tool to select it, the
+  viewport draws the dot and a new display clears it.
 - The node bypass flag: a yellow chip in the network (or the node menu)
   that hands the node's first input straight downstream. Scenes keep it.
 - `C` opens a radial tool menu over the scene view: hold it, point at a

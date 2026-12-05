@@ -150,6 +150,15 @@ impl PaneViewer<'_> {
             .collect();
 
         let scene_geometry = scene_geometry(self.graph, frame);
+        // A new display geometry drops the component selection, as in Houdini.
+        let selection_stale = match (&self.viewport.picked_geometry, &scene_geometry) {
+            (Some(picked), Some(geometry)) => !Arc::ptr_eq(picked, geometry),
+            (None, None) => false,
+            _ => true,
+        };
+        if selection_stale {
+            self.viewport.clear_picked();
+        }
         let inner = ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(viewport_rect)
@@ -158,6 +167,21 @@ impl PaneViewer<'_> {
         );
         let response = inner.inner;
         self.viewport_overlay(ui, viewport_rect);
+
+        // Selected points ride on the shaded image as component dots.
+        if let Some(geometry) = &self.viewport.picked_geometry {
+            let painter = ui.painter();
+            for point in self.viewport.picked.iter().take(2000) {
+                let Some(position) = geometry.positions.get(*point as usize) else {
+                    continue;
+                };
+                let Some(screen) = self.viewport.screen_position(viewport_rect, *position) else {
+                    continue;
+                };
+                painter.circle_filled(screen, 4.0, theme::PRIMARY);
+                painter.circle_stroke(screen, 4.0, Stroke::new(1.5, theme::SURFACE));
+            }
+        }
 
         let pointer_in_view = ui.input(|input| {
             input
@@ -295,6 +319,21 @@ impl PaneViewer<'_> {
             } else if *self.active_tool == ViewportTool::Select {
                 if let Some(display) = self.graph.display {
                     *self.selected = Some(display);
+                }
+                let pointer = ui.input(|input| input.pointer.interact_pos());
+                let picked = match (&self.geometry, pointer) {
+                    (Some(geometry), Some(pointer)) => self
+                        .viewport
+                        .pick_point(viewport_rect, geometry, pointer, 12.0)
+                        .map(|point| (point, Arc::clone(geometry))),
+                    _ => None,
+                };
+                if let Some((point, geometry)) = picked {
+                    self.viewport.picked = vec![point];
+                    self.viewport.picked_geometry = Some(geometry);
+                    self.set_feedback(format!("Point {point} selected"));
+                } else {
+                    self.viewport.clear_picked();
                 }
             }
         }
@@ -729,7 +768,7 @@ impl PaneViewer<'_> {
                                 "W  wireframe  ·  G  grid  ·  O  ortho",
                                 "S/T/R/E  tools  ·  Esc  view tool",
                                 "D  display options  ·  Q  repeat tool",
-                                "C  radial tool menu",
+                                "C  radial tool menu  ·  click a point to select",
                                 "1–4  perspective / top / front / right",
                             ] {
                                 ui.label(
