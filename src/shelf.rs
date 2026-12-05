@@ -324,7 +324,7 @@ const CREATE: [ShelfTool; 26] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 13] = [
+const MODIFY: [ShelfTool; 16] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -338,6 +338,9 @@ const MODIFY: [ShelfTool; 13] = [
     tool("Mirror", Icon::Frame, NodeKind::Mirror),
     tool("Attribute Adjust", Icon::Tree, NodeKind::AttributeAdjust),
     tool("Group Create", Icon::Group, NodeKind::GroupCreate),
+    tool("Resample", Icon::Grid, NodeKind::Resample),
+    tool("Carve", Icon::Curve, NodeKind::Carve),
+    tool("Reverse", Icon::Line, NodeKind::Reverse),
 ];
 
 const MODEL: [ShelfTool; 13] = [
@@ -439,7 +442,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 36] = [
+const NEW: [ShelfTool; 39] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -468,6 +471,9 @@ const NEW: [ShelfTool; 36] = [
     tool("Attribute", Icon::Tree, NodeKind::Attribute),
     tool("Attribute Adjust", Icon::Tree, NodeKind::AttributeAdjust),
     tool("Group Create", Icon::Group, NodeKind::GroupCreate),
+    tool("Resample", Icon::Grid, NodeKind::Resample),
+    tool("Carve", Icon::Curve, NodeKind::Carve),
+    tool("Reverse", Icon::Line, NodeKind::Reverse),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -529,6 +535,9 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Attribute => Icon::Tree,
         NodeKind::AttributeAdjust => Icon::Tree,
         NodeKind::GroupCreate => Icon::Group,
+        NodeKind::Resample => Icon::Grid,
+        NodeKind::Carve => Icon::Curve,
+        NodeKind::Reverse => Icon::Line,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,

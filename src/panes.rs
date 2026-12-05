@@ -2275,8 +2275,27 @@ fn empty_state(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     }
 }
 
+fn spreadsheet_header(ui: &mut egui::Ui, title: &str) {
+    ui.label(
+        RichText::new(title)
+            .font(theme::label_small())
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+}
+
+fn spreadsheet_value(ui: &mut egui::Ui, value: &str) {
+    ui.label(
+        RichText::new(value)
+            .font(theme::mono(9.5))
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+}
+
 fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let shown = geometry.point_count().min(400);
+    let floats: Vec<String> = geometry.attributes.floats.keys().cloned().collect();
+    let vectors: Vec<String> = geometry.attributes.vectors.keys().cloned().collect();
+    let groups: Vec<String> = geometry.groups.points.keys().cloned().collect();
     egui::ScrollArea::both()
         .id_salt("points-spreadsheet")
         .auto_shrink([false, false])
@@ -2293,11 +2312,21 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 "Point", "P.x", "P.y", "P.z", "N.x", "N.y", "N.z", "Cd.r", "Cd.g",
                                 "Cd.b", "pscale",
                             ] {
-                                ui.label(
-                                    RichText::new(title)
-                                        .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
-                                );
+                                spreadsheet_header(ui, title);
+                            }
+                            // Every named attribute and point group gets its own
+                            // column, so Attribute Adjust and Group Create are
+                            // visible here rather than only in the parameters.
+                            for name in &floats {
+                                spreadsheet_header(ui, name);
+                            }
+                            for name in &vectors {
+                                spreadsheet_header(ui, &format!("{name}.x"));
+                                spreadsheet_header(ui, &format!("{name}.y"));
+                                spreadsheet_header(ui, &format!("{name}.z"));
+                            }
+                            for name in &groups {
+                                spreadsheet_header(ui, name);
                             }
                             ui.end_row();
                             for index in 0..shown {
@@ -2317,11 +2346,29 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                     format!("{:.3}", c.z),
                                     format!("{:.3}", geometry.pscale[index]),
                                 ] {
-                                    ui.label(
-                                        RichText::new(value)
-                                            .font(theme::mono(9.5))
-                                            .color(theme::ON_SURFACE_VARIANT),
-                                    );
+                                    spreadsheet_value(ui, &value);
+                                }
+                                for name in &floats {
+                                    let value =
+                                        geometry.attributes.float(name, index).unwrap_or(0.0);
+                                    spreadsheet_value(ui, &format!("{value:.3}"));
+                                }
+                                for name in &vectors {
+                                    let value = geometry
+                                        .attributes
+                                        .vector(name, index)
+                                        .unwrap_or(glam::Vec3::ZERO);
+                                    spreadsheet_value(ui, &format!("{:.3}", value.x));
+                                    spreadsheet_value(ui, &format!("{:.3}", value.y));
+                                    spreadsheet_value(ui, &format!("{:.3}", value.z));
+                                }
+                                for name in &groups {
+                                    let value = if geometry.groups.is_member(name, index) {
+                                        "•"
+                                    } else {
+                                        ""
+                                    };
+                                    spreadsheet_value(ui, value);
                                 }
                                 ui.end_row();
                             }
@@ -2408,6 +2455,21 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                     .color(theme::ON_SURFACE),
             );
             ui.add_space(8.0);
+            let attribute_names = geometry.attributes.names();
+            if !attribute_names.is_empty() {
+                ui.label(
+                    RichText::new(format!("Attributes  {}", attribute_names.join(", ")))
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            for (name, members) in &geometry.groups.points {
+                ui.label(
+                    RichText::new(format!("Group  {name}  ·  {} points", members.len()))
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
             for (name, value) in [
                 ("Points", geometry.point_count().to_string()),
                 ("Primitives", geometry.tri_count().to_string()),

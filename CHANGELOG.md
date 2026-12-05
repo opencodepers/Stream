@@ -15,6 +15,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   to the geometry.
 - Attribute Adjust writes a named float attribute on every point or inside a
   group; Group Create builds a named point group from a point list.
+- Resample redistributes a point path at an even arc length, Carve keeps the
+  part between two arc-length fractions, and Reverse flips a path while
+  renumbering its attribute columns and point groups.
 
 - A Path SOP: a point-only polyline through a `Points` list of `x, y, z`
   triples separated by semicolons or newlines, either straight or smoothed
