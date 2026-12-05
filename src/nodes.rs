@@ -64,6 +64,10 @@ pub enum NodeKind {
     AttributeRename,
     AttributeNoise,
     AttributeWrangle,
+    AttributeCopy,
+    Measure,
+    Sort,
+    GroupCombine,
     Merge,
     CopyToPoints,
     Scatter,
@@ -92,7 +96,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 48] = [
+    pub const ALL: [NodeKind; 52] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -133,6 +137,10 @@ impl NodeKind {
         NodeKind::AttributeRename,
         NodeKind::AttributeNoise,
         NodeKind::AttributeWrangle,
+        NodeKind::AttributeCopy,
+        NodeKind::Measure,
+        NodeKind::Sort,
+        NodeKind::GroupCombine,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -185,6 +193,10 @@ impl NodeKind {
             NodeKind::AttributeRename => "Attribute Rename",
             NodeKind::AttributeNoise => "Attribute Noise",
             NodeKind::AttributeWrangle => "Attribute Wrangle",
+            NodeKind::AttributeCopy => "Attribute Copy",
+            NodeKind::Measure => "Measure",
+            NodeKind::Sort => "Sort",
+            NodeKind::GroupCombine => "Group Combine",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -243,7 +255,11 @@ impl NodeKind {
             | NodeKind::AttributeDelete
             | NodeKind::AttributeRename
             | NodeKind::AttributeNoise
-            | NodeKind::AttributeWrangle => Category::Modifier,
+            | NodeKind::AttributeWrangle
+            | NodeKind::AttributeCopy
+            | NodeKind::Measure
+            | NodeKind::Sort
+            | NodeKind::GroupCombine => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -369,6 +385,7 @@ const PLATONIC_SHAPES: [&str; 5] = [
     "Icosahedron",
 ];
 const LIGHT_TYPES: [&str; 6] = ["Point", "Spot", "Distant", "Area", "Ambient", "Environment"];
+const GROUP_MODES: [&str; 3] = ["Union", "Intersection", "Subtract"];
 
 fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     Param {
@@ -737,6 +754,42 @@ fn eval_fuse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     geometry::fuse(geometry, p.f(0))
+}
+
+fn eval_attribute_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 from, 1 to
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.attributes.copy(p.string(0), p.string(1));
+    out
+}
+
+fn eval_measure(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::measure_area(geometry)
+}
+
+fn eval_sort(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 descending
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::sort_by_attribute(geometry, p.string(0).trim(), p.bv(1))
+}
+
+fn eval_group_combine(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 first, 1 second, 2 group, 3 mode
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.groups
+        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
+    out
 }
 
 fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1457,6 +1510,39 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("VEXpression", "@height = @P.y + 1;")],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeCopy,
+            label: "Attribute Copy",
+            category: Category::Modifier,
+            params: vec![text("From", "height"), text("To", "elevation")],
+            eval: eval_attribute_copy,
+        },
+        NodeDef {
+            kind: NodeKind::Measure,
+            label: "Measure",
+            category: Category::Modifier,
+            params: vec![],
+            eval: eval_measure,
+        },
+        NodeDef {
+            kind: NodeKind::Sort,
+            label: "Sort",
+            category: Category::Modifier,
+            params: vec![text("Attribute", "area"), boolean("Descending", false)],
+            eval: eval_sort,
+        },
+        NodeDef {
+            kind: NodeKind::GroupCombine,
+            label: "Group Combine",
+            category: Category::Modifier,
+            params: vec![
+                text("First", "group1"),
+                text("Second", "group2"),
+                text("Group", "combined"),
+                choice("Mode", 0, &GROUP_MODES),
+            ],
+            eval: eval_group_combine,
         },
         NodeDef {
             kind: NodeKind::AttributeDelete,
