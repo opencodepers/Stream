@@ -180,6 +180,9 @@ enum Action {
     ToggleGrid,
     ToggleOrtho,
     KeyAllChannels,
+    RepeatTool,
+    DisplayOptions,
+    ToggleLoop,
     OpenPane(Pane),
     ResetLayout,
 }
@@ -704,6 +707,13 @@ impl App {
                 );
                 mutated = count > 0;
             }
+            Action::RepeatTool => {
+                if let Some(tool) = self.last_tool {
+                    mutated |= self.use_shelf_tool(ctx, tool);
+                }
+            }
+            Action::DisplayOptions => self.display_options = !self.display_options,
+            Action::ToggleLoop => self.loop_playback = !self.loop_playback,
             Action::FrameGeometry => {
                 self.reframe();
                 self.notify(ctx, "Framed the display geometry");
@@ -1262,6 +1272,34 @@ impl App {
                 theme::divider(ui);
                 if theme::menu_item_shortcut(ui, "Export OBJ…", "") {
                     action = Some(Action::Export);
+                    ui.close();
+                }
+            });
+            top_menu(ui, "Display", |ui| {
+                if theme::menu_item_shortcut(ui, "Display Options…", "D") {
+                    action = Some(Action::DisplayOptions);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Toggle Wireframe", "W") {
+                    action = Some(Action::ToggleWireframe);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Toggle Ground Grid", "G") {
+                    action = Some(Action::ToggleGrid);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Toggle Orthographic", "O") {
+                    action = Some(Action::ToggleOrtho);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Toggle Loop Playback", "") {
+                    action = Some(Action::ToggleLoop);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Repeat Last Tool", "Q") {
+                    action = Some(Action::RepeatTool);
                     ui.close();
                 }
             });
