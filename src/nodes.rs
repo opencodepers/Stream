@@ -74,6 +74,10 @@ pub enum NodeKind {
     Divide,
     PolyReduce,
     PolyCap,
+    PolyExtrude,
+    AttributeBlur,
+    GroupRename,
+    GroupDelete,
     Merge,
     CopyToPoints,
     Scatter,
@@ -102,7 +106,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 58] = [
+    pub const ALL: [NodeKind; 62] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -153,6 +157,10 @@ impl NodeKind {
         NodeKind::Divide,
         NodeKind::PolyReduce,
         NodeKind::PolyCap,
+        NodeKind::PolyExtrude,
+        NodeKind::AttributeBlur,
+        NodeKind::GroupRename,
+        NodeKind::GroupDelete,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -215,6 +223,10 @@ impl NodeKind {
             NodeKind::Divide => "Divide",
             NodeKind::PolyReduce => "PolyReduce",
             NodeKind::PolyCap => "PolyCap",
+            NodeKind::PolyExtrude => "PolyExtrude",
+            NodeKind::AttributeBlur => "Attribute Blur",
+            NodeKind::GroupRename => "Group Rename",
+            NodeKind::GroupDelete => "Group Delete",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -281,7 +293,11 @@ impl NodeKind {
             | NodeKind::GroupExpand
             | NodeKind::Divide
             | NodeKind::PolyReduce
-            | NodeKind::PolyCap => Category::Modifier,
+            | NodeKind::PolyCap
+            | NodeKind::PolyExtrude
+            | NodeKind::AttributeBlur
+            | NodeKind::GroupRename
+            | NodeKind::GroupDelete => Category::Modifier,
             NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
@@ -818,6 +834,42 @@ fn eval_group_expand(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     geometry::group_expand(geometry, p.string(0), p.string(1), p.iv(2))
+}
+
+fn eval_poly_extrude(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::poly_extrude(geometry, p.string(0), p.f(1))
+}
+
+fn eval_attribute_blur(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 iterations
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::attrib_blur(geometry, p.string(0), p.iv(1))
+}
+
+fn eval_group_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 from, 1 to
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.groups.rename_group(p.string(0), p.string(1));
+    out
+}
+
+fn eval_group_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let mut out = geometry.clone();
+    out.groups.delete_group(p.string(0));
+    out
 }
 
 fn eval_divide(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1588,6 +1640,34 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![text("VEXpression", "@height = @P.y + 1;")],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::PolyExtrude,
+            label: "PolyExtrude",
+            category: Category::Modifier,
+            params: vec![text("Group", ""), float("Distance", 0.3, -10.0, 10.0)],
+            eval: eval_poly_extrude,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeBlur,
+            label: "Attribute Blur",
+            category: Category::Modifier,
+            params: vec![text("Attribute", "height"), int("Iterations", 1, 0, 64)],
+            eval: eval_attribute_blur,
+        },
+        NodeDef {
+            kind: NodeKind::GroupRename,
+            label: "Group Rename",
+            category: Category::Modifier,
+            params: vec![text("From", "group1"), text("To", "group2")],
+            eval: eval_group_rename,
+        },
+        NodeDef {
+            kind: NodeKind::GroupDelete,
+            label: "Group Delete",
+            category: Category::Modifier,
+            params: vec![text("Group", "group1")],
+            eval: eval_group_delete,
         },
         NodeDef {
             kind: NodeKind::Divide,

@@ -102,6 +102,23 @@ pub struct Groups {
 }
 
 impl Groups {
+    /// Move a group to another name, the Group Rename SOP.
+    pub fn rename_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.points.remove(from) {
+            self.points.insert(to.to_string(), members);
+        }
+    }
+
+    /// Remove a group, the Group Delete SOP.
+    pub fn delete_group(&mut self, name: &str) {
+        self.points.remove(name.trim());
+    }
+
     /// Combine two groups into `target`, the Group Combine SOP: `0` is a
     /// union, `1` an intersection and `2` a difference of the first minus the
     /// second. A missing source reads as an empty group.

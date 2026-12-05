@@ -25,6 +25,8 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   expression;` with `+ - * /`, parentheses, unary minus and references such as
   `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
   pane and the node returns its input unchanged.
+- PolyExtrude (lift a face group with side walls), Attribute Blur (average
+  a float attribute across edges), Group Rename and Group Delete.
 - Divide (a triangle splits into (cuts + 1)<sup>2</sup>), PolyReduce (weld
   down to a percentage) and PolyCap (fan a boundary loop closed).
 - Attribute Transfer (nearest-point copy between two meshes), Clip against

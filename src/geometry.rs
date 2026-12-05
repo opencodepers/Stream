@@ -1017,6 +1017,150 @@ pub fn attribute_transfer(
     out
 }
 
+/// Extrude the faces whose three points are all in `spec` along their
+/// normals by `distance`, the PolyExtrude SOP. A face on the boundary of the
+/// selected region gets side walls and a shared interior edge gets none.
+pub fn poly_extrude(geo: &Geometry, spec: &str, distance: f32) -> Geometry {
+    use std::collections::HashMap;
+
+    let points = geo.point_count();
+    if points == 0 || geo.tri_count() == 0 || distance.abs() < 1e-8 {
+        return geo.clone();
+    }
+    let mut member = vec![true; points];
+    if !spec.trim().is_empty() {
+        member = vec![false; points];
+        for index in crate::attributes::parse_group(spec, points) {
+            if let Some(slot) = member.get_mut(index as usize) {
+                *slot = true;
+            }
+        }
+    }
+    let mut source = geo.clone();
+    if source.normals.len() != source.positions.len() {
+        source.compute_normals();
+    }
+    let mut selected: Vec<[u32; 3]> = Vec::new();
+    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in source.indices.chunks_exact(3) {
+        if tri
+            .iter()
+            .any(|index| *index as usize >= points || !member[*index as usize])
+        {
+            continue;
+        }
+        let indices = [tri[0], tri[1], tri[2]];
+        selected.push(indices);
+        for edge in 0..3 {
+            let a = indices[edge];
+            let b = indices[(edge + 1) % 3];
+            *shared.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    if selected.is_empty() {
+        return source;
+    }
+    // The authored faces are replaced by the lifted cap and its walls, the way
+    // PolyExtrude moves the surface instead of doubling it.
+    let mut out = Geometry::with_capacity(points + points, source.tri_count());
+    for point in 0..points {
+        let (position, normal, color) = vertex(&source, point);
+        let scale = source.pscale.get(point).copied().unwrap_or(1.0);
+        out.add_point(position, normal, color, scale);
+    }
+    let mut top: Vec<u32> = vec![u32::MAX; points];
+    for point in 0..points {
+        if !member[point] {
+            continue;
+        }
+        let normal = source.normals.get(point).copied().unwrap_or(Vec3::Y);
+        let position = source.positions[point] + normal * distance;
+        let color = source.colors.get(point).copied().unwrap_or(Vec3::ONE);
+        let scale = source.pscale.get(point).copied().unwrap_or(1.0);
+        top[point] = out.add_point(position, normal, color, scale);
+    }
+    for tri in source.indices.chunks_exact(3) {
+        if selected
+            .iter()
+            .any(|face| face == &[tri[0], tri[1], tri[2]])
+        {
+            continue;
+        }
+        out.add_tri(tri[0], tri[1], tri[2]);
+    }
+    for indices in &selected {
+        let a = top[indices[0] as usize];
+        let b = top[indices[1] as usize];
+        let c = top[indices[2] as usize];
+        out.add_tri(a, b, c);
+        for edge in 0..3 {
+            let first = indices[edge];
+            let second = indices[(edge + 1) % 3];
+            if shared
+                .get(&(first.min(second), first.max(second)))
+                .copied()
+                .unwrap_or(0)
+                > 1
+            {
+                continue;
+            }
+            let (first_top, second_top) = (top[first as usize], top[second as usize]);
+            if distance >= 0.0 {
+                out.add_tri(first, second, second_top);
+                out.add_tri(first, second_top, first_top);
+            } else {
+                out.add_tri(second, first, first_top);
+                out.add_tri(second, first_top, second_top);
+            }
+        }
+    }
+    out
+}
+
+/// Average a float attribute across triangle edges for `iterations`, the
+/// Attribute Blur SOP.
+pub fn attrib_blur(geo: &Geometry, name: &str, iterations: i32) -> Geometry {
+    let points = geo.point_count();
+    let mut out = geo.clone();
+    let iterations = iterations.clamp(0, 64);
+    let name = name.trim();
+    if points == 0 || iterations == 0 || name.is_empty() {
+        return out;
+    }
+    let Some(values) = geo.attributes.floats.get(name).cloned() else {
+        return out;
+    };
+    let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); points];
+    for tri in geo.indices.chunks_exact(3) {
+        for edge in 0..3 {
+            let a = tri[edge] as usize;
+            let b = tri[(edge + 1) % 3] as usize;
+            if a >= points || b >= points {
+                continue;
+            }
+            neighbours[a].push(b as u32);
+            neighbours[b].push(a as u32);
+        }
+    }
+    let mut current = values;
+    for _ in 0..iterations {
+        let mut next = current.clone();
+        for point in 0..points {
+            if neighbours[point].is_empty() {
+                continue;
+            }
+            let sum: f32 = neighbours[point]
+                .iter()
+                .map(|neighbour| current[*neighbour as usize])
+                .sum();
+            next[point] = (current[point] + sum) / (neighbours[point].len() as f32 + 1.0);
+        }
+        current = next;
+    }
+    out.attributes.floats.insert(name.to_string(), current);
+    out
+}
+
 /// Split every triangle into `(cuts + 1)^2` smaller ones on its edges,
 /// the Divide SOP in its bricker mode.
 pub fn divide(geo: &Geometry, cuts: i32) -> Geometry {
@@ -2593,6 +2737,24 @@ mod tests {
             .insert("height".to_string(), vec![7.0]);
         let kept = attribute_transfer(&far, &source, "height", 0.1);
         assert_eq!(kept.attributes.float("height", 0), Some(7.0));
+    }
+
+    #[test]
+    fn poly_extrude_lifts_a_face_and_walls_its_edges() {
+        let mut geo = Geometry::new();
+        let a = geo.add_point(Vec3::ZERO, Vec3::Z, Vec3::ONE, 1.0);
+        let b = geo.add_point(Vec3::X, Vec3::Z, Vec3::ONE, 1.0);
+        let c = geo.add_point(Vec3::Y, Vec3::Z, Vec3::ONE, 1.0);
+        geo.add_tri(a, b, c);
+
+        let extruded = poly_extrude(&geo, "", 0.5);
+        assert_eq!(extruded.point_count(), 6);
+        // One cap and two walls for each of the three boundary edges.
+        assert_eq!(extruded.tri_count(), 7);
+        assert!(extruded.positions.iter().any(|position| position.z > 0.49));
+
+        // A group outside the mesh selects nothing, so nothing moves.
+        assert_eq!(poly_extrude(&geo, "9", 0.5).tri_count(), 1);
     }
 
     #[test]
