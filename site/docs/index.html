@@ -283,6 +283,11 @@ cargo build <span class="p">--release</span></code></pre>
             its flag to move it. Every node caches its evaluated geometry by revision and
             frame; changing a parameter rebuilds that node and its downstream nodes only.
           </p>
+          <p>
+            A node's yellow <strong>bypass</strong> flag, in the bottom-left corner or in its
+            context menu, hands the node's first input straight to the next node, so a branch
+            can be switched off without rewiring it.
+          </p>
         </section>
 
         <section id="viewport">
@@ -332,6 +337,7 @@ cargo build <span class="p">--release</span></code></pre>
             <li>Drag from the output port on the bottom of a node to an input on another node, or drag to empty space and release.</li>
             <li>Double-click a node to set the display flag. Right-click for rename, duplicate, display and delete.</li>
             <li>Click a connected input port to disconnect it. Hold the output port and drag to empty space to leave a wire unconnected.</li>
+            <li>The corner chips are the display flag (top-left) and the bypass flag (bottom-left, yellow); the node's context menu sets or clears both.</li>
             <li><kbd>Home</kbd> frames the network. Scroll to zoom and drag empty space to pan.</li>
             <li>The <strong>Go</strong> and <strong>Layout</strong> menus frame, arrange and select the display node.</li>
           </ul>
@@ -380,7 +386,7 @@ cargo build <span class="p">--release</span></code></pre>
             <tbody>
               <tr><td>app</td><td>Always <code>"stream"</code>.</td></tr>
               <tr><td>version</td><td>Scene schema version, currently <code>2</code>.</td></tr>
-              <tr><td>nodes</td><td>Title, kind, parameter values, position and animation curves.</td></tr>
+              <tr><td>nodes</td><td>Title, kind, parameter values, position, animation curves and the bypass flag.</td></tr>
               <tr><td>edges</td><td>Source index, destination index and input slot.</td></tr>
               <tr><td>display</td><td>Index of the node with the display flag.</td></tr>
               <tr><td>playback</td><td>Start, end, fps and current frame.</td></tr>

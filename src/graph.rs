@@ -32,6 +32,8 @@ pub struct Node {
     pub anim: Anim,
     /// Node position in graph space.
     pub pos: [f32; 2],
+    /// A bypassed node passes its first input through, Houdini's yellow flag.
+    pub bypass: bool,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
@@ -44,6 +46,7 @@ impl Node {
             params: nodes::defaults(kind),
             anim: Anim::new(),
             pos,
+            bypass: false,
             revision: 0,
         }
     }
@@ -72,6 +75,8 @@ struct SceneNode {
     pos: [f32; 2],
     #[serde(default)]
     anim: Anim,
+    #[serde(default)]
+    bypass: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,6 +336,17 @@ impl Graph {
         self.touch(dest);
     }
 
+    /// Flip a node's bypass flag: a bypassed node hands its first input
+    /// straight to the next node, like Houdini's yellow flag.
+    pub fn toggle_bypass(&mut self, id: NodeId) -> bool {
+        let Some(node) = self.g.node_weight_mut(id) else {
+            return false;
+        };
+        node.bypass = !node.bypass;
+        self.touch(id);
+        true
+    }
+
     /// Bump a node's revision and invalidate it plus every downstream node.
     pub fn touch(&mut self, id: NodeId) {
         if let Some(node) = self.g.node_weight_mut(id) {
@@ -509,6 +525,11 @@ impl Graph {
         let node = self.g.node_weight(id)?;
         let values = node.resolved(self.frame);
 
+        // A bypassed node hands its first input on untouched.
+        if node.bypass {
+            return inputs.first().and_then(|input| input.clone());
+        }
+
         // Pass-through nodes keep sharing the upstream geometry buffer.
         match node.kind {
             NodeKind::Null => inputs.first().and_then(|input| input.clone()),
@@ -542,6 +563,7 @@ impl Graph {
                     params: node.params.clone(),
                     pos: node.pos,
                     anim: node.anim.clone(),
+                    bypass: node.bypass,
                 })
             })
             .collect();
@@ -591,6 +613,7 @@ impl Graph {
             created.title = node.title.clone();
             created.params = nodes::sanitize(node.kind, node.params.clone());
             created.anim = node.anim.clone();
+            created.bypass = node.bypass;
             ids.push(graph.g.add_node(created));
         }
         for edge in &scene.edges {
@@ -643,6 +666,33 @@ mod tests {
         assert_eq!(restored_playback.start, playback.start);
         assert_eq!(restored_playback.end, playback.end);
         assert_eq!(restored_playback.fps, playback.fps);
+    }
+
+    #[test]
+    fn a_bypassed_node_passes_its_first_input_through() {
+        let mut graph = Graph::new();
+        let box_id = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let peak = graph.add_node(NodeKind::Peak, [0.0, 100.0]);
+        assert!(graph.connect(box_id, peak, 0));
+
+        graph.set_display(Some(peak));
+        let peaked = graph.evaluate().expect("peaked geometry");
+        graph.set_display(Some(box_id));
+        let plain = graph.evaluate().expect("plain geometry");
+        assert_ne!(peaked.positions, plain.positions);
+
+        graph.set_display(Some(peak));
+        assert!(graph.toggle_bypass(peak));
+        let bypassed = graph.evaluate().expect("bypassed geometry");
+        assert_eq!(bypassed.positions, plain.positions);
+        assert_eq!(bypassed.tri_count(), plain.tri_count());
+
+        assert!(graph.toggle_bypass(peak));
+        assert_eq!(
+            graph.evaluate().expect("restored geometry").positions,
+            peaked.positions
+        );
+        assert!(!graph.toggle_bypass(NodeId::new(99)), "a stale node");
     }
 
     #[test]
