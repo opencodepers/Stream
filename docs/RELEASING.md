@@ -38,6 +38,22 @@ Dependabot alerts.
   behaviour. Describe breaking changes under `Changed` or `Removed` in the
   changelog.
 
+## When to cut
+
+Cut a release after every major dependency update, and after every batch of
+updates. Do not wait for a feature milestone or for the changelog to look busier.
+
+- Dependency-only updates are a patch release (`0.1.0` → `0.1.1`): name the bumped
+  crates under `Changed` and say that no user-visible behaviour changed.
+- A user-visible change is a minor release, because pre-1.0 minor versions may
+  change the scene schema or keyboard behaviour.
+- A major GitHub Actions bump is proven only by a tag build. `CI` does not run
+  `release.yml`, so merge the action PRs as one batch and cut the release that
+  exercises the new action versions.
+- Nothing in a release may be reused: a published tag stays where it is. If that
+  release needs another attempt, run its build again with `workflow_dispatch`
+  instead of moving the tag.
+
 ## Cut a release
 
 ```sh

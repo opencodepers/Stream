@@ -5,6 +5,15 @@ All notable changes to Stream are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
 minor releases may change the scene JSON schema or keyboard behaviour.
 
+## [0.1.1] - 2026-12-05
+
+A dependency update: no scene format, operator or shortcut behaviour changed.
+
+### Changed
+
+- `miniz_oxide` 0.8.9 → 0.9.1. Crates that still require 0.8 keep their own
+  0.8.9 copy, so both versions are in `Cargo.lock`.
+
 ## [0.1.0] - 2026-12-05
 
 The first release.
