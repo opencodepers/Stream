@@ -19,9 +19,7 @@ process with an immediate-mode egui interface — no browser, no server, no acco
 
 ## Download
 
-No release has been published yet, so there is nothing to download: build from
-source below. Binaries will be attached to tagged [releases](../../releases), and
-each release carries:
+Prebuilt binaries are attached to every [release](../../releases/latest):
 
 | Platform | Archive | Run |
 | --- | --- | --- |

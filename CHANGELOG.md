@@ -5,7 +5,9 @@ All notable changes to Stream are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
 minor releases may change the scene JSON schema or keyboard behaviour.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-05
+
+The first release.
 
 ### Added
 
@@ -18,27 +20,6 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   the drag payload, drop position and cancellation of a pending network fit.
   Activation tests cover every supported and reference-only shelf entry and
   every context shelf.
-
-### Changed
-
-- Font, Platonic Solid, Camera and Light shelf entries explicitly use the same
-  real-node creation path as the other SOP tools.
-- Reference-only shelf entries and non-SOP context tabs now name the concrete
-  missing capability (editable curves, volume/caustic/portal lighting, a USD
-  stage, a solver, or a rig/hair data model) instead of a generic notice.
-  Clicking a reference-only entry shows that explanation in the status
-  snackbar; it remains non-draggable and creates no node.
-- Camera and Light no longer become the display node when they are the first
-  nodes in an empty graph; scene objects leave the display flag unchanged.
-- The viewport rail's Curve tool is now labelled Line and creates a Line SOP
-  titled Line, matching the implemented simple-line operator.
-
-## [0.1.0] - 2026-12-05
-
-The first tagged release, not published yet: the next tag on the current tree
-will be the first one published as a GitHub release.
-
-### Added
 
 - A native workspace built with Rust, egui and wgpu: dockable panes, a Create
   shelf, menus and a dark theme that does not follow the OS theme.
@@ -68,6 +49,20 @@ will be the first one published as a GitHub release.
 - A static product site and reference documentation in `site/`.
 - GitHub Actions checks, a tagged release workflow, Dependabot updates, issue and
   pull request templates, and this changelog.
+
+### Changed
+
+- Font, Platonic Solid, Camera and Light shelf entries explicitly use the same
+  real-node creation path as the other SOP tools.
+- Reference-only shelf entries and non-SOP context tabs now name the concrete
+  missing capability (editable curves, volume/caustic/portal lighting, a USD
+  stage, a solver, or a rig/hair data model) instead of a generic notice.
+  Clicking a reference-only entry shows that explanation in the status
+  snackbar; it remains non-draggable and creates no node.
+- Camera and Light no longer become the display node when they are the first
+  nodes in an empty graph; scene objects leave the display flag unchanged.
+- The viewport rail's Curve tool is now labelled Line and creates a Line SOP
+  titled Line, matching the implemented simple-line operator.
 
 ### Fixed
 

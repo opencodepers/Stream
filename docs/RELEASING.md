@@ -16,8 +16,8 @@ git clone git@github.com:opencodepers/Stream.git
 
 ## Pushing
 
-Push `main`, and push tags by name. `git push --tags` would also push `v0.1.0`,
-whose commit predates the current fixes.
+Push `main`, and push tags by name: `git push --tags` would publish every old
+tag at once.
 
 A credential that pushes changes to `.github/workflows/` needs the `workflow`
 scope as well as write access to the repository. The workflows themselves need no
@@ -47,8 +47,7 @@ cargo clippy --locked --all-targets
 cargo test --locked
 cargo check --locked --all-targets
 
-# 2. Commit and tag the next version. v0.1.0 already exists and its commit
-#    predates the current fixes, so never reuse or force that tag.
+# 2. Commit and tag the next version. Never reuse or force a tag that exists.
 git add -A
 git commit -m "release: v0.2.0"
 git tag -a v0.2.0 -m "Stream 0.2.0"
