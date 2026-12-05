@@ -25,6 +25,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   expression;` with `+ - * /`, parentheses, unary minus and references such as
   `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
   pane and the node returns its input unchanged.
+- Attribute Transfer (nearest-point copy between two meshes), Clip against
+  an axis-aligned plane that splits crossing triangles, and Group Expand and
+  Shrink across triangle edges.
 - Attribute Copy, Measure (per-point `area`), Sort by attribute and Group
   Combine (union, intersection, subtract).
 - Peak pushes points along their normals, Copy and Transform repeats the
