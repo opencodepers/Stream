@@ -1,0 +1,81 @@
+# Roadmap: toward Houdini parity
+
+Stream is a SOP workspace. Houdini is a full DCC, so "match 70%" only means
+something once it is measured against a defined feature matrix rather than a
+line count. This file is that matrix: what exists, what each milestone adds, and
+the cumulative percentage each milestone is expected to reach.
+
+Percentages are judgements against Houdini 20/21's documented surfaces, counted
+by context (SOP, POP/DOP, LOP, COP, TOP, CHOP, VOP/VEX, SHOP, ROP) plus the
+cross-cutting layers (attributes and groups, curves, UVs, rendering, HDAs,
+scripting, the viewport and the network editor). Every milestone is one or more
+pull requests, and the percentage is re-measured when it lands, not promised in
+advance.
+
+## Where Stream is now
+
+| Area | State | Coverage |
+| --- | --- | --- |
+| SOP context | 36 operators: primitives, deformers, combiners, attribute and group basics | ~13% |
+| Attributes and groups | point floats, point vectors, point groups, group specs | started (this milestone) |
+| POP/DOP simulations | none; solver shelves open a SOP shelf and say so | 0% |
+| LOP/USD | none | 0% |
+| COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
+| VEX/VOPs/Python/hscript | none | 0% |
+| Shading, materials, textures | per-vertex `Cd` and `pscale` only | ~2% |
+| Rendering | viewport shading only, no render engine | 0% |
+| File I/O | OBJ, STL, glTF/GLB, FBX meshes in; OBJ out; scene JSON | ~5% |
+| Viewport | grid, wireframe, ortho, four views, transform tools | ~15% |
+| Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
+| HDK/HDA/Engine | none | 0% |
+| **Overall** | | **~3%** |
+
+## Milestones
+
+| # | Milestone | Adds | Target overall |
+| --- | --- | --- | --- |
+| M1 | Attribute and group data layer | Named float/vector/color attributes, point groups, group specs, spreadsheet columns, Attribute Adjust, Group Create | 5% |
+| M2 | SOP depth | Remesh, PolyReduce, PolyBevel, PolyExtrude with groups, Boolean, UV-free cleanup, Attribute Transfer/Blur/Copy, Group Combine/Expand | 8% |
+| M3 | Curves and the viewport tool | Editable Bezier/Path in the viewport, Draw Curve, curve ops (Resample, Carve, Refine, Ends, Join), component selection modes, display options | 11% |
+| M4 | UVs and shading | UV attribute, UV Project/Flatten/Unwrap, attribute-driven materials, image textures, a small shader graph | 16% |
+| M5 | Subnets and loops | Subnets, For-Each with metadata, Compile Blocks, Switch and Blast by expression | 20% |
+| M6 | VEX | A VEX subset (wrangle SOP, point/prim attributes, `@P`, `@Cd`, `neighbour`, loops), a VOP network compiling to the same | 27% |
+| M7 | Renderer | Karma-like CPU path tracer: materials, lights, sampling, denoise-lite, render ROP with a file output | 35% |
+| M8 | Simulations | Vellum (cloth/grains), RBD, FLIP, Pyro, POPs with caching to disk and a SOP Solver | 48% |
+| M9 | USD/Solaris | A LOP stage, SOP Import, scene graph instancing, a USD file format | 56% |
+| M10 | COPs, TOPs, CHOPs | Compositing network, PDG scheduler, CHOP channels driving parameters | 64% |
+| M11 | HDAs and packaging | Digital assets, a Python expression subset, Houdini Engine-style parameter interface, packaging and signing | 70% |
+
+That ordering is deliberate: attributes and groups come first because almost
+every later operator reads them, and USD, simulations and the renderer each need
+the attribute layer to be meaningful.
+
+## Houdini UI and keyboard parity
+
+Sources: SideFX's [hotkey quick reference](https://www.sidefx.com/docs/houdini/start/hotkeys),
+the [network editor shortcut reference](https://www.sidefx.com/docs/houdini/network/shortcuts.html)
+and [viewing the scene](https://www.sidefx.com/docs/houdini/basics/view.html).
+
+Stream already matches Houdini where it can: `S`/`T`/`R`/`E` for the Select,
+Move, Rotate and Scale tools, `Esc` for the view tool, `W` for wireframe,
+`G` for the grid, `Tab` for the add menu, `Home` for framing the network, and
+`Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y` for undo and redo. Where Stream cannot use
+Houdini's exact chord yet, the divergence is listed here instead of being left
+implicit.
+
+| Houdini | Stream today | Gap |
+| --- | --- | --- |
+| `Space` held = temporary view tool | `Alt` held; `Space` is playback | Space-tap playback vs Space-held view needs a hold test |
+| `Space`+`H` / `A` / `G` home grid / all / selected | `H` / `A` / `F` (and `Shift+G`, `Alt+G`) | Add the `Space`-held chords |
+| `Space`+`1`–`5` perspective / top / front / right / UV | `1`–`4` plain | Add the `Space`-held chords, keep plain 1–4 as aliases |
+| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | none | Needs component selection (M3) |
+| `F8` object/component toggle | none | Needs component selection (M3) |
+| `Space`+`B` single/quad viewports, `Space`+`E` view all | none | Needs multi-view layout mode |
+| `D` display options | none | Needs a display options window |
+| `Q` repeat last tool | none | Needs a tool history |
+| `Enter` node handles, `C` radial menu | none | Needs handles and a radial menu |
+| `X`/`C`/`V` grid/primitive/point snapping | none | Needs viewport snapping (M3) |
+| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab` only | M5 adds network boxes, notes and the `=` shortcut |
+
+The rule for closing these: a row is only ticked when the chord behaves like
+Houdini's, including the modifier and the pointer context, and a test covers it.

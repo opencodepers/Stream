@@ -11,6 +11,8 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use noise::NoiseFn;
 use serde::{Deserialize, Serialize};
 
+use crate::attributes::{Attributes, Groups};
+
 /// Hard ceiling for point generation, so a pathological network cannot
 /// exhaust memory while the UI thread is inside an evaluation.
 pub const MAX_POINTS: usize = 2_000_000;
@@ -53,6 +55,13 @@ pub struct Geometry {
     pub indices: Vec<u32>,
     /// Point scale attribute, used by Copy to Points.
     pub pscale: Vec<f32>,
+    /// Named point attributes beyond the built-in `Cd` and `pscale`. Defaulted
+    /// so a 0.1.1 scene without attributes still opens.
+    #[serde(default)]
+    pub attributes: Attributes,
+    /// Named point groups. Defaulted for the same reason.
+    #[serde(default)]
+    pub groups: Groups,
 }
 
 impl Geometry {
@@ -67,6 +76,8 @@ impl Geometry {
             colors: Vec::with_capacity(points),
             indices: Vec::with_capacity(tris * 3),
             pscale: Vec::with_capacity(points),
+            attributes: Attributes::default(),
+            groups: Groups::default(),
         }
     }
 

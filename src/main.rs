@@ -13,6 +13,7 @@
 
 mod anim;
 mod app;
+mod attributes;
 mod geometry;
 mod graph;
 mod icons;

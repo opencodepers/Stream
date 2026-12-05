@@ -15,6 +15,7 @@ use noise::NoiseFn;
 use serde::{Deserialize, Serialize};
 
 use crate::anim::{self, Anim, Channel};
+use crate::attributes;
 use crate::geometry::{self, Geometry, MAX_POINTS};
 use crate::text;
 use crate::theme;
@@ -49,6 +50,8 @@ pub enum NodeKind {
     Smooth,
     Mirror,
     Attribute,
+    AttributeAdjust,
+    GroupCreate,
     Merge,
     CopyToPoints,
     Scatter,
@@ -77,7 +80,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 34] = [
+    pub const ALL: [NodeKind; 36] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -104,6 +107,8 @@ impl NodeKind {
         NodeKind::Smooth,
         NodeKind::Mirror,
         NodeKind::Attribute,
+        NodeKind::AttributeAdjust,
+        NodeKind::GroupCreate,
         NodeKind::Merge,
         NodeKind::CopyToPoints,
         NodeKind::Scatter,
@@ -142,6 +147,8 @@ impl NodeKind {
             NodeKind::Smooth => "Smooth",
             NodeKind::Mirror => "Mirror",
             NodeKind::Attribute => "Attribute",
+            NodeKind::AttributeAdjust => "Attribute Adjust",
+            NodeKind::GroupCreate => "Group Create",
             NodeKind::Merge => "Merge",
             NodeKind::CopyToPoints => "Copy to Points",
             NodeKind::Scatter => "Scatter",
@@ -186,7 +193,9 @@ impl NodeKind {
             | NodeKind::Subdivide
             | NodeKind::Smooth
             | NodeKind::Mirror
-            | NodeKind::Attribute => Category::Modifier,
+            | NodeKind::Attribute
+            | NodeKind::AttributeAdjust
+            | NodeKind::GroupCreate => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
             | NodeKind::Scatter
@@ -624,6 +633,38 @@ fn eval_path(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         p.iv(2).max(1) as u32,
         p.bv(3),
     )
+}
+
+fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute name, 1 value, 2 group
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let name = p.string(0).trim();
+    let mut out = geometry.clone();
+    if name.is_empty() {
+        return out;
+    }
+    let points = out.point_count();
+    let indices = attributes::parse_group(p.string(2), points);
+    out.attributes.set_float(name, points, &indices, p.f(1));
+    out
+}
+
+fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group name, 1 point list
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let name = p.string(0).trim();
+    let mut out = geometry.clone();
+    if name.is_empty() {
+        return out;
+    }
+    let points = out.point_count();
+    let indices = attributes::parse_group(p.string(1), points);
+    out.groups.points.insert(name.to_string(), indices);
+    out
 }
 
 fn eval_font(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1166,6 +1207,24 @@ fn build_defs() -> Vec<NodeDef> {
                 boolean("Closed", false),
             ],
             eval: eval_path,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeAdjust,
+            label: "Attribute Adjust",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                float("Value", 1.0, -100.0, 100.0),
+                text("Group", ""),
+            ],
+            eval: eval_attribute_adjust,
+        },
+        NodeDef {
+            kind: NodeKind::GroupCreate,
+            label: "Group Create",
+            category: Category::Modifier,
+            params: vec![text("Group", "group1"), text("Points", "0-24")],
+            eval: eval_group_create,
         },
         NodeDef {
             kind: NodeKind::Font,
