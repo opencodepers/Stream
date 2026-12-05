@@ -813,6 +813,74 @@ pub fn reverse(path: &Geometry) -> Geometry {
     out
 }
 
+/// Push every point along its normal by `distance`, the Peak SOP. A negative
+/// distance peaks inward.
+pub fn peak(geo: &Geometry, distance: f32) -> Geometry {
+    let mut out = geo.clone();
+    for index in 0..out.positions.len() {
+        let normal = out.normals.get(index).copied().unwrap_or(Vec3::Y);
+        out.positions[index] += normal * distance;
+    }
+    out
+}
+
+/// Copy the geometry `copies` times, stepping the translate, rotate and scale
+/// for every copy, the Copy and Transform SOP.
+pub fn copy_and_transform(
+    geo: &Geometry,
+    copies: u32,
+    translate: Vec3,
+    rotate: Vec3,
+    scale: f32,
+) -> Geometry {
+    let copies = copies.clamp(1, 64) as usize;
+    let step = scale.max(0.0001);
+    let mut parts: Vec<Geometry> = Vec::with_capacity(copies);
+    let mut offset = Vec3::ZERO;
+    let mut angle = Vec3::ZERO;
+    let mut size = 1.0_f32;
+    for _ in 0..copies {
+        let rotation = glam::Quat::from_euler(
+            glam::EulerRot::XYZ,
+            angle.x.to_radians(),
+            angle.y.to_radians(),
+            angle.z.to_radians(),
+        );
+        let matrix = Mat4::from_scale_rotation_translation(Vec3::splat(size), rotation, offset);
+        parts.push(geo.transformed(matrix, Vec3::ONE));
+        offset += translate;
+        angle += rotate;
+        size *= step;
+    }
+    let refs: Vec<&Geometry> = parts.iter().collect();
+    Geometry::merged(&refs)
+}
+
+/// Project a planar UV set along an axis, the UV Project SOP in its planar
+/// mode: the result is the `uv` vector attribute, `u` and `v` normalised to
+/// the geometry bounds.
+pub fn uv_project(geo: &Geometry, axis: usize) -> Geometry {
+    let points = geo.point_count();
+    let mut out = geo.clone();
+    if points == 0 {
+        return out;
+    }
+    let bounds = geo.bounds();
+    let size = bounds.size().max(Vec3::splat(0.0001));
+    let mut column = Vec::with_capacity(points);
+    for point in 0..points {
+        let position = geo.positions[point] - bounds.min;
+        let uv = match axis {
+            1 => Vec3::new(position.z / size.z, position.y / size.y, 0.0),
+            2 => Vec3::new(position.x / size.x, position.y / size.y, 0.0),
+            _ => Vec3::new(position.x / size.x, position.z / size.z, 0.0),
+        };
+        column.push(uv);
+    }
+    out.attributes.vectors.insert("uv".to_string(), column);
+    out
+}
+
 /// Delete the points a group spec names, keeping the triangles that survive
 /// with their remaining corners renumbered, the Delete SOP. Attribute columns
 /// shrink with the point list either way.
