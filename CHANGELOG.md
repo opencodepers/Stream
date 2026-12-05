@@ -25,6 +25,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   expression;` with `+ - * /`, parentheses, unary minus and references such as
   `@P.x`, `@Cd.r` and `@height`). A parse error is shown in the parameter
   pane and the node returns its input unchanged.
+- Group Copy and Enumerate, and the wrangle gains constants (`pi`, `e`)
+  and functions (`sin`, `sqrt`, `clamp`, `lerp`, `pow`, `length(@P)`,
+  `distance(@P, @Cd)`, `dot(@P, @Cd)` and friends).
 - Capsule (latitude rings and poles), Add (points from an x y z list,
   optionally one polygon) and Clean (drop degenerate triangles and unused
   points).
