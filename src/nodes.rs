@@ -32,6 +32,7 @@ pub enum NodeKind {
     Cone,
     Circle,
     Line,
+    Path,
     Font,
     Platonic,
     Camera,
@@ -76,7 +77,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 33] = [
+    pub const ALL: [NodeKind; 34] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -86,6 +87,7 @@ impl NodeKind {
         NodeKind::Cone,
         NodeKind::Circle,
         NodeKind::Line,
+        NodeKind::Path,
         NodeKind::Font,
         NodeKind::Platonic,
         NodeKind::Camera,
@@ -123,6 +125,7 @@ impl NodeKind {
             NodeKind::Cone => "Cone",
             NodeKind::Circle => "Circle",
             NodeKind::Line => "Line",
+            NodeKind::Path => "Path",
             NodeKind::Font => "Font",
             NodeKind::Platonic => "Platonic Solid",
             NodeKind::Camera => "Camera",
@@ -167,6 +170,7 @@ impl NodeKind {
             | NodeKind::Cone
             | NodeKind::Circle
             | NodeKind::Line
+            | NodeKind::Path
             | NodeKind::Font
             | NodeKind::Platonic
             | NodeKind::Camera
@@ -610,6 +614,16 @@ fn eval_circle(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 fn eval_line(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 length, 1 points
     geometry::line_points(p.f(0), p.iv(1).max(2) as u32)
+}
+
+fn eval_path(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 points text, 1 smooth, 2 divisions, 3 closed
+    geometry::path_points(
+        &geometry::control_points(p.string(0)),
+        p.bv(1),
+        p.iv(2).max(1) as u32,
+        p.bv(3),
+    )
 }
 
 fn eval_font(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1140,6 +1154,18 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Generator,
             params: vec![float("Length", 6.0, 0.01, 100.0), int("Points", 24, 2, 512)],
             eval: eval_line,
+        },
+        NodeDef {
+            kind: NodeKind::Path,
+            label: "Path",
+            category: Category::Generator,
+            params: vec![
+                text("Points", "-2, 0, 0; 0, 1.4, 0; 2, 0, 0"),
+                boolean("Smooth", true),
+                int("Divisions", 8, 1, 64),
+                boolean("Closed", false),
+            ],
+            eval: eval_path,
         },
         NodeDef {
             kind: NodeKind::Font,

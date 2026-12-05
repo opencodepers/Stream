@@ -44,7 +44,7 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 
 ## Why Stream
 
-- **The network is the interface.** 33 operators across generators, modifiers and
+- **The network is the interface.** 34 operators across generators, modifiers and
   combiners, with ordered inputs, cycle rejection and a single display flag.
 - **A real viewport.** Shaded and wireframe display, a ground grid, transform tools,
   orthographic views and framed geometry — rendered with wgpu.
@@ -187,7 +187,7 @@ python3 -m http.server 3000 --directory site
 ```
 
 - `site/index.html` — product landing page
-- `site/docs/index.html` — reference covering the workspace, all 33 operators, viewport,
+- `site/docs/index.html` — reference covering the workspace, all 34 operators, viewport,
   network, animation, files, shortcuts, CLI, architecture and current limits
 
 The site is not deployed by the build. Point any static host at `site/` when you want it
@@ -195,17 +195,17 @@ online.
 
 ## Status
 
-Stream is pre-1.0 and built around a SOP graph. Font and Platonic Solid are real generators;
-Camera and Light are scene objects backed by the viewport (look-through cameras and six light
-types: point, spot, distant, area, ambient and environment). Those shelf entries create their
-real node when clicked or dragged onto the Network, and up to four scene lights are evaluated
-at once.
+Stream is pre-1.0 and built around a SOP graph. Font, Platonic Solid and Path are real
+generators; Camera and Light are scene objects backed by the viewport (look-through cameras
+and six light types: point, spot, distant, area, ambient and environment). Those shelf
+entries create their real node when clicked or dragged onto the Network, and up to four scene
+lights are evaluated at once.
 
 Solver and data-model contexts (including LOP/USD, collisions, particles, grains, Vellum,
 MPM, rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP
 toolshelf and name the missing solver or data model; they do not simulate. The reference-only
-shelf entries state what they need and never create a fake node: Curve Bezier and Path need
-editable curve/path SOPs, Draw Curve needs an interactive viewport curve tool, Geometry Light
+shelf entries state what they need and never create a fake node: Curve Bezier needs an
+editable Bezier-curve SOP, Draw Curve needs an interactive viewport curve tool, Geometry Light
 needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light
 needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass, and Portal
 Light needs portal importance sampling.
