@@ -9,6 +9,13 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Named point attributes and point groups (`src/attributes.rs`): `Geometry` carries
+  float and vector attribute columns and group member lists, defaulted in scene
+  JSON so a 0.1.1 scene still opens. Group specs accept `0-10 14`, `*` and clamp
+  to the geometry.
+- Attribute Adjust writes a named float attribute on every point or inside a
+  group; Group Create builds a named point group from a point list.
+
 - A Path SOP: a point-only polyline through a `Points` list of `x, y, z`
   triples separated by semicolons or newlines, either straight or smoothed
   with Catmull-Rom and sampled `Divisions` times per span, and optionally

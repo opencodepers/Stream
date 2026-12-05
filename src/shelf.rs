@@ -324,7 +324,7 @@ const CREATE: [ShelfTool; 26] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 11] = [
+const MODIFY: [ShelfTool; 13] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -336,6 +336,8 @@ const MODIFY: [ShelfTool; 11] = [
     tool("Color", Icon::Material, NodeKind::Color),
     tool("Normal", Icon::Line, NodeKind::Normal),
     tool("Mirror", Icon::Frame, NodeKind::Mirror),
+    tool("Attribute Adjust", Icon::Tree, NodeKind::AttributeAdjust),
+    tool("Group Create", Icon::Group, NodeKind::GroupCreate),
 ];
 
 const MODEL: [ShelfTool; 13] = [
@@ -437,7 +439,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 34] = [
+const NEW: [ShelfTool; 36] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -464,6 +466,8 @@ const NEW: [ShelfTool; 34] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
     tool("Mirror", Icon::Frame, NodeKind::Mirror),
     tool("Attribute", Icon::Tree, NodeKind::Attribute),
+    tool("Attribute Adjust", Icon::Tree, NodeKind::AttributeAdjust),
+    tool("Group Create", Icon::Group, NodeKind::GroupCreate),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
@@ -523,6 +527,8 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Smooth => Icon::Shaded,
         NodeKind::Mirror => Icon::Frame,
         NodeKind::Attribute => Icon::Tree,
+        NodeKind::AttributeAdjust => Icon::Tree,
+        NodeKind::GroupCreate => Icon::Group,
         NodeKind::Merge => Icon::Group,
         NodeKind::CopyToPoints => Icon::CopyToPoints,
         NodeKind::Scatter => Icon::Spray,
