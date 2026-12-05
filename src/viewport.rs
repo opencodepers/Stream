@@ -212,6 +212,10 @@ pub struct Viewport {
     pub lights: Vec<LightData>,
     /// The radial tool menu while C is held down.
     pub radial: Option<RadialMenu>,
+    /// Selected point indices, Houdini's component selection.
+    pub picked: Vec<u32>,
+    /// The geometry those points belong to; a new display clears them.
+    pub picked_geometry: Option<Arc<Geometry>>,
 }
 
 impl Default for Viewport {
@@ -224,6 +228,8 @@ impl Default for Viewport {
             camera_override: None,
             lights: Vec::new(),
             radial: None,
+            picked: Vec::new(),
+            picked_geometry: None,
         }
     }
 }
@@ -297,6 +303,76 @@ impl Viewport {
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 
         response
+    }
+
+    /// The free camera as a `Copy` sample, which owns the projection maths.
+    fn snapshot(&self) -> CameraSnapshot {
+        CameraSnapshot {
+            target: self.camera.target,
+            distance: self.camera.distance,
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            fov_y: self.camera.fov_y,
+            ortho: self.camera.ortho,
+        }
+    }
+
+    /// The world-space eye of the active camera, free or overridden.
+    fn eye(&self) -> Vec3 {
+        match &self.camera_override {
+            Some(pose) => pose.eye,
+            None => self.snapshot().eye(),
+        }
+    }
+
+    /// Where `position` lands in `rect`, if the active camera sees it.
+    pub fn screen_position(&self, rect: egui::Rect, position: Vec3) -> Option<egui::Pos2> {
+        let eye = self.eye();
+        let forward = (self.camera.target - eye).normalize_or(Vec3::NEG_Z);
+        if (position - eye).dot(forward) <= 0.0 {
+            return None;
+        }
+        let aspect = rect.width() / rect.height().max(1.0);
+        let view_proj = match &self.camera_override {
+            Some(pose) => pose.view_proj(aspect),
+            None => self.snapshot().view_proj(aspect),
+        };
+        let clip = view_proj * position.extend(1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        Some(egui::Pos2::new(
+            rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+            rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+        ))
+    }
+
+    /// The point nearest `pointer` within `radius` pixels of it.
+    pub fn pick_point(
+        &self,
+        rect: egui::Rect,
+        geometry: &Geometry,
+        pointer: egui::Pos2,
+        radius: f32,
+    ) -> Option<u32> {
+        let mut best: Option<(f32, u32)> = None;
+        for (index, position) in geometry.positions.iter().enumerate() {
+            let Some(screen) = self.screen_position(rect, *position) else {
+                continue;
+            };
+            let distance = screen.distance(pointer);
+            if distance <= radius && best.is_none_or(|(closest, _)| distance < closest) {
+                best = Some((distance, index as u32));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
+    /// Drop the component selection, Houdini clears it with the display.
+    pub fn clear_picked(&mut self) {
+        self.picked.clear();
+        self.picked_geometry = None;
     }
 }
 
@@ -1035,7 +1111,28 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 
 #[cfg(test)]
 mod tests {
-    use super::{CameraUniform, LightUniform};
+    use super::{CameraUniform, LightUniform, Viewport};
+
+    fn frame() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0))
+    }
+
+    #[test]
+    fn the_camera_projects_its_target_to_the_centre() {
+        let viewport = Viewport::default();
+        let screen = viewport
+            .screen_position(frame(), viewport.camera.target)
+            .expect("the orbit target is in front");
+        assert!((screen.x - 100.0).abs() < 0.5, "{screen:?}");
+        assert!((screen.y - 50.0).abs() < 0.5, "{screen:?}");
+    }
+
+    #[test]
+    fn a_point_behind_the_camera_does_not_project() {
+        let viewport = Viewport::default();
+        let behind = viewport.camera.target + (viewport.eye() - viewport.camera.target) * 2.0;
+        assert!(viewport.screen_position(frame(), behind).is_none());
+    }
 
     fn validate(source: &str) {
         let module = naga::front::wgsl::parse_str(source).expect("parse WGSL");
