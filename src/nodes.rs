@@ -57,6 +57,9 @@ pub enum NodeKind {
     Reverse,
     Delete,
     Fuse,
+    Peak,
+    CopyAndTransform,
+    UvProject,
     AttributeDelete,
     AttributeRename,
     AttributeNoise,
@@ -88,7 +91,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 44] = [
+    pub const ALL: [NodeKind; 47] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -122,6 +125,9 @@ impl NodeKind {
         NodeKind::Reverse,
         NodeKind::Delete,
         NodeKind::Fuse,
+        NodeKind::Peak,
+        NodeKind::CopyAndTransform,
+        NodeKind::UvProject,
         NodeKind::AttributeDelete,
         NodeKind::AttributeRename,
         NodeKind::AttributeNoise,
@@ -170,6 +176,9 @@ impl NodeKind {
             NodeKind::Reverse => "Reverse",
             NodeKind::Delete => "Delete",
             NodeKind::Fuse => "Fuse",
+            NodeKind::Peak => "Peak",
+            NodeKind::CopyAndTransform => "Copy and Transform",
+            NodeKind::UvProject => "UV Project",
             NodeKind::AttributeDelete => "Attribute Delete",
             NodeKind::AttributeRename => "Attribute Rename",
             NodeKind::AttributeNoise => "Attribute Noise",
@@ -225,6 +234,9 @@ impl NodeKind {
             | NodeKind::Reverse
             | NodeKind::Delete
             | NodeKind::Fuse
+            | NodeKind::Peak
+            | NodeKind::CopyAndTransform
+            | NodeKind::UvProject
             | NodeKind::AttributeDelete
             | NodeKind::AttributeRename
             | NodeKind::AttributeNoise => Category::Modifier,
@@ -681,6 +693,30 @@ fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let indices = attributes::parse_group(p.string(2), points);
     out.attributes.set_float(name, points, &indices, p.f(1));
     out
+}
+
+fn eval_peak(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::peak(geometry, p.f(0))
+}
+
+fn eval_copy_and_transform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 copies, 1 translate, 2 rotate, 3 scale step
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::copy_and_transform(geometry, p.iv(0).max(1) as u32, p.v(1), p.v(2), p.f(3))
+}
+
+fn eval_uv_project(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 axis
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::uv_project(geometry, p.ev(0))
 }
 
 fn eval_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1361,6 +1397,32 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Modifier,
             params: vec![],
             eval: eval_reverse,
+        },
+        NodeDef {
+            kind: NodeKind::Peak,
+            label: "Peak",
+            category: Category::Modifier,
+            params: vec![float("Distance", 0.1, -10.0, 10.0)],
+            eval: eval_peak,
+        },
+        NodeDef {
+            kind: NodeKind::CopyAndTransform,
+            label: "Copy and Transform",
+            category: Category::Modifier,
+            params: vec![
+                int("Copies", 3, 1, 64),
+                vector("Translate", Vec3::new(2.0, 0.0, 0.0)),
+                vector("Rotate", Vec3::ZERO),
+                float("Scale step", 1.0, 0.1, 2.0),
+            ],
+            eval: eval_copy_and_transform,
+        },
+        NodeDef {
+            kind: NodeKind::UvProject,
+            label: "UV Project",
+            category: Category::Modifier,
+            params: vec![choice("Axis", 1, &AXES)],
+            eval: eval_uv_project,
         },
         NodeDef {
             kind: NodeKind::Delete,
