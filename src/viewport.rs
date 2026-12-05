@@ -191,6 +191,14 @@ impl Camera {
 }
 
 /// Viewport widget state owned by the app.
+/// Houdini's radial tool menu, held open on C over the scene view. The
+/// wedge under the pointer wins on release.
+#[derive(Clone, Debug, Default)]
+pub struct RadialMenu {
+    pub center: egui::Pos2,
+    pub highlighted: Option<usize>,
+}
+
 pub struct Viewport {
     pub camera: Camera,
     pub wireframe: bool,
@@ -202,6 +210,8 @@ pub struct Viewport {
     pub camera_override: Option<CameraPose>,
     /// Lights collected from the graph; the shader receives the first four.
     pub lights: Vec<LightData>,
+    /// The radial tool menu while C is held down.
+    pub radial: Option<RadialMenu>,
 }
 
 impl Default for Viewport {
@@ -213,6 +223,7 @@ impl Default for Viewport {
             snap: false,
             camera_override: None,
             lights: Vec::new(),
+            radial: None,
         }
     }
 }

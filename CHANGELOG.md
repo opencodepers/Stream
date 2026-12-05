@@ -27,6 +27,8 @@ minor releases may change the scene JSON schema or keyboard behaviour.
   pane and the node returns its input unchanged.
 - Boolean: a BSP tree clips two closed meshes into a union, a difference
   or an intersection, keeping one copy of overlapping coplanar faces.
+- `C` opens a radial tool menu over the scene view: hold it, point at a
+  wedge and release to switch tools.
 - A Display menu in the top bar: display options, wireframe, ground grid,
   orthographic, loop playback and repeat last tool.
 - `D` opens a display options dialog (wireframe, ground grid,
