@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- For-Each SOP: iterate over points, primitives or connected pieces, running
+  a child network once per piece and merging the results. Each result carries
+  an `iteration` attribute, and a group field limits which pieces run.
 - Subnet SOPs: a Subnet node owns a child SOP network whose Subnet Input
   receives the parent's first input. Child networks evaluate recursively,
   save inside the scene JSON, and recompute when anything inside them changes.

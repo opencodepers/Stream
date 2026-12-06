@@ -52,7 +52,7 @@ impl Node {
             subnet: None,
             revision: 0,
         };
-        if kind == NodeKind::Subnet {
+        if matches!(kind, NodeKind::Subnet | NodeKind::ForEach) {
             // A fresh subnet starts with its input wired to the display flag,
             // so it passes its parent input through until nodes are added.
             let mut child = Graph::new();
@@ -503,11 +503,9 @@ impl Graph {
             if !node.anim.is_empty() {
                 self.frame.to_bits().hash(&mut hasher);
             }
-            // A Subnet is a function of its whole child network, and edits
-            // there never bump the parent node's revision.
-            if node.kind == NodeKind::Subnet
-                && let Some(child) = &node.subnet
-            {
+            // A Subnet or For-Each is a function of its whole child network,
+            // and edits there never bump the parent node's revision.
+            if let Some(child) = &node.subnet {
                 child.g.node_count().hash(&mut hasher);
                 child.g.edge_count().hash(&mut hasher);
                 child.display.map(|id| id.index()).hash(&mut hasher);
@@ -629,6 +627,28 @@ impl Graph {
                     let output = child
                         .as_mut()
                         .and_then(|child| child.evaluate_with_input(first));
+                    if let Some(child) = child
+                        && let Some(node) = self.g.node_weight_mut(id)
+                    {
+                        node.subnet = Some(child);
+                    }
+                    output
+                }
+                Some(NodeKind::ForEach) => {
+                    let first = inputs.first().and_then(|input| input.clone());
+                    let frame = self.frame;
+                    let values = self
+                        .g
+                        .node_weight(id)
+                        .map(|node| node.resolved(frame))
+                        .unwrap_or_default();
+                    let mut child = self
+                        .g
+                        .node_weight_mut(id)
+                        .and_then(|node| node.subnet.take());
+                    let output = child
+                        .as_mut()
+                        .and_then(|child| foreach_evaluate(child, first, &values));
                     if let Some(child) = child
                         && let Some(node) = self.g.node_weight_mut(id)
                     {
@@ -858,6 +878,221 @@ impl Graph {
     }
 }
 
+/// Run a For-Each child network once per piece and merge the results.
+fn foreach_evaluate(
+    child: &mut Graph,
+    input: Option<Arc<Geometry>>,
+    values: &Values,
+) -> Option<Arc<Geometry>> {
+    let input = input?;
+    let pieces = foreach_pieces(&input, values.ev(0), values.string(1));
+    if pieces.is_empty() {
+        return None;
+    }
+    let merge = values.bv(2);
+    let mut merged = Geometry::new();
+    let mut last = None;
+    for (iteration, mut piece) in pieces.into_iter().enumerate() {
+        let all: Vec<u32> = (0..piece.point_count() as u32).collect();
+        piece
+            .attributes
+            .set_float("iteration", piece.point_count(), &all, iteration as f32);
+        let Some(result) = child.evaluate_with_input(Some(Arc::new(piece))) else {
+            continue;
+        };
+        let mut result = (*result).clone();
+        let all: Vec<u32> = (0..result.point_count() as u32).collect();
+        result
+            .attributes
+            .set_float("iteration", result.point_count(), &all, iteration as f32);
+        if merge {
+            append_geometry(&mut merged, &result);
+        } else {
+            last = Some(Arc::new(result));
+        }
+    }
+    if merge { Some(Arc::new(merged)) } else { last }
+}
+
+/// Slice the input into For-Each pieces. `Iterate` is 0 points, 1 primitives,
+/// 2 connected triangle pieces; an empty group means everything.
+fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let group = group.trim();
+    let triangles = |allow: &[u32]| -> Vec<[u32; 3]> {
+        input
+            .indices
+            .chunks_exact(3)
+            .map(|tri| [tri[0], tri[1], tri[2]])
+            .filter(|tri| {
+                group.is_empty() || tri.iter().all(|index| allow.binary_search(index).is_ok())
+            })
+            .collect()
+    };
+    match mode {
+        1 => triangles(&crate::attributes::parse_group(group, input.point_count()))
+            .iter()
+            .map(|tri| {
+                let mut points = tri.to_vec();
+                points.sort_unstable();
+                points.dedup();
+                extract_piece(input, &points, &[*tri])
+            })
+            .collect(),
+        2 => {
+            let tris = triangles(&crate::attributes::parse_group(group, input.point_count()));
+            connected_triangles(input.point_count(), tris)
+                .into_iter()
+                .map(|tris| {
+                    let mut points: Vec<u32> =
+                        tris.iter().flat_map(|tri| tri.iter().copied()).collect();
+                    points.sort_unstable();
+                    points.dedup();
+                    extract_piece(input, &points, &tris)
+                })
+                .collect()
+        }
+        _ => crate::attributes::parse_group(group, input.point_count())
+            .into_iter()
+            .map(|point| extract_piece(input, &[point], &[]))
+            .collect(),
+    }
+}
+
+/// Group triangles into connected components by shared points, keeping only
+/// the point indices a piece actually uses.
+fn connected_triangles(points: usize, tris: Vec<[u32; 3]>) -> Vec<Vec<[u32; 3]>> {
+    let mut parent: Vec<u32> = (0..points as u32).collect();
+    for tri in &tris {
+        let a = find_root(&mut parent, tri[0]);
+        let b = find_root(&mut parent, tri[1]);
+        if a != b {
+            parent[a as usize] = b;
+        }
+        let a = find_root(&mut parent, tri[0]);
+        let c = find_root(&mut parent, tri[2]);
+        if a != c {
+            parent[a as usize] = c;
+        }
+    }
+    let mut groups: std::collections::BTreeMap<u32, Vec<[u32; 3]>> = Default::default();
+    for tri in tris {
+        let root = find_root(&mut parent, tri[0]);
+        groups.entry(root).or_default().push(tri);
+    }
+    groups.into_values().collect()
+}
+
+fn find_root(parent: &mut [u32], mut index: u32) -> u32 {
+    while parent[index as usize] != index {
+        parent[index as usize] = parent[parent[index as usize] as usize];
+        index = parent[index as usize];
+    }
+    index
+}
+
+/// Copy the listed points, their attributes and groups into a fresh geometry.
+fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometry {
+    let mut piece = Geometry::with_capacity(points.len(), tris.len());
+    let mut map = std::collections::HashMap::with_capacity(points.len());
+    for (new, &old) in points.iter().enumerate() {
+        let old = old as usize;
+        map.insert(old as u32, new as u32);
+        piece.positions.push(input.positions[old]);
+        piece
+            .normals
+            .push(input.normals.get(old).copied().unwrap_or_default());
+        piece
+            .colors
+            .push(input.colors.get(old).copied().unwrap_or_default());
+        piece
+            .pscale
+            .push(input.pscale.get(old).copied().unwrap_or(1.0));
+    }
+    for tri in tris {
+        piece
+            .indices
+            .extend_from_slice(&[map[&tri[0]], map[&tri[1]], map[&tri[2]]]);
+    }
+    for (name, column) in &input.attributes.floats {
+        piece.attributes.floats.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).copied().unwrap_or(0.0))
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.vectors {
+        piece.attributes.vectors.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).copied().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, members) in &input.groups.points {
+        let remapped: Vec<u32> = points
+            .iter()
+            .enumerate()
+            .filter(|(_, old)| members.binary_search(old).is_ok())
+            .map(|(new, _)| new as u32)
+            .collect();
+        if !remapped.is_empty() {
+            piece.groups.points.insert(name.clone(), remapped);
+        }
+    }
+    piece
+}
+
+/// Concatenate `source` onto `target`, remapping indices and padding any
+/// attribute or group columns either side is missing.
+fn append_geometry(target: &mut Geometry, source: &Geometry) {
+    let base = target.point_count();
+    target.positions.extend_from_slice(&source.positions);
+    target.normals.extend_from_slice(&source.normals);
+    target.colors.extend_from_slice(&source.colors);
+    target.pscale.extend_from_slice(&source.pscale);
+    target
+        .indices
+        .extend(source.indices.iter().map(|index| index + base as u32));
+    let total = target.point_count();
+    for column in target.attributes.floats.values_mut() {
+        column.resize(total, 0.0);
+    }
+    for (name, column) in &source.attributes.floats {
+        let column_target = target
+            .attributes
+            .floats
+            .entry(name.clone())
+            .or_insert_with(|| vec![0.0; base]);
+        column_target.resize(base, 0.0);
+        column_target.extend_from_slice(column);
+        column_target.resize(total, 0.0);
+    }
+    for column in target.attributes.vectors.values_mut() {
+        column.resize(total, glam::Vec3::ZERO);
+    }
+    for (name, column) in &source.attributes.vectors {
+        let column_target = target
+            .attributes
+            .vectors
+            .entry(name.clone())
+            .or_insert_with(|| vec![glam::Vec3::ZERO; base]);
+        column_target.resize(base, glam::Vec3::ZERO);
+        column_target.extend_from_slice(column);
+        column_target.resize(total, glam::Vec3::ZERO);
+    }
+    for (name, members) in &source.groups.points {
+        let members_target = target.groups.points.entry(name.clone()).or_default();
+        members_target.extend(members.iter().map(|index| index + base as u32));
+        members_target.sort_unstable();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,6 +1179,62 @@ mod tests {
             .subnet(restored_subnet)
             .expect("restored child network");
         assert_eq!(child.nodes().len(), 2);
+    }
+
+    #[test]
+    fn for_each_runs_the_child_network_once_per_piece() {
+        let mut graph = Graph::new();
+        let grid = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        let source = graph.evaluate_node(grid).expect("grid geometry");
+        let points = source.point_count();
+        assert!(points > 4, "the grid needs several points");
+
+        let foreach = graph.add_node(NodeKind::ForEach, [0.0, 100.0]);
+        assert!(graph.connect(grid, foreach, 0));
+        graph.set_display(Some(foreach));
+        if let Some(node) = graph.node_mut(foreach) {
+            node.params.0[0] = Value::Enum(0); // iterate over points
+        }
+        graph.touch(foreach);
+        {
+            let child = graph.subnet_mut(foreach).expect("child network");
+            let input = child.display.expect("input starts displayed");
+            let transform = child.add_node(NodeKind::Transform, [0.0, 90.0]);
+            assert!(child.connect(input, transform, 0));
+            if let Some(node) = child.node_mut(transform) {
+                node.params.0[0] = Value::Vec3(glam::Vec3::Y);
+            }
+            child.set_display(Some(transform));
+        }
+
+        let per_point = graph.evaluate().expect("for-each points output");
+        assert_eq!(
+            per_point.point_count(),
+            points,
+            "one translated copy per point"
+        );
+        assert!(
+            per_point.positions.iter().all(|position| position.y > 0.0),
+            "the child transform applied to every piece"
+        );
+        let iterations = &per_point.attributes.floats["iteration"];
+        assert_eq!(iterations.len(), points);
+        assert_eq!(iterations[0], 0.0);
+        assert_eq!(iterations[points - 1], (points - 1) as f32);
+
+        // Connected Pieces treats the whole grid as one piece, not per triangle.
+        if let Some(node) = graph.node_mut(foreach) {
+            node.params.0[0] = Value::Enum(2);
+        }
+        graph.touch(foreach);
+        let whole = graph.evaluate().expect("for-each connected output");
+        assert_eq!(whole.point_count(), points);
+        assert_eq!(whole.tri_count(), source.tri_count());
+        assert!(
+            whole.attributes.floats["iteration"]
+                .iter()
+                .all(|i| *i == 0.0)
+        );
     }
 
     #[test]

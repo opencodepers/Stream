@@ -470,7 +470,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 69] = [
+const NEW: [ShelfTool; 70] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -547,6 +547,7 @@ const NEW: [ShelfTool; 69] = [
     tool("Blast", Icon::Close, NodeKind::Blast),
     tool("Sweep", Icon::Curve, NodeKind::Sweep),
     tool("Extrude", Icon::Box, NodeKind::Extrude),
+    tool("For-Each", Icon::Loop, NodeKind::ForEach),
     tool("Subnet", Icon::Group, NodeKind::Subnet),
 ];
 
@@ -641,6 +642,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Blast => Icon::Close,
         NodeKind::Sweep => Icon::Curve,
         NodeKind::Extrude => Icon::Box,
+        NodeKind::ForEach => Icon::Loop,
         NodeKind::Subnet => Icon::Group,
         NodeKind::SubnetInput => Icon::Null,
     }

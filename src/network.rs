@@ -312,7 +312,7 @@ impl NetworkEditor {
             if node_response.double_clicked() {
                 if graph
                     .node(*id)
-                    .is_some_and(|node| node.kind == NodeKind::Subnet)
+                    .is_some_and(|node| matches!(node.kind, NodeKind::Subnet | NodeKind::ForEach))
                 {
                     self.enter_subnet = Some(*id);
                 } else {
