@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Subnet SOPs: a Subnet node owns a child SOP network whose Subnet Input
+  receives the parent's first input. Child networks evaluate recursively,
+  save inside the scene JSON, and recompute when anything inside them changes.
 - Component selection modes: `1`–`5` choose objects, points, edges,
   primitives or vertices and `F8` toggles object/component. Click and the
   marquee pick the current kind, Shift adds, the overlays draw edges and

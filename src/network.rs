@@ -29,6 +29,10 @@ pub struct NetworkEditor {
     pub note_requested: bool,
     /// Set by Shift+O; the editor boxes the selected node.
     pub box_requested: bool,
+    /// Set by double-clicking a Subnet node; the app opens its child network.
+    pub enter_subnet: Option<NodeId>,
+    /// Set by the breadcrumb; the app returns to the parent network.
+    pub exit_subnet: bool,
     /// The note whose header is being dragged.
     dragging_note: Option<usize>,
     /// The network box whose label band is being dragged.
@@ -77,6 +81,8 @@ impl NetworkEditor {
             fit: true,
             note_requested: false,
             box_requested: false,
+            enter_subnet: None,
+            exit_subnet: false,
             dragging_note: None,
             dragging_box: None,
             last_node_count: 0,
@@ -304,7 +310,14 @@ impl NetworkEditor {
                 *selected = Some(*id);
             }
             if node_response.double_clicked() {
-                set_display = Some(*id);
+                if graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Subnet)
+                {
+                    self.enter_subnet = Some(*id);
+                } else {
+                    set_display = Some(*id);
+                }
             }
             if node_response.secondary_clicked() {
                 *selected = Some(*id);
@@ -929,6 +942,26 @@ impl NetworkEditor {
                 Vec2::splat(6.0 * z),
             );
             painter.rect_filled(bypass, CornerRadius::same(1), theme::TERTIARY);
+        }
+
+        // A Subnet shows how many nodes live inside its child network.
+        if let Some(child) = &node.subnet {
+            let badge = Rect::from_center_size(
+                rect.right_bottom() + Vec2::new(-12.0, -12.0) * z,
+                Vec2::splat(13.0 * z),
+            );
+            painter.rect_filled(
+                badge,
+                CornerRadius::same(theme::SHAPE_S),
+                theme::PRIMARY.gamma_multiply(0.22),
+            );
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                format!("{}", child.nodes().len()),
+                theme::micro(),
+                theme::PRIMARY,
+            );
         }
 
         // A small tertiary diamond marks a node carrying animation.

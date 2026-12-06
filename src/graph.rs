@@ -24,7 +24,7 @@ use crate::nodes::{self, NodeKind, Value, Values};
 pub type NodeId = NodeIndex;
 
 /// A single SOP in the network.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Node {
     pub title: String,
     pub kind: NodeKind,
@@ -34,21 +34,33 @@ pub struct Node {
     pub pos: [f32; 2],
     /// A bypassed node passes its first input through, Houdini's yellow flag.
     pub bypass: bool,
+    /// A Subnet node's child SOP network.
+    pub subnet: Option<Box<Graph>>,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
 
 impl Node {
     pub fn new(kind: NodeKind, pos: [f32; 2]) -> Self {
-        Self {
+        let mut node = Self {
             title: kind.label().to_string(),
             kind,
             params: nodes::defaults(kind),
             anim: Anim::new(),
             pos,
             bypass: false,
+            subnet: None,
             revision: 0,
+        };
+        if kind == NodeKind::Subnet {
+            // A fresh subnet starts with its input wired to the display flag,
+            // so it passes its parent input through until nodes are added.
+            let mut child = Graph::new();
+            let input = child.add_node(NodeKind::SubnetInput, [0.0, 0.0]);
+            child.set_display(Some(input));
+            node.subnet = Some(Box::new(child));
         }
+        node
     }
 
     /// Parameter values resolved at `frame`.
@@ -105,6 +117,8 @@ struct SceneNode {
     anim: Anim,
     #[serde(default)]
     bypass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subnet: Option<Box<SceneSubnet>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +126,22 @@ struct SceneBox {
     title: String,
     #[serde(default)]
     nodes: Vec<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SceneSubnet {
+    #[serde(default)]
+    nodes: Vec<SceneNode>,
+    #[serde(default)]
+    edges: Vec<SceneEdge>,
+    #[serde(default)]
+    display: Option<usize>,
+    #[serde(default)]
+    active_camera: Option<usize>,
+    #[serde(default)]
+    notes: Vec<NetworkNote>,
+    #[serde(default)]
+    boxes: Vec<SceneBox>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -473,6 +503,22 @@ impl Graph {
             if !node.anim.is_empty() {
                 self.frame.to_bits().hash(&mut hasher);
             }
+            // A Subnet is a function of its whole child network, and edits
+            // there never bump the parent node's revision.
+            if node.kind == NodeKind::Subnet
+                && let Some(child) = &node.subnet
+            {
+                child.g.node_count().hash(&mut hasher);
+                child.g.edge_count().hash(&mut hasher);
+                child.display.map(|id| id.index()).hash(&mut hasher);
+                let mut revisions: Vec<u64> = child
+                    .nodes()
+                    .iter()
+                    .filter_map(|id| child.node(*id).map(|node| node.revision))
+                    .collect();
+                revisions.sort_unstable();
+                revisions.hash(&mut hasher);
+            }
             // A File SOP is also a function of the asset on disk, so an
             // external edit invalidates exactly that node and its downstream.
             if node.kind == NodeKind::File {
@@ -498,15 +544,37 @@ impl Graph {
     /// Evaluate the display node's subtree, reusing cached `Arc<Geometry>` for
     /// every node whose signature is unchanged.
     pub fn evaluate(&mut self) -> Option<Arc<Geometry>> {
-        self.evaluate_branch(self.display)
+        self.evaluate_branch(self.display, None)
     }
 
     /// Evaluate a single node's subtree, used by the inspector's info card.
     pub fn evaluate_node(&mut self, id: NodeId) -> Option<Arc<Geometry>> {
-        self.evaluate_branch(Some(id))
+        self.evaluate_branch(Some(id), None)
     }
 
-    fn evaluate_branch(&mut self, root: Option<NodeId>) -> Option<Arc<Geometry>> {
+    /// Evaluate this network with a parent subnet's input available to its
+    /// Subnet Input nodes.
+    pub fn evaluate_with_input(&mut self, input: Option<Arc<Geometry>>) -> Option<Arc<Geometry>> {
+        self.evaluate_branch(self.display, input)
+    }
+
+    pub fn subnet(&self, id: NodeId) -> Option<&Graph> {
+        self.g
+            .node_weight(id)
+            .and_then(|node| node.subnet.as_deref())
+    }
+
+    pub fn subnet_mut(&mut self, id: NodeId) -> Option<&mut Graph> {
+        self.g
+            .node_weight_mut(id)
+            .and_then(|node| node.subnet.as_deref_mut())
+    }
+
+    fn evaluate_branch(
+        &mut self,
+        root: Option<NodeId>,
+        external: Option<Arc<Geometry>>,
+    ) -> Option<Arc<Geometry>> {
         let root = root?;
         if self.g.node_weight(root).is_none() {
             return None;
@@ -530,12 +598,15 @@ impl Graph {
             input_signatures.sort_unstable();
 
             let signature = self.signature(id, &input_signatures);
-            if let Some(entry) = self.cache.get(&id) {
-                if entry.signature == signature {
-                    evaluated.insert(id, Arc::clone(&entry.geometry));
-                    signatures.insert(id, signature);
-                    continue;
-                }
+            // A network evaluated with a parent input cannot use its own cache:
+            // Subnet Input results are not part of a node's signature.
+            if external.is_none()
+                && let Some(entry) = self.cache.get(&id)
+                && entry.signature == signature
+            {
+                evaluated.insert(id, Arc::clone(&entry.geometry));
+                signatures.insert(id, signature);
+                continue;
             }
 
             let mut inputs: Vec<Option<Arc<Geometry>>> = vec![None; max_inputs];
@@ -546,16 +617,39 @@ impl Graph {
                 }
             }
 
-            let Some(geometry) = self.compute(id, &inputs) else {
+            let kind = self.g.node_weight(id).map(|node| node.kind);
+            let geometry = match kind {
+                Some(NodeKind::SubnetInput) => external.clone(),
+                Some(NodeKind::Subnet) => {
+                    let first = inputs.first().and_then(|input| input.clone());
+                    let mut child = self
+                        .g
+                        .node_weight_mut(id)
+                        .and_then(|node| node.subnet.take());
+                    let output = child
+                        .as_mut()
+                        .and_then(|child| child.evaluate_with_input(first));
+                    if let Some(child) = child
+                        && let Some(node) = self.g.node_weight_mut(id)
+                    {
+                        node.subnet = Some(child);
+                    }
+                    output
+                }
+                _ => self.compute(id, &inputs),
+            };
+            let Some(geometry) = geometry else {
                 continue;
             };
-            self.cache.insert(
-                id,
-                CacheEntry {
-                    signature,
-                    geometry: Arc::clone(&geometry),
-                },
-            );
+            if external.is_none() {
+                self.cache.insert(
+                    id,
+                    CacheEntry {
+                        signature,
+                        geometry: Arc::clone(&geometry),
+                    },
+                );
+            }
             evaluated.insert(id, geometry);
             signatures.insert(id, signature);
         }
@@ -590,6 +684,22 @@ impl Graph {
     }
 
     pub fn to_scene_json(&self, playback: &Playback) -> Result<String, String> {
+        let body = self.scene_body();
+        let scene = Scene {
+            app: "stream".to_string(),
+            version: SCENE_VERSION,
+            nodes: body.nodes,
+            edges: body.edges,
+            display: body.display,
+            active_camera: body.active_camera,
+            playback: *playback,
+            notes: body.notes,
+            boxes: body.boxes,
+        };
+        serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
+    }
+
+    fn scene_body(&self) -> SceneSubnet {
         let nodes = self.nodes();
         let index_of: HashMap<NodeId, usize> = nodes
             .iter()
@@ -607,6 +717,10 @@ impl Graph {
                     pos: node.pos,
                     anim: node.anim.clone(),
                     bypass: node.bypass,
+                    subnet: node
+                        .subnet
+                        .as_ref()
+                        .map(|child| Box::new(child.scene_body())),
                 })
             })
             .collect();
@@ -624,14 +738,11 @@ impl Graph {
             }
         }
 
-        let scene = Scene {
-            app: "stream".to_string(),
-            version: SCENE_VERSION,
+        SceneSubnet {
             nodes: scene_nodes,
             edges,
             display: self.display.and_then(|id| index_of.get(&id).copied()),
             active_camera: self.active_camera.and_then(|id| index_of.get(&id).copied()),
-            playback: *playback,
             notes: self.notes.clone(),
             boxes: self
                 .boxes
@@ -646,34 +757,32 @@ impl Graph {
                 })
                 .filter(|group| !group.nodes.is_empty())
                 .collect(),
-        };
-
-        serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
+        }
     }
 
-    pub fn from_scene_json(text: &str) -> Result<(Graph, Playback), String> {
-        let scene: Scene = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if scene.app != "stream" {
-            return Err(format!("Not a Stream scene (found app {:?})", scene.app));
-        }
-        if scene.version != SCENE_VERSION {
-            return Err(format!(
-                "Unsupported scene version {}; this build reads version {}",
-                scene.version, SCENE_VERSION
-            ));
-        }
-
+    fn from_body(body: SceneSubnet) -> Graph {
+        let SceneSubnet {
+            nodes,
+            edges,
+            display,
+            active_camera,
+            notes,
+            boxes,
+        } = body;
         let mut graph = Graph::new();
-        let mut ids = Vec::with_capacity(scene.nodes.len());
-        for node in &scene.nodes {
+        let mut ids = Vec::with_capacity(nodes.len());
+        for node in nodes {
             let mut created = Node::new(node.kind, node.pos);
-            created.title = node.title.clone();
-            created.params = nodes::sanitize(node.kind, node.params.clone());
-            created.anim = node.anim.clone();
+            created.title = node.title;
+            created.params = nodes::sanitize(node.kind, node.params);
+            created.anim = node.anim;
             created.bypass = node.bypass;
+            if let Some(child) = node.subnet {
+                created.subnet = Some(Box::new(Graph::from_body(*child)));
+            }
             ids.push(graph.g.add_node(created));
         }
-        for edge in &scene.edges {
+        for edge in &edges {
             let (Some(source), Some(dest)) = (ids.get(edge.from), ids.get(edge.to)) else {
                 continue;
             };
@@ -682,20 +791,17 @@ impl Graph {
             }
         }
         graph.cache.clear();
-        graph.display = scene
-            .display
+        graph.display = display
             .and_then(|index| ids.get(index).copied())
             .or_else(|| ids.first().copied());
-        graph.active_camera = scene
-            .active_camera
+        graph.active_camera = active_camera
             .and_then(|index| ids.get(index).copied())
             .filter(|id| {
                 graph
                     .node(*id)
                     .is_some_and(|node| node.kind == NodeKind::Camera)
             });
-        graph.notes = scene
-            .notes
+        graph.notes = notes
             .into_iter()
             .filter(|note| note.pos.iter().all(|value| value.is_finite()))
             .map(|mut note| {
@@ -704,8 +810,7 @@ impl Graph {
                 note
             })
             .collect();
-        graph.boxes = scene
-            .boxes
+        graph.boxes = boxes
             .into_iter()
             .filter_map(|group| {
                 let nodes: Vec<NodeId> = group
@@ -719,8 +824,29 @@ impl Graph {
                 })
             })
             .collect();
+        graph
+    }
 
+    pub fn from_scene_json(text: &str) -> Result<(Graph, Playback), String> {
+        let scene: Scene = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if scene.app != "stream" {
+            return Err(format!("Not a Stream scene (found app {:?})", scene.app));
+        }
+        if scene.version != SCENE_VERSION {
+            return Err(format!(
+                "Unsupported scene version {}; this build reads version {}",
+                scene.version, SCENE_VERSION
+            ));
+        }
         let mut playback = scene.playback;
+        let mut graph = Graph::from_body(SceneSubnet {
+            nodes: scene.nodes,
+            edges: scene.edges,
+            display: scene.display,
+            active_camera: scene.active_camera,
+            notes: scene.notes,
+            boxes: scene.boxes,
+        });
         playback.clamp();
         graph.set_frame(playback.frame);
         Ok((graph, playback))
@@ -775,6 +901,49 @@ mod tests {
             peaked.positions
         );
         assert!(!graph.toggle_bypass(NodeId::new(99)), "a stale node");
+    }
+
+    #[test]
+    fn a_subnet_evaluates_its_child_network_with_the_parent_input() {
+        let mut graph = Graph::new();
+        let cube = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let subnet = graph.add_node(NodeKind::Subnet, [0.0, 100.0]);
+        assert!(graph.connect(cube, subnet, 0));
+        graph.set_display(Some(subnet));
+        let through_input = graph.evaluate().expect("subnet passes its input");
+        assert!(!through_input.is_empty());
+
+        // Put a Peak above the Subnet Input and display it instead.
+        {
+            let child = graph.subnet_mut(subnet).expect("child network");
+            let input = child.display.expect("subnet input starts displayed");
+            let peak = child.add_node(NodeKind::Peak, [0.0, 90.0]);
+            assert!(child.connect(input, peak, 0));
+            child.set_display(Some(peak));
+        }
+        let peaked = graph.evaluate().expect("peaked subnet output");
+        assert_eq!(peaked.tri_count(), through_input.tri_count());
+        assert_ne!(peaked.positions, through_input.positions);
+
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (mut restored, _) = Graph::from_scene_json(&text).expect("deserialize scene");
+        let restored_output = restored.evaluate().expect("restored subnet output");
+        assert_eq!(restored_output.positions, peaked.positions);
+        let restored_subnet = restored
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                restored
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Subnet)
+            })
+            .expect("restored subnet node");
+        let child = restored
+            .subnet(restored_subnet)
+            .expect("restored child network");
+        assert_eq!(child.nodes().len(), 2);
     }
 
     #[test]

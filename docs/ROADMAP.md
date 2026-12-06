@@ -16,7 +16,7 @@ advance.
 
 | Area | State | Coverage |
 | --- | --- | --- |
-| SOP context | 36 operators: primitives, deformers, combiners, attribute and group basics | ~13% |
+| SOP context | 69 operator kinds: primitives, deformers, combiners, attribute and group basics, Subnet (child networks) | ~16% |
 | Attributes and groups | point floats, point vectors, point groups, group specs | started (this milestone) |
 | POP/DOP simulations | none; solver shelves open a SOP shelf and say so | 0% |
 | LOP/USD | none | 0% |

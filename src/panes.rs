@@ -1318,7 +1318,16 @@ impl PaneViewer<'_> {
             disabled_icon(ui, Icon::ChevronLeft, "Back");
             disabled_icon(ui, Icon::ChevronRight, "Forward");
             ui.add_space(2.0);
-            path_pill(ui, self.graph, self.selected, 170.0, "obj");
+            if self.subnet_labels.is_empty() {
+                path_pill(ui, self.graph, self.selected, 170.0, "obj");
+            } else {
+                if icons::icon_button(ui, Icon::ChevronLeft, false, "Leave the subnet").clicked() {
+                    self.network.exit_subnet = true;
+                }
+                let path = format!("obj/{}", self.subnet_labels.join("/"));
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(230.0, 26.0), Sense::hover());
+                paint_pill(ui, rect, &path, false);
+            }
             ui.add_space(2.0);
             if icons::icon_button(ui, Icon::Home, false, "Frame network (Home)").clicked() {
                 self.network.fit = true;

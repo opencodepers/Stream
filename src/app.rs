@@ -315,7 +315,22 @@ pub struct App {
     display_options: bool,
     /// Houdini's P: a floating parameter pane for the selected operator.
     parameters_window: bool,
+    /// Subnet nodes from the root into the network being edited.
+    subnet_path: Vec<NodeId>,
+    /// Their titles, shown as the network breadcrumb.
+    subnet_labels: Vec<String>,
     last_tool: Option<ShelfTool>,
+}
+
+/// Walk from the root into the Subnet child network at `path`.
+fn subnet_graph_mut<'a>(graph: &'a mut Graph, path: &[NodeId]) -> &'a mut Graph {
+    let Some((id, rest)) = path.split_first() else {
+        return graph;
+    };
+    if graph.subnet(*id).is_none() {
+        return graph;
+    }
+    subnet_graph_mut(graph.subnet_mut(*id).expect("checked above"), rest)
 }
 
 /// Compress point indices into a Houdini group spec (`0 2 5-9`).
@@ -430,6 +445,8 @@ impl App {
             range_memory: None,
             display_options: false,
             parameters_window: false,
+            subnet_path: Vec::new(),
+            subnet_labels: Vec::new(),
             last_tool: None,
         }
     }
@@ -517,17 +534,18 @@ impl App {
     }
 
     fn copy_selected(&mut self, ctx: &egui::Context) {
-        let Some(node) = self.selected.and_then(|id| self.graph.node(id)) else {
+        let Some(node) = self.selected.and_then(|id| self.active_graph().node(id)) else {
             self.notify(ctx, "Select an operator to copy");
             return;
         };
+        let title = node.title.clone();
         self.clipboard = Some(Clip {
-            title: node.title.clone(),
+            title: title.clone(),
             kind: node.kind,
             params: node.params.clone(),
             anim: node.anim.clone(),
         });
-        self.notify(ctx, format!("Copied {}", node.title));
+        self.notify(ctx, format!("Copied {title}"));
     }
 
     fn duplicate_selected(&mut self, ctx: &egui::Context) -> bool {
@@ -535,7 +553,7 @@ impl App {
             self.notify(ctx, "Select an operator to duplicate");
             return false;
         };
-        let Some(duplicate) = self.graph.duplicate_node(id) else {
+        let Some(duplicate) = self.active_graph_mut().duplicate_node(id) else {
             return false;
         };
         self.selected = Some(duplicate);
@@ -548,15 +566,15 @@ impl App {
             self.notify(ctx, "Nothing to paste");
             return false;
         };
-        let title = self.graph.unique_title(&clip.title);
+        let title = self.active_graph().unique_title(&clip.title);
         let pos = self
             .selected
-            .and_then(|id| self.graph.node(id))
+            .and_then(|id| self.active_graph().node(id))
             .map(|node| [node.pos[0] + 28.0, node.pos[1] + 72.0])
             .unwrap_or([120.0, 120.0]);
-        let id = self
-            .graph
-            .add_node_with(title, clip.kind, clip.params, clip.anim, pos);
+        let id =
+            self.active_graph_mut()
+                .add_node_with(title, clip.kind, clip.params, clip.anim, pos);
         self.selected = Some(id);
         self.notify(ctx, "Pasted the operator");
         true
@@ -570,30 +588,34 @@ impl App {
             return false;
         }
         let points = self.viewport.picked.clone();
-        let Some(display) = self.graph.display else {
+        if self.active_graph().display.is_none() {
             self.notify(ctx, "Nothing is displayed to delete from");
             return false;
-        };
-        let position = self
-            .graph
-            .node(display)
-            .map(|node| [node.pos[0], node.pos[1] + 96.0])
-            .unwrap_or([0.0, 0.0]);
-        let mut previous = Some(display);
-        let id = self.graph.insert_sop(
-            &mut previous,
-            NodeKind::Delete,
-            Some("Delete"),
-            None,
-            position,
-        );
-        if let Some(node) = self.graph.node_mut(id)
-            && let Some(Value::Text(group)) = node.params.0.first_mut()
-        {
-            *group = component_spec(&points);
         }
-        self.graph.touch(id);
-        self.graph.set_display(Some(id));
+        let id = {
+            let graph = self.active_graph_mut();
+            let display = graph.display.expect("display checked above");
+            let position = graph
+                .node(display)
+                .map(|node| [node.pos[0], node.pos[1] + 96.0])
+                .unwrap_or([0.0, 0.0]);
+            let mut previous = Some(display);
+            let id = graph.insert_sop(
+                &mut previous,
+                NodeKind::Delete,
+                Some("Delete"),
+                None,
+                position,
+            );
+            if let Some(node) = graph.node_mut(id)
+                && let Some(Value::Text(group)) = node.params.0.first_mut()
+            {
+                *group = component_spec(&points);
+            }
+            graph.touch(id);
+            graph.set_display(Some(id));
+            id
+        };
         self.selected = Some(id);
         self.viewport.clear_picked();
         self.notify(
@@ -636,12 +658,32 @@ impl App {
             self.notify(ctx, "Select an operator to delete");
             return false;
         };
-        if !self.graph.remove_node(id) {
-            return false;
-        }
-        self.selected = self.graph.display.or_else(|| self.graph.first_node());
+        let fallback = {
+            let graph = self.active_graph_mut();
+            if !graph.remove_node(id) {
+                return false;
+            }
+            graph.display.or_else(|| graph.first_node())
+        };
+        self.selected = fallback;
         self.notify(ctx, "Deleted the selected operator");
         true
+    }
+
+    /// The network currently being edited: the root, or a Subnet's child.
+    fn active_graph(&self) -> &Graph {
+        let mut graph = &self.graph;
+        for id in &self.subnet_path {
+            let Some(child) = graph.subnet(*id) else {
+                break;
+            };
+            graph = child;
+        }
+        graph
+    }
+
+    fn active_graph_mut(&mut self) -> &mut Graph {
+        subnet_graph_mut(&mut self.graph, &self.subnet_path)
     }
 
     fn free_camera(&mut self) {
@@ -671,9 +713,9 @@ impl App {
     /// Space+G/F; Stream uses Alt+G/F, F and the Shift+G alias).
     fn frame_selected(&mut self) {
         self.free_camera();
-        let target = self.selected.or(self.graph.display);
+        let target = self.selected.or(self.active_graph().display);
         if let Some(id) = target {
-            if let Some(geometry) = self.graph.evaluate_node(id) {
+            if let Some(geometry) = self.active_graph_mut().evaluate_node(id) {
                 self.viewport.camera.frame(&geometry);
             }
         }
@@ -684,7 +726,7 @@ impl App {
             self.notify(ctx, "Select an operator to key its channels");
             return false;
         };
-        let Some(node) = self.graph.node(id) else {
+        let Some(node) = self.active_graph().node(id) else {
             return false;
         };
         let kind = node.kind;
@@ -725,10 +767,13 @@ impl App {
                 channels += 1;
             }
         }
-        if let Some(node) = self.graph.node_mut(id) {
-            node.anim = anim;
+        {
+            let graph = self.active_graph_mut();
+            if let Some(node) = graph.node_mut(id) {
+                node.anim = anim;
+            }
+            graph.touch(id);
         }
-        self.graph.touch(id);
         self.notify(
             ctx,
             format!(
@@ -745,7 +790,7 @@ impl App {
         let Some(id) = self.selected else {
             return (0, 0, 0);
         };
-        let Some(node) = self.graph.node(id) else {
+        let Some(node) = self.active_graph().node(id) else {
             return (0, 0, 0);
         };
         let animated = node.anim.values().filter(|curve| !curve.is_empty()).count();
@@ -769,6 +814,8 @@ impl App {
                 self.graph = Graph::new();
                 self.timeline = Playback::default();
                 self.selected = None;
+                self.subnet_path.clear();
+                self.subnet_labels.clear();
                 self.graph.active_camera = None;
                 self.playing = false;
                 self.undo.clear();
@@ -789,7 +836,12 @@ impl App {
             Action::PasteNode => mutated = self.paste(ctx),
             Action::DeleteNode => mutated = self.delete_selected(ctx),
             Action::AddNode(kind) => {
-                let id = create_sop(&mut self.graph, &mut self.selected, kind, None);
+                let id = create_sop(
+                    subnet_graph_mut(&mut self.graph, &self.subnet_path),
+                    &mut self.selected,
+                    kind,
+                    None,
+                );
                 if kind == NodeKind::File {
                     self.selected = Some(id);
                 }
@@ -1778,7 +1830,11 @@ impl App {
 
     fn use_shelf_tool(&mut self, ctx: &egui::Context, tool: ShelfTool) -> bool {
         self.last_tool = Some(tool);
-        let (added, message) = shelf_tool_outcome(&mut self.graph, &mut self.selected, tool);
+        let (added, message) = shelf_tool_outcome(
+            subnet_graph_mut(&mut self.graph, &self.subnet_path),
+            &mut self.selected,
+            tool,
+        );
         self.notify(ctx, message);
         added
     }
@@ -2118,6 +2174,8 @@ impl App {
                         self.timeline = playback;
                         self.playing = false;
                         self.selected = None;
+                        self.subnet_path.clear();
+                        self.subnet_labels.clear();
                         self.graph.active_camera = None;
                         self.undo.clear();
                         self.redo.clear();
@@ -2205,22 +2263,24 @@ impl App {
         let before = self.graph.clone();
         let previous_selected = self.selected;
         let id = create_sop(
-            &mut self.graph,
+            subnet_graph_mut(&mut self.graph, &self.subnet_path),
             &mut self.selected,
             NodeKind::File,
             Some(&title),
         );
-        if let Some(node) = self.graph.node_mut(id) {
-            node.params.0[0] = Value::Text(path.to_string());
+        {
+            let graph = subnet_graph_mut(&mut self.graph, &self.subnet_path);
+            if let Some(node) = graph.node_mut(id) {
+                node.params.0[0] = Value::Text(path.to_string());
+            }
+            graph.touch(id);
+            graph.set_display(Some(id));
         }
-        self.graph.touch(id);
-        self.graph.set_display(Some(id));
 
         // Evaluate once so a broken or empty asset is reported instead of
         // leaving an empty File SOP behind. The cache keeps the successful
         // load, so the viewport does not read the file twice.
-        let geometry = self
-            .graph
+        let geometry = subnet_graph_mut(&mut self.graph, &self.subnet_path)
             .evaluate_node(id)
             .filter(|geometry| geometry.tri_count() > 0);
         let Some(geometry) = geometry else {
@@ -3187,14 +3247,18 @@ impl App {
                 timeline,
                 active_tool,
                 spreadsheet_mode,
+                subnet_path,
+                subnet_labels,
                 ..
             } = self;
             let dock = match workspace_tab {
                 WorkspaceTab::Build => dock,
                 WorkspaceTab::Main => main_dock,
             };
+            let graph = subnet_graph_mut(graph, subnet_path);
             let mut viewer = PaneViewer {
                 graph,
+                subnet_labels,
                 selected,
                 viewport,
                 network,
@@ -3250,6 +3314,25 @@ impl App {
             self.notify(&ctx, message);
         }
         mutated |= mutated_dock;
+        if let Some(id) = self.network.enter_subnet.take() {
+            let label = self
+                .active_graph()
+                .node(id)
+                .map(|node| node.title.clone())
+                .unwrap_or_else(|| "subnet".to_string());
+            self.subnet_path.push(id);
+            self.subnet_labels.push(label);
+            self.selected = None;
+            self.network.fit = true;
+            self.viewport.clear_picked();
+        }
+        if std::mem::take(&mut self.network.exit_subnet) {
+            self.subnet_path.pop();
+            self.subnet_labels.pop();
+            self.selected = self.subnet_path.last().copied();
+            self.network.fit = true;
+            self.viewport.clear_picked();
+        }
         mutated |= self.floating_parameters(&ctx);
 
         if self.auto_update {
@@ -3268,6 +3351,7 @@ impl App {
 /// State shared with the pane implementations in `panes.rs`.
 pub(crate) struct PaneViewer<'a> {
     pub(crate) graph: &'a mut Graph,
+    pub(crate) subnet_labels: &'a mut Vec<String>,
     pub(crate) selected: &'a mut Option<NodeId>,
     pub(crate) viewport: &'a mut Viewport,
     pub(crate) network: &'a mut NetworkEditor,
@@ -3313,6 +3397,44 @@ mod tests {
         );
         app_shelf_frame(ctx, app, start + 0.2, vec![pointer_button(center, true)]);
         app_shelf_frame(ctx, app, start + 0.3, vec![pointer_button(center, false)])
+    }
+
+    #[test]
+    fn the_active_graph_walks_the_subnet_path() {
+        let mut app = App::headless();
+        let subnet = create_sop(
+            &mut app.graph,
+            &mut app.selected,
+            NodeKind::Subnet,
+            Some("Inner"),
+        );
+        app.subnet_path.push(subnet);
+        app.subnet_labels.push("Inner".to_string());
+        {
+            let child = app.active_graph_mut();
+            assert_eq!(child.nodes().len(), 1, "a new subnet holds just its input");
+            assert_eq!(child.display, child.first_node());
+        }
+        let ball = create_sop(
+            subnet_graph_mut(&mut app.graph, &app.subnet_path),
+            &mut app.selected,
+            NodeKind::Sphere,
+            Some("Ball"),
+        );
+        {
+            let child = app.active_graph_mut();
+            assert_eq!(child.nodes().len(), 2);
+            assert_eq!(child.display, Some(ball));
+        }
+        app.subnet_path.clear();
+        assert_eq!(
+            app.active_graph().nodes().len(),
+            1,
+            "the root stayed untouched"
+        );
+        let inner = app.graph.subnet(subnet).expect("child network");
+        assert_eq!(inner.nodes().len(), 2);
+        assert!(inner.node(inner.display.expect("display")).is_some());
     }
 
     #[test]
