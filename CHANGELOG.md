@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Viewport transform handles: Move/Rotate/Scale draw axis handles at the
+  geometry pivot, dragging one constrains to that axis, and X / V / C force
+  the X / Y / Z axis mid-drag. The magnet still snaps the increments.
 - Editable curves: with a Path SOP selected, `Enter` (or the Curve tool)
   edits its control points in the viewport — click to append, drag to move,
   Shift-click to remove — writing back to the node's Points parameter.

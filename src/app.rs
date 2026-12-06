@@ -321,6 +321,8 @@ pub struct App {
     parameters_window: bool,
     /// The Path node and control point currently dragged by the Curve tool.
     curve_drag: Option<(NodeId, usize)>,
+    /// The axis handle under a transform drag, or held down via X/C/V.
+    handle_axis: Option<usize>,
     /// Subnet nodes from the root into the network being edited.
     subnet_path: Vec<NodeId>,
     /// Their titles, shown as the network breadcrumb.
@@ -452,6 +454,7 @@ impl App {
             display_options: false,
             parameters_window: false,
             curve_drag: None,
+            handle_axis: None,
             subnet_path: Vec::new(),
             subnet_labels: Vec::new(),
             last_tool: None,
@@ -3274,6 +3277,7 @@ impl App {
                 subnet_path,
                 subnet_labels,
                 curve_drag,
+                handle_axis,
                 ..
             } = self;
             let dock = match workspace_tab {
@@ -3285,6 +3289,7 @@ impl App {
                 graph,
                 subnet_labels,
                 curve_drag,
+                handle_axis,
                 selected,
                 viewport,
                 network,
@@ -3379,6 +3384,7 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) graph: &'a mut Graph,
     pub(crate) subnet_labels: &'a mut Vec<String>,
     pub(crate) curve_drag: &'a mut Option<(NodeId, usize)>,
+    pub(crate) handle_axis: &'a mut Option<usize>,
     pub(crate) selected: &'a mut Option<NodeId>,
     pub(crate) viewport: &'a mut Viewport,
     pub(crate) network: &'a mut NetworkEditor,
