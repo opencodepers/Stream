@@ -106,6 +106,7 @@ window (or use **File → Import Model…**, <kbd>Ctrl</kbd> + <kbd>I</kbd>).
 | <kbd>Space</kbd> | Play / pause playback. A tap toggles playback; held with a key below it is Houdini's view chord. |
 | <kbd>Space</kbd> + <kbd>H</kbd> / <kbd>A</kbd> / <kbd>G</kbd> / <kbd>O</kbd> | Home grid / home all / home selected / orthographic, matching Houdini. |
 | <kbd>Space</kbd> + <kbd>1</kbd>–<kbd>4</kbd> | Perspective, top, front and right views, matching Houdini. |
+| <kbd>Space</kbd> + <kbd>B</kbd> | Single view / quad view (persp, top, front, right), matching Houdini. |
 | <kbd>←</kbd> / <kbd>→</kbd> | Step one frame. |
 | <kbd>Home</kbd> | Frame the network (while the network pane is focused). |
 | <kbd>F</kbd> / <kbd>A</kbd> / <kbd>H</kbd> | Frame the selected node (or all geometry when nothing is selected) / frame all / reset to the home view. Houdini's chords also work with <kbd>Alt</kbd>: <kbd>Alt</kbd>+<kbd>F</kbd> or <kbd>Alt</kbd>+<kbd>G</kbd> frame selected, <kbd>Alt</kbd>+<kbd>A</kbd> (or <kbd>Shift</kbd>+<kbd>A</kbd>) frames all, <kbd>Alt</kbd>+<kbd>H</kbd> is Home Grid. |

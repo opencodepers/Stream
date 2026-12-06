@@ -179,6 +179,7 @@ enum Action {
     ToggleWireframe,
     ToggleGrid,
     ToggleOrtho,
+    ToggleQuad,
     KeyAllChannels,
     RepeatTool,
     DisplayOptions,
@@ -736,6 +737,7 @@ impl App {
                 self.free_camera();
                 self.viewport.camera.ortho = !self.viewport.camera.ortho;
             }
+            Action::ToggleQuad => self.viewport.quad = !self.viewport.quad,
             Action::KeyAllChannels => mutated = self.key_all_channels(ctx),
             Action::OpenPane(pane) => self.ensure_pane(pane),
             Action::ResetLayout => {
@@ -902,23 +904,31 @@ impl App {
         // Houdini holds Space for the view tool and its chords, and Stream's
         // bare Space is playback. A tap only counts when Space comes up
         // without a chord, so Space+H never also starts playback.
-        let (space_down, space_home, space_all, space_selected, space_ortho, space_view) = ctx
-            .input(|input| {
-                let held = input.key_down(egui::Key::Space);
-                (
-                    held,
-                    held && input.key_pressed(egui::Key::H),
-                    held && input.key_pressed(egui::Key::A),
-                    held && input.key_pressed(egui::Key::G),
-                    held && input.key_pressed(egui::Key::O),
-                    [
-                        held && input.key_pressed(egui::Key::Num1),
-                        held && input.key_pressed(egui::Key::Num2),
-                        held && input.key_pressed(egui::Key::Num3),
-                        held && input.key_pressed(egui::Key::Num4),
-                    ],
-                )
-            });
+        let (
+            space_down,
+            space_home,
+            space_all,
+            space_selected,
+            space_ortho,
+            space_quad,
+            space_view,
+        ) = ctx.input(|input| {
+            let held = input.key_down(egui::Key::Space);
+            (
+                held,
+                held && input.key_pressed(egui::Key::H),
+                held && input.key_pressed(egui::Key::A),
+                held && input.key_pressed(egui::Key::G),
+                held && input.key_pressed(egui::Key::O),
+                held && input.key_pressed(egui::Key::B),
+                [
+                    held && input.key_pressed(egui::Key::Num1),
+                    held && input.key_pressed(egui::Key::Num2),
+                    held && input.key_pressed(egui::Key::Num3),
+                    held && input.key_pressed(egui::Key::Num4),
+                ],
+            )
+        });
         if space_down {
             if !self.space_down {
                 self.space_down = true;
@@ -928,6 +938,7 @@ impl App {
                 || space_all
                 || space_selected
                 || space_ortho
+                || space_quad
                 || space_view.into_iter().any(|chord| chord)
             {
                 self.space_chord = true;
@@ -943,6 +954,9 @@ impl App {
         let frame_all = frame_all || space_all;
         let frame_selected = frame_selected || space_selected;
         let letter_o = letter_o || space_ortho;
+        if space_quad {
+            self.viewport.quad = !self.viewport.quad;
+        }
         let view_one = view_one || space_view[0];
         let view_two = view_two || space_view[1];
         let view_three = view_three || space_view[2];
@@ -1254,6 +1268,10 @@ impl App {
                 }
                 if theme::menu_item_shortcut(ui, "Right View", "4") {
                     action = Some(Action::ViewRight);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Quad View", "Space+B") {
+                    action = Some(Action::ToggleQuad);
                     ui.close();
                 }
                 theme::divider(ui);
