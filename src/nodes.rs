@@ -2766,9 +2766,81 @@ pub fn to_obj(geo: &Geometry, name: &str) -> String {
     out
 }
 
+/// Serialise the detail as ASCII USD (`.usda`) with one static mesh prim.
+/// Quads and n-gons arrive as triangle Fans in `faceVertexCounts`, matching the
+/// triangle-only SOP model.
+pub fn to_usda(geo: &Geometry, name: &str) -> String {
+    use std::fmt::Write as _;
+    let ident: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ident = if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("Mesh_{ident}")
+    } else {
+        ident
+    };
+    let mut out = String::with_capacity(geo.point_count() * 40);
+    let _ = writeln!(out, "#usda 1.0");
+    let _ = writeln!(out, "(");
+    let _ = writeln!(out, "    defaultPrim = \"Root\"");
+    let _ = writeln!(out, ")");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "def Xform \"Root\"");
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    def Mesh \"{ident}\"");
+    let _ = writeln!(out, "    {{");
+    let _ = write!(out, "        int[] faceVertexCounts = [");
+    for tri in 0..geo.tri_count() {
+        let _ = write!(out, "{}{}", if tri == 0 { "" } else { ", " }, 3);
+    }
+    let _ = writeln!(out, "]");
+    let _ = write!(out, "        int[] faceVertexIndices = [");
+    for (index, point) in geo.indices.iter().enumerate() {
+        let _ = write!(out, "{}{}", if index == 0 { "" } else { ", " }, point);
+    }
+    let _ = writeln!(out, "]");
+    let _ = write!(out, "        point3f[] points = [");
+    for (index, position) in geo.positions.iter().enumerate() {
+        let _ = write!(
+            out,
+            "{}({:.6}, {:.6}, {:.6})",
+            if index == 0 { "" } else { ", " },
+            position.x,
+            position.y,
+            position.z
+        );
+    }
+    let _ = writeln!(out, "]");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usd_export_round_trips_through_the_importer() {
+        let grid = crate::geometry::grid_mesh(Vec2::splat(2.0), 3);
+        let text = to_usda(&grid, "my grid");
+        assert!(text.starts_with("#usda 1.0"));
+        assert!(text.contains("def Mesh \"my_grid\""));
+        let restored = crate::import::load(text.as_bytes(), crate::import::Format::Usd, None)
+            .expect("import the exported USDA");
+        assert_eq!(restored.point_count(), grid.point_count());
+        assert_eq!(restored.tri_count(), grid.tri_count());
+        for (left, right) in restored.positions.iter().zip(&grid.positions) {
+            assert!((*left - *right).length() < 1e-5, "{left:?} vs {right:?}");
+        }
+    }
 
     #[test]
     fn material_color_reaches_every_vertex() {

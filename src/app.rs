@@ -2239,7 +2239,15 @@ impl App {
                     .and_then(|id| self.graph.node(id))
                     .map(|node| node.title.clone())
                     .unwrap_or_else(|| "geometry".to_string());
-                let text = nodes::to_obj(&geometry, &name);
+                let usd = std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("usda"));
+                let text = if usd {
+                    nodes::to_usda(&geometry, &name)
+                } else {
+                    nodes::to_obj(&geometry, &name)
+                };
 
                 if let Some(parent) = std::path::Path::new(&path).parent() {
                     if !parent.as_os_str().is_empty() {
