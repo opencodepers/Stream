@@ -1,9 +1,10 @@
 //! Model importers for the File SOP and drag-and-drop.
 //!
 //! Supports Wavefront OBJ, ASCII and binary STL, glTF 2.0 (embedded, external
-//! or GLB), and ASCII/binary FBX mesh exports. Everything is converted to the
-//! same `Geometry` the procedural operators produce, so imported models flow
-//! through Transform, Subdivide, Merge and the rest of the SOP network.
+//! or GLB), ASCII/binary FBX mesh exports, and ASCII USD (`.usda`) meshes.
+//! Everything is converted to the same `Geometry` the procedural operators
+//! produce, so imported models flow through Transform, Subdivide, Merge and
+//! the rest of the SOP network.
 //!
 //! The importers intentionally ignore materials, textures, cameras, skinning and
 //! animation: Stream's SOP preview renders one geometry detail, and silently
@@ -17,7 +18,7 @@ use serde_json::Value;
 
 use crate::geometry::{self, Geometry};
 
-pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX";
+pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA";
 
 /// Refuse gigantic assets before `std::fs::read` can exhaust memory.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -31,6 +32,8 @@ pub enum Format {
     Stl,
     Gltf,
     Fbx,
+    /// ASCII USD (`.usda`); binary usd crate files are not readable here.
+    Usd,
 }
 
 impl Format {
@@ -44,6 +47,7 @@ impl Format {
             "stl" => Some(Format::Stl),
             "glb" | "gltf" => Some(Format::Gltf),
             "fbx" => Some(Format::Fbx),
+            "usda" | "usd" => Some(Format::Usd),
             _ => None,
         }
     }
@@ -54,6 +58,7 @@ impl Format {
             Format::Stl => "STL",
             Format::Gltf => "glTF",
             Format::Fbx => "FBX",
+            Format::Usd => "USD",
         }
     }
 }
@@ -88,6 +93,7 @@ pub fn load(bytes: &[u8], format: Format, base: Option<&Path>) -> Result<Geometr
         Format::Stl => parse_stl(bytes)?,
         Format::Gltf => parse_gltf(bytes, base)?,
         Format::Fbx => parse_fbx(bytes)?,
+        Format::Usd => parse_usda(bytes)?,
     };
     if geometry.point_count() == 0 || geometry.tri_count() == 0 {
         return Err("the file contains no drawable triangles".to_string());
@@ -1776,9 +1782,136 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(output)
 }
 
+/// Parse ASCII USD. Every `def Mesh` with a `points` array and
+/// `faceVertexIndices` becomes part of one detail; `faceVertexCounts` fans the
+/// polygons into triangles. Transforms, materials and the prim hierarchy are
+/// ignored, as with the other importers.
+fn parse_usda(bytes: &[u8]) -> Result<Geometry, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "the USD file is not ASCII (.usda) text".to_string())?;
+    let mut out = Geometry::new();
+    let mut found = false;
+    for (start, _) in text.match_indices("def Mesh") {
+        let Some(block) = text[start..].split("def Mesh").nth(1) else {
+            continue;
+        };
+        let Some(points) = usda_points(block, "points") else {
+            continue;
+        };
+        let Some(indices) = usda_ints(block, "faceVertexIndices") else {
+            continue;
+        };
+        if points.is_empty() || indices.is_empty() {
+            continue;
+        }
+        found = true;
+        let base = out.point_count() as u32;
+        for position in &points {
+            out.add_point(*position, Vec3::Y, Vec3::ONE, 1.0);
+        }
+        let counts = usda_ints(block, "faceVertexCounts")
+            .filter(|counts| !counts.is_empty())
+            .unwrap_or_else(|| vec![3; indices.len() / 3]);
+        let mut cursor = 0usize;
+        for count in counts {
+            let count = count.max(0) as usize;
+            let Some(face) = indices.get(cursor..cursor + count) else {
+                break;
+            };
+            if count >= 3 {
+                for corner in 1..count - 1 {
+                    out.add_tri(
+                        base + face[0] as u32,
+                        base + face[corner] as u32,
+                        base + face[corner + 1] as u32,
+                    );
+                }
+            }
+            cursor += count;
+        }
+    }
+    if !found {
+        return Err("no UsdGeom Mesh with points and faceVertexIndices was found".to_string());
+    }
+    out.compute_normals();
+    Ok(out)
+}
+
+/// The text between the `[` after `key` and its matching `]`.
+fn usda_array<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+    let start = block.find(key)?;
+    let rest = &block[start + key.len()..];
+    let open = rest.find('[')?;
+    let body = &rest[open + 1..];
+    let mut depth = 0usize;
+    for (index, character) in body.char_indices() {
+        match character {
+            '[' | '(' => depth += 1,
+            ']' if depth == 0 => return Some(&body[..index]),
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn usda_numbers(body: &str) -> Vec<f32> {
+    body.split(|character: char| {
+        character == ',' || character == '(' || character == ')' || character.is_whitespace()
+    })
+    .filter(|token| !token.is_empty())
+    .filter_map(|token| token.parse::<f32>().ok())
+    .collect()
+}
+
+fn usda_points(block: &str, key: &str) -> Option<Vec<Vec3>> {
+    let numbers = usda_numbers(usda_array(block, key)?);
+    Some(
+        numbers
+            .chunks_exact(3)
+            .map(|triple| Vec3::new(triple[0], triple[1], triple[2]))
+            .collect(),
+    )
+}
+
+fn usda_ints(block: &str, key: &str) -> Option<Vec<i32>> {
+    let body = usda_array(block, key)?;
+    Some(
+        body.split(|character: char| character == ',' || character.is_whitespace())
+            .filter(|token| !token.is_empty())
+            .filter_map(|token| token.parse::<i32>().ok())
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_usd_meshes_import_and_fan_triangulate() {
+        let text = r#"#usda 1.0
+(
+    defaultPrim = "Root"
+)
+
+def Xform "Root"
+{
+    def Mesh "Plane"
+    {
+        int[] faceVertexCounts = [4, 3]
+        int[] faceVertexIndices = [0, 1, 3, 2, 0, 2, 1]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+    }
+}
+"#;
+        let geometry = load(text.as_bytes(), Format::Usd, None).expect("parse usda");
+        assert_eq!(geometry.point_count(), 4);
+        assert_eq!(geometry.tri_count(), 3, "a quad becomes two triangles");
+        assert!(geometry.positions.contains(&Vec3::new(1.0, 1.0, 0.0)));
+        assert_eq!(Format::from_path("model.usda"), Some(Format::Usd));
+        assert!(load(b"#usda 1.0", Format::Usd, None).is_err());
+    }
 
     fn base64(bytes: &[u8]) -> String {
         const ALPHABET: &[u8; 64] =
@@ -2469,9 +2602,10 @@ Connections:  {
     #[test]
     fn rejects_unsupported_formats_with_a_useful_message() {
         assert!(load(b"", Format::Obj, None).is_err());
-        assert!(Format::from_path("model.usd").is_none());
+        assert_eq!(Format::from_path("model.usd"), Some(Format::Usd));
+        assert!(Format::from_path("model.xyz").is_none());
         assert!(
-            load_path("model.usd")
+            load_path("model.xyz")
                 .unwrap_err()
                 .to_uppercase()
                 .contains("OBJ")

@@ -24,7 +24,7 @@ advance.
 | VEX/VOPs/Python/hscript | none | 0% |
 | Shading, materials, textures | per-vertex `Cd` and `pscale` only | ~2% |
 | Rendering | viewport shading only, no render engine | 0% |
-| File I/O | OBJ, STL, glTF/GLB, FBX meshes in; OBJ out; scene JSON | ~5% |
+| File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD meshes in; OBJ and ASCII USD out; scene JSON | ~7% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
 | HDK/HDA/Engine | none | 0% |

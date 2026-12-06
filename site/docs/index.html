@@ -215,7 +215,7 @@ cargo build <span class="p">--release</span></code></pre>
           <table>
             <thead><tr><th>Node</th><th>Role</th></tr></thead>
             <tbody>
-              <tr><td>File</td><td>Reads a model from a path — OBJ, STL, glTF/GLB or FBX — and turns its meshes into geometry.</td></tr>
+              <tr><td>File</td><td>Reads a model from a path — OBJ, STL, glTF/GLB, FBX or ASCII USD — and turns its meshes into geometry.</td></tr>
               <tr><td>Box / Sphere / Grid</td><td>Parametric primitives with size, divisions and subdivisions.</td></tr>
               <tr><td>Torus / Tube / Cone</td><td>Radial primitives with radius, tube/height, segments and caps.</td></tr>
               <tr><td>Circle / Line</td><td>Point and line templates, useful for Sweep and Copy to Points.</td></tr>
@@ -411,6 +411,7 @@ cargo build <span class="p">--release</span></code></pre>
               <tr><td>OBJ</td><td><code>v</code>, <code>vn</code> and polygonal <code>f</code> faces (triangulated on import); texture coordinates are ignored.</td></tr>
               <tr><td>STL</td><td>ASCII and binary solids; each unindexed triangle becomes its own three vertices.</td></tr>
               <tr><td>glTF 2.0 / GLB</td><td>Mesh primitives with node transforms, external or embedded buffers, and 8-, 16- or 32-bit indices.</td></tr>
+              <tr><td>USD (ASCII)</td><td><code>.usda</code> meshes: every <code>def Mesh</code> prim's points and polygon indices, fan-triangulated. Static mesh export writes one mesh prim.</td></tr>
               <tr><td>FBX 7.x</td><td>ASCII and binary model meshes with geometry/node transforms and normals, including deflate-compressed binary arrays.</td></tr>
             </tbody>
           </table>
@@ -526,7 +527,7 @@ cargo run <span class="p">--release -- --help</span></code></pre>
               <tr><td>network.rs</td><td>Node graph canvas, ports, add menu and interaction.</td></tr>
               <tr><td>graph.rs</td><td>Directed graph, display flag, revision cache and scene JSON.</td></tr>
               <tr><td>nodes.rs</td><td>Operator definitions, parameter UI, evaluation and OBJ export.</td></tr>
-              <tr><td>import.rs</td><td>OBJ, STL, glTF/GLB and FBX importers.</td></tr>
+              <tr><td>import.rs</td><td>OBJ, STL, glTF/GLB, FBX and USD importers.</td></tr>
               <tr><td>text.rs</td><td>Font outline extraction, tessellation and extrusion.</td></tr>
               <tr><td>geometry.rs</td><td>Mesh generation, bounds, winding and OBJ parsing.</td></tr>
               <tr><td>logo.rs</td><td>Shared Stream mark, window icon and ICO export.</td></tr>

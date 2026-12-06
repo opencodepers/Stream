@@ -9,6 +9,10 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- USD: ASCII `.usda` meshes import through the File SOP (all `def Mesh`
+  prims, polygons fan-triangulated) and export from File → Export as a static
+  mesh prim. Transforms, materials and the prim hierarchy stay outside the
+  SOP preview, as with the other formats.
 - Viewport transform handles: Move/Rotate/Scale draw axis handles at the
   geometry pivot, dragging one constrains to that axis, and X / V / C force
   the X / Y / Z axis mid-drag. The magnet still snaps the increments.

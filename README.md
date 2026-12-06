@@ -12,7 +12,7 @@
 Stream is a desktop application for building geometry in a node network. Generators,
 modifiers and combiners feed a live wgpu viewport; parameters can be keyed on a timeline,
 and the result exports as OBJ or saves as plain JSON. Models can be imported from OBJ, STL,
-glTF/GLB and FBX, including by dropping them onto the window. Everything runs in one Rust
+glTF/GLB, FBX and ASCII USD, including by dropping them onto the window. Everything runs in one Rust
 process with an immediate-mode egui interface — no browser, no server, no account.
 
 ![The Stream workspace: a shaded torus, SOP network, parameter sliders and a full-width timeline](site/assets/img/hero.png)
@@ -51,7 +51,7 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 - **A timeline with room.** Transport, current frame, playback mode, In/Out range, FPS and
   a full-width ruler. Keys appear on the ruler and scrub with it.
 - **Bring your own models.** A File SOP reads OBJ, ASCII/binary STL, glTF 2.0 (embedded,
-  external or GLB) and ASCII/binary FBX meshes. Drag a model onto the window and it lands
+  external or GLB), ASCII/binary FBX meshes and ASCII USD (`.usda`). Drag a model onto the window and it lands
   set as the display operator, ready for Transform, Subdivide and Merge.
 - **Plain files.** Scene JSON at schema version 2, and OBJ export with positions, vertex
   colors, normals and triangle faces.
@@ -168,7 +168,7 @@ show the product name.
 | `src/network.rs` | Node graph canvas, ports, add menu and interaction. |
 | `src/graph.rs` | Directed graph, display flag, revision cache and scene JSON. |
 | `src/nodes.rs` | Operator definitions, parameter UI, evaluation and OBJ export. |
-| `src/import.rs` | OBJ, STL, glTF/GLB and FBX importers. |
+| `src/import.rs` | OBJ, STL, glTF/GLB, FBX and USD importers. |
 | `src/text.rs` | Font SOP outline extraction, tessellation and extrusion. |
 | `src/geometry.rs` | Mesh generation, bounds, winding and OBJ parsing. |
 | `src/logo.rs` | Shared Stream mark, window icon and `.ico` export. |
