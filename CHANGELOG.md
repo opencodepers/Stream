@@ -12,6 +12,8 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 - Network sticky notes (`Shift+P`): a draggable, resizable card with inline
   text and a close chip, drawn behind the nodes and saved with the scene.
   `=` adds a File SOP in the network, matching Houdini.
+- Network boxes (`Shift+O`): a labelled rectangle around the selected node
+  that moves its members together and saves with the scene.
 - `Space`+`B` (or View ▸ Quad View) splits the scene view into
   persp/top/front/right panes. Each pane gets its own render target and
   camera uniform, and picking keeps working on the perspective pane.

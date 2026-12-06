@@ -75,7 +75,7 @@ implicit.
 | `Q` repeat last tool | supported | done |
 | `Enter` node handles, `C` radial menu | `C` radial menu over the scene view | Node handles still missing |
 | `X`/`C`/`V` grid/primitive/point snapping | magnet toggle; `C` is the radial menu | Needs the modifier keys during a tool drag |
-| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab`, `Home`, the node menu, display and bypass flags, `=` File SOP, `Shift+P` sticky notes | Network boxes and the `P` floating pane still missing |
+| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab`, `Home`, the node menu, display and bypass flags, `=` File SOP, `Shift+P` sticky notes, `Shift+O` boxes | The `P` floating parameter pane is still missing |
 
 The rule for closing these: a row is only ticked when the chord behaves like
 Houdini's, including the modifier and the pointer context, and a test covers it.

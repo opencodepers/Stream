@@ -105,6 +105,7 @@ window (or use **File → Import Model…**, <kbd>Ctrl</kbd> + <kbd>I</kbd>).
 | <kbd>Tab</kbd> | Open the network add menu under the pointer. |
 | <kbd>=</kbd> | Add a File SOP in the network, matching Houdini. |
 | <kbd>Shift</kbd> + <kbd>P</kbd> | Add a sticky note in the network. Drag its header to move it, its corner to resize it, and click × to delete it. |
+| <kbd>Shift</kbd> + <kbd>O</kbd> | Box the selected node in the network. Drag the label band to move every node in the box; × removes the box. |
 | <kbd>Space</kbd> | Play / pause playback. A tap toggles playback; held with a key below it is Houdini's view chord. |
 | <kbd>Space</kbd> + <kbd>H</kbd> / <kbd>A</kbd> / <kbd>G</kbd> / <kbd>O</kbd> | Home grid / home all / home selected / orthographic, matching Houdini. |
 | <kbd>Space</kbd> + <kbd>1</kbd>–<kbd>4</kbd> | Perspective, top, front and right views, matching Houdini. |

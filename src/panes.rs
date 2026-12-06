@@ -1372,6 +1372,10 @@ impl PaneViewer<'_> {
                         self.network.note_requested = true;
                         ui.close();
                     }
+                    if theme::menu_item(ui, "Box selected node") {
+                        self.network.box_requested = true;
+                        ui.close();
+                    }
                 });
             });
         });
