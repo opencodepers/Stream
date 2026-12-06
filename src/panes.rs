@@ -177,6 +177,7 @@ impl PaneViewer<'_> {
             self.viewport
                 .paint_selection(ui.painter(), pick_rect, geometry);
         }
+        self.draw_handles(ui, pick_rect);
 
         let pointer_in_view = ui.input(|input| {
             input
@@ -269,12 +270,36 @@ impl PaneViewer<'_> {
         if pointer_in_view && !alt && !shift && transform_mode {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.ensure_transform_target();
+                *self.handle_axis = ui
+                    .input(|input| input.pointer.interact_pos())
+                    .and_then(|pos| self.handle_at(pick_rect, pos));
             }
             if response.dragged_by(egui::PointerButton::Primary) {
+                // Houdini constrains a drag with X / V / C (X, Y, Z axes).
+                let held = ui.input(|input| {
+                    if input.key_down(egui::Key::X) {
+                        Some(0)
+                    } else if input.key_down(egui::Key::V) {
+                        Some(1)
+                    } else if input.key_down(egui::Key::C) {
+                        Some(2)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(axis) = held {
+                    *self.handle_axis = Some(axis);
+                }
                 let delta = ui.input(|input| input.pointer.delta());
                 if delta != Vec2::ZERO {
-                    self.drag_transform(delta);
+                    let constraint = self.handle_axis.and_then(|axis| {
+                        axis_constraint(self.geometry.as_deref(), &self.viewport, pick_rect, axis)
+                    });
+                    self.drag_transform(delta, constraint);
                 }
+            }
+            if response.drag_stopped() {
+                *self.handle_axis = None;
             }
         } else if pointer_in_view
             && !alt
@@ -435,7 +460,112 @@ impl PaneViewer<'_> {
         }
     }
 
-    fn drag_transform(&mut self, delta: Vec2) {
+    /// The transform handle under `pointer`, if any.
+    fn handle_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<usize> {
+        let geometry = self.geometry.as_deref()?;
+        let pivot = geometry.bounds().center();
+        let length = handle_length(geometry);
+        let mut best: Option<(usize, f32)> = None;
+        for axis in 0..3 {
+            let from = self.viewport.screen_position(rect, pivot)?;
+            let tip = self
+                .viewport
+                .screen_position(rect, pivot + axis_vector(axis) * length)?;
+            let distance = distance_to_segment(pointer, from, tip);
+            if distance <= 9.0 && best.is_none_or(|(_, closest)| distance < closest) {
+                best = Some((axis, distance));
+            }
+        }
+        best.map(|(axis, _)| axis)
+    }
+
+    /// Draw the Move/Rotate/Scale handles at the geometry pivot.
+    fn draw_handles(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let mode = *self.active_tool;
+        if !matches!(
+            mode,
+            ViewportTool::Move | ViewportTool::Rotate | ViewportTool::Scale
+        ) {
+            return;
+        }
+        let Some(geometry) = self.geometry.clone() else {
+            return;
+        };
+        let pivot = geometry.bounds().center();
+        let length = handle_length(&geometry);
+        let colors = [
+            Color32::from_rgb(226, 88, 78),
+            Color32::from_rgb(112, 190, 96),
+            Color32::from_rgb(88, 140, 226),
+        ];
+        let painter = ui.painter();
+        let Some(center) = self.viewport.screen_position(rect, pivot) else {
+            return;
+        };
+        for axis in 0..3 {
+            let active = *self.handle_axis == Some(axis);
+            let color = if active {
+                colors[axis]
+            } else {
+                colors[axis].gamma_multiply(0.75)
+            };
+            let stroke = Stroke::new(if active { 2.6 } else { 1.6 }, color);
+            match mode {
+                ViewportTool::Rotate => {
+                    let (u, v) = ring_axes(axis);
+                    let radius = length * 0.85;
+                    let mut points = Vec::with_capacity(49);
+                    for step in 0..=48 {
+                        let angle = step as f32 / 48.0 * std::f32::consts::TAU;
+                        let position = pivot + (u * angle.cos() + v * angle.sin()) * radius;
+                        if let Some(screen) = self.viewport.screen_position(rect, position) {
+                            points.push(screen);
+                        }
+                    }
+                    if points.len() > 1 {
+                        painter.add(egui::Shape::line(points, stroke));
+                    }
+                }
+                _ => {
+                    let Some(tip) = self
+                        .viewport
+                        .screen_position(rect, pivot + axis_vector(axis) * length)
+                    else {
+                        continue;
+                    };
+                    painter.line_segment([center, tip], stroke);
+                    if mode == ViewportTool::Scale {
+                        painter.rect_stroke(
+                            egui::Rect::from_center_size(tip, Vec2::splat(7.0)),
+                            CornerRadius::same(1),
+                            stroke,
+                            egui::StrokeKind::Middle,
+                        );
+                    } else {
+                        let direction = (tip - center).normalized();
+                        let normal = Vec2::new(-direction.y, direction.x);
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                tip,
+                                tip - direction * 9.0 + normal * 4.0,
+                                tip - direction * 9.0 - normal * 4.0,
+                            ],
+                            color,
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+            }
+        }
+        painter.rect_stroke(
+            egui::Rect::from_center_size(center, Vec2::splat(7.0)),
+            CornerRadius::same(1),
+            Stroke::new(1.4, theme::ON_SURFACE_VARIANT),
+            egui::StrokeKind::Middle,
+        );
+    }
+
+    fn drag_transform(&mut self, delta: Vec2, constraint: Option<(usize, Vec2, f32)>) {
         let Some(target) = *self.selected else {
             return;
         };
@@ -451,25 +581,64 @@ impl PaneViewer<'_> {
         match mode {
             ViewportTool::Move => {
                 if let Some(Value::Vec3(value)) = node.params.0.get_mut(0) {
-                    let step = (distance * 0.0025).clamp(0.002, 0.18);
-                    value.x += delta.x * step;
-                    value.z += delta.y * step;
-                    if snap {
-                        value.x = (value.x * 2.0).round() * 0.5;
-                        value.z = (value.z * 2.0).round() * 0.5;
+                    if let Some((axis, direction, world_per_pixel)) = constraint {
+                        let amount = delta.dot(direction) * world_per_pixel;
+                        let slot = match axis {
+                            0 => &mut value.x,
+                            1 => &mut value.y,
+                            _ => &mut value.z,
+                        };
+                        *slot += amount;
+                        if snap {
+                            *slot = (*slot * 2.0).round() * 0.5;
+                        }
+                    } else {
+                        let step = (distance * 0.0025).clamp(0.002, 0.18);
+                        value.x += delta.x * step;
+                        value.z += delta.y * step;
+                        if snap {
+                            value.x = (value.x * 2.0).round() * 0.5;
+                            value.z = (value.z * 2.0).round() * 0.5;
+                        }
                     }
                 }
             }
             ViewportTool::Rotate => {
                 if let Some(Value::Vec3(value)) = node.params.0.get_mut(1) {
-                    value.y += delta.x * 0.35;
-                    if snap {
-                        value.y = (value.y / 5.0).round() * 5.0;
+                    if let Some((axis, direction, _)) = constraint {
+                        let amount = delta.dot(direction) * 0.35;
+                        let slot = match axis {
+                            0 => &mut value.x,
+                            1 => &mut value.y,
+                            _ => &mut value.z,
+                        };
+                        *slot += amount;
+                        if snap {
+                            *slot = (*slot / 5.0).round() * 5.0;
+                        }
+                    } else {
+                        value.y += delta.x * 0.35;
+                        if snap {
+                            value.y = (value.y / 5.0).round() * 5.0;
+                        }
                     }
                 }
             }
             ViewportTool::Scale => {
-                if let Some(Value::Float(value)) = node.params.0.get_mut(3) {
+                if let Some((axis, direction, _)) = constraint {
+                    if let Some(Value::Vec3(value)) = node.params.0.get_mut(2) {
+                        let factor = (1.0 + delta.dot(direction) * 0.006).clamp(0.9, 1.1);
+                        let slot = match axis {
+                            0 => &mut value.x,
+                            1 => &mut value.y,
+                            _ => &mut value.z,
+                        };
+                        *slot = (*slot * factor).clamp(0.01, 10.0);
+                        if snap {
+                            *slot = (*slot * 10.0).round() * 0.1;
+                        }
+                    }
+                } else if let Some(Value::Float(value)) = node.params.0.get_mut(3) {
                     *value *= (1.0 + delta.x * 0.006).clamp(0.9, 1.1);
                     *value = value.clamp(0.01, 10.0);
                     if snap {
@@ -2516,6 +2685,58 @@ fn arrange_nodes(graph: &mut Graph) {
     }
 }
 
+fn axis_vector(axis: usize) -> glam::Vec3 {
+    match axis {
+        0 => glam::Vec3::X,
+        1 => glam::Vec3::Y,
+        _ => glam::Vec3::Z,
+    }
+}
+
+/// The two world axes spanning the rotation ring around `axis`.
+fn ring_axes(axis: usize) -> (glam::Vec3, glam::Vec3) {
+    match axis {
+        0 => (glam::Vec3::Y, glam::Vec3::Z),
+        1 => (glam::Vec3::X, glam::Vec3::Z),
+        _ => (glam::Vec3::X, glam::Vec3::Y),
+    }
+}
+
+fn handle_length(geometry: &Geometry) -> f32 {
+    let bounds = geometry.bounds();
+    (bounds.max - bounds.min).max_element().clamp(0.4, 25.0) * 0.5
+}
+
+fn distance_to_segment(point: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let segment = b - a;
+    let length = segment.length_sq();
+    if length <= f32::EPSILON {
+        return point.distance(a);
+    }
+    let t = ((point - a).dot(segment) / length).clamp(0.0, 1.0);
+    point.distance(a + segment * t)
+}
+
+/// Screen direction and world scale of one handle axis, for constrained drags.
+fn axis_constraint(
+    geometry: Option<&Geometry>,
+    viewport: &crate::viewport::Viewport,
+    rect: egui::Rect,
+    axis: usize,
+) -> Option<(usize, Vec2, f32)> {
+    let geometry = geometry?;
+    let pivot = geometry.bounds().center();
+    let length = handle_length(geometry);
+    let from = viewport.screen_position(rect, pivot)?;
+    let tip = viewport.screen_position(rect, pivot + axis_vector(axis) * length)?;
+    let screen = tip - from;
+    let pixels = screen.length();
+    if pixels < 2.0 {
+        return None;
+    }
+    Some((axis, screen / pixels, length / pixels))
+}
+
 fn transform_in_chain(graph: &Graph, start: NodeId) -> Option<NodeId> {
     let mut current = Some(start);
     let mut visited = std::collections::HashSet::new();
@@ -2913,5 +3134,51 @@ mod tests {
         assert!(lit.point_count() > torus_points);
         assert_eq!(graph.active_camera, Some(camera));
         assert_eq!(light, graph.nodes()[2]);
+    }
+
+    #[test]
+    fn handle_hits_measure_distance_to_the_axis_line() {
+        assert_eq!(
+            distance_to_segment(
+                egui::Pos2::new(5.0, 0.0),
+                egui::Pos2::new(0.0, 0.0),
+                egui::Pos2::new(10.0, 0.0)
+            ),
+            0.0
+        );
+        assert!(
+            (distance_to_segment(
+                egui::Pos2::new(5.0, 3.0),
+                egui::Pos2::new(0.0, 0.0),
+                egui::Pos2::new(10.0, 0.0)
+            ) - 3.0)
+                .abs()
+                < 1e-4
+        );
+        // Past the end, the nearest point is the endpoint.
+        assert!(
+            (distance_to_segment(
+                egui::Pos2::new(20.0, 0.0),
+                egui::Pos2::new(0.0, 0.0),
+                egui::Pos2::new(10.0, 0.0)
+            ) - 10.0)
+                .abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn an_axis_constraint_maps_screen_drag_to_world_units() {
+        let viewport = crate::viewport::Viewport::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800.0, 600.0));
+        let grid = crate::geometry::grid_mesh(glam::Vec2::splat(2.0), 2);
+        for axis in 0..3 {
+            let (index, direction, world_per_pixel) =
+                axis_constraint(Some(&grid), &viewport, rect, axis).expect("a visible axis");
+            assert_eq!(index, axis);
+            assert!((direction.length() - 1.0).abs() < 1e-4);
+            assert!(world_per_pixel > 0.0);
+        }
+        assert!(axis_constraint(None, &viewport, rect, 0).is_none());
     }
 }
