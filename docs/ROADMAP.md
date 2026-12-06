@@ -25,7 +25,7 @@ advance.
 | Shading, materials, textures | per-vertex `Cd` and `pscale` only | ~2% |
 | Rendering | viewport shading only, no render engine | 0% |
 | File I/O | OBJ, STL, glTF/GLB, FBX meshes in; OBJ out; scene JSON | ~5% |
-| Viewport | grid, wireframe, ortho, four views, transform tools | ~15% |
+| Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
 | HDK/HDA/Engine | none | 0% |
 | **Overall** | | **~3%** |
@@ -70,7 +70,7 @@ implicit.
 | `Space`+`1`–`5` perspective / top / front / right / UV | `Space`+`1`–`4` and plain `1`–`4` | No UV view yet; needs UVs (M4) |
 | `1`–`5` selection modes (objects, points, edges, primitives, vertices) | the Select tool picks points and marquees; no explicit mode keys | Needs edges/primitives/vertices and the mode keys (M3) |
 | `F8` object/component toggle | none | Needs component selection modes (M3) |
-| `Space`+`B` single/quad viewports, `Space`+`E` view all | none | Needs multi-view layout mode |
+| `Space`+`B` single/quad viewports, `Space`+`E` view all | `Space`+`B` splits the scene view into persp/top/front/right | `Space`+`E` view all still missing |
 | `D` display options | supported | done |
 | `Q` repeat last tool | supported | done |
 | `Enter` node handles, `C` radial menu | `C` radial menu over the scene view | Node handles still missing |

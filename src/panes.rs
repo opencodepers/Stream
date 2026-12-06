@@ -167,6 +167,9 @@ impl PaneViewer<'_> {
         );
         let response = inner.inner;
         self.viewport_overlay(ui, viewport_rect);
+        // Picking works on the pane the live camera draws into; with the
+        // quad layout open that is the top-left perspective pane.
+        let pick_rect = self.viewport.perspective_rect(viewport_rect);
 
         // Selected points ride on the shaded image as component dots.
         if let Some(geometry) = &self.viewport.picked_geometry {
@@ -175,7 +178,7 @@ impl PaneViewer<'_> {
                 let Some(position) = geometry.positions.get(*point as usize) else {
                     continue;
                 };
-                let Some(screen) = self.viewport.screen_position(viewport_rect, *position) else {
+                let Some(screen) = self.viewport.screen_position(pick_rect, *position) else {
                     continue;
                 };
                 painter.circle_filled(screen, 4.0, theme::PRIMARY);
@@ -335,7 +338,7 @@ impl PaneViewer<'_> {
                     let additive = ui.input(|input| input.modifiers.shift);
                     let picked = match &self.geometry {
                         Some(geometry) if area.width() > 2.0 && area.height() > 2.0 => {
-                            self.viewport.points_in(viewport_rect, geometry, area)
+                            self.viewport.points_in(pick_rect, geometry, area)
                         }
                         _ => Vec::new(),
                     };
@@ -384,7 +387,7 @@ impl PaneViewer<'_> {
                 let picked = match (&self.geometry, pointer) {
                     (Some(geometry), Some(pointer)) => self
                         .viewport
-                        .pick_point(viewport_rect, geometry, pointer, 12.0)
+                        .pick_point(pick_rect, geometry, pointer, 12.0)
                         .map(|point| (point, Arc::clone(geometry))),
                     _ => None,
                 };
@@ -944,6 +947,11 @@ impl PaneViewer<'_> {
                         self.free_view(View::Right);
                         ui.close();
                     }
+                    theme::divider(ui);
+                    if theme::menu_item_shortcut(ui, "Quad view", "Space+B") {
+                        self.viewport.quad = !self.viewport.quad;
+                        ui.close();
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let help = icons::icon_button_sized(
@@ -971,6 +979,7 @@ impl PaneViewer<'_> {
                             "S/T/R/E  tools  ·  Esc  view tool",
                             "D  display options  ·  Q  repeat tool",
                             "1–4  perspective / top / front / right",
+                            "Space+B  quad view (persp / top / front / right)",
                         ] {
                             ui.label(
                                 RichText::new(line)

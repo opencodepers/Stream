@@ -8,16 +8,22 @@
 use std::sync::Arc;
 
 use eframe::egui_wgpu::{self, wgpu};
-use egui::Sense;
+use egui::{Align2, Sense};
 use glam::camera::rh::{proj, view};
 use glam::{Mat4, Vec3};
 
 use crate::geometry::Geometry;
 use crate::nodes::{CameraPose, LightData};
+use crate::theme;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLE_COUNT: u32 = 4;
 const VERTEX_STRIDE: u64 = 36;
+/// Each slot owns a render target and camera uniform, so the four panes of
+/// the quad view can share one paint callback type.
+const VIEW_SLOTS: usize = 4;
+const QUAD_GAP: f32 = 2.0;
+const QUAD_VIEWS: [View; VIEW_SLOTS] = [View::Perspective, View::Top, View::Front, View::Right];
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -105,7 +111,30 @@ fn projection_matrix(fov_y: f32, aspect: f32, ortho: bool, distance: f32) -> Mat
     )
 }
 
+impl View {
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Perspective => "persp",
+            View::Top => "top",
+            View::Front => "front",
+            View::Right => "right",
+        }
+    }
+}
+
 impl Camera {
+    /// A `Copy` sample for the paint callback.
+    fn snapshot(&self) -> CameraSnapshot {
+        CameraSnapshot {
+            target: self.target,
+            distance: self.distance,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            fov_y: self.fov_y,
+            ortho: self.ortho,
+        }
+    }
+
     pub fn eye(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
@@ -218,6 +247,8 @@ pub struct Viewport {
     pub picked_geometry: Option<Arc<Geometry>>,
     /// The marquee rectangle's origin while a box drag is in progress.
     pub marquee: Option<egui::Pos2>,
+    /// Houdini's four-pane layout: persp, top, front and right.
+    pub quad: bool,
 }
 
 impl Default for Viewport {
@@ -233,6 +264,7 @@ impl Default for Viewport {
             picked: Vec::new(),
             picked_geometry: None,
             marquee: None,
+            quad: false,
         }
     }
 }
@@ -273,27 +305,66 @@ impl Viewport {
             }
         }
 
-        let pixels_per_point = ui.ctx().pixels_per_point();
-        let size_px = [
-            ((rect.width() * pixels_per_point).round() as u32).max(1),
-            ((rect.height() * pixels_per_point).round() as u32).max(1),
-        ];
+        if self.quad {
+            self.quad_view(ui, rect, geometry);
+        } else {
+            let callback = self.callback(0, self.snapshot(), pixel_size(rect, ui), geometry);
+            ui.painter()
+                .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        }
 
+        response
+    }
+
+    /// Draw persp/top/front/right side by side, Houdini's Space+B layout.
+    fn quad_view(&self, ui: &mut egui::Ui, rect: egui::Rect, geometry: Option<Arc<Geometry>>) {
+        let cell = egui::Vec2::new(
+            (rect.width() - QUAD_GAP) * 0.5,
+            (rect.height() - QUAD_GAP) * 0.5,
+        );
+        for (slot, view) in QUAD_VIEWS.into_iter().enumerate() {
+            let offset = egui::Vec2::new(
+                (cell.x + QUAD_GAP) * (slot % 2) as f32,
+                (cell.y + QUAD_GAP) * (slot / 2) as f32,
+            );
+            let pane = egui::Rect::from_min_size(rect.min + offset, cell);
+            if pane.width() < 2.0 || pane.height() < 2.0 {
+                continue;
+            }
+            let callback = self.callback(
+                slot,
+                self.camera_sample(view),
+                pixel_size(pane, ui),
+                geometry.clone(),
+            );
+            ui.painter()
+                .add(egui_wgpu::Callback::new_paint_callback(pane, callback));
+            ui.painter().text(
+                pane.left_top() + egui::Vec2::splat(7.0),
+                Align2::LEFT_TOP,
+                view.label(),
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+        }
+    }
+
+    fn callback(
+        &self,
+        slot: usize,
+        camera: CameraSnapshot,
+        size_px: [u32; 2],
+        geometry: Option<Arc<Geometry>>,
+    ) -> ViewportCallback {
         let mut lights = [LightData::default(); 4];
         let mut light_count = 0;
         for light in self.lights.iter().take(4) {
             lights[light_count] = *light;
             light_count += 1;
         }
-        let callback = ViewportCallback {
-            camera: CameraSnapshot {
-                target: self.camera.target,
-                distance: self.camera.distance,
-                yaw: self.camera.yaw,
-                pitch: self.camera.pitch,
-                fov_y: self.camera.fov_y,
-                ortho: self.camera.ortho,
-            },
+        ViewportCallback {
+            slot,
+            camera,
             camera_override: self.camera_override,
             lights,
             light_count,
@@ -301,23 +372,39 @@ impl Viewport {
             wireframe: self.wireframe,
             grid: self.grid,
             size_px,
-        };
-        ui.painter()
-            .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        }
+    }
 
-        response
+    /// The camera that draws one pane. The live camera keeps its own pane so
+    /// orbiting stays direct; the other panes share its target and distance.
+    fn camera_sample(&self, view: View) -> CameraSnapshot {
+        if self.camera_override.is_none() && self.camera.view == view {
+            return self.snapshot();
+        }
+        let mut camera = Camera::default();
+        camera.target = self.camera.target;
+        camera.distance = self.camera.distance;
+        camera.fov_y = self.camera.fov_y;
+        camera.set_view(view);
+        camera.snapshot()
+    }
+
+    /// The pane that picking and the live camera act on. In the quad layout
+    /// that is the top-left perspective pane.
+    pub fn perspective_rect(&self, rect: egui::Rect) -> egui::Rect {
+        if !self.quad {
+            return rect;
+        }
+        let cell = egui::Vec2::new(
+            (rect.width() - QUAD_GAP) * 0.5,
+            (rect.height() - QUAD_GAP) * 0.5,
+        );
+        egui::Rect::from_min_size(rect.min, cell)
     }
 
     /// The free camera as a `Copy` sample, which owns the projection maths.
     fn snapshot(&self) -> CameraSnapshot {
-        CameraSnapshot {
-            target: self.camera.target,
-            distance: self.camera.distance,
-            yaw: self.camera.yaw,
-            pitch: self.camera.pitch,
-            fov_y: self.camera.fov_y,
-            ortho: self.camera.ortho,
-        }
+        self.camera.snapshot()
     }
 
     /// The world-space eye of the active camera, free or overridden.
@@ -452,12 +539,12 @@ pub struct ViewportResources {
     wire_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
-    camera_buffer: wgpu::Buffer,
-    camera_bind_group: wgpu::BindGroup,
+    camera_buffers: [wgpu::Buffer; VIEW_SLOTS],
+    camera_bind_groups: [wgpu::BindGroup; VIEW_SLOTS],
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     target_format: wgpu::TextureFormat,
-    target: Option<Target>,
+    targets: [Option<Target>; VIEW_SLOTS],
     mesh: MeshBuffers,
 }
 
@@ -715,20 +802,24 @@ impl ViewportResources {
             cache: None,
         });
 
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("camera uniform"),
-            size: std::mem::size_of::<CameraUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let camera_buffers: [wgpu::Buffer; VIEW_SLOTS] = std::array::from_fn(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("camera uniform"),
+                size: std::mem::size_of::<CameraUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
 
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("camera bind group"),
-            layout: &camera_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
+        let camera_bind_groups: [wgpu::BindGroup; VIEW_SLOTS] = std::array::from_fn(|slot| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("camera bind group"),
+                layout: &camera_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buffers[slot].as_entire_binding(),
+                }],
+            })
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -743,18 +834,18 @@ impl ViewportResources {
             wire_pipeline,
             grid_pipeline,
             blit_pipeline,
-            camera_buffer,
-            camera_bind_group,
+            camera_buffers,
+            camera_bind_groups,
             blit_layout,
             sampler,
             target_format,
-            target: None,
+            targets: [None, None, None, None],
             mesh: MeshBuffers::default(),
         }
     }
 
-    fn ensure_target(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        if let Some(target) = &self.target {
+    fn ensure_target(&mut self, device: &wgpu::Device, slot: usize, width: u32, height: u32) {
+        if let Some(target) = &self.targets[slot] {
             if target.width == width && target.height == height {
                 return;
             }
@@ -812,7 +903,7 @@ impl ViewportResources {
             ],
         });
 
-        self.target = Some(Target {
+        self.targets[slot] = Some(Target {
             width,
             height,
             msaa_view: msaa.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -944,11 +1035,12 @@ impl ViewportResources {
         callback: &ViewportCallback,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        let slot = callback.slot.min(VIEW_SLOTS - 1);
         let [width, height] = callback.size_px;
         if width == 0 || height == 0 {
             return;
         }
-        self.ensure_target(device, width, height);
+        self.ensure_target(device, slot, width, height);
 
         match &callback.geometry {
             Some(geometry) => {
@@ -1006,9 +1098,9 @@ impl ViewportResources {
             lights,
             light_count: [callback.light_count as f32, 0.0, 0.0, 0.0],
         };
-        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        queue.write_buffer(&self.camera_buffers[slot], 0, bytemuck::bytes_of(&uniform));
 
-        let Some(target) = &self.target else {
+        let Some(target) = &self.targets[slot] else {
             return;
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1042,7 +1134,7 @@ impl ViewportResources {
 
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, width, height);
-        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(0, &self.camera_bind_groups[slot], &[]);
 
         if callback.grid {
             pass.set_pipeline(&self.grid_pipeline);
@@ -1075,8 +1167,8 @@ impl ViewportResources {
         }
     }
 
-    fn paint(&self, pass: &mut wgpu::RenderPass<'static>) {
-        let Some(target) = &self.target else {
+    fn paint(&self, pass: &mut wgpu::RenderPass<'static>, slot: usize) {
+        let Some(target) = self.targets.get(slot).and_then(Option::as_ref) else {
             return;
         };
         pass.set_pipeline(&self.blit_pipeline);
@@ -1085,8 +1177,18 @@ impl ViewportResources {
     }
 }
 
+/// The render target and camera uniform a callback draws with.
+fn pixel_size(rect: egui::Rect, ui: &egui::Ui) -> [u32; 2] {
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    [
+        ((rect.width() * pixels_per_point).round() as u32).max(1),
+        ((rect.height() * pixels_per_point).round() as u32).max(1),
+    ]
+}
+
 /// The per frame paint callback handed to egui.
 struct ViewportCallback {
+    slot: usize,
     camera: CameraSnapshot,
     camera_override: Option<CameraPose>,
     lights: [LightData; 4],
@@ -1119,7 +1221,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         callback_resources: &egui_wgpu::CallbackResources,
     ) {
         if let Some(resources) = callback_resources.get::<ViewportResources>() {
-            resources.paint(render_pass);
+            resources.paint(render_pass, self.slot);
         }
     }
 }
@@ -1160,6 +1262,27 @@ mod tests {
         assert_eq!(viewport.points_in(frame(), &geometry, area), vec![0]);
         let corner = egui::Rect::from_min_size(frame().min, egui::vec2(10.0, 10.0));
         assert!(viewport.points_in(frame(), &geometry, corner).is_empty());
+    }
+
+    #[test]
+    fn the_quad_layout_splits_into_four_panes() {
+        let mut viewport = Viewport::default();
+        let outer = frame();
+        assert_eq!(viewport.perspective_rect(outer), outer);
+        viewport.quad = true;
+        let perspective = viewport.perspective_rect(outer);
+        assert_eq!(perspective.min, outer.min);
+        assert!((perspective.width() * 2.0 + super::QUAD_GAP - outer.width()).abs() < 0.01);
+        assert!((perspective.height() * 2.0 + super::QUAD_GAP - outer.height()).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_quad_panes_use_their_own_views() {
+        let viewport = Viewport::default();
+        assert!(!viewport.camera_sample(super::View::Perspective).ortho);
+        assert!(viewport.camera_sample(super::View::Top).ortho);
+        assert!(viewport.camera_sample(super::View::Front).ortho);
+        assert!(viewport.camera_sample(super::View::Right).ortho);
     }
 
     #[test]

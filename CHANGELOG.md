@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- `Space`+`B` (or View ▸ Quad View) splits the scene view into
+  persp/top/front/right panes. Each pane gets its own render target and
+  camera uniform, and picking keeps working on the perspective pane.
 - Named point attributes and point groups (`src/attributes.rs`): `Geometry` carries
   float and vector attribute columns and group member lists, defaulted in scene
   JSON so a 0.1.1 scene still opens. Group specs accept `0-10 14`, `*` and clamp
