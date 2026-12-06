@@ -180,6 +180,7 @@ enum Action {
     ToggleGrid,
     ToggleOrtho,
     ToggleQuad,
+    ToggleParameters,
     KeyAllChannels,
     RepeatTool,
     DisplayOptions,
@@ -312,6 +313,8 @@ pub struct App {
     scroll_shelf: bool,
     range_memory: Option<(f32, f32)>,
     display_options: bool,
+    /// Houdini's P: a floating parameter pane for the selected operator.
+    parameters_window: bool,
     last_tool: Option<ShelfTool>,
 }
 
@@ -390,6 +393,7 @@ impl App {
             scroll_shelf: false,
             range_memory: None,
             display_options: false,
+            parameters_window: false,
             last_tool: None,
         }
     }
@@ -738,6 +742,7 @@ impl App {
                 self.viewport.camera.ortho = !self.viewport.camera.ortho;
             }
             Action::ToggleQuad => self.viewport.quad = !self.viewport.quad,
+            Action::ToggleParameters => self.parameters_window = !self.parameters_window,
             Action::KeyAllChannels => mutated = self.key_all_channels(ctx),
             Action::OpenPane(pane) => self.ensure_pane(pane),
             Action::ResetLayout => {
@@ -797,6 +802,7 @@ impl App {
             letter_w,
             letter_o,
             letter_n,
+            letter_p,
             key_all,
         ) = ctx.input(|input| {
             (
@@ -810,6 +816,9 @@ impl App {
                 input.key_pressed(egui::Key::W),
                 input.key_pressed(egui::Key::O) && !input.modifiers.shift,
                 input.key_pressed(egui::Key::N),
+                input.key_pressed(egui::Key::P)
+                    && !input.modifiers.shift
+                    && !input.modifiers.command,
                 input.modifiers.shift && input.key_pressed(egui::Key::K),
             )
         });
@@ -1033,6 +1042,9 @@ impl App {
         if letter_d {
             self.display_options = !self.display_options;
         }
+        if letter_p {
+            self.parameters_window = !self.parameters_window;
+        }
         if letter_q {
             if let Some(tool) = self.last_tool {
                 mutated |= self.use_shelf_tool(ctx, tool);
@@ -1142,6 +1154,106 @@ impl App {
         if !open {
             self.display_options = false;
         }
+    }
+
+    /// Houdini's P pane: the selected operator's parameters in a window that
+    /// floats above the workspace and can be dragged anywhere.
+    fn floating_parameters(&mut self, ctx: &egui::Context) -> bool {
+        if !self.parameters_window {
+            return false;
+        }
+        let mut open = true;
+        let mut mutated = false;
+        egui::Window::new(
+            RichText::new("Parameters")
+                .font(theme::headline_small())
+                .color(theme::ON_SURFACE),
+        )
+        .id(egui::Id::unique("floating-parameters"))
+        .open(&mut open)
+        .collapsible(true)
+        .resizable(true)
+        .default_size([320.0, 420.0])
+        .frame(
+            egui::Frame::new()
+                .fill(theme::SURFACE_CONTAINER)
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12)),
+        )
+        .show(ctx, |ui| mutated |= self.floating_parameters_body(ui));
+        if !open {
+            self.parameters_window = false;
+        }
+        mutated
+    }
+
+    fn floating_parameters_body(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(id) = self.selected else {
+            ui.label(
+                RichText::new("No operator selected")
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            return false;
+        };
+        let Some(node) = self.graph.node(id) else {
+            self.selected = None;
+            return false;
+        };
+        let kind = node.kind;
+        let mut title = node.title.clone();
+        let mut params = node.params.clone();
+        let mut anim = node.anim.clone();
+        let mut displayed = self.graph.display == Some(id);
+        let frame = self.timeline.frame;
+        let path = format!("/obj/{}", title.to_lowercase().replace(' ', "_"));
+
+        let mut changed = false;
+        let mut display_change = false;
+        let mut reset = false;
+
+        ui.spacing_mut().item_spacing.y = 8.0;
+        changed |= theme::name_field(ui, &mut title, "Operator name").changed();
+        ui.label(
+            RichText::new(&path)
+                .font(theme::mono(9.5))
+                .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.72)),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            theme::overline(ui, "Parameters");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::text_button(ui, "Reset") {
+                    reset = true;
+                }
+                if theme::chip(ui, "Display", displayed) {
+                    displayed = !displayed;
+                    display_change = true;
+                }
+            });
+        });
+        ui.style_mut().override_font_id = Some(theme::mono(10.5));
+        changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
+
+        if reset {
+            params = nodes::defaults(kind);
+            anim.clear();
+            changed = true;
+        }
+        if changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.title = title;
+                node.params = params;
+                node.anim = anim;
+            }
+            self.graph.touch(id);
+        }
+        if display_change {
+            self.graph
+                .set_display(if displayed { Some(id) } else { None });
+            changed = true;
+        }
+        changed
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
@@ -1294,6 +1406,10 @@ impl App {
                 }
                 if theme::menu_item_shortcut(ui, "Quad View", "Space+B") {
                     action = Some(Action::ToggleQuad);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Floating Parameter Pane…", "P") {
+                    action = Some(Action::ToggleParameters);
                     ui.close();
                 }
                 theme::divider(ui);
@@ -2997,6 +3113,7 @@ impl App {
             self.notify(&ctx, message);
         }
         mutated |= mutated_dock;
+        mutated |= self.floating_parameters(&ctx);
 
         if self.auto_update {
             self.graph.set_frame(self.timeline.frame);
