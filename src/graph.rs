@@ -86,6 +86,15 @@ impl NetworkNote {
     }
 }
 
+/// A Houdini-style network box: a labelled rectangle around a set of nodes
+/// that moves them together. The bounds are recomputed from the members, so
+/// the box follows edits to the graph.
+#[derive(Clone)]
+pub struct NetworkBox {
+    pub title: String,
+    pub nodes: Vec<NodeId>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SceneNode {
     title: String,
@@ -96,6 +105,13 @@ struct SceneNode {
     anim: Anim,
     #[serde(default)]
     bypass: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SceneBox {
+    title: String,
+    #[serde(default)]
+    nodes: Vec<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +136,8 @@ struct Scene {
     playback: Playback,
     #[serde(default)]
     notes: Vec<NetworkNote>,
+    #[serde(default)]
+    boxes: Vec<SceneBox>,
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -130,6 +148,7 @@ pub struct Graph {
     pub display: Option<NodeId>,
     pub active_camera: Option<NodeId>,
     pub notes: Vec<NetworkNote>,
+    pub boxes: Vec<NetworkBox>,
     cache: HashMap<NodeId, CacheEntry>,
     frame: f32,
 }
@@ -147,6 +166,7 @@ impl Graph {
             display: None,
             active_camera: None,
             notes: Vec::new(),
+            boxes: Vec::new(),
             cache: HashMap::new(),
             frame: 1.0,
         }
@@ -613,6 +633,19 @@ impl Graph {
             active_camera: self.active_camera.and_then(|id| index_of.get(&id).copied()),
             playback: *playback,
             notes: self.notes.clone(),
+            boxes: self
+                .boxes
+                .iter()
+                .map(|group| SceneBox {
+                    title: group.title.clone(),
+                    nodes: group
+                        .nodes
+                        .iter()
+                        .filter_map(|id| index_of.get(id).copied())
+                        .collect(),
+                })
+                .filter(|group| !group.nodes.is_empty())
+                .collect(),
         };
 
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
@@ -669,6 +702,21 @@ impl Graph {
                 note.size[0] = note.size[0].clamp(100.0, 900.0);
                 note.size[1] = note.size[1].clamp(48.0, 600.0);
                 note
+            })
+            .collect();
+        graph.boxes = scene
+            .boxes
+            .into_iter()
+            .filter_map(|group| {
+                let nodes: Vec<NodeId> = group
+                    .nodes
+                    .iter()
+                    .filter_map(|index| ids.get(*index).copied())
+                    .collect();
+                (!nodes.is_empty()).then(|| NetworkBox {
+                    title: group.title,
+                    nodes,
+                })
             })
             .collect();
 
@@ -742,6 +790,26 @@ mod tests {
         assert_eq!(restored.notes[0].text, "Lights here");
         assert_eq!(restored.notes[0].pos, [12.0, 34.0]);
         assert_eq!(restored.notes[0].size, graph.notes[0].size);
+    }
+
+    #[test]
+    fn network_boxes_round_trip_with_their_members() {
+        let mut graph = Graph::new();
+        let cube = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let peak = graph.add_node(NodeKind::Peak, [0.0, 100.0]);
+        graph.boxes.push(NetworkBox {
+            title: "shaping".to_string(),
+            nodes: vec![cube, peak],
+        });
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (restored, _) = Graph::from_scene_json(&text).expect("deserialize scene");
+        assert_eq!(restored.boxes.len(), 1);
+        assert_eq!(restored.boxes[0].title, "shaping");
+        assert_eq!(restored.boxes[0].nodes.len(), 2);
+        assert_eq!(restored.boxes[0].nodes[0], restored.nodes()[0]);
+        assert_eq!(restored.boxes[0].nodes[1], restored.nodes()[1]);
     }
 
     #[test]

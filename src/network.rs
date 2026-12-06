@@ -7,7 +7,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 
-use crate::graph::{Graph, NetworkNote, NodeId};
+use crate::graph::{Graph, NetworkBox, NetworkNote, NodeId};
 use crate::nodes::{Category, NodeKind};
 use crate::shelf::ShelfTool;
 use crate::theme;
@@ -27,8 +27,12 @@ pub struct NetworkEditor {
     pub fit: bool,
     /// Set by Shift+P; the editor leaves a sticky note at the pointer.
     pub note_requested: bool,
+    /// Set by Shift+O; the editor boxes the selected node.
+    pub box_requested: bool,
     /// The note whose header is being dragged.
     dragging_note: Option<usize>,
+    /// The network box whose label band is being dragged.
+    dragging_box: Option<usize>,
     /// Frame the first node added to an empty network so it cannot land under
     /// the pane edge on a short layout.
     last_node_count: usize,
@@ -72,7 +76,9 @@ impl NetworkEditor {
             // Frame the startup network on the first paint.
             fit: true,
             note_requested: false,
+            box_requested: false,
             dragging_note: None,
+            dragging_box: None,
             last_node_count: 0,
             #[cfg(test)]
             rect: Rect::ZERO,
@@ -226,6 +232,23 @@ impl NetworkEditor {
         }
         let mut hovered_note = false;
         self.paint_notes(ui, &painter, rect, graph, &mut mutated, &mut hovered_note);
+
+        // ---- network boxes ---------------------------------------------------
+        if std::mem::take(&mut self.box_requested) {
+            let members: Vec<NodeId> = match *selected {
+                Some(id) => vec![id],
+                None => graph.display.into_iter().collect(),
+            };
+            if !members.is_empty() {
+                graph.boxes.push(NetworkBox {
+                    title: format!("box{}", graph.boxes.len() + 1),
+                    nodes: members,
+                });
+                mutated = true;
+            }
+        }
+        let mut hovered_box = false;
+        self.paint_boxes(ui, &painter, rect, graph, &mut hovered_box, &mut mutated);
 
         let ids = graph.nodes();
 
@@ -415,8 +438,10 @@ impl NetworkEditor {
             || (response.dragged_by(egui::PointerButton::Primary)
                 && hovered_node.is_none()
                 && !hovered_note
+                && !hovered_box
                 && self.dragging_node.is_none()
-                && self.dragging_note.is_none());
+                && self.dragging_note.is_none()
+                && self.dragging_box.is_none());
         if pan_drag {
             self.pan += ui.input(|input| input.pointer.delta());
         }
@@ -518,6 +543,116 @@ impl NetworkEditor {
         mutated |= self.draw_create_menu(ui, graph, selected);
         mutated |= self.draw_node_menu(ui, graph, selected);
         mutated
+    }
+
+    /// Draw the network boxes behind the nodes and drag all their members
+    /// from the label band.
+    fn paint_boxes(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        graph: &mut Graph,
+        hovered_box: &mut bool,
+        mutated: &mut bool,
+    ) {
+        let zoom = self.zoom;
+        let mut remove = None;
+        for index in 0..graph.boxes.len() {
+            let mut min = Pos2::new(f32::INFINITY, f32::INFINITY);
+            let mut max = Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for id in &graph.boxes[index].nodes {
+                if let Some(node_rect) = self.node_rect(rect, graph, *id) {
+                    min = min.min(node_rect.min);
+                    max = max.max(node_rect.max);
+                }
+            }
+            if !min.x.is_finite() || !max.x.is_finite() {
+                continue;
+            }
+            let pad = 14.0 * zoom.max(0.5);
+            let screen =
+                Rect::from_min_max(min - Vec2::new(pad, pad + 14.0), max + Vec2::splat(pad));
+            if !rect.intersects(screen) {
+                continue;
+            }
+            let band_height = 16.0 * zoom.max(0.6);
+            let band = Rect::from_min_size(screen.min, Vec2::new(screen.width(), band_height));
+            painter.rect_filled(
+                screen,
+                CornerRadius::same(theme::SHAPE_S),
+                theme::PRIMARY.gamma_multiply(0.05),
+            );
+            painter.rect_stroke(
+                screen,
+                CornerRadius::same(theme::SHAPE_S),
+                Stroke::new(1.0, theme::PRIMARY.gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
+            let title = graph.boxes[index].title.clone();
+            painter.text(
+                band.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                &title,
+                theme::micro(),
+                theme::PRIMARY,
+            );
+
+            let close = Rect::from_center_size(
+                Pos2::new(screen.right() - 9.0, band.center().y),
+                Vec2::splat(12.0),
+            );
+            painter.text(
+                close.center(),
+                Align2::CENTER_CENTER,
+                "×",
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+            if ui
+                .interact(
+                    close,
+                    egui::Id::unique(("sop-box-close", index)),
+                    Sense::click(),
+                )
+                .clicked()
+            {
+                remove = Some(index);
+                continue;
+            }
+
+            let band_response = ui.interact(
+                band,
+                egui::Id::unique(("sop-box", index)),
+                Sense::click_and_drag(),
+            );
+            if band_response.hovered() || band_response.dragged() {
+                *hovered_box = true;
+            }
+            if band_response.drag_started() {
+                self.dragging_box = Some(index);
+            }
+            if band_response.dragged() && self.dragging_box == Some(index) {
+                let delta = ui.input(|input| input.pointer.delta());
+                if delta != Vec2::ZERO {
+                    for id in graph.boxes[index].nodes.clone() {
+                        if let Some(node) = graph.node_mut(id) {
+                            node.pos[0] += delta.x / zoom;
+                            node.pos[1] += delta.y / zoom;
+                        }
+                    }
+                    *mutated = true;
+                }
+            }
+            if band_response.drag_stopped() {
+                self.dragging_box = None;
+            }
+        }
+        if let Some(index) = remove {
+            graph.boxes.remove(index);
+            *mutated = true;
+            self.dragging_box = None;
+        }
     }
 
     /// Draw the sticky notes behind the nodes, and handle their header drag,
@@ -1270,5 +1405,34 @@ mod tests {
         let expected = network.to_graph(rect, pointer);
         assert!((graph.notes[0].pos[0] - expected.x).abs() < 0.01);
         assert!((graph.notes[0].pos[1] - expected.y).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_network_box_groups_the_selected_node() {
+        let ctx = context();
+        let mut network = NetworkEditor::new();
+        let mut graph = Graph::new();
+        let id = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let mut selected = Some(id);
+        network_frame(
+            &ctx,
+            &mut network,
+            &mut graph,
+            &mut selected,
+            0.4,
+            Vec::new(),
+        );
+        network.box_requested = true;
+        network_frame(
+            &ctx,
+            &mut network,
+            &mut graph,
+            &mut selected,
+            0.5,
+            Vec::new(),
+        );
+        assert_eq!(graph.boxes.len(), 1);
+        assert_eq!(graph.boxes[0].nodes, vec![id]);
+        assert_eq!(graph.boxes[0].title, "box1");
     }
 }
