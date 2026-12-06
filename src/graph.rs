@@ -67,6 +67,25 @@ struct CacheEntry {
     geometry: Arc<Geometry>,
 }
 
+/// A Houdini-style sticky note in the network editor. Notes live beside the
+/// nodes, so they save with the scene and inside undo snapshots.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NetworkNote {
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub text: String,
+}
+
+impl NetworkNote {
+    pub fn new(pos: [f32; 2]) -> Self {
+        Self {
+            pos,
+            size: [200.0, 72.0],
+            text: "Note".to_string(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct SceneNode {
     title: String,
@@ -99,6 +118,8 @@ struct Scene {
     active_camera: Option<usize>,
     #[serde(default)]
     playback: Playback,
+    #[serde(default)]
+    notes: Vec<NetworkNote>,
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -108,6 +129,7 @@ pub struct Graph {
     pub g: StableDiGraph<Node, u32>,
     pub display: Option<NodeId>,
     pub active_camera: Option<NodeId>,
+    pub notes: Vec<NetworkNote>,
     cache: HashMap<NodeId, CacheEntry>,
     frame: f32,
 }
@@ -124,6 +146,7 @@ impl Graph {
             g: StableDiGraph::new(),
             display: None,
             active_camera: None,
+            notes: Vec::new(),
             cache: HashMap::new(),
             frame: 1.0,
         }
@@ -589,6 +612,7 @@ impl Graph {
             display: self.display.and_then(|id| index_of.get(&id).copied()),
             active_camera: self.active_camera.and_then(|id| index_of.get(&id).copied()),
             playback: *playback,
+            notes: self.notes.clone(),
         };
 
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
@@ -637,6 +661,16 @@ impl Graph {
                     .node(*id)
                     .is_some_and(|node| node.kind == NodeKind::Camera)
             });
+        graph.notes = scene
+            .notes
+            .into_iter()
+            .filter(|note| note.pos.iter().all(|value| value.is_finite()))
+            .map(|mut note| {
+                note.size[0] = note.size[0].clamp(100.0, 900.0);
+                note.size[1] = note.size[1].clamp(48.0, 600.0);
+                note
+            })
+            .collect();
 
         let mut playback = scene.playback;
         playback.clamp();
@@ -693,6 +727,21 @@ mod tests {
             peaked.positions
         );
         assert!(!graph.toggle_bypass(NodeId::new(99)), "a stale node");
+    }
+
+    #[test]
+    fn sticky_notes_round_trip_with_the_scene() {
+        let mut graph = Graph::new();
+        graph.notes.push(NetworkNote::new([12.0, 34.0]));
+        graph.notes[0].text = "Lights here".to_string();
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (restored, _) = Graph::from_scene_json(&text).expect("deserialize scene");
+        assert_eq!(restored.notes.len(), 1);
+        assert_eq!(restored.notes[0].text, "Lights here");
+        assert_eq!(restored.notes[0].pos, [12.0, 34.0]);
+        assert_eq!(restored.notes[0].size, graph.notes[0].size);
     }
 
     #[test]

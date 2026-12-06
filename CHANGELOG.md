@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Network sticky notes (`Shift+P`): a draggable, resizable card with inline
+  text and a close chip, drawn behind the nodes and saved with the scene.
+  `=` adds a File SOP in the network, matching Houdini.
 - `Space`+`B` (or View ▸ Quad View) splits the scene view into
   persp/top/front/right panes. Each pane gets its own render target and
   camera uniform, and picking keeps working on the perspective pane.

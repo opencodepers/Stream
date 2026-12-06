@@ -821,6 +821,16 @@ impl App {
                 input.key_pressed(egui::Key::Q) && !input.modifiers.command,
             )
         });
+        // Houdini's network keys: Shift+P leaves a sticky note and `=` adds a
+        // File SOP.
+        let (note_key, file_key) = ctx.input(|input| {
+            (
+                input.modifiers.shift
+                    && !input.modifiers.command
+                    && input.key_pressed(egui::Key::P),
+                !input.modifiers.command && input.key_pressed(egui::Key::Equals),
+            )
+        });
         let (view_one, view_two, view_three, view_four) = ctx.input(|input| {
             (
                 input.key_pressed(egui::Key::Num1),
@@ -1024,6 +1034,12 @@ impl App {
             if let Some(tool) = self.last_tool {
                 mutated |= self.use_shelf_tool(ctx, tool);
             }
+        }
+        if note_key {
+            self.network.note_requested = true;
+        }
+        if file_key {
+            mutated |= self.apply(ctx, Action::AddNode(NodeKind::File));
         }
         if view_one {
             self.free_view(View::Perspective);

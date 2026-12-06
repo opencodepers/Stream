@@ -7,7 +7,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 
-use crate::graph::{Graph, NodeId};
+use crate::graph::{Graph, NetworkNote, NodeId};
 use crate::nodes::{Category, NodeKind};
 use crate::shelf::ShelfTool;
 use crate::theme;
@@ -25,6 +25,10 @@ pub struct NetworkEditor {
     dragging_node: Option<NodeId>,
     /// Set by the Home shortcut; the editor fits the network on the next frame.
     pub fit: bool,
+    /// Set by Shift+P; the editor leaves a sticky note at the pointer.
+    pub note_requested: bool,
+    /// The note whose header is being dragged.
+    dragging_note: Option<usize>,
     /// Frame the first node added to an empty network so it cannot land under
     /// the pane edge on a short layout.
     last_node_count: usize,
@@ -67,6 +71,8 @@ impl NetworkEditor {
             dragging_node: None,
             // Frame the startup network on the first paint.
             fit: true,
+            note_requested: false,
+            dragging_note: None,
             last_node_count: 0,
             #[cfg(test)]
             rect: Rect::ZERO,
@@ -205,6 +211,21 @@ impl NetworkEditor {
             self.fit_network(rect, graph);
         }
         let tab_requested = std::mem::take(&mut self.tab_requested);
+
+        // ---- sticky notes ----------------------------------------------------
+        if std::mem::take(&mut self.note_requested) {
+            let pointer = ui
+                .input(|input| input.pointer.hover_pos())
+                .filter(|pos| rect.contains(*pos))
+                .unwrap_or(rect.center());
+            let graph_pos = self.to_graph(rect, pointer);
+            graph
+                .notes
+                .push(NetworkNote::new([graph_pos.x, graph_pos.y]));
+            mutated = true;
+        }
+        let mut hovered_note = false;
+        self.paint_notes(ui, &painter, rect, graph, &mut mutated, &mut hovered_note);
 
         let ids = graph.nodes();
 
@@ -393,7 +414,9 @@ impl NetworkEditor {
         let pan_drag = response.dragged_by(egui::PointerButton::Middle)
             || (response.dragged_by(egui::PointerButton::Primary)
                 && hovered_node.is_none()
-                && self.dragging_node.is_none());
+                && !hovered_note
+                && self.dragging_node.is_none()
+                && self.dragging_note.is_none());
         if pan_drag {
             self.pan += ui.input(|input| input.pointer.delta());
         }
@@ -495,6 +518,155 @@ impl NetworkEditor {
         mutated |= self.draw_create_menu(ui, graph, selected);
         mutated |= self.draw_node_menu(ui, graph, selected);
         mutated
+    }
+
+    /// Draw the sticky notes behind the nodes, and handle their header drag,
+    /// corner resize, inline text and close chip.
+    fn paint_notes(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        graph: &mut Graph,
+        mutated: &mut bool,
+        hovered_note: &mut bool,
+    ) {
+        let zoom = self.zoom;
+        let mut remove = None;
+        for index in 0..graph.notes.len() {
+            let (pos, size) = {
+                let note = &graph.notes[index];
+                (note.pos, note.size)
+            };
+            let screen = Rect::from_min_size(
+                self.to_screen(rect, Pos2::new(pos[0], pos[1])),
+                Vec2::new(size[0], size[1]) * zoom,
+            );
+            if !rect.intersects(screen) {
+                continue;
+            }
+            let header_height = 16.0 * zoom.max(0.6);
+            let header = Rect::from_min_size(screen.min, Vec2::new(screen.width(), header_height));
+            let body = Rect::from_min_max(
+                screen.min + Vec2::new(6.0, header_height + 2.0),
+                screen.max - Vec2::splat(6.0),
+            );
+
+            painter.rect_filled(
+                screen,
+                CornerRadius::same(theme::SHAPE_S),
+                theme::TERTIARY.gamma_multiply(0.14),
+            );
+            painter.rect_stroke(
+                screen,
+                CornerRadius::same(theme::SHAPE_S),
+                Stroke::new(1.0, theme::TERTIARY.gamma_multiply(0.55)),
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                header,
+                CornerRadius::same(theme::SHAPE_S),
+                theme::TERTIARY.gamma_multiply(0.24),
+            );
+            painter.text(
+                header.left_center() + Vec2::new(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                "note",
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+
+            let close = Rect::from_center_size(
+                Pos2::new(screen.right() - 9.0, screen.top() + header_height * 0.5),
+                Vec2::splat(12.0),
+            );
+            painter.text(
+                close.center(),
+                Align2::CENTER_CENTER,
+                "×",
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+            if ui
+                .interact(
+                    close,
+                    egui::Id::unique(("sop-note-close", index)),
+                    Sense::click(),
+                )
+                .clicked()
+            {
+                remove = Some(index);
+                continue;
+            }
+
+            let header_response = ui.interact(
+                header,
+                egui::Id::unique(("sop-note", index)),
+                Sense::click_and_drag(),
+            );
+            if header_response.hovered() || header_response.dragged() {
+                *hovered_note = true;
+            }
+            if header_response.drag_started() {
+                self.dragging_note = Some(index);
+            }
+            if header_response.dragged() && self.dragging_note == Some(index) {
+                let delta = ui.input(|input| input.pointer.delta());
+                if delta != Vec2::ZERO {
+                    if let Some(note) = graph.notes.get_mut(index) {
+                        note.pos[0] = pos[0] + delta.x / zoom;
+                        note.pos[1] = pos[1] + delta.y / zoom;
+                    }
+                    *mutated = true;
+                }
+            }
+            if header_response.drag_stopped() {
+                self.dragging_note = None;
+            }
+
+            let grip = Rect::from_min_size(screen.max - Vec2::splat(12.0), Vec2::splat(12.0));
+            painter.line_segment(
+                [
+                    grip.right_bottom() - Vec2::new(9.0, 1.0),
+                    grip.right_bottom() - Vec2::new(1.0, 9.0),
+                ],
+                Stroke::new(1.0, theme::TERTIARY.gamma_multiply(0.7)),
+            );
+            let grip_response = ui.interact(
+                grip,
+                egui::Id::unique(("sop-note-grip", index)),
+                Sense::drag(),
+            );
+            if grip_response.hovered() || grip_response.dragged() {
+                *hovered_note = true;
+            }
+            if grip_response.dragged() {
+                let delta = ui.input(|input| input.pointer.delta());
+                if let Some(note) = graph.notes.get_mut(index) {
+                    note.size[0] = (size[0] + delta.x / zoom).clamp(100.0, 900.0);
+                    note.size[1] = (size[1] + delta.y / zoom).clamp(48.0, 600.0);
+                }
+                *mutated = true;
+            }
+
+            if body.width() > 20.0 && body.height() > 10.0 {
+                let note = &mut graph.notes[index];
+                let editor = egui::TextEdit::multiline(&mut note.text)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(body.width())
+                    .font(theme::body_small())
+                    .text_color(theme::ON_SURFACE);
+                let response = ui.put(body, editor);
+                if response.contains_pointer() || response.has_focus() {
+                    *hovered_note = true;
+                }
+            }
+        }
+        if let Some(index) = remove {
+            graph.notes.remove(index);
+            *mutated = true;
+            self.dragging_note = None;
+        }
     }
 
     fn draw_backdrop(&self, painter: &egui::Painter, rect: Rect) {
@@ -1066,5 +1238,37 @@ mod tests {
         assert!(!network.fit, "the add-fit must stay cancelled");
         assert_eq!(network.pan, pan_before, "the next frame must not pan");
         assert_eq!(network.zoom, zoom_before, "the next frame must not zoom");
+    }
+
+    #[test]
+    fn a_sticky_note_lands_under_the_pointer() {
+        let ctx = context();
+        let mut network = NetworkEditor::new();
+        let mut graph = Graph::new();
+        let mut selected = None;
+        network_frame(
+            &ctx,
+            &mut network,
+            &mut graph,
+            &mut selected,
+            0.4,
+            Vec::new(),
+        );
+        let rect = network.rect;
+        let pointer = rect.center();
+        network.note_requested = true;
+        let mutated = network_frame(
+            &ctx,
+            &mut network,
+            &mut graph,
+            &mut selected,
+            0.5,
+            vec![egui::Event::PointerMoved(pointer)],
+        );
+        assert!(mutated);
+        assert_eq!(graph.notes.len(), 1);
+        let expected = network.to_graph(rect, pointer);
+        assert!((graph.notes[0].pos[0] - expected.x).abs() < 0.01);
+        assert!((graph.notes[0].pos[1] - expected.y).abs() < 0.01);
     }
 }

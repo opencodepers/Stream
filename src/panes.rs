@@ -1368,6 +1368,10 @@ impl PaneViewer<'_> {
                         self.mutated = true;
                         ui.close();
                     }
+                    if theme::menu_item(ui, "Add sticky note") {
+                        self.network.note_requested = true;
+                        ui.close();
+                    }
                 });
             });
         });
