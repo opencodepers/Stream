@@ -92,6 +92,9 @@ pub enum NodeKind {
     Blast,
     Sweep,
     Extrude,
+    /// Houdini's For-Each: run a child network once per point, primitive or
+    /// connected piece and merge the results.
+    ForEach,
     /// A node that owns a child SOP network, Houdini's Subnet.
     Subnet,
     /// The parent Subnet's input inside the child network.
@@ -116,7 +119,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 69] = [
+    pub const ALL: [NodeKind; 70] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -185,6 +188,7 @@ impl NodeKind {
         NodeKind::Blast,
         NodeKind::Sweep,
         NodeKind::Extrude,
+        NodeKind::ForEach,
         NodeKind::Subnet,
     ];
 
@@ -258,6 +262,7 @@ impl NodeKind {
             NodeKind::Blast => "Blast",
             NodeKind::Sweep => "Sweep",
             NodeKind::Extrude => "Extrude",
+            NodeKind::ForEach => "For-Each",
             NodeKind::Subnet => "Subnet",
             NodeKind::SubnetInput => "Subnet Input",
         }
@@ -336,6 +341,7 @@ impl NodeKind {
             | NodeKind::Blast
             | NodeKind::Sweep
             | NodeKind::Extrude
+            | NodeKind::ForEach
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
             NodeKind::SubnetInput => Category::Generator,
@@ -458,6 +464,7 @@ const PLATONIC_SHAPES: [&str; 5] = [
 const LIGHT_TYPES: [&str; 6] = ["Point", "Spot", "Distant", "Area", "Ambient", "Environment"];
 const GROUP_MODES: [&str; 3] = ["Union", "Intersection", "Subtract"];
 const BOOLEAN_MODES: [&str; 3] = ["Union", "Subtract", "Intersect"];
+const FOREACH_MODES: [&str; 3] = ["Points", "Primitives", "Connected Pieces"];
 
 fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     Param {
@@ -1926,6 +1933,17 @@ fn build_defs() -> Vec<NodeDef> {
                 int("Seed", 3, 0, 9999),
             ],
             eval: eval_attribute_noise,
+        },
+        NodeDef {
+            kind: NodeKind::ForEach,
+            label: "For-Each",
+            category: Category::Combiner,
+            params: vec![
+                choice("Iterate", 2, &FOREACH_MODES),
+                text("Group", ""),
+                boolean("Merge Results", true),
+            ],
+            eval: |_, _| Geometry::new(),
         },
         NodeDef {
             kind: NodeKind::Subnet,
