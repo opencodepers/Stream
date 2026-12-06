@@ -232,16 +232,6 @@ pub enum ComponentMode {
 }
 
 impl ComponentMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            ComponentMode::Object => "objects",
-            ComponentMode::Points => "points",
-            ComponentMode::Edges => "edges",
-            ComponentMode::Primitives => "primitives",
-            ComponentMode::Vertices => "vertices",
-        }
-    }
-
     pub fn noun(self) -> &'static str {
         match self {
             ComponentMode::Object => "object",
@@ -498,39 +488,6 @@ impl Viewport {
             rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
             rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
         ))
-    }
-
-    /// The point nearest `pointer` within `radius` pixels of it.
-    pub fn pick_point(
-        &self,
-        rect: egui::Rect,
-        geometry: &Geometry,
-        pointer: egui::Pos2,
-        radius: f32,
-    ) -> Option<u32> {
-        let mut best: Option<(f32, u32)> = None;
-        for (index, position) in geometry.positions.iter().enumerate() {
-            let Some(screen) = self.screen_position(rect, *position) else {
-                continue;
-            };
-            let distance = screen.distance(pointer);
-            if distance <= radius && best.is_none_or(|(closest, _)| distance < closest) {
-                best = Some((distance, index as u32));
-            }
-        }
-        best.map(|(_, index)| index)
-    }
-
-    /// The points whose projection lands inside `area`, Houdini's marquee.
-    pub fn points_in(&self, rect: egui::Rect, geometry: &Geometry, area: egui::Rect) -> Vec<u32> {
-        let limit = geometry.positions.len().min(500_000);
-        (0..limit)
-            .filter(|index| {
-                self.screen_position(rect, geometry.positions[*index])
-                    .is_some_and(|screen| area.contains(screen))
-            })
-            .map(|index| index as u32)
-            .collect()
     }
 
     /// Every unique undirected edge in the displayed triangles.
@@ -1623,7 +1580,8 @@ mod tests {
         use crate::geometry::Geometry;
         use glam::Vec3;
 
-        let viewport = Viewport::default();
+        let mut viewport = Viewport::default();
+        viewport.mode = super::ComponentMode::Points;
         let mut geometry = Geometry::with_capacity(1, 0);
         geometry.add_point(
             viewport.camera.target,
@@ -1633,9 +1591,16 @@ mod tests {
         );
         let centre = frame().center();
         let area = egui::Rect::from_center_size(centre, egui::vec2(20.0, 20.0));
-        assert_eq!(viewport.points_in(frame(), &geometry, area), vec![0]);
+        assert_eq!(
+            viewport.components_in(frame(), &geometry, area),
+            vec![super::ComponentHit::Point(0)]
+        );
         let corner = egui::Rect::from_min_size(frame().min, egui::vec2(10.0, 10.0));
-        assert!(viewport.points_in(frame(), &geometry, corner).is_empty());
+        assert!(
+            viewport
+                .components_in(frame(), &geometry, corner)
+                .is_empty()
+        );
     }
 
     fn triangle(viewport: &Viewport) -> Geometry {

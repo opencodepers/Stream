@@ -92,6 +92,10 @@ pub enum NodeKind {
     Blast,
     Sweep,
     Extrude,
+    /// A node that owns a child SOP network, Houdini's Subnet.
+    Subnet,
+    /// The parent Subnet's input inside the child network.
+    SubnetInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +116,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 68] = [
+    pub const ALL: [NodeKind; 69] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -181,6 +185,7 @@ impl NodeKind {
         NodeKind::Blast,
         NodeKind::Sweep,
         NodeKind::Extrude,
+        NodeKind::Subnet,
     ];
 
     pub fn label(self) -> &'static str {
@@ -253,6 +258,8 @@ impl NodeKind {
             NodeKind::Blast => "Blast",
             NodeKind::Sweep => "Sweep",
             NodeKind::Extrude => "Extrude",
+            NodeKind::Subnet => "Subnet",
+            NodeKind::SubnetInput => "Subnet Input",
         }
     }
 
@@ -329,7 +336,9 @@ impl NodeKind {
             | NodeKind::Blast
             | NodeKind::Sweep
             | NodeKind::Extrude
+            | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
+            NodeKind::SubnetInput => Category::Generator,
         }
     }
 }
@@ -1917,6 +1926,20 @@ fn build_defs() -> Vec<NodeDef> {
                 int("Seed", 3, 0, 9999),
             ],
             eval: eval_attribute_noise,
+        },
+        NodeDef {
+            kind: NodeKind::Subnet,
+            label: "Subnet",
+            category: Category::Combiner,
+            params: Vec::new(),
+            eval: |_, _| Geometry::new(),
+        },
+        NodeDef {
+            kind: NodeKind::SubnetInput,
+            label: "Subnet Input",
+            category: Category::Generator,
+            params: Vec::new(),
+            eval: |_, _| Geometry::new(),
         },
         NodeDef {
             kind: NodeKind::Font,
