@@ -84,6 +84,8 @@ pub enum ViewportTool {
     Grid,
     Circle,
     Line,
+    /// Edit a Path SOP's control points in the viewport.
+    Curve,
     Null,
     Orbit,
     Dolly,
@@ -104,6 +106,7 @@ impl ViewportTool {
             ViewportTool::Grid => "Grid",
             ViewportTool::Circle => "Circle",
             ViewportTool::Line => "Line",
+            ViewportTool::Curve => "Curve",
             ViewportTool::Null => "Null",
             ViewportTool::Orbit => "Orbit view",
             ViewportTool::Dolly => "Dolly view",
@@ -124,6 +127,7 @@ impl ViewportTool {
             ViewportTool::Grid => Icon::Grid,
             ViewportTool::Circle => Icon::Circle,
             ViewportTool::Line => Icon::Curve,
+            ViewportTool::Curve => Icon::Curve,
             ViewportTool::Null => Icon::Null,
             ViewportTool::Orbit => Icon::Compass,
             ViewportTool::Dolly => Icon::Search,
@@ -315,6 +319,8 @@ pub struct App {
     display_options: bool,
     /// Houdini's P: a floating parameter pane for the selected operator.
     parameters_window: bool,
+    /// The Path node and control point currently dragged by the Curve tool.
+    curve_drag: Option<(NodeId, usize)>,
     /// Subnet nodes from the root into the network being edited.
     subnet_path: Vec<NodeId>,
     /// Their titles, shown as the network breadcrumb.
@@ -445,6 +451,7 @@ impl App {
             range_memory: None,
             display_options: false,
             parameters_window: false,
+            curve_drag: None,
             subnet_path: Vec::new(),
             subnet_labels: Vec::new(),
             last_tool: None,
@@ -1042,6 +1049,7 @@ impl App {
             rotate_tool,
             scale_tool,
             escape,
+            enter,
         ) = ctx.input(|input| {
             (
                 input.modifiers.alt,
@@ -1053,6 +1061,7 @@ impl App {
                 input.key_pressed(egui::Key::R),
                 input.key_pressed(egui::Key::E),
                 input.key_pressed(egui::Key::Escape),
+                input.key_pressed(egui::Key::Enter),
             )
         });
 
@@ -1218,6 +1227,21 @@ impl App {
             // Houdini's Esc is the View tool, not Select.
             self.free_camera();
             self.active_tool = ViewportTool::Orbit;
+        }
+        // Houdini's Curve tool: Enter with a Path SOP selected edits it.
+        if enter
+            && self.active_tool != ViewportTool::Curve
+            && self.selected.is_some_and(|id| {
+                self.active_graph()
+                    .node(id)
+                    .is_some_and(|node| node.kind == NodeKind::Path)
+            })
+        {
+            self.active_tool = ViewportTool::Curve;
+            self.notify(
+                ctx,
+                "Curve tool · click to add · drag to move · Shift-click to remove",
+            );
         }
         if letter_d {
             self.display_options = !self.display_options;
@@ -3249,6 +3273,7 @@ impl App {
                 spreadsheet_mode,
                 subnet_path,
                 subnet_labels,
+                curve_drag,
                 ..
             } = self;
             let dock = match workspace_tab {
@@ -3259,6 +3284,7 @@ impl App {
             let mut viewer = PaneViewer {
                 graph,
                 subnet_labels,
+                curve_drag,
                 selected,
                 viewport,
                 network,
@@ -3352,6 +3378,7 @@ impl App {
 pub(crate) struct PaneViewer<'a> {
     pub(crate) graph: &'a mut Graph,
     pub(crate) subnet_labels: &'a mut Vec<String>,
+    pub(crate) curve_drag: &'a mut Option<(NodeId, usize)>,
     pub(crate) selected: &'a mut Option<NodeId>,
     pub(crate) viewport: &'a mut Viewport,
     pub(crate) network: &'a mut NetworkEditor,

@@ -467,6 +467,43 @@ impl Viewport {
         }
     }
 
+    /// Unproject a pointer onto the horizontal plane at `plane_y`, the
+    /// construction plane the Curve tool places points on.
+    pub fn plane_position(
+        &self,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+        plane_y: f32,
+    ) -> Option<Vec3> {
+        let camera = self.snapshot();
+        let eye = camera.eye();
+        let forward = (camera.target - eye).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Y);
+        let ndc_x = (pointer.x - rect.left()) / rect.width().max(1.0) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (pointer.y - rect.top()) / rect.height().max(1.0) * 2.0;
+        let aspect = rect.width() / rect.height().max(1.0);
+        let half_height = (camera.fov_y * 0.5).tan();
+        let direction = if camera.ortho {
+            forward
+        } else {
+            (forward + right * (ndc_x * half_height * aspect) + up * (ndc_y * half_height))
+                .normalize_or(forward)
+        };
+        let origin = if camera.ortho {
+            eye + right * (ndc_x * half_height * aspect * camera.distance)
+                + up * (ndc_y * half_height * camera.distance)
+        } else {
+            eye
+        };
+        // A camera looking straight along the plane has no intersection.
+        if direction.y.abs() < 1e-4 {
+            return None;
+        }
+        let distance = (plane_y - origin.y) / direction.y;
+        (distance > 0.0).then(|| origin + direction * distance)
+    }
+
     /// Where `position` lands in `rect`, if the active camera sees it.
     pub fn screen_position(&self, rect: egui::Rect, position: Vec3) -> Option<egui::Pos2> {
         let eye = self.eye();
@@ -1557,6 +1594,29 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_construction_plane_unprojects_back_to_the_pointer() {
+        let viewport = Viewport::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800.0, 600.0));
+        for pointer in [
+            egui::Pos2::new(400.0, 300.0),
+            egui::Pos2::new(250.0, 380.0),
+            egui::Pos2::new(620.0, 220.0),
+        ] {
+            let world = viewport
+                .plane_position(rect, pointer, 0.0)
+                .expect("the camera sees the ground plane");
+            assert!(world.y.abs() < 1e-3);
+            let screen = viewport
+                .screen_position(rect, world)
+                .expect("the point re-projects");
+            assert!(
+                (screen - pointer).length() < 1.0,
+                "{screen:?} vs {pointer:?}"
+            );
+        }
+    }
+
     use super::{CameraUniform, LightUniform, Viewport};
     use crate::geometry::Geometry;
     use glam::Vec3;

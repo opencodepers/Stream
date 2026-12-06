@@ -9,6 +9,9 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Editable curves: with a Path SOP selected, `Enter` (or the Curve tool)
+  edits its control points in the viewport — click to append, drag to move,
+  Shift-click to remove — writing back to the node's Points parameter.
 - Remesh SOP: voxel occupancy remesh that rebuilds a watertight shell at a
   chosen voxel size.
 - PolyBevel SOP: inset-ring chamfer on every edge, with boundary edges closed.
