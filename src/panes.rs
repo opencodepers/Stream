@@ -302,6 +302,10 @@ impl PaneViewer<'_> {
             self.viewport.camera.dolly(delta.y);
         }
 
+        if pointer_in_view && *self.active_tool == ViewportTool::Curve {
+            self.curve_edit(ui, pick_rect, &response, shift);
+        }
+
         // Houdini's marquee selection: drag a box with the Select tool and
         // every point inside it is selected on release.
         if *self.active_tool == ViewportTool::Select
@@ -558,6 +562,99 @@ impl PaneViewer<'_> {
         );
     }
 
+    /// The Curve tool edits a Path SOP's control points on the construction
+    /// plane: click to append, drag to move, Shift-click to remove.
+    fn curve_edit(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        response: &egui::Response,
+        shift: bool,
+    ) {
+        let Some(id) = *self.selected else {
+            return;
+        };
+        let Some(list) = self
+            .graph
+            .node(id)
+            .filter(|node| node.kind == NodeKind::Path)
+            .map(|node| node.params.string(0).to_string())
+        else {
+            return;
+        };
+        let mut points = crate::geometry::control_points(&list);
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+
+        fn nearest(
+            viewport: &crate::viewport::Viewport,
+            rect: egui::Rect,
+            points: &[glam::Vec3],
+            pos: egui::Pos2,
+        ) -> Option<usize> {
+            points
+                .iter()
+                .enumerate()
+                .filter_map(|(index, point)| {
+                    let screen = viewport.screen_position(rect, *point)?;
+                    Some((index, screen.distance(pos)))
+                })
+                .filter(|(_, distance)| *distance <= 14.0)
+                .min_by(|left, right| left.1.total_cmp(&right.1))
+                .map(|(index, _)| index)
+        }
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            *self.curve_drag = pointer
+                .and_then(|pos| nearest(&self.viewport, rect, &points, pos))
+                .map(|index| (id, index));
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let Some((drag_id, index)) = *self.curve_drag
+            && drag_id == id
+            && index < points.len()
+            && let Some(pos) = pointer
+            && let Some(world) = self.viewport.plane_position(rect, pos, points[index].y)
+        {
+            points[index] = world;
+            self.write_control_points(id, &points);
+        }
+        if response.drag_stopped() {
+            *self.curve_drag = None;
+        }
+
+        if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = pointer
+        {
+            match nearest(&self.viewport, rect, &points, pos) {
+                Some(index) if shift => {
+                    points.remove(index);
+                    self.write_control_points(id, &points);
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(world) = self.viewport.plane_position(rect, pos, 0.0) {
+                        points.push(world);
+                        self.write_control_points(id, &points);
+                    }
+                }
+            }
+        }
+    }
+
+    fn write_control_points(&mut self, id: NodeId, points: &[glam::Vec3]) {
+        let text = points
+            .iter()
+            .map(|point| format!("{:.3}, {:.3}, {:.3}", point.x, point.y, point.z))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if let Some(node) = self.graph.node_mut(id) {
+            node.params.0[0] = Value::Text(text);
+        }
+        self.graph.touch(id);
+        *self.selected = Some(id);
+        self.set_feedback(format!("{} control points", points.len()));
+    }
+
     fn scene_left_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
@@ -602,6 +699,7 @@ impl PaneViewer<'_> {
                     ViewportTool::Grid,
                     ViewportTool::Circle,
                     ViewportTool::Line,
+                    ViewportTool::Curve,
                     ViewportTool::Null,
                 ] {
                     if icons::icon_button_sized(
