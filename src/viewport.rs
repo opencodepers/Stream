@@ -219,6 +219,53 @@ impl Camera {
     }
 }
 
+/// Houdini's selection mode. F8 toggles between objects and the last
+/// component mode, and 1-5 choose the kind directly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComponentMode {
+    #[default]
+    Object,
+    Points,
+    Edges,
+    Primitives,
+    Vertices,
+}
+
+impl ComponentMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ComponentMode::Object => "objects",
+            ComponentMode::Points => "points",
+            ComponentMode::Edges => "edges",
+            ComponentMode::Primitives => "primitives",
+            ComponentMode::Vertices => "vertices",
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            ComponentMode::Object => "object",
+            ComponentMode::Points => "point",
+            ComponentMode::Edges => "edge",
+            ComponentMode::Primitives => "primitive",
+            ComponentMode::Vertices => "vertex",
+        }
+    }
+
+    pub fn is_component(self) -> bool {
+        self != ComponentMode::Object
+    }
+}
+
+/// One hit from a click or marquee, tagged with its selection mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComponentHit {
+    Point(u32),
+    Edge(u32, u32),
+    Primitive(u32),
+    Vertex(u32, u32),
+}
+
 /// Viewport widget state owned by the app.
 /// Houdini's radial tool menu, held open on C over the scene view. The
 /// wedge under the pointer wins on release.
@@ -243,7 +290,17 @@ pub struct Viewport {
     pub radial: Option<RadialMenu>,
     /// Selected point indices, Houdini's component selection.
     pub picked: Vec<u32>,
-    /// The geometry those points belong to; a new display clears them.
+    /// Selected mesh edges, as sorted point pairs.
+    pub picked_edges: Vec<(u32, u32)>,
+    /// Selected triangle indices.
+    pub picked_prims: Vec<u32>,
+    /// Selected vertices, as `(triangle, corner)` pairs.
+    pub picked_vertices: Vec<(u32, u32)>,
+    /// Houdini's current selection mode.
+    pub mode: ComponentMode,
+    /// F8 returns to this component mode after objects.
+    pub last_component_mode: ComponentMode,
+    /// The geometry those components belong to; a new display clears them.
     pub picked_geometry: Option<Arc<Geometry>>,
     /// The marquee rectangle's origin while a box drag is in progress.
     pub marquee: Option<egui::Pos2>,
@@ -262,6 +319,11 @@ impl Default for Viewport {
             lights: Vec::new(),
             radial: None,
             picked: Vec::new(),
+            picked_edges: Vec::new(),
+            picked_prims: Vec::new(),
+            picked_vertices: Vec::new(),
+            mode: ComponentMode::Object,
+            last_component_mode: ComponentMode::Points,
             picked_geometry: None,
             marquee: None,
             quad: false,
@@ -471,11 +533,321 @@ impl Viewport {
             .collect()
     }
 
+    /// Every unique undirected edge in the displayed triangles.
+    pub fn mesh_edges(geometry: &Geometry) -> Vec<(u32, u32)> {
+        let mut edges = Vec::with_capacity(geometry.indices.len());
+        for tri in geometry.indices.chunks_exact(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                edges.push((a.min(b), a.max(b)));
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+
+    fn prim_corners(
+        &self,
+        rect: egui::Rect,
+        geometry: &Geometry,
+        prim: u32,
+    ) -> Option<[egui::Pos2; 3]> {
+        let start = prim as usize * 3;
+        let tri = geometry.indices.get(start..start + 3)?;
+        let mut corners = [egui::Pos2::ZERO; 3];
+        for (slot, index) in tri.iter().enumerate() {
+            let position = geometry.positions.get(*index as usize)?;
+            corners[slot] = self.screen_position(rect, *position)?;
+        }
+        Some(corners)
+    }
+
+    /// Every component the current mode can pick.
+    fn components(&self, geometry: &Geometry) -> Vec<ComponentHit> {
+        match self.mode {
+            ComponentMode::Object => Vec::new(),
+            ComponentMode::Points => (0..geometry.point_count() as u32)
+                .map(ComponentHit::Point)
+                .collect(),
+            ComponentMode::Edges => Self::mesh_edges(geometry)
+                .into_iter()
+                .map(|(a, b)| ComponentHit::Edge(a, b))
+                .collect(),
+            ComponentMode::Primitives => (0..(geometry.indices.len() / 3) as u32)
+                .map(ComponentHit::Primitive)
+                .collect(),
+            ComponentMode::Vertices => (0..geometry.indices.len() as u32)
+                .map(|index| ComponentHit::Vertex(index / 3, index % 3))
+                .collect(),
+        }
+    }
+
+    /// Where a component sits for marquee tests and centroid picking.
+    fn component_position(&self, geometry: &Geometry, hit: ComponentHit) -> Option<Vec3> {
+        match hit {
+            ComponentHit::Point(point) => geometry.positions.get(point as usize).copied(),
+            ComponentHit::Edge(a, b) => {
+                let first = geometry.positions.get(a as usize)?;
+                let second = geometry.positions.get(b as usize)?;
+                Some((*first + *second) * 0.5)
+            }
+            ComponentHit::Primitive(prim) => {
+                let start = prim as usize * 3;
+                let tri = geometry.indices.get(start..start + 3)?;
+                let a = geometry.positions.get(tri[0] as usize)?;
+                let b = geometry.positions.get(tri[1] as usize)?;
+                let c = geometry.positions.get(tri[2] as usize)?;
+                Some((*a + *b + *c) / 3.0)
+            }
+            ComponentHit::Vertex(prim, corner) => {
+                let index = geometry.indices.get(prim as usize * 3 + corner as usize)?;
+                geometry.positions.get(*index as usize).copied()
+            }
+        }
+    }
+
+    /// The component nearest `pointer`, or the primitive under it.
+    pub fn pick_component(
+        &self,
+        rect: egui::Rect,
+        geometry: &Geometry,
+        pointer: egui::Pos2,
+        radius: f32,
+    ) -> Option<ComponentHit> {
+        if !self.mode.is_component() {
+            return None;
+        }
+        let mut best: Option<(f32, ComponentHit)> = None;
+        for hit in self.components(geometry) {
+            let Some(position) = self.component_position(geometry, hit) else {
+                continue;
+            };
+            let Some(screen) = self.screen_position(rect, position) else {
+                continue;
+            };
+            let distance = match hit {
+                ComponentHit::Primitive(prim) => match self.prim_corners(rect, geometry, prim) {
+                    Some(corners) if point_in_triangle(pointer, corners) => 0.0,
+                    _ => screen.distance(pointer) * 2.0,
+                },
+                _ => screen.distance(pointer),
+            };
+            if distance <= radius && best.is_none_or(|(closest, _)| distance < closest) {
+                best = Some((distance, hit));
+            }
+        }
+        best.map(|(_, hit)| hit)
+    }
+
+    /// The components whose centre lands inside `area`, Houdini's marquee.
+    pub fn components_in(
+        &self,
+        rect: egui::Rect,
+        geometry: &Geometry,
+        area: egui::Rect,
+    ) -> Vec<ComponentHit> {
+        self.components(geometry)
+            .into_iter()
+            .filter(|hit| {
+                self.component_position(geometry, *hit)
+                    .and_then(|position| self.screen_position(rect, position))
+                    .is_some_and(|screen| area.contains(screen))
+            })
+            .collect()
+    }
+
+    fn clear_mode_selection(&mut self) {
+        match self.mode {
+            ComponentMode::Object => {}
+            ComponentMode::Points => self.picked.clear(),
+            ComponentMode::Edges => self.picked_edges.clear(),
+            ComponentMode::Primitives => self.picked_prims.clear(),
+            ComponentMode::Vertices => self.picked_vertices.clear(),
+        }
+    }
+
+    fn add_hit(&mut self, hit: ComponentHit) {
+        match hit {
+            ComponentHit::Point(point) => {
+                if !self.picked.contains(&point) {
+                    self.picked.push(point);
+                }
+            }
+            ComponentHit::Edge(a, b) => {
+                if !self.picked_edges.contains(&(a, b)) {
+                    self.picked_edges.push((a, b));
+                }
+            }
+            ComponentHit::Primitive(prim) => {
+                if !self.picked_prims.contains(&prim) {
+                    self.picked_prims.push(prim);
+                }
+            }
+            ComponentHit::Vertex(prim, corner) => {
+                if !self.picked_vertices.contains(&(prim, corner)) {
+                    self.picked_vertices.push((prim, corner));
+                }
+            }
+        }
+    }
+
+    /// Replace the current mode's selection with `hit`.
+    pub fn select_component(&mut self, hit: ComponentHit) {
+        self.clear_mode_selection();
+        self.add_hit(hit);
+    }
+
+    /// Add or remove one component, Houdini's Shift-click.
+    pub fn toggle_component(&mut self, hit: ComponentHit) {
+        match hit {
+            ComponentHit::Point(point) => {
+                if let Some(index) = self.picked.iter().position(|picked| *picked == point) {
+                    self.picked.remove(index);
+                } else {
+                    self.picked.push(point);
+                }
+            }
+            ComponentHit::Edge(a, b) => {
+                if let Some(index) = self.picked_edges.iter().position(|edge| *edge == (a, b)) {
+                    self.picked_edges.remove(index);
+                } else {
+                    self.picked_edges.push((a, b));
+                }
+            }
+            ComponentHit::Primitive(prim) => {
+                if let Some(index) = self.picked_prims.iter().position(|picked| *picked == prim) {
+                    self.picked_prims.remove(index);
+                } else {
+                    self.picked_prims.push(prim);
+                }
+            }
+            ComponentHit::Vertex(prim, corner) => {
+                if let Some(index) = self
+                    .picked_vertices
+                    .iter()
+                    .position(|vertex| *vertex == (prim, corner))
+                {
+                    self.picked_vertices.remove(index);
+                } else {
+                    self.picked_vertices.push((prim, corner));
+                }
+            }
+        }
+    }
+
+    /// Apply a marquee: replace the selection unless Shift is held.
+    pub fn apply_components(&mut self, hits: &[ComponentHit], additive: bool) {
+        if !additive {
+            self.clear_mode_selection();
+        }
+        for hit in hits {
+            self.add_hit(*hit);
+        }
+    }
+
+    pub fn selection_count(&self) -> usize {
+        match self.mode {
+            ComponentMode::Object => 0,
+            ComponentMode::Points => self.picked.len(),
+            ComponentMode::Edges => self.picked_edges.len(),
+            ComponentMode::Primitives => self.picked_prims.len(),
+            ComponentMode::Vertices => self.picked_vertices.len(),
+        }
+    }
+
+    /// The status-bar count and noun for the current mode.
+    pub fn selection_summary(&self) -> Option<(usize, &'static str)> {
+        let count = self.selection_count();
+        (count > 0).then_some((count, self.mode.noun()))
+    }
+
+    /// Draw the selected components over the shaded image.
+    pub fn paint_selection(&self, painter: &egui::Painter, rect: egui::Rect, geometry: &Geometry) {
+        let dot = |position: egui::Pos2, radius: f32| {
+            painter.circle_filled(position, radius, theme::PRIMARY);
+            painter.circle_stroke(position, radius, egui::Stroke::new(1.5, theme::SURFACE));
+        };
+        match self.mode {
+            ComponentMode::Object => {}
+            ComponentMode::Points => {
+                for point in self.picked.iter().take(4000) {
+                    let Some(position) = geometry.positions.get(*point as usize) else {
+                        continue;
+                    };
+                    if let Some(screen) = self.screen_position(rect, *position) {
+                        dot(screen, 4.0);
+                    }
+                }
+            }
+            ComponentMode::Edges => {
+                for (a, b) in self.picked_edges.iter().take(4000) {
+                    let (Some(first), Some(second)) = (
+                        geometry.positions.get(*a as usize),
+                        geometry.positions.get(*b as usize),
+                    ) else {
+                        continue;
+                    };
+                    let (Some(start), Some(end)) = (
+                        self.screen_position(rect, *first),
+                        self.screen_position(rect, *second),
+                    ) else {
+                        continue;
+                    };
+                    painter.line_segment([start, end], egui::Stroke::new(2.5, theme::PRIMARY));
+                    dot(start, 2.6);
+                    dot(end, 2.6);
+                }
+            }
+            ComponentMode::Primitives => {
+                for prim in self.picked_prims.iter().take(4000) {
+                    let Some(corners) = self.prim_corners(rect, geometry, *prim) else {
+                        continue;
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        corners.to_vec(),
+                        theme::PRIMARY.gamma_multiply(0.32),
+                        egui::Stroke::new(1.5, theme::PRIMARY),
+                    ));
+                }
+            }
+            ComponentMode::Vertices => {
+                for (prim, corner) in self.picked_vertices.iter().take(4000) {
+                    let Some(index) = geometry.indices.get(*prim as usize * 3 + *corner as usize)
+                    else {
+                        continue;
+                    };
+                    let Some(position) = geometry.positions.get(*index as usize) else {
+                        continue;
+                    };
+                    if let Some(screen) = self.screen_position(rect, *position) {
+                        dot(screen, 3.2);
+                    }
+                }
+            }
+        }
+    }
+
     /// Drop the component selection, Houdini clears it with the display.
     pub fn clear_picked(&mut self) {
         self.picked.clear();
+        self.picked_edges.clear();
+        self.picked_prims.clear();
+        self.picked_vertices.clear();
         self.picked_geometry = None;
     }
+}
+
+/// A screen-space point-in-triangle test for primitive picking.
+fn point_in_triangle(point: egui::Pos2, [a, b, c]: [egui::Pos2; 3]) -> bool {
+    let edge = |from: egui::Pos2, to: egui::Pos2, p: egui::Pos2| {
+        (from.x - p.x) * (to.y - p.y) - (to.x - p.x) * (from.y - p.y)
+    };
+    let d1 = edge(a, b, point);
+    let d2 = edge(b, c, point);
+    let d3 = edge(c, a, point);
+    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(negative && positive)
 }
 
 /// A `Copy` camera sample, so the paint callback is independent of app state.
@@ -1229,6 +1601,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 #[cfg(test)]
 mod tests {
     use super::{CameraUniform, LightUniform, Viewport};
+    use crate::geometry::Geometry;
+    use glam::Vec3;
 
     fn frame() -> egui::Rect {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0))
@@ -1262,6 +1636,79 @@ mod tests {
         assert_eq!(viewport.points_in(frame(), &geometry, area), vec![0]);
         let corner = egui::Rect::from_min_size(frame().min, egui::vec2(10.0, 10.0));
         assert!(viewport.points_in(frame(), &geometry, corner).is_empty());
+    }
+
+    fn triangle(viewport: &Viewport) -> Geometry {
+        let target = viewport.camera.target;
+        let mut geometry = Geometry::with_capacity(3, 1);
+        for position in [target, target + Vec3::X, target + Vec3::Y] {
+            geometry.add_point(position, Vec3::Y, Vec3::ONE, 1.0);
+        }
+        geometry.indices.extend([0, 1, 2]);
+        geometry
+    }
+
+    #[test]
+    fn component_modes_pick_their_own_kind() {
+        let mut viewport = Viewport::default();
+        let geometry = triangle(&viewport);
+        let centre = frame().center();
+
+        assert_eq!(
+            viewport.pick_component(frame(), &geometry, centre, 12.0),
+            None,
+            "object mode picks nothing"
+        );
+
+        viewport.mode = super::ComponentMode::Points;
+        assert_eq!(
+            viewport.pick_component(frame(), &geometry, centre, 12.0),
+            Some(super::ComponentHit::Point(0))
+        );
+
+        viewport.mode = super::ComponentMode::Edges;
+        let midpoint = viewport
+            .screen_position(frame(), viewport.camera.target + Vec3::X * 0.5)
+            .expect("edge midpoint projects");
+        assert_eq!(
+            viewport.pick_component(frame(), &geometry, midpoint, 12.0),
+            Some(super::ComponentHit::Edge(0, 1))
+        );
+
+        viewport.mode = super::ComponentMode::Primitives;
+        let centroid = viewport
+            .screen_position(frame(), viewport.camera.target + (Vec3::X + Vec3::Y) / 3.0)
+            .expect("triangle centroid projects");
+        assert_eq!(
+            viewport.pick_component(frame(), &geometry, centroid, 1.0),
+            Some(super::ComponentHit::Primitive(0))
+        );
+
+        viewport.mode = super::ComponentMode::Vertices;
+        let corner = viewport
+            .screen_position(frame(), viewport.camera.target + Vec3::Y)
+            .expect("corner projects");
+        assert_eq!(
+            viewport.pick_component(frame(), &geometry, corner, 12.0),
+            Some(super::ComponentHit::Vertex(0, 2))
+        );
+    }
+
+    #[test]
+    fn a_marquee_selects_the_current_component_kind() {
+        let mut viewport = Viewport::default();
+        let geometry = triangle(&viewport);
+        viewport.mode = super::ComponentMode::Points;
+        let area = egui::Rect::from_center_size(frame().center(), egui::vec2(6.0, 6.0));
+        assert_eq!(
+            viewport.components_in(frame(), &geometry, area),
+            vec![super::ComponentHit::Point(0)]
+        );
+        viewport.mode = super::ComponentMode::Primitives;
+        assert!(
+            viewport.components_in(frame(), &geometry, area).is_empty(),
+            "the triangle centroid sits outside the tiny box"
+        );
     }
 
     #[test]

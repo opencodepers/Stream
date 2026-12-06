@@ -16,7 +16,7 @@ use crate::network::NetworkEditor;
 use crate::nodes::{self, NodeKind, Value, Values};
 use crate::shelf::{self, ShelfTab, ShelfTool};
 use crate::theme;
-use crate::viewport::{View, Viewport, ViewportResources};
+use crate::viewport::{ComponentMode, View, Viewport, ViewportResources};
 
 pub struct ShotRequest {
     pub path: PathBuf,
@@ -318,6 +318,42 @@ pub struct App {
     last_tool: Option<ShelfTool>,
 }
 
+/// Compress point indices into a Houdini group spec (`0 2 5-9`).
+fn component_spec(points: &[u32]) -> String {
+    let mut sorted = points.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts = Vec::new();
+    let mut start: Option<u32> = None;
+    let mut previous = 0;
+    for point in sorted {
+        match start {
+            None => {
+                start = Some(point);
+                previous = point;
+            }
+            Some(begin) if point == previous + 1 => previous = point,
+            Some(begin) => {
+                parts.push(if begin == previous {
+                    format!("{begin}")
+                } else {
+                    format!("{begin}-{previous}")
+                });
+                start = Some(point);
+                previous = point;
+            }
+        }
+    }
+    if let Some(begin) = start {
+        parts.push(if begin == previous {
+            format!("{begin}")
+        } else {
+            format!("{begin}-{previous}")
+        });
+    }
+    parts.join(" ")
+}
+
 fn undo_step(
     undo: &mut Vec<Snapshot>,
     redo: &mut Vec<Snapshot>,
@@ -524,6 +560,75 @@ impl App {
         self.selected = Some(id);
         self.notify(ctx, "Pasted the operator");
         true
+    }
+
+    /// Delete the selected points by appending a Delete SOP to the display
+    /// chain, the way Houdini's Delete key builds a component group.
+    fn delete_components(&mut self, ctx: &egui::Context) -> bool {
+        if self.viewport.mode != ComponentMode::Points {
+            self.notify(ctx, "Delete supports point selections; press 2 for points");
+            return false;
+        }
+        let points = self.viewport.picked.clone();
+        let Some(display) = self.graph.display else {
+            self.notify(ctx, "Nothing is displayed to delete from");
+            return false;
+        };
+        let position = self
+            .graph
+            .node(display)
+            .map(|node| [node.pos[0], node.pos[1] + 96.0])
+            .unwrap_or([0.0, 0.0]);
+        let mut previous = Some(display);
+        let id = self.graph.insert_sop(
+            &mut previous,
+            NodeKind::Delete,
+            Some("Delete"),
+            None,
+            position,
+        );
+        if let Some(node) = self.graph.node_mut(id)
+            && let Some(Value::Text(group)) = node.params.0.first_mut()
+        {
+            *group = component_spec(&points);
+        }
+        self.graph.touch(id);
+        self.graph.set_display(Some(id));
+        self.selected = Some(id);
+        self.viewport.clear_picked();
+        self.notify(
+            ctx,
+            format!(
+                "Deleted {} selected point{}",
+                points.len(),
+                if points.len() == 1 { "" } else { "s" }
+            ),
+        );
+        true
+    }
+
+    fn set_component_mode(&mut self, mode: ComponentMode) {
+        if mode.is_component() {
+            self.viewport.last_component_mode = mode;
+            self.active_tool = ViewportTool::Select;
+        }
+        self.viewport.mode = mode;
+    }
+
+    /// Houdini's F8: switch between objects and the last component mode.
+    fn toggle_component_mode(&mut self) {
+        if self.viewport.mode == ComponentMode::Object {
+            let mode = self.viewport.last_component_mode;
+            self.viewport.mode = if mode.is_component() {
+                mode
+            } else {
+                ComponentMode::Points
+            };
+            self.active_tool = ViewportTool::Select;
+        } else {
+            self.viewport.last_component_mode = self.viewport.mode;
+            self.viewport.mode = ComponentMode::Object;
+        }
     }
 
     fn delete_selected(&mut self, ctx: &egui::Context) -> bool {
@@ -843,12 +948,18 @@ impl App {
                     && input.key_pressed(egui::Key::O),
             )
         });
-        let (view_one, view_two, view_three, view_four) = ctx.input(|input| {
+        // Houdini's 1–5 choose the selection mode; the standard views keep
+        // their Space chords (Space+1–4) and the View menu.
+        let (mode_keys, f8) = ctx.input(|input| {
             (
-                input.key_pressed(egui::Key::Num1),
-                input.key_pressed(egui::Key::Num2),
-                input.key_pressed(egui::Key::Num3),
-                input.key_pressed(egui::Key::Num4),
+                [
+                    input.key_pressed(egui::Key::Num1),
+                    input.key_pressed(egui::Key::Num2),
+                    input.key_pressed(egui::Key::Num3),
+                    input.key_pressed(egui::Key::Num4),
+                    input.key_pressed(egui::Key::Num5),
+                ],
+                input.key_pressed(egui::Key::F8),
             )
         });
         let (control, shift, z, y, s, o, c, v, d, i, delete) = ctx.input(|input| {
@@ -979,10 +1090,27 @@ impl App {
         if space_quad {
             self.viewport.quad = !self.viewport.quad;
         }
-        let view_one = view_one || space_view[0];
-        let view_two = view_two || space_view[1];
-        let view_three = view_three || space_view[2];
-        let view_four = view_four || space_view[3];
+        let view_one = space_view[0];
+        let view_two = space_view[1];
+        let view_three = space_view[2];
+        let view_four = space_view[3];
+        for (index, mode) in [
+            ComponentMode::Object,
+            ComponentMode::Points,
+            ComponentMode::Edges,
+            ComponentMode::Primitives,
+            ComponentMode::Vertices,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if mode_keys[index] {
+                self.set_component_mode(mode);
+            }
+        }
+        if f8 {
+            self.toggle_component_mode();
+        }
 
         if left {
             self.timeline.step(-1.0);
@@ -1072,7 +1200,11 @@ impl App {
             self.free_view(View::Right);
         }
         if delete {
-            mutated |= self.delete_selected(ctx);
+            if self.viewport.mode.is_component() && self.viewport.selection_count() > 0 {
+                mutated |= self.delete_components(ctx);
+            } else {
+                mutated |= self.delete_selected(ctx);
+            }
         }
         mutated
     }
@@ -1848,11 +1980,16 @@ impl App {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
-                if !self.viewport.picked.is_empty() {
+                if let Some((count, noun)) = self.viewport.selection_summary() {
                     ui.label(
-                        RichText::new(format!("{} points", self.viewport.picked.len()))
-                            .font(theme::body_small())
-                            .color(theme::PRIMARY),
+                        RichText::new(format!(
+                            "{} {}{}",
+                            count,
+                            noun,
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .font(theme::body_small())
+                        .color(theme::PRIMARY),
                     );
                     ui.add_space(4.0);
                 }
@@ -2291,7 +2428,7 @@ fn help_contents(ui: &mut egui::Ui) {
     help_section(
         ui,
         "Viewport · Houdini keys",
-        "Alt + LMB tumble  ·  Alt + MMB track  ·  Alt + RMB dolly. Houdini's view modifier is Space or Alt; Stream keeps Space for playback, so the same view chords use Alt: Alt+H home grid, Alt+A / Shift+A home all, Alt+G or Alt+F home selected, Alt+O ortho, Alt+1–4 views. Plain H, A/F, O and 1–4 work too. W wireframe  ·  G grid  ·  S/T/R/E tools  ·  Esc View tool.",
+        "Alt + LMB tumble  ·  Alt + MMB track  ·  Alt + RMB dolly. Houdini's view modifier is Space or Alt; Stream keeps Space for playback, so the same view chords use Alt: Alt+H home grid, Alt+A / Shift+A home all, Alt+G or Alt+F home selected, Alt+O ortho, Alt+1–4 views. Plain H, A/F and O work too. 1–5 choose objects / points / edges / primitives / vertices and F8 toggles object and component mode; standard views stay on Space+1–4 and the View menu. W wireframe  ·  G grid  ·  S/T/R/E tools  ·  Esc View tool.",
     );
     help_section(
         ui,
@@ -3176,6 +3313,13 @@ mod tests {
         );
         app_shelf_frame(ctx, app, start + 0.2, vec![pointer_button(center, true)]);
         app_shelf_frame(ctx, app, start + 0.3, vec![pointer_button(center, false)])
+    }
+
+    #[test]
+    fn point_runs_compress_into_a_group_spec() {
+        assert_eq!(component_spec(&[5, 0, 1, 2, 9]), "0-2 5 9");
+        assert_eq!(component_spec(&[7]), "7");
+        assert_eq!(component_spec(&[]), "");
     }
 
     #[test]

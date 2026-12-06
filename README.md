@@ -116,7 +116,9 @@ window (or use **File → Import Model…**, <kbd>Ctrl</kbd> + <kbd>I</kbd>).
 | <kbd>F</kbd> / <kbd>A</kbd> / <kbd>H</kbd> | Frame the selected node (or all geometry when nothing is selected) / frame all / reset to the home view. Houdini's chords also work with <kbd>Alt</kbd>: <kbd>Alt</kbd>+<kbd>F</kbd> or <kbd>Alt</kbd>+<kbd>G</kbd> frame selected, <kbd>Alt</kbd>+<kbd>A</kbd> (or <kbd>Shift</kbd>+<kbd>A</kbd>) frames all, <kbd>Alt</kbd>+<kbd>H</kbd> is Home Grid. |
 | <kbd>Shift</kbd> + <kbd>G</kbd> | Stream alias for framing the selected operator. Houdini's Home Selected is <kbd>Alt</kbd>+<kbd>G</kbd> / <kbd>Alt</kbd>+<kbd>F</kbd> here (<kbd>Space</kbd>+<kbd>G</kbd> / <kbd>Space</kbd>+<kbd>F</kbd> in Houdini). |
 | <kbd>S</kbd> / <kbd>T</kbd> / <kbd>R</kbd> / <kbd>E</kbd> | Select, Move, Rotate and Scale tools, matching Houdini. <kbd>Esc</kbd> is Houdini's View tool. |
-| <kbd>1</kbd> – <kbd>4</kbd> | Perspective, top, front and right views. |
+| <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd> / <kbd>5</kbd> | Selection mode: objects / points / edges / primitives / vertices, matching Houdini. |
+| <kbd>F8</kbd> | Toggle between object mode and the last component mode. |
+| Click / drag a box | In a component mode, pick the current kind; <kbd>Shift</kbd> adds to the selection and <kbd>Delete</kbd> builds a Delete SOP from selected points. |
 | <kbd>G</kbd> / <kbd>W</kbd> / <kbd>O</kbd> | Toggle grid / wireframe / orthographic projection. |
 | <kbd>Shift</kbd> + <kbd>K</kbd> | Key every numeric channel on the selected node. |
 | <kbd>Ctrl</kbd> + <kbd>I</kbd> | Import a model. |

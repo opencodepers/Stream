@@ -171,19 +171,11 @@ impl PaneViewer<'_> {
         // quad layout open that is the top-left perspective pane.
         let pick_rect = self.viewport.perspective_rect(viewport_rect);
 
-        // Selected points ride on the shaded image as component dots.
+        // Selected points, edges, primitives or vertices ride on the shaded
+        // image, coloured the way Houdini highlights a component selection.
         if let Some(geometry) = &self.viewport.picked_geometry {
-            let painter = ui.painter();
-            for point in self.viewport.picked.iter().take(2000) {
-                let Some(position) = geometry.positions.get(*point as usize) else {
-                    continue;
-                };
-                let Some(screen) = self.viewport.screen_position(pick_rect, *position) else {
-                    continue;
-                };
-                painter.circle_filled(screen, 4.0, theme::PRIMARY);
-                painter.circle_stroke(screen, 4.0, Stroke::new(1.5, theme::SURFACE));
-            }
+            self.viewport
+                .paint_selection(ui.painter(), pick_rect, geometry);
         }
 
         let pointer_in_view = ui.input(|input| {
@@ -312,7 +304,11 @@ impl PaneViewer<'_> {
 
         // Houdini's marquee selection: drag a box with the Select tool and
         // every point inside it is selected on release.
-        if *self.active_tool == ViewportTool::Select && pointer_in_view && !alt {
+        if *self.active_tool == ViewportTool::Select
+            && self.viewport.mode.is_component()
+            && pointer_in_view
+            && !alt
+        {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.viewport.marquee = ui.input(|input| input.pointer.interact_pos());
             }
@@ -338,32 +334,20 @@ impl PaneViewer<'_> {
                     let additive = ui.input(|input| input.modifiers.shift);
                     let picked = match &self.geometry {
                         Some(geometry) if area.width() > 2.0 && area.height() > 2.0 => {
-                            self.viewport.points_in(pick_rect, geometry, area)
+                            self.viewport.components_in(pick_rect, geometry, area)
                         }
                         _ => Vec::new(),
                     };
                     if let (false, Some(geometry)) = (picked.is_empty(), &self.geometry) {
-                        let same = self
-                            .viewport
-                            .picked_geometry
-                            .as_ref()
-                            .is_some_and(|picked| Arc::ptr_eq(picked, geometry));
-                        if additive && same {
-                            for point in picked {
-                                if !self.viewport.picked.contains(&point) {
-                                    self.viewport.picked.push(point);
-                                }
-                            }
-                        } else {
-                            self.viewport.picked = picked;
-                        }
+                        self.viewport.apply_components(&picked, additive);
                         self.viewport.picked_geometry = Some(Arc::clone(geometry));
                     } else if !additive {
                         self.viewport.clear_picked();
                     }
-                    let count = self.viewport.picked.len();
+                    let count = self.viewport.selection_count();
+                    let noun = self.viewport.mode.noun();
                     self.set_feedback(format!(
-                        "{count} point{} selected",
+                        "{count} {noun}{} selected",
                         if count == 1 { "" } else { "s" }
                     ));
                 }
@@ -387,37 +371,28 @@ impl PaneViewer<'_> {
                 let picked = match (&self.geometry, pointer) {
                     (Some(geometry), Some(pointer)) => self
                         .viewport
-                        .pick_point(pick_rect, geometry, pointer, 12.0)
-                        .map(|point| (point, Arc::clone(geometry))),
+                        .pick_component(pick_rect, geometry, pointer, 12.0)
+                        .map(|hit| (hit, Arc::clone(geometry))),
                     _ => None,
                 };
                 // A plain click replaces the selection; Shift adds to it, and
-                // Shift-clicking a selected point again deselects it.
-                if let Some((point, geometry)) = picked {
+                // Shift-clicking a selected component again deselects it.
+                if let Some((hit, geometry)) = picked {
                     let same_geometry = self
                         .viewport
                         .picked_geometry
                         .as_ref()
                         .is_some_and(|picked| Arc::ptr_eq(picked, &geometry));
                     if shift && same_geometry {
-                        match self
-                            .viewport
-                            .picked
-                            .iter()
-                            .position(|picked| *picked == point)
-                        {
-                            Some(index) => {
-                                self.viewport.picked.remove(index);
-                            }
-                            None => self.viewport.picked.push(point),
-                        }
+                        self.viewport.toggle_component(hit);
                     } else {
-                        self.viewport.picked = vec![point];
+                        self.viewport.select_component(hit);
                     }
                     self.viewport.picked_geometry = Some(geometry);
-                    let count = self.viewport.picked.len();
+                    let count = self.viewport.selection_count();
+                    let noun = self.viewport.mode.noun();
                     self.set_feedback(format!(
-                        "{count} point{} selected",
+                        "{count} {noun}{} selected",
                         if count == 1 { "" } else { "s" }
                     ));
                 } else {
@@ -856,8 +831,10 @@ impl PaneViewer<'_> {
                                 "W  wireframe  ·  G  grid  ·  O  ortho",
                                 "S/T/R/E  tools  ·  Esc  view tool",
                                 "D  display options  ·  Q  repeat tool",
-                                "C  radial tool menu  ·  click a point to select",
-                                "1–4  perspective / top / front / right",
+                                "C  radial tool menu  ·  click to select components",
+                                "1–5  objects / points / edges / primitives / vertices",
+                                "F8  object <-> component  ·  Shift  add to selection",
+                                "Space+1–4  perspective / top / front / right views",
                             ] {
                                 ui.label(
                                     RichText::new(line)
@@ -978,7 +955,9 @@ impl PaneViewer<'_> {
                             "W  wireframe  ·  G  grid  ·  O  ortho",
                             "S/T/R/E  tools  ·  Esc  view tool",
                             "D  display options  ·  Q  repeat tool",
-                            "1–4  perspective / top / front / right",
+                            "1–5  objects / points / edges / primitives / vertices",
+                            "F8  object <-> component mode",
+                            "Space+1–4  perspective / top / front / right views",
                             "Space+B  quad view (persp / top / front / right)",
                         ] {
                             ui.label(

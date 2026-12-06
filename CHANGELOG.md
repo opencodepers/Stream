@@ -9,6 +9,11 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Component selection modes: `1`–`5` choose objects, points, edges,
+  primitives or vertices and `F8` toggles object/component. Click and the
+  marquee pick the current kind, Shift adds, the overlays draw edges and
+  primitives as well as points, and `Delete` builds a Delete SOP from a point
+  selection.
 - Network sticky notes (`Shift+P`): a draggable, resizable card with inline
   text and a close chip, drawn behind the nodes and saved with the scene.
   `=` adds a File SOP in the network, matching Houdini.

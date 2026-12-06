@@ -67,9 +67,9 @@ implicit.
 | --- | --- | --- |
 | `Space` held = temporary view tool | `Space`-held chords work; `Space` alone is playback on release | A held `Space` with no chord should tumble the view |
 | `Space`+`H` / `A` / `G` home grid / all / selected | supported, plus plain `H` / `A` / `F` | done |
-| `Space`+`1`–`5` perspective / top / front / right / UV | `Space`+`1`–`4` and plain `1`–`4` | No UV view yet; needs UVs (M4) |
-| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | the Select tool picks points and marquees; no explicit mode keys | Needs edges/primitives/vertices and the mode keys (M3) |
-| `F8` object/component toggle | none | Needs component selection modes (M3) |
+| `Space`+`1`–`5` perspective / top / front / right / UV | `Space`+`1`–`4` | No UV view yet; needs UVs (M4) |
+| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | `1`–`5` modes, click and marquee pick each kind, Shift adds | Delete builds a Delete SOP for point selections only |
+| `F8` object/component toggle | supported | done |
 | `Space`+`B` single/quad viewports, `Space`+`E` view all | `Space`+`B` splits the scene view into persp/top/front/right | `Space`+`E` view all still missing |
 | `D` display options | supported | done |
 | `Q` repeat last tool | supported | done |
