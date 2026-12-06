@@ -16,7 +16,7 @@ advance.
 
 | Area | State | Coverage |
 | --- | --- | --- |
-| SOP context | 70 operator kinds: primitives, deformers, combiners, attribute and group basics, Subnet and For-Each (child networks) | ~17% |
+| SOP context | 74 operator kinds: primitives, deformers, combiners, attribute/group basics, Remesh, PolyBevel, Dissolve, UV Unwrap, Subnet and For-Each | ~19% |
 | Attributes and groups | point floats, point vectors, point groups, group specs | started (this milestone) |
 | POP/DOP simulations | none; solver shelves open a SOP shelf and say so | 0% |
 | LOP/USD | none | 0% |

@@ -92,6 +92,14 @@ pub enum NodeKind {
     Blast,
     Sweep,
     Extrude,
+    /// Voxel remesh: rebuild the surface from an occupancy grid.
+    Remesh,
+    /// Chamfer every edge with an inset ring.
+    PolyBevel,
+    /// Collapse short selected edges to simplify the mesh.
+    Dissolve,
+    /// Harmonic UV unwrap into a vector attribute.
+    UvUnwrap,
     /// Houdini's For-Each: run a child network once per point, primitive or
     /// connected piece and merge the results.
     ForEach,
@@ -119,7 +127,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 70] = [
+    pub const ALL: [NodeKind; 74] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -188,6 +196,10 @@ impl NodeKind {
         NodeKind::Blast,
         NodeKind::Sweep,
         NodeKind::Extrude,
+        NodeKind::Remesh,
+        NodeKind::PolyBevel,
+        NodeKind::Dissolve,
+        NodeKind::UvUnwrap,
         NodeKind::ForEach,
         NodeKind::Subnet,
     ];
@@ -262,6 +274,10 @@ impl NodeKind {
             NodeKind::Blast => "Blast",
             NodeKind::Sweep => "Sweep",
             NodeKind::Extrude => "Extrude",
+            NodeKind::Remesh => "Remesh",
+            NodeKind::PolyBevel => "PolyBevel",
+            NodeKind::Dissolve => "Dissolve",
+            NodeKind::UvUnwrap => "UV Unwrap",
             NodeKind::ForEach => "For-Each",
             NodeKind::Subnet => "Subnet",
             NodeKind::SubnetInput => "Subnet Input",
@@ -341,6 +357,10 @@ impl NodeKind {
             | NodeKind::Blast
             | NodeKind::Sweep
             | NodeKind::Extrude
+            | NodeKind::Remesh
+            | NodeKind::PolyBevel
+            | NodeKind::Dissolve
+            | NodeKind::UvUnwrap
             | NodeKind::ForEach
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
@@ -884,6 +904,38 @@ fn eval_capsule(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 fn eval_add(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 points, 1 polygon
     geometry::add_mesh(p.string(0), p.bv(1))
+}
+
+fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 voxel size
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::remesh(geometry, p.f(0))
+}
+
+fn eval_poly_bevel(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::poly_bevel(geometry, p.f(0))
+}
+
+fn eval_dissolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::dissolve(geometry, p.string(0), p.f(1))
+}
+
+fn eval_uv_unwrap(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 uv attribute name
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::uv_unwrap(geometry, p.string(0))
 }
 
 fn eval_clean(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2202,6 +2254,34 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Combiner,
             params: vec![float("Distance", 0.3, -10.0, 10.0)],
             eval: eval_extrude,
+        },
+        NodeDef {
+            kind: NodeKind::Remesh,
+            label: "Remesh",
+            category: Category::Modifier,
+            params: vec![float("Voxel Size", 0.12, 0.001, 10.0)],
+            eval: eval_remesh,
+        },
+        NodeDef {
+            kind: NodeKind::PolyBevel,
+            label: "PolyBevel",
+            category: Category::Modifier,
+            params: vec![float("Distance", 0.02, 0.0, 2.0)],
+            eval: eval_poly_bevel,
+        },
+        NodeDef {
+            kind: NodeKind::Dissolve,
+            label: "Dissolve",
+            category: Category::Modifier,
+            params: vec![text("Group", ""), float("Distance", 0.05, 0.0, 10.0)],
+            eval: eval_dissolve,
+        },
+        NodeDef {
+            kind: NodeKind::UvUnwrap,
+            label: "UV Unwrap",
+            category: Category::Modifier,
+            params: vec![text("UV Attribute", "uv")],
+            eval: eval_uv_unwrap,
         },
     ]
 }

@@ -9,6 +9,12 @@ minor releases may change the scene JSON schema or keyboard behaviour.
 
 ### Added
 
+- Remesh SOP: voxel occupancy remesh that rebuilds a watertight shell at a
+  chosen voxel size.
+- PolyBevel SOP: inset-ring chamfer on every edge, with boundary edges closed.
+- Dissolve SOP: collapses short edges in a point group to simplify topology.
+- UV Unwrap SOP: harmonic (Tutte) unwrap of open islands into a vector
+  attribute, with a planar fallback for closed islands.
 - For-Each SOP: iterate over points, primitives or connected pieces, running
   a child network once per piece and merging the results. Each result carries
   an `iteration` attribute, and a group field limits which pieces run.

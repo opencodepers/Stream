@@ -1825,6 +1825,520 @@ pub fn fuse(geo: &Geometry, distance: f32) -> Geometry {
     out
 }
 
+/// Voxel remesh: sample the surface into an occupancy grid and rebuild a
+/// watertight quad shell along the occupied cell boundaries. A smaller voxel
+/// size keeps more detail; the blocky silhouette is the volume's.
+pub fn remesh(geo: &Geometry, voxel: f32) -> Geometry {
+    if geo.indices.is_empty() || voxel <= f32::EPSILON {
+        return geo.clone();
+    }
+    let bounds = geo.bounds();
+    if !bounds.is_valid() {
+        return geo.clone();
+    }
+    let mut voxel = voxel.max(1e-4);
+    let dims_for = |voxel: f32| -> [usize; 3] {
+        let size = bounds.max - bounds.min;
+        [
+            (size.x / voxel).ceil() as usize + 1,
+            (size.y / voxel).ceil() as usize + 1,
+            (size.z / voxel).ceil() as usize + 1,
+        ]
+    };
+    while dims_for(voxel).iter().product::<usize>() > 2_000_000 {
+        voxel *= 1.5;
+    }
+    let dims = dims_for(voxel);
+    let cell = |index: [usize; 3]| (index[2] * dims[1] + index[1]) * dims[0] + index[0];
+    let mut occupied = vec![false; dims[0] * dims[1] * dims[2]];
+    let min = bounds.min;
+    let mark = |point: Vec3, occupied: &mut Vec<bool>| {
+        let local = (point - min) / voxel;
+        let index = [
+            (local.x.floor().max(0.0) as usize).min(dims[0] - 1),
+            (local.y.floor().max(0.0) as usize).min(dims[1] - 1),
+            (local.z.floor().max(0.0) as usize).min(dims[2] - 1),
+        ];
+        occupied[cell(index)] = true;
+    };
+    for tri in geo.indices.chunks_exact(3) {
+        let a = geo.positions[tri[0] as usize];
+        let b = geo.positions[tri[1] as usize];
+        let c = geo.positions[tri[2] as usize];
+        let longest = (a - b).length().max((b - c).length()).max((c - a).length());
+        let steps = ((longest / (voxel * 0.5)).ceil() as usize).clamp(1, 64);
+        for row in 0..=steps {
+            for column in 0..=(steps - row) {
+                let u = row as f32 / steps as f32;
+                let v = column as f32 / steps as f32;
+                let w = 1.0 - u - v;
+                mark(a * u + b * v + c * w, &mut occupied);
+            }
+        }
+    }
+
+    let mut out = Geometry::new();
+    let mut corners: std::collections::HashMap<[i32; 3], u32> = Default::default();
+    let mut corner_point = |out: &mut Geometry, corner: [i32; 3]| -> u32 {
+        *corners.entry(corner).or_insert_with(|| {
+            out.add_point(
+                min + Vec3::new(corner[0] as f32, corner[1] as f32, corner[2] as f32) * voxel,
+                Vec3::Y,
+                Vec3::ONE,
+                1.0,
+            )
+        })
+    };
+    // Each of the six cell faces, as the four corners of a quad.
+    let faces: [([i32; 3], [[i32; 3]; 4]); 6] = [
+        ([1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]),
+        ([-1, 0, 0], [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]),
+        ([0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]),
+        ([0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]),
+        ([0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]),
+        ([0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]]),
+    ];
+    for x in 0..dims[0] {
+        for y in 0..dims[1] {
+            for z in 0..dims[2] {
+                let index = [x, y, z];
+                if !occupied[cell(index)] {
+                    continue;
+                }
+                for (direction, offsets) in &faces {
+                    let neighbour = [
+                        x as i32 + direction[0],
+                        y as i32 + direction[1],
+                        z as i32 + direction[2],
+                    ];
+                    let filled = neighbour[0] >= 0
+                        && neighbour[1] >= 0
+                        && neighbour[2] >= 0
+                        && (neighbour[0] as usize) < dims[0]
+                        && (neighbour[1] as usize) < dims[1]
+                        && (neighbour[2] as usize) < dims[2]
+                        && occupied[cell([
+                            neighbour[0] as usize,
+                            neighbour[1] as usize,
+                            neighbour[2] as usize,
+                        ])];
+                    if filled {
+                        continue;
+                    }
+                    let quad = offsets.map(|offset| {
+                        corner_point(
+                            &mut out,
+                            [
+                                x as i32 + offset[0],
+                                y as i32 + offset[1],
+                                z as i32 + offset[2],
+                            ],
+                        )
+                    });
+                    let normal = (out.positions[quad[1] as usize]
+                        - out.positions[quad[0] as usize])
+                        .cross(out.positions[quad[2] as usize] - out.positions[quad[0] as usize]);
+                    let facing = Vec3::new(
+                        direction[0] as f32,
+                        direction[1] as f32,
+                        direction[2] as f32,
+                    );
+                    let quad = if normal.dot(facing) < 0.0 {
+                        [quad[0], quad[3], quad[2], quad[1]]
+                    } else {
+                        quad
+                    };
+                    out.add_tri(quad[0], quad[1], quad[2]);
+                    out.add_tri(quad[0], quad[2], quad[3]);
+                }
+            }
+        }
+    }
+    out.compute_normals();
+    out
+}
+
+/// Bevel every hard corner with an inset ring: each triangle shrinks toward
+/// its centroid by `distance`, a quad bridges each shared edge between the two
+/// insets, and boundary edges get a closing strip. The triangle-only model
+/// gets Houdini's chamfered silhouette even though the result stays triangles.
+pub fn poly_bevel(geo: &Geometry, distance: f32) -> Geometry {
+    let distance = distance.max(0.0);
+    if geo.indices.is_empty() || distance <= f32::EPSILON {
+        return geo.clone();
+    }
+    let mut out = Geometry::new();
+    out.positions = geo.positions.clone();
+    out.normals = geo.normals.clone();
+    out.colors = geo.colors.clone();
+    out.pscale = geo.pscale.clone();
+
+    // Inset index per (face, corner), and the edges each face contributes.
+    let mut inset: Vec<[u32; 3]> = Vec::with_capacity(geo.tri_count());
+    let mut edges: std::collections::HashMap<(u32, u32), Vec<(usize, (u32, u32))>> =
+        Default::default();
+    for (face, tri) in geo.indices.chunks_exact(3).enumerate() {
+        let corners = [tri[0], tri[1], tri[2]];
+        let centroid = (geo.positions[tri[0] as usize]
+            + geo.positions[tri[1] as usize]
+            + geo.positions[tri[2] as usize])
+            / 3.0;
+        let mut ring = [0u32; 3];
+        for (corner, &index) in corners.iter().enumerate() {
+            let to_center = centroid - geo.positions[index as usize];
+            let length = to_center.length();
+            let factor = if length > f32::EPSILON {
+                (distance / length).min(0.9)
+            } else {
+                0.0
+            };
+            let position = geo.positions[index as usize] + to_center * factor;
+            ring[corner] = out.add_point(position, geo.normals[index as usize], Vec3::ONE, 1.0);
+        }
+        inset.push(ring);
+        for corner in 0..3 {
+            let next = (corner + 1) % 3;
+            let a = corners[corner];
+            let b = corners[next];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edges.entry(key).or_default().push((face, (a, b)));
+        }
+        out.add_tri(ring[0], ring[1], ring[2]);
+    }
+
+    for (face, (a, b)) in &geo
+        .indices
+        .chunks_exact(3)
+        .enumerate()
+        .flat_map(|(face, tri)| {
+            (0..3).map(move |corner| (face, (tri[corner], tri[(corner + 1) % 3])))
+        })
+        .collect::<Vec<_>>()
+    {
+        let key = if a < b { (*a, *b) } else { (*b, *a) };
+        let Some(neighbours) = edges.get(&key) else {
+            continue;
+        };
+        let Some(own) = inset.get(*face) else {
+            continue;
+        };
+        // Only the first face contributes each shared quad.
+        if neighbours.first().map(|(first, _)| first) != Some(face) {
+            continue;
+        }
+        let own_a = inset_corner(*face, *a, &geo.indices, own);
+        let own_b = inset_corner(*face, *b, &geo.indices, own);
+        let quad = match neighbours.get(1) {
+            Some((other, (other_a, other_b))) => {
+                let Some(other_ring) = inset.get(*other) else {
+                    continue;
+                };
+                [
+                    own_a,
+                    own_b,
+                    inset_corner(*other, *other_b, &geo.indices, other_ring),
+                    inset_corner(*other, *other_a, &geo.indices, other_ring),
+                ]
+            }
+            // A boundary edge keeps its outside corner, closing the bevel.
+            None => [*a, *b, own_b, own_a],
+        };
+        out.add_tri(quad[0], quad[1], quad[2]);
+        out.add_tri(quad[0], quad[2], quad[3]);
+    }
+
+    // New points default their attributes; keep the original columns aligned.
+    let points = out.point_count();
+    for (name, column) in &geo.attributes.floats {
+        let mut column = column.clone();
+        column.resize(points, 0.0);
+        out.attributes.floats.insert(name.clone(), column);
+    }
+    for (name, column) in &geo.attributes.vectors {
+        let mut column = column.clone();
+        column.resize(points, Vec3::ZERO);
+        out.attributes.vectors.insert(name.clone(), column);
+    }
+    out.groups = geo.groups.clone();
+    out.compute_normals();
+    out
+}
+
+/// The inset point of `corner` on `face`, looked up from its triangle.
+fn inset_corner(face: usize, corner: u32, indices: &[u32], ring: &[u32; 3]) -> u32 {
+    let tri = &indices[face * 3..face * 3 + 3];
+    let slot = tri.iter().position(|index| *index == corner).unwrap_or(0);
+    ring[slot]
+}
+
+/// Dissolve collapses edges shorter than `distance` whose endpoints are in the
+/// group, welding them to their midpoint. On a dense mesh this removes the
+/// points the short edges introduced, Houdini's edge dissolve at our
+/// triangle-only level.
+pub fn dissolve(geo: &Geometry, group: &str, distance: f32) -> Geometry {
+    let count = geo.point_count();
+    let distance = distance.max(0.0);
+    if count == 0 || geo.indices.is_empty() || distance <= f32::EPSILON {
+        return geo.clone();
+    }
+    let members = crate::attributes::parse_group(group, count);
+    let selected = |index: u32| members.binary_search(&index).is_ok();
+    let mut parent: Vec<u32> = (0..count as u32).collect();
+    fn find(parent: &mut [u32], mut index: u32) -> u32 {
+        while parent[index as usize] != index {
+            parent[index as usize] = parent[parent[index as usize] as usize];
+            index = parent[index as usize];
+        }
+        index
+    }
+    let mut collapsed = 0;
+    for tri in geo.indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if !selected(a) || !selected(b) {
+                continue;
+            }
+            if geo.positions[a as usize].distance(geo.positions[b as usize]) > distance {
+                continue;
+            }
+            let root_a = find(&mut parent, a);
+            let root_b = find(&mut parent, b);
+            if root_a != root_b {
+                parent[root_a as usize] = root_b;
+                collapsed += 1;
+            }
+        }
+    }
+    if collapsed == 0 {
+        return geo.clone();
+    }
+    let mut roots: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+    for point in 0..count as u32 {
+        roots
+            .entry(find(&mut parent, point))
+            .or_default()
+            .push(point);
+    }
+    let mut remap = vec![u32::MAX; count];
+    let mut sources: Vec<u32> = Vec::with_capacity(roots.len());
+    let mut out = Geometry::new();
+    for (root, points) in &roots {
+        sources.push(*root);
+        let mut position = Vec3::ZERO;
+        let mut normal = Vec3::ZERO;
+        for point in points {
+            position += geo.positions[*point as usize];
+            normal += geo.normals[*point as usize];
+        }
+        let weight = points.len() as f32;
+        let index = out.add_point(
+            position / weight,
+            normal.normalize_or(Vec3::Y),
+            geo.colors[*root as usize],
+            geo.pscale[*root as usize],
+        );
+        for point in points {
+            remap[*point as usize] = index;
+        }
+    }
+    for tri in geo.indices.chunks_exact(3) {
+        let (a, b, c) = (
+            remap[tri[0] as usize],
+            remap[tri[1] as usize],
+            remap[tri[2] as usize],
+        );
+        if a != b && b != c && a != c {
+            out.add_tri(a, b, c);
+        }
+    }
+    for (name, column) in &geo.attributes.floats {
+        out.attributes.floats.insert(
+            name.clone(),
+            sources
+                .iter()
+                .map(|source| column.get(*source as usize).copied().unwrap_or(0.0))
+                .collect(),
+        );
+    }
+    for (name, column) in &geo.attributes.vectors {
+        out.attributes.vectors.insert(
+            name.clone(),
+            sources
+                .iter()
+                .map(|source| column.get(*source as usize).copied().unwrap_or(Vec3::ZERO))
+                .collect(),
+        );
+    }
+    for (name, points) in &geo.groups.points {
+        let mut mapped: Vec<u32> = points.iter().map(|point| remap[*point as usize]).collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        if !mapped.is_empty() {
+            out.groups.points.insert(name.clone(), mapped);
+        }
+    }
+    out
+}
+
+/// UV Unwrap: a Tutte embedding per connected island. Boundary points go on a
+/// unit circle by arc length and interior points settle at the average of
+/// their neighbours, which is Houdini's unwrap without the LSCM optimisation.
+/// Closed islands fall back to a planar projection along their thinnest axis.
+pub fn uv_unwrap(geo: &Geometry, name: &str) -> Geometry {
+    let name = name.trim();
+    let count = geo.point_count();
+    if name.is_empty() || count == 0 || geo.indices.is_empty() {
+        return geo.clone();
+    }
+    let mut adjacency: Vec<Vec<u32>> = vec![Vec::new(); count];
+    let mut edge_count: std::collections::HashMap<(u32, u32), usize> = Default::default();
+    for tri in geo.indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            adjacency[a as usize].push(b);
+            adjacency[b as usize].push(a);
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_count.entry(key).or_default() += 1;
+        }
+    }
+    for neighbours in &mut adjacency {
+        neighbours.sort_unstable();
+        neighbours.dedup();
+    }
+
+    let mut component = vec![usize::MAX; count];
+    let mut islands = 0;
+    for start in 0..count {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        let mut stack = vec![start as u32];
+        component[start] = islands;
+        while let Some(point) = stack.pop() {
+            for &neighbour in &adjacency[point as usize] {
+                if component[neighbour as usize] == usize::MAX {
+                    component[neighbour as usize] = islands;
+                    stack.push(neighbour);
+                }
+            }
+        }
+        islands += 1;
+    }
+
+    let mut uv = vec![glam::Vec2::ZERO; count];
+    for island in 0..islands {
+        let members: Vec<u32> = (0..count as u32)
+            .filter(|point| component[*point as usize] == island)
+            .collect();
+        let boundary: Vec<u32> = members
+            .iter()
+            .copied()
+            .filter(|point| {
+                adjacency[*point as usize].iter().any(|neighbour| {
+                    let key = if *point < *neighbour {
+                        (*point, *neighbour)
+                    } else {
+                        (*neighbour, *point)
+                    };
+                    edge_count.get(&key).copied().unwrap_or(0) == 1
+                })
+            })
+            .collect();
+        if boundary.len() >= 3 {
+            // Put the boundary on a circle in perimeter order.
+            let ordered = boundary_loop(&boundary, &adjacency, &edge_count)
+                .unwrap_or_else(|| boundary.clone());
+            let total = ordered.len().max(1) as f32;
+            for (index, point) in ordered.iter().enumerate() {
+                let angle = index as f32 / total * std::f32::consts::TAU;
+                uv[*point as usize] =
+                    glam::Vec2::new(0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin());
+            }
+            for _ in 0..200 {
+                for &point in &members {
+                    if boundary.contains(&point) {
+                        continue;
+                    }
+                    let neighbours = &adjacency[point as usize];
+                    if neighbours.is_empty() {
+                        continue;
+                    }
+                    let mut sum = glam::Vec2::ZERO;
+                    for &neighbour in neighbours {
+                        sum += uv[neighbour as usize];
+                    }
+                    uv[point as usize] = sum / neighbours.len() as f32;
+                }
+            }
+        } else {
+            // Closed island: project along the axis it is thinnest on.
+            let mut low = Vec3::splat(f32::INFINITY);
+            let mut high = Vec3::splat(f32::NEG_INFINITY);
+            for &point in &members {
+                let position = geo.positions[point as usize];
+                low = low.min(position);
+                high = high.max(position);
+            }
+            let size = high - low;
+            let drop = if size.x <= size.y && size.x <= size.z {
+                0
+            } else if size.y <= size.z {
+                1
+            } else {
+                2
+            };
+            let span = size.max_element().max(f32::EPSILON);
+            for &point in &members {
+                let local = (geo.positions[point as usize] - low) / span;
+                uv[point as usize] = match drop {
+                    0 => glam::Vec2::new(local.z, local.y),
+                    1 => glam::Vec2::new(local.x, local.z),
+                    _ => glam::Vec2::new(local.x, local.y),
+                };
+            }
+        }
+    }
+
+    let mut out = geo.clone();
+    let column: Vec<Vec3> = uv
+        .iter()
+        .map(|value| Vec3::new(value.x, value.y, 0.0))
+        .collect();
+    out.attributes.vectors.insert(name.to_string(), column);
+    out
+}
+
+/// Follow boundary edges from `start`, visiting each boundary point once.
+fn boundary_loop(
+    boundary: &[u32],
+    adjacency: &[Vec<u32>],
+    edge_count: &std::collections::HashMap<(u32, u32), usize>,
+) -> Option<Vec<u32>> {
+    let is_boundary = |a: u32, b: u32| {
+        let key = if a < b { (a, b) } else { (b, a) };
+        edge_count.get(&key).copied().unwrap_or(0) == 1
+    };
+    let mut visited = std::collections::HashSet::new();
+    let mut order = Vec::with_capacity(boundary.len());
+    let mut current = boundary[0];
+    loop {
+        if !visited.insert(current) {
+            break;
+        }
+        order.push(current);
+        let Some(next) = adjacency[current as usize]
+            .iter()
+            .copied()
+            .find(|neighbour| is_boundary(current, *neighbour) && !visited.contains(neighbour))
+        else {
+            break;
+        };
+        current = next;
+    }
+    if order.len() < 3 {
+        return None;
+    }
+    Some(order)
+}
+
 /// A thin, three-sided tube between two points. Camera frustums and light
 /// gizmos use this instead of unbounded screen-space lines, so they depth-sort
 /// and shade like the rest of the scene.
@@ -3008,6 +3522,91 @@ mod tests {
             total += a.dot(b.cross(c)) / 6.0;
         }
         total
+    }
+
+    #[test]
+    fn remesh_rebuilds_a_box_as_a_closed_voxel_shell() {
+        let cube = box_mesh(Vec3::ONE, 1);
+        let remeshed = remesh(&cube, 0.3);
+        assert!(!remeshed.is_empty());
+        assert_eq!(remeshed.tri_count() % 2, 0, "quads arrive as two triangles");
+        let before = cube.bounds();
+        let after = remeshed.bounds();
+        // Cells snap outward to the voxel grid, at most a cell per side.
+        assert!((after.min - before.min).length() <= 0.61);
+        assert!((after.max - before.max).length() <= 0.61);
+        assert!(volume(&remeshed).abs() > 0.1, "the shell encloses volume");
+        // A coarser voxel produces fewer faces than a fine one.
+        assert!(remesh(&cube, 0.5).tri_count() < remesh(&cube, 0.2).tri_count());
+    }
+
+    #[test]
+    fn poly_bevel_insets_every_face_and_bridges_each_edge() {
+        let cube = box_mesh(Vec3::ONE, 1);
+        let beveled = poly_bevel(&cube, 0.05);
+        assert!(!beveled.is_empty());
+        assert!(beveled.tri_count() > cube.tri_count());
+        assert!(
+            beveled
+                .positions
+                .iter()
+                .all(|position| position.is_finite())
+        );
+        assert!(
+            beveled
+                .indices
+                .iter()
+                .all(|index| (*index as usize) < beveled.point_count()),
+            "every index points at a real point"
+        );
+        // A zero distance is a pass-through.
+        assert_eq!(poly_bevel(&cube, 0.0).tri_count(), cube.tri_count());
+    }
+
+    #[test]
+    fn dissolve_collapses_short_selected_edges() {
+        let sphere = sphere_mesh(1.0, 24);
+        let dissolved = dissolve(&sphere, "", 0.25);
+        assert!(dissolved.point_count() < sphere.point_count());
+        assert!(dissolved.point_count() > 0);
+        assert!(
+            dissolved
+                .indices
+                .iter()
+                .all(|index| (*index as usize) < dissolved.point_count())
+        );
+        // Nothing selected means nothing collapses.
+        assert_eq!(
+            dissolve(&sphere, "0", 100.0).point_count(),
+            sphere.point_count()
+        );
+    }
+
+    #[test]
+    fn uv_unwrap_lays_an_open_grid_out_in_unit_space() {
+        let grid = grid_mesh(glam::Vec2::new(1.0, 1.0), 3);
+        let unwrapped = uv_unwrap(&grid, "uv");
+        let uv = unwrapped.attributes.vectors.get("uv").expect("uv column");
+        assert_eq!(uv.len(), grid.point_count());
+        assert!(
+            uv.iter()
+                .all(|value| (-1e-3..=1.0 + 1e-3).contains(&value.x)
+                    && (-1e-3..=1.0 + 1e-3).contains(&value.y)),
+            "boundary points land on the unit circle"
+        );
+        let spread = uv
+            .iter()
+            .map(|value| value.x)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), value| {
+                (low.min(value), high.max(value))
+            });
+        assert!(spread.1 - spread.0 > 0.5, "the chart is not degenerate");
+        // A closed mesh still gets a planar chart instead of nothing.
+        let sphere = sphere_mesh(1.0, 16);
+        assert_eq!(
+            uv_unwrap(&sphere, "uv").attributes.vectors["uv"].len(),
+            sphere.point_count()
+        );
     }
 
     #[test]
