@@ -36,6 +36,10 @@ pub struct Node {
     pub bypass: bool,
     /// A Subnet node's child SOP network.
     pub subnet: Option<Box<Graph>>,
+    /// A Subnet's promoted parameter interface, when it is a digital asset.
+    pub hda: Option<crate::hda::HdaInterface>,
+    /// Values for the promoted parameters, in interface order.
+    pub hda_values: Values,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
@@ -50,6 +54,8 @@ impl Node {
             pos,
             bypass: false,
             subnet: None,
+            hda: None,
+            hda_values: Values::default(),
             revision: 0,
         };
         if matches!(kind, NodeKind::Subnet | NodeKind::ForEach) {
@@ -65,7 +71,14 @@ impl Node {
 
     /// Parameter values resolved at `frame`.
     pub fn resolved(&self, frame: f32) -> Values {
-        nodes::resolve(&self.params, &self.anim, frame)
+        let mut values = nodes::resolve(&self.params, &self.anim, frame);
+        // A simulation follows the timeline by default. Manual Time, or a keyed
+        // Time channel, takes over from the frame.
+        let keyed = self.anim.get(&0).is_some_and(|curve| !curve.is_empty());
+        if nodes::follows_frame(self.kind) && !self.params.bv(7) && !keyed {
+            values.0[0] = Value::Float(frame);
+        }
+        values
     }
 
     pub fn max_inputs(&self) -> usize {
@@ -119,6 +132,24 @@ struct SceneNode {
     bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subnet: Option<Box<SceneSubnet>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hda: Option<crate::hda::HdaInterface>,
+    #[serde(default, skip_serializing_if = "Values::is_empty")]
+    hda_values: Values,
+}
+
+/// A saved digital asset: a child network plus the promoted interface and the
+/// current promoted values.
+#[derive(Serialize, Deserialize)]
+struct SubnetAsset {
+    app: String,
+    version: u32,
+    #[serde(default)]
+    hda: Option<crate::hda::HdaInterface>,
+    #[serde(default)]
+    hda_values: Values,
+    #[serde(flatten)]
+    subnet: SceneSubnet,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -208,6 +239,69 @@ impl Graph {
 
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         self.g.node_weight_mut(id)
+    }
+
+    /// Serialise the child network of a Subnet or For-Each as a reusable asset.
+    /// The asset is the same scene document without playback, so a saved subnet
+    /// keeps its nodes, edges, nested subnets and annotations.
+    pub fn export_subnet_asset(&self, id: NodeId) -> Result<String, String> {
+        let node = self
+            .node(id)
+            .ok_or_else(|| "Select a Subnet to save it as an asset".to_string())?;
+        if node.kind != NodeKind::Subnet {
+            return Err(format!(
+                "{} is a {}; only a Subnet saves as an asset",
+                node.title,
+                node.kind.label()
+            ));
+        }
+        let subnet = node
+            .subnet
+            .as_ref()
+            .ok_or_else(|| format!("{} has no child network", node.title))?;
+        let asset = SubnetAsset {
+            app: "stream".to_string(),
+            version: SCENE_VERSION,
+            hda: node.hda.clone(),
+            hda_values: node.hda_values.clone(),
+            subnet: subnet.scene_body(),
+        };
+        serde_json::to_string_pretty(&asset).map_err(|error| error.to_string())
+    }
+
+    /// Add a Subnet node that runs a network saved by `export_subnet_asset`.
+    pub fn import_subnet_asset(
+        &mut self,
+        text: &str,
+        title: &str,
+        pos: [f32; 2],
+    ) -> Result<NodeId, String> {
+        let asset: SubnetAsset = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if asset.app != "stream" {
+            return Err(format!("Not a Stream asset (found app {:?})", asset.app));
+        }
+        if asset.version != SCENE_VERSION {
+            return Err(format!(
+                "Unsupported asset version {}; this build reads version {}",
+                asset.version, SCENE_VERSION
+            ));
+        }
+        let mut child = Graph::from_body(asset.subnet);
+        child.set_frame(self.frame);
+        let unique = self.unique_title(title);
+        let id = self.add_node(NodeKind::Subnet, pos);
+        let hda_values = asset
+            .hda
+            .as_ref()
+            .map(|interface| interface.coerce(asset.hda_values.clone()))
+            .unwrap_or_default();
+        let node = self.node_mut(id).expect("the new subnet exists");
+        node.title = unique;
+        node.subnet = Some(Box::new(child));
+        node.hda = asset.hda;
+        node.hda_values = hda_values;
+        self.touch(id);
+        Ok(id)
     }
 
     pub fn nodes(&self) -> Vec<NodeId> {
@@ -315,15 +409,15 @@ impl Graph {
         }
     }
 
-    /// Copy a node (parameters, animation and title) next to itself.
+    /// Copy a node next to itself: its child network, digital asset interface
+    /// and promoted values come along with its parameters and animation.
     pub fn duplicate_node(&mut self, id: NodeId) -> Option<NodeId> {
         let node = self.g.node_weight(id)?.clone();
         let title = self.unique_title(&node.title);
         let pos = [node.pos[0] + 34.0, node.pos[1] + 28.0];
-        let mut copy = Node::new(node.kind, pos);
+        let mut copy = node;
         copy.title = title;
-        copy.params = node.params;
-        copy.anim = node.anim;
+        copy.pos = pos;
         Some(self.g.add_node(copy))
     }
 
@@ -497,10 +591,18 @@ impl Graph {
         id.index().hash(&mut hasher);
         if let Some(node) = self.g.node_weight(id) {
             node.revision.hash(&mut hasher);
-            // Only animated nodes depend on the playhead directly. Their
-            // changed signature already propagates to every downstream node,
-            // so static branches stay cached while scrubbing the timeline.
-            if !node.anim.is_empty() {
+            // Animated nodes, and simulations that follow the frame, depend on
+            // the playhead directly. Their changed signature already propagates
+            // to every downstream node, so static branches stay cached while
+            // scrubbing the timeline.
+            let follows_frame = nodes::follows_frame(node.kind) && !node.params.bv(7);
+            if !node.anim.is_empty() || follows_frame {
+                self.frame.to_bits().hash(&mut hasher);
+            }
+            // A Subnet or For-Each can hold animated nodes and simulations,
+            // so its result can change with the playhead even when the parent
+            // node itself is static.
+            if matches!(node.kind, NodeKind::Subnet | NodeKind::ForEach) {
                 self.frame.to_bits().hash(&mut hasher);
             }
             // A Subnet or For-Each is a function of its whole child network,
@@ -620,19 +722,27 @@ impl Graph {
                 Some(NodeKind::SubnetInput) => external.clone(),
                 Some(NodeKind::Subnet) => {
                     let first = inputs.first().and_then(|input| input.clone());
-                    let mut child = self
-                        .g
-                        .node_weight_mut(id)
-                        .and_then(|node| node.subnet.take());
-                    let output = child
-                        .as_mut()
-                        .and_then(|child| child.evaluate_with_input(first));
-                    if let Some(child) = child
-                        && let Some(node) = self.g.node_weight_mut(id)
-                    {
-                        node.subnet = Some(child);
+                    let (interface, hda_values, mut child) = {
+                        let node = self.g.node_weight(id)?;
+                        (
+                            node.hda.clone(),
+                            nodes::resolve(&node.hda_values, &node.anim, self.frame),
+                            node.subnet.as_deref().cloned(),
+                        )
+                    };
+                    // Evaluate a copy with the promoted values applied. The
+                    // stored child never changes, so asset values and child
+                    // parameters stay separate and removing an interface does
+                    // not leave the last values behind.
+                    if let Some(child) = child.as_mut() {
+                        child.set_frame(self.frame);
+                        if let Some(interface) = interface.as_ref() {
+                            crate::hda::apply(interface, &hda_values, child);
+                        }
                     }
-                    output
+                    child
+                        .as_mut()
+                        .and_then(|child| child.evaluate_with_input(first))
                 }
                 Some(NodeKind::ForEach) => {
                     let first = inputs.first().and_then(|input| input.clone());
@@ -646,6 +756,9 @@ impl Graph {
                         .g
                         .node_weight_mut(id)
                         .and_then(|node| node.subnet.take());
+                    if let Some(child) = child.as_mut() {
+                        child.set_frame(frame);
+                    }
                     let output = child
                         .as_mut()
                         .and_then(|child| foreach_evaluate(child, first, &values));
@@ -741,6 +854,8 @@ impl Graph {
                         .subnet
                         .as_ref()
                         .map(|child| Box::new(child.scene_body())),
+                    hda: node.hda.clone(),
+                    hda_values: node.hda_values.clone(),
                 })
             })
             .collect();
@@ -797,6 +912,8 @@ impl Graph {
             created.params = nodes::sanitize(node.kind, node.params);
             created.anim = node.anim;
             created.bypass = node.bypass;
+            created.hda = node.hda;
+            created.hda_values = node.hda_values;
             if let Some(child) = node.subnet {
                 created.subnet = Some(Box::new(Graph::from_body(*child)));
             }
@@ -1372,5 +1489,182 @@ mod tests {
         );
         assert_eq!(restored.display, Some(platonic));
         assert_eq!(restored.active_camera, Some(camera));
+    }
+
+    #[test]
+    fn particle_simulation_follows_the_timeline_and_can_use_manual_time() {
+        let mut graph = Graph::new();
+        let sim = graph.add_node(NodeKind::ParticleSim, [0.0, 0.0]);
+        graph.set_display(Some(sim));
+
+        graph.set_frame(0.5);
+        let early = graph.evaluate().expect("frame 0.5");
+        graph.set_frame(1.5);
+        let late = graph.evaluate().expect("frame 1.5");
+        assert!(early.point_count() > 0, "particles exist at frame 0.5");
+        assert!(late.point_count() > 0, "particles exist at frame 1.5");
+        assert_ne!(
+            early.positions, late.positions,
+            "the simulation moves with the frame"
+        );
+
+        if let Some(node) = graph.node_mut(sim) {
+            node.params.0[0] = Value::Float(0.5);
+            node.params.0[7] = Value::Bool(true);
+        }
+        graph.touch(sim);
+        graph.set_frame(1.5);
+        let manual = graph.evaluate().expect("manual time at frame 1.5");
+        graph.set_frame(2.5);
+        let again = graph.evaluate().expect("manual time at frame 2.5");
+        assert_eq!(
+            manual.positions, again.positions,
+            "Manual Time holds the simulation at one time"
+        );
+    }
+
+    #[test]
+    fn a_simulation_inside_a_subnet_follows_the_parent_frame() {
+        let mut graph = Graph::new();
+        let subnet = graph.add_node(NodeKind::Subnet, [0.0, 0.0]);
+        {
+            let child = graph.subnet_mut(subnet).expect("child network");
+            let cloth = child.add_node(NodeKind::Vellum, [0.0, 0.0]);
+            child.set_display(Some(cloth));
+        }
+        graph.set_display(Some(subnet));
+        graph.set_frame(0.2);
+        let early = graph.evaluate().expect("early cloth");
+        graph.set_frame(1.0);
+        let late = graph.evaluate().expect("late cloth");
+        assert!(!early.positions.is_empty());
+        assert_ne!(
+            early.positions, late.positions,
+            "the nested solver reads the parent playhead"
+        );
+    }
+
+    #[test]
+    fn a_subnet_asset_round_trips_into_a_new_node() {
+        let mut source = Graph::new();
+        let subnet = source.add_node(NodeKind::Subnet, [0.0, 0.0]);
+        let mut child = Graph::new();
+        child.add_node(NodeKind::Box, [0.0, 0.0]);
+        source.node_mut(subnet).expect("subnet").subnet = Some(Box::new(child));
+
+        let text = source
+            .export_subnet_asset(subnet)
+            .expect("serialize the asset");
+        assert!(text.contains("\"Box\""));
+
+        let mut target = Graph::new();
+        let id = target
+            .import_subnet_asset(&text, "My Asset", [30.0, 40.0])
+            .expect("load the asset");
+        let node = target.node(id).expect("the loaded node");
+        assert_eq!(node.kind, NodeKind::Subnet);
+        assert_eq!(node.title, "My Asset");
+        assert_eq!(node.pos, [30.0, 40.0]);
+        let child = node.subnet.as_ref().expect("the child network");
+        assert_eq!(child.nodes().len(), 1);
+        assert_eq!(
+            child.node(child.nodes()[0]).map(|node| node.kind),
+            Some(NodeKind::Box)
+        );
+    }
+
+    #[test]
+    fn an_hda_interface_survives_the_asset_and_drives_the_child() {
+        let mut source = Graph::new();
+        let subnet = source.add_node(NodeKind::Subnet, [0.0, 0.0]);
+        let grid = {
+            let child = source.subnet_mut(subnet).expect("child network");
+            let grid = child.add_node(NodeKind::Grid, [0.0, 0.0]);
+            child.set_display(Some(grid));
+            grid
+        };
+        let parameter = crate::hda::HdaParam::from_child(
+            source.subnet(subnet).expect("child network"),
+            grid,
+            1,
+        )
+        .expect("Grid Rows parameter");
+        let interface = crate::hda::HdaInterface {
+            label: "Cloth Asset".to_string(),
+            description: "A promoted grid".to_string(),
+            params: vec![parameter],
+        };
+        {
+            let node = source.node_mut(subnet).expect("subnet");
+            node.hda = Some(interface);
+            node.hda_values = Values(vec![Value::Int(6)]);
+        }
+        source.set_display(Some(subnet));
+        let text = source
+            .export_subnet_asset(subnet)
+            .expect("serialize the HDA asset");
+        assert!(text.contains("Cloth Asset"), "the interface is saved");
+
+        let mut target = Graph::new();
+        let id = target
+            .import_subnet_asset(&text, "Cloth Asset", [30.0, 40.0])
+            .expect("load the HDA asset");
+        target.set_display(Some(id));
+        assert_eq!(
+            target.node(id).expect("loaded asset").hda_values,
+            Values(vec![Value::Int(6)])
+        );
+        let geometry = target.evaluate().expect("the asset evaluates");
+        assert_eq!(
+            geometry.tri_count(),
+            6 * 6 * 2,
+            "the promoted Rows value drives the child Grid"
+        );
+
+        // Duplicating an HDA keeps the child network, interface and values.
+        let duplicate = target.duplicate_node(id).expect("duplicate the asset");
+        let copy = target.node(duplicate).expect("the duplicated asset");
+        assert_eq!(copy.kind, NodeKind::Subnet);
+        assert!(
+            copy.subnet
+                .as_ref()
+                .is_some_and(|child| child.nodes().iter().any(|id| child
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Grid))),
+            "the child network comes along"
+        );
+        assert_eq!(
+            copy.hda.as_ref().map(|interface| interface.label.as_str()),
+            Some("Cloth Asset")
+        );
+        assert_eq!(copy.hda_values, Values(vec![Value::Int(6)]));
+        target.set_display(Some(duplicate));
+        assert_eq!(
+            target.evaluate().expect("the copy evaluates").tri_count(),
+            6 * 6 * 2
+        );
+
+        // A promoted value is keyable like any other numeric parameter.
+        {
+            let node = target.node_mut(duplicate).expect("the asset");
+            let mut anim = Anim::new();
+            let channel = crate::anim::channel(0, 0);
+            let curve = anim
+                .entry(channel)
+                .or_insert_with(crate::anim::Channel::default);
+            let _ = curve.set(1.0, 3.0);
+            let _ = curve.set(2.0, 6.0);
+            node.anim = anim;
+        }
+        target.set_frame(1.0);
+        assert_eq!(
+            target.evaluate().expect("key at frame 1").tri_count(),
+            3 * 3 * 2
+        );
+        target.set_frame(2.0);
+        assert_eq!(
+            target.evaluate().expect("key at frame 2").tri_count(),
+            6 * 6 * 2
+        );
     }
 }

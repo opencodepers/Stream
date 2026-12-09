@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::anim::{self, Anim, Channel};
 use crate::attributes;
 use crate::geometry::{self, Geometry, MAX_POINTS};
+use crate::sop_ops;
+use crate::sop_presets;
 use crate::text;
 use crate::theme;
 
@@ -77,6 +79,16 @@ pub enum NodeKind {
     PolyExtrude,
     Capsule,
     Add,
+    /// A time-driven particle simulation, evaluated from its Time parameter.
+    ParticleSim,
+    /// A Verlet cloth solver, Houdini's Vellum.
+    Vellum,
+    /// A rigid body solver with floor and body-body collisions.
+    Rbd,
+    /// A particle fluid with density relaxation and a grid pressure projection.
+    Flip,
+    /// A Eulerian grid smoke solver.
+    Pyro,
     Clean,
     AttributeBlur,
     GroupRename,
@@ -107,6 +119,142 @@ pub enum NodeKind {
     Subnet,
     /// The parent Subnet's input inside the child network.
     SubnetInput,
+    // ---- curves and surfaces ---------------------------------------------------
+    Curve,
+    Revolve,
+    Loft,
+    Skin,
+    Join,
+    Ends,
+    // ---- bounds and cleanup ----------------------------------------------------
+    Bbox,
+    Bound,
+    Align,
+    Facet,
+    EdgeCusp,
+    Refine,
+    Debride,
+    PolyFill,
+    PolyWire,
+    Hole,
+    Wave,
+    Magnet,
+    EdgeCollapse,
+    // ---- attributes, groups and UVs -------------------------------------------
+    UvTransform,
+    UvFlatten,
+    AttributeCreate,
+    AttributeRandomize,
+    Connectivity,
+    Group,
+    GroupTransfer,
+    PolyFrame,
+    AttributeInterpolate,
+    // ---- second batch: curves, polygons and topology --------------------------
+    Sprite,
+    PointGenerate,
+    Spiral,
+    SuperQuad,
+    Starburst,
+    DrawCurve,
+    LSystem,
+    PolyPath,
+    PolySpline,
+    TriBezier,
+    CircleFromEdges,
+    CircleSpline,
+    CopyToCurves,
+    Instance,
+    Stitch,
+    PolySplit,
+    PolyCut,
+    PolyDoctor,
+    Triangulate2D,
+    TriDivide,
+    PolySoup,
+    PolyBridge,
+    PolyExpand2D,
+    PolyHinge,
+    PolyPatch,
+    PolyLoft,
+    Unsubdivide,
+    EdgeDivide,
+    PointWeld,
+    Chain,
+    ConnectAdjacentPieces,
+    EdgeFracture,
+    SeparatePieces,
+    LinearReduce,
+    ExtractContours,
+    ExtractCentroid,
+    EnumeratePairs,
+    // ---- second batch: attributes and groups ----------------------------------
+    AttributePromote,
+    AttributeSort,
+    AttributeFade,
+    AttributeMirror,
+    AttributeCast,
+    AttributeComposite,
+    AttributeSwap,
+    AttributeCombine,
+    AttributeExpression,
+    AttributeFill,
+    AttributeRemap,
+    AttributeReorient,
+    AttributeAdjustColor,
+    DistanceAlongGeometry,
+    DistanceFromGeometry,
+    Proximity,
+    TransformByAttribute,
+    RestPosition,
+    BlastByAttribute,
+    AttributeTransferByUV,
+    ExtractTransform,
+    GroupFindPath,
+    GroupRange,
+    GroupExpression,
+    GroupInvert,
+    GroupPromote,
+    GroupFromAttributeBoundary,
+    GroupsFromName,
+    // ---- second batch: deformers, UVs and utility -----------------------------
+    Inflate,
+    Deflate,
+    Bulge,
+    Shrinkwrap,
+    Ray,
+    SoftPeak,
+    SoftTransform,
+    DeltaMush,
+    EdgeRelax,
+    EdgeStraighten,
+    Laplacian,
+    Comb,
+    WindingNumber,
+    Flatten,
+    Fractal,
+    Sculpt,
+    Trail,
+    SequenceBlend,
+    BlendShapes,
+    MatchSize,
+    SwitchIf,
+    AttributeFromParameters,
+    SplineCap,
+    EdgeEqualize,
+    Visibility,
+    UvLayout,
+    UvTexture,
+    UvFuse,
+    UvRelax,
+    UvPelt,
+    UvAutoSeam,
+    CurveIntersect,
+    ObjectMerge,
+    UnpackPoints,
+    EdgeTransport,
+    /// A breadth operator from `sop_presets::EXTRA`.
+    Extra(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +275,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 74] = [
+    pub const PRIMARY: [NodeKind; 207] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -181,6 +329,11 @@ impl NodeKind {
         NodeKind::PolyExtrude,
         NodeKind::Capsule,
         NodeKind::Add,
+        NodeKind::ParticleSim,
+        NodeKind::Vellum,
+        NodeKind::Rbd,
+        NodeKind::Flip,
+        NodeKind::Pyro,
         NodeKind::Clean,
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
@@ -202,7 +355,145 @@ impl NodeKind {
         NodeKind::UvUnwrap,
         NodeKind::ForEach,
         NodeKind::Subnet,
+        NodeKind::Curve,
+        NodeKind::Revolve,
+        NodeKind::Loft,
+        NodeKind::Skin,
+        NodeKind::Join,
+        NodeKind::Ends,
+        NodeKind::Bbox,
+        NodeKind::Bound,
+        NodeKind::Align,
+        NodeKind::Facet,
+        NodeKind::EdgeCusp,
+        NodeKind::Refine,
+        NodeKind::Debride,
+        NodeKind::PolyFill,
+        NodeKind::PolyWire,
+        NodeKind::Hole,
+        NodeKind::Wave,
+        NodeKind::Magnet,
+        NodeKind::EdgeCollapse,
+        NodeKind::UvTransform,
+        NodeKind::UvFlatten,
+        NodeKind::AttributeCreate,
+        NodeKind::AttributeRandomize,
+        NodeKind::Connectivity,
+        NodeKind::Group,
+        NodeKind::GroupTransfer,
+        NodeKind::PolyFrame,
+        NodeKind::AttributeInterpolate,
+        NodeKind::Sprite,
+        NodeKind::PointGenerate,
+        NodeKind::Spiral,
+        NodeKind::SuperQuad,
+        NodeKind::Starburst,
+        NodeKind::DrawCurve,
+        NodeKind::LSystem,
+        NodeKind::PolyPath,
+        NodeKind::PolySpline,
+        NodeKind::TriBezier,
+        NodeKind::CircleFromEdges,
+        NodeKind::CircleSpline,
+        NodeKind::CopyToCurves,
+        NodeKind::Instance,
+        NodeKind::Stitch,
+        NodeKind::PolySplit,
+        NodeKind::PolyCut,
+        NodeKind::PolyDoctor,
+        NodeKind::Triangulate2D,
+        NodeKind::TriDivide,
+        NodeKind::PolySoup,
+        NodeKind::PolyBridge,
+        NodeKind::PolyExpand2D,
+        NodeKind::PolyHinge,
+        NodeKind::PolyPatch,
+        NodeKind::PolyLoft,
+        NodeKind::Unsubdivide,
+        NodeKind::EdgeDivide,
+        NodeKind::PointWeld,
+        NodeKind::Chain,
+        NodeKind::ConnectAdjacentPieces,
+        NodeKind::EdgeFracture,
+        NodeKind::SeparatePieces,
+        NodeKind::LinearReduce,
+        NodeKind::ExtractContours,
+        NodeKind::ExtractCentroid,
+        NodeKind::EnumeratePairs,
+        NodeKind::AttributePromote,
+        NodeKind::AttributeSort,
+        NodeKind::AttributeFade,
+        NodeKind::AttributeMirror,
+        NodeKind::AttributeCast,
+        NodeKind::AttributeComposite,
+        NodeKind::AttributeSwap,
+        NodeKind::AttributeCombine,
+        NodeKind::AttributeExpression,
+        NodeKind::AttributeFill,
+        NodeKind::AttributeRemap,
+        NodeKind::AttributeReorient,
+        NodeKind::AttributeAdjustColor,
+        NodeKind::DistanceAlongGeometry,
+        NodeKind::DistanceFromGeometry,
+        NodeKind::Proximity,
+        NodeKind::TransformByAttribute,
+        NodeKind::RestPosition,
+        NodeKind::BlastByAttribute,
+        NodeKind::AttributeTransferByUV,
+        NodeKind::ExtractTransform,
+        NodeKind::GroupFindPath,
+        NodeKind::GroupRange,
+        NodeKind::GroupExpression,
+        NodeKind::GroupInvert,
+        NodeKind::GroupPromote,
+        NodeKind::GroupFromAttributeBoundary,
+        NodeKind::GroupsFromName,
+        NodeKind::Inflate,
+        NodeKind::Deflate,
+        NodeKind::Bulge,
+        NodeKind::Shrinkwrap,
+        NodeKind::Ray,
+        NodeKind::SoftPeak,
+        NodeKind::SoftTransform,
+        NodeKind::DeltaMush,
+        NodeKind::EdgeRelax,
+        NodeKind::EdgeStraighten,
+        NodeKind::Laplacian,
+        NodeKind::Comb,
+        NodeKind::WindingNumber,
+        NodeKind::Flatten,
+        NodeKind::Fractal,
+        NodeKind::Sculpt,
+        NodeKind::Trail,
+        NodeKind::SequenceBlend,
+        NodeKind::BlendShapes,
+        NodeKind::MatchSize,
+        NodeKind::SwitchIf,
+        NodeKind::AttributeFromParameters,
+        NodeKind::SplineCap,
+        NodeKind::EdgeEqualize,
+        NodeKind::Visibility,
+        NodeKind::UvLayout,
+        NodeKind::UvTexture,
+        NodeKind::UvFuse,
+        NodeKind::UvRelax,
+        NodeKind::UvPelt,
+        NodeKind::UvAutoSeam,
+        NodeKind::CurveIntersect,
+        NodeKind::ObjectMerge,
+        NodeKind::UnpackPoints,
+        NodeKind::EdgeTransport,
     ];
+
+    /// Every node kind: the 207 primary kinds and the breadth batch.
+    pub fn all() -> &'static [NodeKind] {
+        static ALL: OnceLock<Vec<NodeKind>> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut kinds = Self::PRIMARY.to_vec();
+            kinds.extend((0..sop_presets::EXTRA.len() as u16).map(NodeKind::Extra));
+            kinds
+        })
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -259,6 +550,11 @@ impl NodeKind {
             NodeKind::PolyExtrude => "PolyExtrude",
             NodeKind::Capsule => "Capsule",
             NodeKind::Add => "Add",
+            NodeKind::ParticleSim => "Particle Sim",
+            NodeKind::Vellum => "Vellum",
+            NodeKind::Rbd => "RBD",
+            NodeKind::Flip => "FLIP",
+            NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
@@ -281,6 +577,137 @@ impl NodeKind {
             NodeKind::ForEach => "For-Each",
             NodeKind::Subnet => "Subnet",
             NodeKind::SubnetInput => "Subnet Input",
+            NodeKind::Curve => "Curve",
+            NodeKind::Revolve => "Revolve",
+            NodeKind::Loft => "Loft",
+            NodeKind::Skin => "Skin",
+            NodeKind::Join => "Join",
+            NodeKind::Ends => "Ends",
+            NodeKind::Bbox => "Bbox",
+            NodeKind::Bound => "Bound",
+            NodeKind::Align => "Align",
+            NodeKind::Facet => "Facet",
+            NodeKind::EdgeCusp => "Edge Cusp",
+            NodeKind::Refine => "Refine",
+            NodeKind::Debride => "Debride",
+            NodeKind::PolyFill => "PolyFill",
+            NodeKind::PolyWire => "PolyWire",
+            NodeKind::Hole => "Hole",
+            NodeKind::Wave => "Wave",
+            NodeKind::Magnet => "Magnet",
+            NodeKind::EdgeCollapse => "Edge Collapse",
+            NodeKind::UvTransform => "UV Transform",
+            NodeKind::UvFlatten => "UV Flatten",
+            NodeKind::AttributeCreate => "Attribute Create",
+            NodeKind::AttributeRandomize => "Attribute Randomize",
+            NodeKind::Connectivity => "Connectivity",
+            NodeKind::Group => "Group",
+            NodeKind::GroupTransfer => "Group Transfer",
+            NodeKind::PolyFrame => "PolyFrame",
+            NodeKind::AttributeInterpolate => "Attribute Interpolate",
+            NodeKind::Sprite => "Sprite",
+            NodeKind::PointGenerate => "Point Generate",
+            NodeKind::Spiral => "Spiral",
+            NodeKind::SuperQuad => "Super Quad",
+            NodeKind::Starburst => "Starburst",
+            NodeKind::DrawCurve => "Draw Curve",
+            NodeKind::LSystem => "L-System",
+            NodeKind::PolyPath => "PolyPath",
+            NodeKind::PolySpline => "PolySpline",
+            NodeKind::TriBezier => "Tri Bezier",
+            NodeKind::CircleFromEdges => "Circle from Edges",
+            NodeKind::CircleSpline => "Circle Spline",
+            NodeKind::CopyToCurves => "Copy to Curves",
+            NodeKind::Instance => "Instance",
+            NodeKind::Stitch => "Stitch",
+            NodeKind::PolySplit => "PolySplit",
+            NodeKind::PolyCut => "PolyCut",
+            NodeKind::PolyDoctor => "PolyDoctor",
+            NodeKind::Triangulate2D => "Triangulate 2D",
+            NodeKind::TriDivide => "TriDivide",
+            NodeKind::PolySoup => "PolySoup",
+            NodeKind::PolyBridge => "Poly Bridge",
+            NodeKind::PolyExpand2D => "Poly Expand 2D",
+            NodeKind::PolyHinge => "PolyHinge",
+            NodeKind::PolyPatch => "PolyPatch",
+            NodeKind::PolyLoft => "PolyLoft",
+            NodeKind::Unsubdivide => "Unsubdivide",
+            NodeKind::EdgeDivide => "Edge Divide",
+            NodeKind::PointWeld => "Point Weld",
+            NodeKind::Chain => "Chain",
+            NodeKind::ConnectAdjacentPieces => "Connect Adjacent Pieces",
+            NodeKind::EdgeFracture => "Edge Fracture",
+            NodeKind::SeparatePieces => "Separate Pieces",
+            NodeKind::LinearReduce => "Linear Reduce",
+            NodeKind::ExtractContours => "Extract Contours",
+            NodeKind::ExtractCentroid => "Extract Centroid",
+            NodeKind::EnumeratePairs => "Enumerate Pairs",
+            NodeKind::AttributePromote => "Attribute Promote",
+            NodeKind::AttributeSort => "Attribute Sort",
+            NodeKind::AttributeFade => "Attribute Fade",
+            NodeKind::AttributeMirror => "Attribute Mirror",
+            NodeKind::AttributeCast => "Attribute Cast",
+            NodeKind::AttributeComposite => "Attribute Composite",
+            NodeKind::AttributeSwap => "Attribute Swap",
+            NodeKind::AttributeCombine => "Attribute Combine",
+            NodeKind::AttributeExpression => "Attribute Expression",
+            NodeKind::AttributeFill => "Attribute Fill",
+            NodeKind::AttributeRemap => "Attribute Remap",
+            NodeKind::AttributeReorient => "Attribute Reorient",
+            NodeKind::AttributeAdjustColor => "Attribute Adjust Color",
+            NodeKind::DistanceAlongGeometry => "Distance along Geometry",
+            NodeKind::DistanceFromGeometry => "Distance from Geometry",
+            NodeKind::Proximity => "Proximity",
+            NodeKind::TransformByAttribute => "Transform By Attribute",
+            NodeKind::RestPosition => "Rest Position",
+            NodeKind::BlastByAttribute => "Blast by Attribute",
+            NodeKind::AttributeTransferByUV => "Attribute Transfer by UV",
+            NodeKind::ExtractTransform => "Extract Transform",
+            NodeKind::GroupFindPath => "Group Find Path",
+            NodeKind::GroupRange => "Group Range",
+            NodeKind::GroupExpression => "Group Expression",
+            NodeKind::GroupInvert => "Group Invert",
+            NodeKind::GroupPromote => "Group Promote",
+            NodeKind::GroupFromAttributeBoundary => "Group from Attribute Boundary",
+            NodeKind::GroupsFromName => "Groups from Name",
+            NodeKind::Inflate => "Inflate",
+            NodeKind::Deflate => "Deflate",
+            NodeKind::Bulge => "Bulge",
+            NodeKind::Shrinkwrap => "Shrinkwrap",
+            NodeKind::Ray => "Ray",
+            NodeKind::SoftPeak => "Soft Peak",
+            NodeKind::SoftTransform => "Soft Transform",
+            NodeKind::DeltaMush => "DeltaMush",
+            NodeKind::EdgeRelax => "Edge Relax",
+            NodeKind::EdgeStraighten => "Edge Straighten",
+            NodeKind::Laplacian => "Laplacian",
+            NodeKind::Comb => "Comb",
+            NodeKind::WindingNumber => "Winding Number",
+            NodeKind::Flatten => "Flatten",
+            NodeKind::Fractal => "Fractal",
+            NodeKind::Sculpt => "Sculpt",
+            NodeKind::Trail => "Trail",
+            NodeKind::SequenceBlend => "Sequence Blend",
+            NodeKind::BlendShapes => "Blend Shapes",
+            NodeKind::MatchSize => "Match Size",
+            NodeKind::SwitchIf => "Switch-If",
+            NodeKind::AttributeFromParameters => "Attribute from Parameters",
+            NodeKind::SplineCap => "Spline Cap",
+            NodeKind::EdgeEqualize => "Edge Equalize",
+            NodeKind::Visibility => "Visibility",
+            NodeKind::UvLayout => "UV Layout",
+            NodeKind::UvTexture => "UV Texture",
+            NodeKind::UvFuse => "UV Fuse",
+            NodeKind::UvRelax => "UV Relax",
+            NodeKind::UvPelt => "UV Pelt",
+            NodeKind::UvAutoSeam => "UV Auto Seam",
+            NodeKind::CurveIntersect => "Curve Intersect",
+            NodeKind::ObjectMerge => "Object Merge",
+            NodeKind::UnpackPoints => "Unpack Points",
+            NodeKind::EdgeTransport => "Edge Transport",
+            NodeKind::Extra(id) => sop_presets::EXTRA
+                .get(id as usize)
+                .map_or("Unknown", |spec| spec.label),
         }
     }
 
@@ -292,6 +719,9 @@ impl NodeKind {
 
     pub fn category(self) -> Category {
         match self {
+            NodeKind::Extra(id) => sop_presets::EXTRA
+                .get(id as usize)
+                .map_or(Category::Modifier, |spec| spec.category),
             NodeKind::File
             | NodeKind::Box
             | NodeKind::Sphere
@@ -305,7 +735,12 @@ impl NodeKind {
             | NodeKind::Font
             | NodeKind::Platonic
             | NodeKind::Capsule
-            | NodeKind::Add => Category::Generator,
+            | NodeKind::Add
+            | NodeKind::ParticleSim
+            | NodeKind::Vellum
+            | NodeKind::Rbd
+            | NodeKind::Flip
+            | NodeKind::Pyro => Category::Generator,
             NodeKind::Camera | NodeKind::Light => Category::Generator,
             NodeKind::Transform
             | NodeKind::Mountain
@@ -365,6 +800,57 @@ impl NodeKind {
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
             NodeKind::SubnetInput => Category::Generator,
+            NodeKind::Curve => Category::Generator,
+            NodeKind::Loft | NodeKind::Skin | NodeKind::Join => Category::Combiner,
+            NodeKind::GroupTransfer | NodeKind::AttributeInterpolate => Category::Combiner,
+            NodeKind::Revolve
+            | NodeKind::Ends
+            | NodeKind::Bbox
+            | NodeKind::Bound
+            | NodeKind::Align
+            | NodeKind::Facet
+            | NodeKind::EdgeCusp
+            | NodeKind::Refine
+            | NodeKind::Debride
+            | NodeKind::PolyFill
+            | NodeKind::PolyWire
+            | NodeKind::Hole
+            | NodeKind::Wave
+            | NodeKind::Magnet
+            | NodeKind::EdgeCollapse
+            | NodeKind::UvTransform
+            | NodeKind::UvFlatten
+            | NodeKind::AttributeCreate
+            | NodeKind::AttributeRandomize
+            | NodeKind::Connectivity
+            | NodeKind::Group
+            | NodeKind::PolyFrame => Category::Modifier,
+            NodeKind::Sprite
+            | NodeKind::PointGenerate
+            | NodeKind::Spiral
+            | NodeKind::SuperQuad
+            | NodeKind::Starburst
+            | NodeKind::DrawCurve
+            | NodeKind::LSystem
+            | NodeKind::TriBezier
+            | NodeKind::CircleSpline => Category::Generator,
+            NodeKind::CopyToCurves
+            | NodeKind::Instance
+            | NodeKind::PolyBridge
+            | NodeKind::PolyLoft
+            | NodeKind::ConnectAdjacentPieces
+            | NodeKind::AttributeCombine
+            | NodeKind::DistanceFromGeometry
+            | NodeKind::Proximity
+            | NodeKind::AttributeTransferByUV
+            | NodeKind::Shrinkwrap
+            | NodeKind::Ray
+            | NodeKind::SequenceBlend
+            | NodeKind::BlendShapes
+            | NodeKind::MatchSize
+            | NodeKind::SwitchIf
+            | NodeKind::ObjectMerge => Category::Combiner,
+            _ => Category::Modifier,
         }
     }
 }
@@ -431,6 +917,10 @@ impl Values {
         self.0.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn f(&self, index: usize) -> f32 {
         self.0.get(index).map_or(0.0, Value::float)
     }
@@ -486,7 +976,7 @@ const GROUP_MODES: [&str; 3] = ["Union", "Intersection", "Subtract"];
 const BOOLEAN_MODES: [&str; 3] = ["Union", "Subtract", "Intersect"];
 const FOREACH_MODES: [&str; 3] = ["Points", "Primitives", "Connected Pieces"];
 
-fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
+pub(crate) fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     Param {
         label,
         default: Value::Float(value),
@@ -498,7 +988,7 @@ fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     }
 }
 
-fn int(label: &'static str, value: i32, min: i32, max: i32) -> Param {
+pub(crate) fn int(label: &'static str, value: i32, min: i32, max: i32) -> Param {
     Param {
         label,
         default: Value::Int(value),
@@ -558,7 +1048,7 @@ fn color(label: &'static str, value: Vec3) -> Param {
     }
 }
 
-fn text(label: &'static str, value: &str) -> Param {
+pub(crate) fn text(label: &'static str, value: &str) -> Param {
     Param {
         label,
         default: Value::Text(value.to_string()),
@@ -570,7 +1060,7 @@ fn text(label: &'static str, value: &str) -> Param {
     }
 }
 
-fn choice(label: &'static str, index: usize, options: &'static [&'static str]) -> Param {
+pub(crate) fn choice(label: &'static str, index: usize, options: &'static [&'static str]) -> Param {
     Param {
         label,
         default: Value::Enum(index.min(options.len().saturating_sub(1))),
@@ -595,10 +1085,44 @@ static DEFS: OnceLock<Vec<NodeDef>> = OnceLock::new();
 
 /// Look up a node type's definition.
 pub fn def(kind: NodeKind) -> &'static NodeDef {
+    if let NodeKind::Extra(id) = kind {
+        let id = (id as usize).min(extra_defs().len().saturating_sub(1));
+        return &extra_defs()[id];
+    }
     DEFS.get_or_init(build_defs)
         .iter()
         .find(|def| def.kind == kind)
         .expect("every node kind has a definition")
+}
+
+fn extra_defs() -> &'static Vec<NodeDef> {
+    static EXTRA_DEFS: OnceLock<Vec<NodeDef>> = OnceLock::new();
+    EXTRA_DEFS.get_or_init(|| {
+        sop_presets::EXTRA
+            .iter()
+            .enumerate()
+            .map(|(id, spec)| NodeDef {
+                kind: NodeKind::Extra(id as u16),
+                label: spec.label,
+                category: spec.category,
+                params: sop_presets::params(spec),
+                eval: eval_extra_unused,
+            })
+            .collect()
+    })
+}
+
+fn eval_extra_unused(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    Geometry::new()
+}
+
+/// Simulation nodes follow the timeline through parameter 0, unless their
+/// Manual Time switch is on or parameter 0 is keyed.
+pub fn follows_frame(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd | NodeKind::Flip | NodeKind::Pyro
+    )
 }
 
 /// The default parameter values for a node type.
@@ -654,10 +1178,11 @@ pub fn remember_file_ok(path: &str) {
 /// match the current schema (an older saved scene, for instance).
 pub fn sanitize(kind: NodeKind, values: Values) -> Values {
     let schema = &def(kind).params;
-    if values.len() != schema.len() {
-        return defaults(kind);
-    }
     let mut values = values;
+    while values.len() < schema.len() {
+        values.0.push(schema[values.len()].default.clone());
+    }
+    values.0.truncate(schema.len());
     for (index, param) in schema.iter().enumerate() {
         let matches = matches!(
             (&values.0[index], &param.default),
@@ -679,9 +1204,39 @@ pub fn sanitize(kind: NodeKind, values: Values) -> Values {
 /// Input connector count, including the animated input count of Merge and
 /// Switch nodes.
 pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
+    if let NodeKind::Extra(id) = kind {
+        return sop_presets::EXTRA
+            .get(id as usize)
+            .map_or(1, |spec| spec.inputs);
+    }
     match kind {
+        NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
+        NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
-        NodeKind::CopyToPoints | NodeKind::AttributeTransfer | NodeKind::Boolean => 2,
+        NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
+        NodeKind::CopyToPoints
+        | NodeKind::AttributeTransfer
+        | NodeKind::Boolean
+        | NodeKind::Loft
+        | NodeKind::Join
+        | NodeKind::GroupTransfer
+        | NodeKind::AttributeInterpolate
+        | NodeKind::CopyToCurves
+        | NodeKind::Instance
+        | NodeKind::PolyBridge
+        | NodeKind::PolyLoft
+        | NodeKind::ConnectAdjacentPieces
+        | NodeKind::AttributeCombine
+        | NodeKind::DistanceFromGeometry
+        | NodeKind::Proximity
+        | NodeKind::AttributeTransferByUV
+        | NodeKind::Shrinkwrap
+        | NodeKind::Ray
+        | NodeKind::SequenceBlend
+        | NodeKind::BlendShapes
+        | NodeKind::MatchSize
+        | NodeKind::SwitchIf => 2,
+        NodeKind::ObjectMerge => 8,
         _ => match kind.category() {
             Category::Generator => 0,
             _ => 1,
@@ -732,6 +1287,10 @@ fn clamp_index(value: i32, count: usize) -> usize {
 
 /// Run the operator behind `kind`.
 pub fn evaluate(kind: NodeKind, inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
+    if let NodeKind::Extra(id) = kind {
+        let id = (id as usize).min(sop_presets::EXTRA.len().saturating_sub(1)) as u16;
+        return sop_presets::run(id, inputs, values);
+    }
     (def(kind).eval)(inputs, values)
 }
 
@@ -904,6 +1463,26 @@ fn eval_capsule(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 fn eval_add(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 points, 1 polygon
     geometry::add_mesh(p.string(0), p.bv(1))
+}
+
+fn eval_particle_sim(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::particles(primary(inputs), p)
+}
+
+fn eval_vellum(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::vellum(primary(inputs), p)
+}
+
+fn eval_rbd(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::rbd(primary(inputs), p)
+}
+
+fn eval_flip(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::flip(p)
+}
+
+fn eval_pyro(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::pyro(p)
 }
 
 fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1148,7 +1727,7 @@ fn eval_reverse(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
 }
 
 fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 group name, 1 point list
+    // 0 group name, 1 member list, 2 class (point or primitive)
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
@@ -1157,9 +1736,18 @@ fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     if name.is_empty() {
         return out;
     }
-    let points = out.point_count();
-    let indices = attributes::parse_group(p.string(1), points);
-    out.groups.points.insert(name.to_string(), indices);
+    let class = p.ev(2);
+    let count = if class == 1 {
+        out.prim_count()
+    } else {
+        out.point_count()
+    };
+    let indices = attributes::parse_group(p.string(1), count);
+    if class == 1 {
+        out.prim_groups.insert(name.to_string(), indices);
+    } else {
+        out.groups.points.insert(name.to_string(), indices);
+    }
     out
 }
 
@@ -1603,6 +2191,249 @@ fn eval_extrude(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     geometry::extrude(geometry, p.f(0))
 }
 
+fn eval_curve(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 points, 1 closed
+    sop_ops::curve(p.string(0), p.bv(1))
+}
+
+fn eval_revolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 segments, 1 angle
+    let Some(profile) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::revolve(profile, p.iv(0).max(3) as u32, p.f(1))
+}
+
+fn eval_loft(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 points per span
+    sop_ops::loft(slot(inputs, 0), slot(inputs, 1), p.iv(0).max(2) as u32)
+}
+
+fn eval_skin(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 inputs, 1 points per span
+    sop_ops::skin(inputs, p.iv(0).clamp(2, 8) as usize, p.iv(1).max(2) as u32)
+}
+
+fn eval_join(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let (Some(first), Some(second)) = (slot(inputs, 0), slot(inputs, 1)) else {
+        return slot(inputs, 0)
+            .or_else(|| slot(inputs, 1))
+            .cloned()
+            .unwrap_or_default();
+    };
+    sop_ops::join(first, second)
+}
+
+fn eval_ends(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 close
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::ends(geometry, p.bv(0))
+}
+
+fn eval_bbox(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 padding
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::bbox(geometry, p.f(0))
+}
+
+fn eval_bound(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 shape, 1 padding
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::bound(geometry, p.ev(0), p.f(1))
+}
+
+fn eval_align(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 axis, 1 mode
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::align(geometry, p.ev(0), p.ev(1))
+}
+
+fn eval_facet(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::facet(geometry)
+}
+
+fn eval_edge_cusp(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 angle
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::edge_cusp(geometry, p.f(0))
+}
+
+fn eval_refine(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 iterations
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::refine(geometry, p.iv(0))
+}
+
+fn eval_debride(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::debride(geometry, p.f(0))
+}
+
+fn eval_poly_fill(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::poly_fill(geometry)
+}
+
+fn eval_poly_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 radius, 1 sides
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::poly_wire(geometry, p.f(0), p.iv(1).max(3) as u32)
+}
+
+fn eval_hole(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 face list
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::hole(geometry, p.string(0))
+}
+
+fn eval_wave(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 axis, 1 amplitude, 2 frequency, 3 phase
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::wave(geometry, p.ev(0), p.f(1), p.f(2), p.f(3))
+}
+
+fn eval_magnet(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 center, 1 radius, 2 translate, 3 falloff
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::magnet(geometry, p.v(0), p.f(1), p.v(2), p.f(3))
+}
+
+fn eval_edge_collapse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 distance
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::edge_collapse(geometry, p.f(0))
+}
+
+fn eval_uv_transform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1-2 offset, 3-4 scale, 5 rotate, 6-7 pivot
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::uv_transform(
+        geometry,
+        p.string(0),
+        Vec2::new(p.f(1), p.f(2)),
+        Vec2::new(p.f(3), p.f(4)),
+        p.f(5),
+        Vec2::new(p.f(6), p.f(7)),
+    )
+}
+
+fn eval_uv_flatten(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 axis, 2-3 scale, 4 rotate
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::uv_flatten(
+        geometry,
+        p.string(0),
+        p.ev(1),
+        Vec2::new(p.f(2), p.f(3)),
+        p.f(4),
+    )
+}
+
+fn eval_attribute_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 name, 1 type, 2 float value, 3 vector value, 4 class
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::attribute_create(geometry, p.string(0), p.ev(1) == 1, p.f(2), p.v(3), p.ev(4))
+}
+
+fn eval_attribute_randomize(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 name, 1 minimum, 2 maximum, 3 seed
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::attribute_randomize(geometry, p.string(0), p.f(1), p.f(2), p.iv(3))
+}
+
+fn eval_connectivity(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::connectivity(geometry, p.string(0))
+}
+
+fn eval_group_bounds(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 minimum, 2 maximum, 3 invert
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::group_by_bounds(geometry, p.string(0), p.v(1), p.v(2), p.bv(3))
+}
+
+fn eval_group_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 distance
+    let (Some(target), Some(source)) = (slot(inputs, 0), slot(inputs, 1)) else {
+        return slot(inputs, 0).cloned().unwrap_or_default();
+    };
+    sop_ops::group_transfer(target, source, p.string(0), p.f(1))
+}
+
+fn eval_poly_frame(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 normal name, 1 tangent name, 2 bitangent name
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    sop_ops::poly_frame(geometry, p.string(0), p.string(1), p.string(2))
+}
+
+fn eval_attribute_interpolate(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 attribute, 1 distance
+    let (Some(target), Some(source)) = (slot(inputs, 0), slot(inputs, 1)) else {
+        return slot(inputs, 0).cloned().unwrap_or_default();
+    };
+    sop_ops::attribute_interpolate(target, source, p.string(0), p.f(1))
+}
+
+macro_rules! extra_def {
+    ($kind:ident, $label:literal, $category:ident, $params:expr) => {{
+        fn eval(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+            crate::sop_extra::run(NodeKind::$kind, inputs, p)
+        }
+        NodeDef {
+            kind: NodeKind::$kind,
+            label: $label,
+            category: Category::$category,
+            params: $params,
+            eval,
+        }
+    }};
+}
+
 fn build_defs() -> Vec<NodeDef> {
     vec![
         NodeDef {
@@ -1719,7 +2550,11 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::GroupCreate,
             label: "Group Create",
             category: Category::Modifier,
-            params: vec![text("Group", "group1"), text("Points", "0-24")],
+            params: vec![
+                text("Group", "group1"),
+                text("Members", "0-24"),
+                choice("Class", 0, &["Point", "Primitive"]),
+            ],
             eval: eval_group_create,
         },
         NodeDef {
@@ -1810,6 +2645,86 @@ fn build_defs() -> Vec<NodeDef> {
                 boolean("Polygon", true),
             ],
             eval: eval_add,
+        },
+        NodeDef {
+            kind: NodeKind::ParticleSim,
+            label: "Particle Sim",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.5, 0.0, 20.0),
+                int("Count", 128, 1, 4096),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Lifetime", 2.0, 0.05, 20.0),
+                float("Bounce", 0.4, 0.0, 1.0),
+                float("Speed", 3.0, 0.0, 50.0),
+                int("Seed", 1, 0, 1000),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_particle_sim,
+        },
+        NodeDef {
+            kind: NodeKind::Vellum,
+            label: "Vellum",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.5, 0.0, 20.0),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Stiffness", 0.8, 0.02, 1.0),
+                int("Iterations", 4, 1, 8),
+                text("Pin group", "border"),
+                float("Floor", 0.0, -20.0, 20.0),
+                float("Damping", 0.02, 0.0, 0.99),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_vellum,
+        },
+        NodeDef {
+            kind: NodeKind::Rbd,
+            label: "RBD",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.6, 0.0, 20.0),
+                float("Gravity", -9.8, -100.0, 100.0),
+                int("Count", 8, 1, 64),
+                float("Restitution", 0.35, 0.0, 1.0),
+                float("Spin", 2.0, 0.0, 20.0),
+                float("Floor", 0.0, -20.0, 20.0),
+                int("Iterations", 4, 1, 8),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_rbd,
+        },
+        NodeDef {
+            kind: NodeKind::Flip,
+            label: "FLIP",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.5, 0.0, 20.0),
+                int("Count", 384, 64, 1024),
+                float("Gravity", -9.8, -100.0, 100.0),
+                int("Iterations", 3, 1, 8),
+                float("Viscosity", 0.08, 0.0, 1.0),
+                float("Container", 2.4, 0.5, 8.0),
+                int("Seed", 3, 0, 1000),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_flip,
+        },
+        NodeDef {
+            kind: NodeKind::Pyro,
+            label: "Pyro",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 1.2, 0.0, 20.0),
+                int("Resolution", 16, 8, 32),
+                float("Buoyancy", 4.0, 0.0, 30.0),
+                float("Dissipation", 0.4, 0.0, 5.0),
+                vector("Wind", Vec3::new(0.15, 0.0, 0.0)),
+                float("Source radius", 0.4, 0.05, 1.5),
+                int("Steps", 48, 1, 120),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_pyro,
         },
         NodeDef {
             kind: NodeKind::Clean,
@@ -2283,6 +3198,882 @@ fn build_defs() -> Vec<NodeDef> {
             params: vec![text("UV Attribute", "uv")],
             eval: eval_uv_unwrap,
         },
+        NodeDef {
+            kind: NodeKind::Curve,
+            label: "Curve",
+            category: Category::Generator,
+            params: vec![
+                text("Points", "-2, 0, 0; -1, 0, 1.2; 1, 0, 1.2; 2, 0, 0"),
+                boolean("Closed", false),
+            ],
+            eval: eval_curve,
+        },
+        NodeDef {
+            kind: NodeKind::Revolve,
+            label: "Revolve",
+            category: Category::Modifier,
+            params: vec![
+                int("Segments", 24, 3, 256),
+                float("Angle", 360.0, -360.0, 360.0),
+            ],
+            eval: eval_revolve,
+        },
+        NodeDef {
+            kind: NodeKind::Loft,
+            label: "Loft",
+            category: Category::Combiner,
+            params: vec![int("Points", 24, 2, 256)],
+            eval: eval_loft,
+        },
+        NodeDef {
+            kind: NodeKind::Skin,
+            label: "Skin",
+            category: Category::Combiner,
+            params: vec![int("Inputs", 3, 2, 8), int("Points", 24, 2, 256)],
+            eval: eval_skin,
+        },
+        NodeDef {
+            kind: NodeKind::Join,
+            label: "Join",
+            category: Category::Combiner,
+            params: Vec::new(),
+            eval: eval_join,
+        },
+        NodeDef {
+            kind: NodeKind::Ends,
+            label: "Ends",
+            category: Category::Modifier,
+            params: vec![boolean("Close", true)],
+            eval: eval_ends,
+        },
+        NodeDef {
+            kind: NodeKind::Bbox,
+            label: "Bbox",
+            category: Category::Modifier,
+            params: vec![float("Padding", 0.0, 0.0, 100.0)],
+            eval: eval_bbox,
+        },
+        NodeDef {
+            kind: NodeKind::Bound,
+            label: "Bound",
+            category: Category::Modifier,
+            params: vec![
+                choice("Shape", 0, &["Box", "Sphere"]),
+                float("Padding", 0.0, 0.0, 100.0),
+            ],
+            eval: eval_bound,
+        },
+        NodeDef {
+            kind: NodeKind::Align,
+            label: "Align",
+            category: Category::Modifier,
+            params: vec![
+                choice("Axis", 1, &AXES),
+                choice("Mode", 0, &["Minimum", "Center", "Maximum"]),
+            ],
+            eval: eval_align,
+        },
+        NodeDef {
+            kind: NodeKind::Facet,
+            label: "Facet",
+            category: Category::Modifier,
+            params: Vec::new(),
+            eval: eval_facet,
+        },
+        NodeDef {
+            kind: NodeKind::EdgeCusp,
+            label: "Edge Cusp",
+            category: Category::Modifier,
+            params: vec![float("Angle", 60.0, 0.0, 180.0)],
+            eval: eval_edge_cusp,
+        },
+        NodeDef {
+            kind: NodeKind::Refine,
+            label: "Refine",
+            category: Category::Modifier,
+            params: vec![int("Iterations", 1, 1, 2)],
+            eval: eval_refine,
+        },
+        NodeDef {
+            kind: NodeKind::Debride,
+            label: "Debride",
+            category: Category::Modifier,
+            params: vec![float("Distance", 0.0001, 0.0, 1.0)],
+            eval: eval_debride,
+        },
+        NodeDef {
+            kind: NodeKind::PolyFill,
+            label: "PolyFill",
+            category: Category::Modifier,
+            params: Vec::new(),
+            eval: eval_poly_fill,
+        },
+        NodeDef {
+            kind: NodeKind::PolyWire,
+            label: "PolyWire",
+            category: Category::Modifier,
+            params: vec![float("Radius", 0.01, 0.0005, 1.0), int("Sides", 4, 3, 12)],
+            eval: eval_poly_wire,
+        },
+        NodeDef {
+            kind: NodeKind::Hole,
+            label: "Hole",
+            category: Category::Modifier,
+            params: vec![text("Faces", "0")],
+            eval: eval_hole,
+        },
+        NodeDef {
+            kind: NodeKind::Wave,
+            label: "Wave",
+            category: Category::Modifier,
+            params: vec![
+                choice("Axis", 1, &AXES),
+                float("Amplitude", 0.2, -10.0, 10.0),
+                float("Frequency", 1.0, 0.01, 20.0),
+                float("Phase", 0.0, -360.0, 360.0),
+            ],
+            eval: eval_wave,
+        },
+        NodeDef {
+            kind: NodeKind::Magnet,
+            label: "Magnet",
+            category: Category::Modifier,
+            params: vec![
+                vector("Center", Vec3::ZERO),
+                float("Radius", 2.0, 0.001, 100.0),
+                vector("Translate", Vec3::Y),
+                float("Falloff", 1.0, 0.1, 8.0),
+            ],
+            eval: eval_magnet,
+        },
+        NodeDef {
+            kind: NodeKind::EdgeCollapse,
+            label: "Edge Collapse",
+            category: Category::Modifier,
+            params: vec![float("Distance", 0.01, 0.0, 10.0)],
+            eval: eval_edge_collapse,
+        },
+        NodeDef {
+            kind: NodeKind::UvTransform,
+            label: "UV Transform",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "uv"),
+                float("Offset U", 0.0, -10.0, 10.0),
+                float("Offset V", 0.0, -10.0, 10.0),
+                float("Scale U", 1.0, 0.001, 10.0),
+                float("Scale V", 1.0, 0.001, 10.0),
+                float("Rotate", 0.0, -360.0, 360.0),
+                float("Pivot U", 0.5, -10.0, 10.0),
+                float("Pivot V", 0.5, -10.0, 10.0),
+            ],
+            eval: eval_uv_transform,
+        },
+        NodeDef {
+            kind: NodeKind::UvFlatten,
+            label: "UV Flatten",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "uv"),
+                choice("Axis", 1, &AXES),
+                float("Scale U", 1.0, 0.001, 10.0),
+                float("Scale V", 1.0, 0.001, 10.0),
+                float("Rotate", 0.0, -360.0, 360.0),
+            ],
+            eval: eval_uv_flatten,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeCreate,
+            label: "Attribute Create",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "height"),
+                choice("Type", 0, &["Float", "Vector"]),
+                float("Value", 1.0, -1000.0, 1000.0),
+                vector("Vector value", Vec3::ONE),
+                choice("Class", 0, &["Point", "Primitive", "Detail"]),
+            ],
+            eval: eval_attribute_create,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeRandomize,
+            label: "Attribute Randomize",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "height"),
+                float("Minimum", 0.0, -1000.0, 1000.0),
+                float("Maximum", 1.0, -1000.0, 1000.0),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_attribute_randomize,
+        },
+        NodeDef {
+            kind: NodeKind::Connectivity,
+            label: "Connectivity",
+            category: Category::Modifier,
+            params: vec![text("Attribute", "class")],
+            eval: eval_connectivity,
+        },
+        NodeDef {
+            kind: NodeKind::Group,
+            label: "Group",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", "group1"),
+                vector("Bounds min", Vec3::splat(-1.0)),
+                vector("Bounds max", Vec3::ONE),
+                boolean("Invert", false),
+            ],
+            eval: eval_group_bounds,
+        },
+        NodeDef {
+            kind: NodeKind::GroupTransfer,
+            label: "Group Transfer",
+            category: Category::Combiner,
+            params: vec![text("Group", "group1"), float("Distance", 0.0, 0.0, 1000.0)],
+            eval: eval_group_transfer,
+        },
+        NodeDef {
+            kind: NodeKind::PolyFrame,
+            label: "PolyFrame",
+            category: Category::Modifier,
+            params: vec![
+                text("Normal", "N"),
+                text("Tangent", "tangentu"),
+                text("Bitangent", "tangentv"),
+            ],
+            eval: eval_poly_frame,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeInterpolate,
+            label: "Attribute Interpolate",
+            category: Category::Combiner,
+            params: vec![
+                text("Attribute", "height"),
+                float("Distance", 0.0, 0.0, 1000.0),
+            ],
+            eval: eval_attribute_interpolate,
+        },
+        // ---- second batch: curves, polygons and topology ----------------------
+        extra_def!(
+            Sprite,
+            "Sprite",
+            Generator,
+            vec![float("Size", 1.0, 0.01, 100.0)]
+        ),
+        extra_def!(
+            PointGenerate,
+            "Point Generate",
+            Generator,
+            vec![
+                int("Count", 64, 1, 100_000),
+                float("Radius", 1.0, 0.0, 100.0)
+            ]
+        ),
+        extra_def!(
+            Spiral,
+            "Spiral",
+            Generator,
+            vec![
+                float("Turns", 3.0, 0.1, 100.0),
+                float("Radius", 1.0, 0.0, 100.0),
+                int("Points", 128, 4, 4096)
+            ]
+        ),
+        extra_def!(
+            SuperQuad,
+            "Super Quad",
+            Generator,
+            vec![
+                int("Segments", 24, 4, 96),
+                float("Exponent", 0.5, 0.05, 4.0)
+            ]
+        ),
+        extra_def!(
+            Starburst,
+            "Starburst",
+            Generator,
+            vec![int("Points", 12, 3, 512), float("Radius", 1.0, 0.01, 100.0)]
+        ),
+        extra_def!(
+            DrawCurve,
+            "Draw Curve",
+            Generator,
+            vec![
+                text("Points", "-1, 0, 0; 0, 0.5, 1; 1, 0, 0"),
+                boolean("Closed", false)
+            ]
+        ),
+        extra_def!(
+            LSystem,
+            "L-System",
+            Generator,
+            vec![
+                int("Depth", 3, 1, 4),
+                float("Angle", 25.0, 1.0, 90.0),
+                float("Length", 0.5, 0.01, 10.0)
+            ]
+        ),
+        extra_def!(
+            PolyPath,
+            "PolyPath",
+            Modifier,
+            vec![boolean("Closed", false)]
+        ),
+        extra_def!(
+            PolySpline,
+            "PolySpline",
+            Modifier,
+            vec![int("Divisions", 4, 1, 16), boolean("Closed", false)]
+        ),
+        extra_def!(
+            TriBezier,
+            "Tri Bezier",
+            Generator,
+            vec![int("Divisions", 8, 1, 48)]
+        ),
+        extra_def!(
+            CircleFromEdges,
+            "Circle from Edges",
+            Modifier,
+            vec![float("Radius", 1.0, 0.01, 100.0)]
+        ),
+        extra_def!(
+            CircleSpline,
+            "Circle Spline",
+            Generator,
+            vec![float("Radius", 1.0, 0.01, 100.0), int("Points", 48, 3, 512)]
+        ),
+        extra_def!(
+            CopyToCurves,
+            "Copy to Curves",
+            Combiner,
+            vec![float("Scale", 0.2, 0.001, 100.0)]
+        ),
+        extra_def!(
+            Instance,
+            "Instance",
+            Combiner,
+            vec![float("Scale", 1.0, 0.001, 100.0)]
+        ),
+        extra_def!(
+            Stitch,
+            "Stitch",
+            Modifier,
+            vec![float("Distance", 0.01, 0.0001, 10.0)]
+        ),
+        extra_def!(
+            PolySplit,
+            "PolySplit",
+            Modifier,
+            vec![int("Iterations", 1, 1, 3)]
+        ),
+        extra_def!(
+            PolyCut,
+            "PolyCut",
+            Modifier,
+            vec![
+                float("Position", 0.0, -100.0, 100.0),
+                choice("Axis", 1, &AXES)
+            ]
+        ),
+        extra_def!(
+            PolyDoctor,
+            "PolyDoctor",
+            Modifier,
+            vec![float("Distance", 0.0001, 0.000001, 1.0)]
+        ),
+        extra_def!(Triangulate2D, "Triangulate 2D", Modifier, Vec::new()),
+        extra_def!(
+            TriDivide,
+            "TriDivide",
+            Modifier,
+            vec![int("Iterations", 1, 1, 3)]
+        ),
+        extra_def!(PolySoup, "PolySoup", Modifier, Vec::new()),
+        extra_def!(PolyBridge, "Poly Bridge", Combiner, Vec::new()),
+        extra_def!(
+            PolyExpand2D,
+            "Poly Expand 2D",
+            Modifier,
+            vec![float("Distance", 0.05, 0.0, 10.0)]
+        ),
+        extra_def!(
+            PolyHinge,
+            "PolyHinge",
+            Modifier,
+            vec![float("Angle", 20.0, -180.0, 180.0), text("Group", "")]
+        ),
+        extra_def!(PolyPatch, "PolyPatch", Modifier, Vec::new()),
+        extra_def!(
+            PolyLoft,
+            "PolyLoft",
+            Combiner,
+            vec![int("Segments", 16, 2, 256)]
+        ),
+        extra_def!(
+            Unsubdivide,
+            "Unsubdivide",
+            Modifier,
+            vec![float("Distance", 0.01, 0.00001, 10.0)]
+        ),
+        extra_def!(
+            EdgeDivide,
+            "Edge Divide",
+            Modifier,
+            vec![int("Iterations", 1, 1, 3)]
+        ),
+        extra_def!(
+            PointWeld,
+            "Point Weld",
+            Modifier,
+            vec![float("Distance", 0.001, 0.000001, 10.0)]
+        ),
+        extra_def!(Chain, "Chain", Modifier, Vec::new()),
+        extra_def!(
+            ConnectAdjacentPieces,
+            "Connect Adjacent Pieces",
+            Combiner,
+            vec![float("Distance", 0.5, 0.001, 100.0)]
+        ),
+        extra_def!(
+            EdgeFracture,
+            "Edge Fracture",
+            Modifier,
+            vec![text("Group", "")]
+        ),
+        extra_def!(SeparatePieces, "Separate Pieces", Modifier, Vec::new()),
+        extra_def!(
+            LinearReduce,
+            "Linear Reduce",
+            Modifier,
+            vec![float("Tolerance", 0.001, 0.000001, 10.0)]
+        ),
+        extra_def!(ExtractContours, "Extract Contours", Modifier, Vec::new()),
+        extra_def!(ExtractCentroid, "Extract Centroid", Modifier, Vec::new()),
+        extra_def!(EnumeratePairs, "Enumerate Pairs", Modifier, Vec::new()),
+        // ---- second batch: attributes and groups -------------------------------
+        extra_def!(
+            AttributePromote,
+            "Attribute Promote",
+            Modifier,
+            vec![text("Attribute", "height"), text("To", "promoted")]
+        ),
+        extra_def!(
+            AttributeSort,
+            "Attribute Sort",
+            Modifier,
+            vec![text("Attribute", "height"), boolean("Descending", false)]
+        ),
+        extra_def!(
+            AttributeFade,
+            "Attribute Fade",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                float("From", 0.0, 0.0, 100.0),
+                float("To", 5.0, 0.001, 100.0)
+            ]
+        ),
+        extra_def!(
+            AttributeMirror,
+            "Attribute Mirror",
+            Modifier,
+            vec![text("Attribute", "v"), choice("Axis", 0, &AXES)]
+        ),
+        extra_def!(
+            AttributeCast,
+            "Attribute Cast",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                choice("Mode", 0, &["Float to Vector", "Vector to Float"])
+            ]
+        ),
+        extra_def!(
+            AttributeComposite,
+            "Attribute Composite",
+            Modifier,
+            vec![
+                text("X", "x"),
+                text("Y", "y"),
+                text("Z", "z"),
+                text("Output", "v")
+            ]
+        ),
+        extra_def!(
+            AttributeSwap,
+            "Attribute Swap",
+            Modifier,
+            vec![text("A", "height"), text("B", "width")]
+        ),
+        extra_def!(
+            AttributeCombine,
+            "Attribute Combine",
+            Combiner,
+            vec![text("Prefix", "")]
+        ),
+        extra_def!(
+            AttributeExpression,
+            "Attribute Expression",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                float("Gain", 1.0, -100.0, 100.0),
+                float("Bias", 0.0, -100.0, 100.0)
+            ]
+        ),
+        extra_def!(
+            AttributeFill,
+            "Attribute Fill",
+            Modifier,
+            vec![
+                text("Attribute", "mask"),
+                float("Value", 1.0, -10_000.0, 10_000.0),
+                text("Group", "")
+            ]
+        ),
+        extra_def!(
+            AttributeRemap,
+            "Attribute Remap",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                float("In Min", 0.0, -100.0, 100.0),
+                float("In Max", 1.0, -100.0, 100.0),
+                float("Out Min", 0.0, -100.0, 100.0),
+                float("Out Max", 1.0, -100.0, 100.0)
+            ]
+        ),
+        extra_def!(
+            AttributeReorient,
+            "Attribute Reorient",
+            Modifier,
+            vec![text("Attribute", "v"), vector("Angles", Vec3::ZERO)]
+        ),
+        extra_def!(
+            AttributeAdjustColor,
+            "Attribute Adjust Color",
+            Modifier,
+            vec![
+                float("Gain", 1.0, -10.0, 10.0),
+                float("Offset", 0.0, -1.0, 1.0)
+            ]
+        ),
+        extra_def!(
+            DistanceAlongGeometry,
+            "Distance along Geometry",
+            Modifier,
+            vec![int("Start", 0, 0, 100_000), text("Attribute", "dist")]
+        ),
+        extra_def!(
+            DistanceFromGeometry,
+            "Distance from Geometry",
+            Combiner,
+            vec![text("Attribute", "distance")]
+        ),
+        extra_def!(
+            Proximity,
+            "Proximity",
+            Combiner,
+            vec![text("Attribute", "proximity")]
+        ),
+        extra_def!(
+            TransformByAttribute,
+            "Transform By Attribute",
+            Modifier,
+            vec![text("Attribute", "v"), float("Scale", 1.0, -100.0, 100.0)]
+        ),
+        extra_def!(
+            RestPosition,
+            "Rest Position",
+            Modifier,
+            vec![text("Attribute", "rest")]
+        ),
+        extra_def!(
+            BlastByAttribute,
+            "Blast by Attribute",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                float("Threshold", 1.0, -10_000.0, 10_000.0)
+            ]
+        ),
+        extra_def!(
+            AttributeTransferByUV,
+            "Attribute Transfer by UV",
+            Combiner,
+            vec![text("Attribute", "height"), text("UV", "uv")]
+        ),
+        extra_def!(ExtractTransform, "Extract Transform", Modifier, Vec::new()),
+        extra_def!(
+            GroupFindPath,
+            "Group Find Path",
+            Modifier,
+            vec![
+                int("Start", 0, 0, 100_000),
+                int("End", 1, 0, 100_000),
+                text("Group", "path")
+            ]
+        ),
+        extra_def!(
+            GroupRange,
+            "Group Range",
+            Modifier,
+            vec![
+                int("Start", 0, 0, 1_000_000),
+                int("End", 10, 0, 1_000_000),
+                text("Group", "range")
+            ]
+        ),
+        extra_def!(
+            GroupExpression,
+            "Group Expression",
+            Modifier,
+            vec![
+                text("Group", "selected"),
+                text("Attribute", "height"),
+                float("Threshold", 0.5, -10_000.0, 10_000.0)
+            ]
+        ),
+        extra_def!(
+            GroupInvert,
+            "Group Invert",
+            Modifier,
+            vec![text("Group", "group1")]
+        ),
+        extra_def!(
+            GroupPromote,
+            "Group Promote",
+            Modifier,
+            vec![text("From", "group1"), text("To", "group2")]
+        ),
+        extra_def!(
+            GroupFromAttributeBoundary,
+            "Group from Attribute Boundary",
+            Modifier,
+            vec![
+                text("Attribute", "height"),
+                float("Threshold", 0.5, -10_000.0, 10_000.0),
+                text("Group", "boundary")
+            ]
+        ),
+        extra_def!(
+            GroupsFromName,
+            "Groups from Name",
+            Modifier,
+            vec![text("Attribute", "height")]
+        ),
+        // ---- second batch: deformers, UVs and utility --------------------------
+        extra_def!(
+            Inflate,
+            "Inflate",
+            Modifier,
+            vec![float("Distance", 0.05, -10.0, 10.0)]
+        ),
+        extra_def!(
+            Deflate,
+            "Deflate",
+            Modifier,
+            vec![float("Distance", 0.05, 0.0, 10.0)]
+        ),
+        extra_def!(
+            Bulge,
+            "Bulge",
+            Modifier,
+            vec![
+                vector("Center", Vec3::ZERO),
+                float("Radius", 1.0, 0.001, 100.0),
+                float("Strength", 0.3, -10.0, 10.0)
+            ]
+        ),
+        extra_def!(Shrinkwrap, "Shrinkwrap", Combiner, Vec::new()),
+        extra_def!(Ray, "Ray", Combiner, vec![vector("Direction", Vec3::Y)]),
+        extra_def!(
+            SoftPeak,
+            "Soft Peak",
+            Modifier,
+            vec![
+                float("Distance", 0.2, -10.0, 10.0),
+                float("Radius", 1.5, 0.001, 100.0),
+                vector("Center", Vec3::ZERO)
+            ]
+        ),
+        extra_def!(
+            SoftTransform,
+            "Soft Transform",
+            Modifier,
+            vec![
+                vector("Translate", Vec3::new(0.0, 0.2, 0.0)),
+                float("Radius", 2.0, 0.001, 100.0)
+            ]
+        ),
+        extra_def!(
+            DeltaMush,
+            "DeltaMush",
+            Modifier,
+            vec![
+                int("Iterations", 2, 1, 32),
+                float("Strength", 0.5, 0.0, 1.0)
+            ]
+        ),
+        extra_def!(
+            EdgeRelax,
+            "Edge Relax",
+            Modifier,
+            vec![
+                int("Iterations", 2, 1, 64),
+                float("Strength", 0.5, 0.0, 1.0)
+            ]
+        ),
+        extra_def!(EdgeStraighten, "Edge Straighten", Modifier, Vec::new()),
+        extra_def!(
+            Laplacian,
+            "Laplacian",
+            Modifier,
+            vec![
+                int("Iterations", 2, 1, 64),
+                float("Strength", 0.5, 0.0, 1.0)
+            ]
+        ),
+        extra_def!(
+            Comb,
+            "Comb",
+            Modifier,
+            vec![
+                vector("Direction", Vec3::Y),
+                float("Frequency", 4.0, 0.0, 100.0),
+                float("Amplitude", 0.1, -10.0, 10.0)
+            ]
+        ),
+        extra_def!(
+            WindingNumber,
+            "Winding Number",
+            Modifier,
+            vec![text("Attribute", "inside")]
+        ),
+        extra_def!(
+            Flatten,
+            "Flatten",
+            Modifier,
+            vec![
+                choice("Axis", 1, &AXES),
+                float("Offset", 0.0, -100.0, 100.0)
+            ]
+        ),
+        extra_def!(
+            Fractal,
+            "Fractal",
+            Modifier,
+            vec![
+                float("Scale", 2.0, 0.001, 100.0),
+                int("Octaves", 3, 1, 6),
+                float("Amplitude", 0.2, -10.0, 10.0)
+            ]
+        ),
+        extra_def!(
+            Sculpt,
+            "Sculpt",
+            Modifier,
+            vec![
+                vector("Center", Vec3::ZERO),
+                float("Radius", 1.0, 0.001, 100.0),
+                float("Strength", 0.2, -10.0, 10.0)
+            ]
+        ),
+        extra_def!(
+            Trail,
+            "Trail",
+            Modifier,
+            vec![float("Distance", 0.5, 0.001, 100.0)]
+        ),
+        extra_def!(
+            SequenceBlend,
+            "Sequence Blend",
+            Combiner,
+            vec![float("Blend", 0.5, 0.0, 1.0)]
+        ),
+        extra_def!(
+            BlendShapes,
+            "Blend Shapes",
+            Combiner,
+            vec![float("Blend", 0.5, 0.0, 1.0)]
+        ),
+        extra_def!(MatchSize, "Match Size", Combiner, Vec::new()),
+        extra_def!(
+            SwitchIf,
+            "Switch-If",
+            Combiner,
+            vec![
+                float("Value", 1.0, -1000.0, 1000.0),
+                float("Threshold", 0.5, -1000.0, 1000.0)
+            ]
+        ),
+        extra_def!(
+            AttributeFromParameters,
+            "Attribute from Parameters",
+            Modifier,
+            vec![
+                text("Attribute", "value"),
+                float("Value", 1.0, -1000.0, 1000.0)
+            ]
+        ),
+        extra_def!(SplineCap, "Spline Cap", Modifier, Vec::new()),
+        extra_def!(
+            EdgeEqualize,
+            "Edge Equalize",
+            Modifier,
+            vec![int("Iterations", 2, 1, 64)]
+        ),
+        extra_def!(
+            Visibility,
+            "Visibility",
+            Modifier,
+            vec![text("Group", ""), float("Value", 1.0, 0.0, 1.0)]
+        ),
+        extra_def!(
+            UvLayout,
+            "UV Layout",
+            Modifier,
+            vec![float("Padding", 0.01, 0.0, 0.45)]
+        ),
+        extra_def!(
+            UvTexture,
+            "UV Texture",
+            Modifier,
+            vec![choice("Axis", 1, &AXES), float("Scale", 1.0, -100.0, 100.0)]
+        ),
+        extra_def!(UvFuse, "UV Fuse", Modifier, Vec::new()),
+        extra_def!(
+            UvRelax,
+            "UV Relax",
+            Modifier,
+            vec![int("Iterations", 2, 1, 64)]
+        ),
+        extra_def!(
+            UvPelt,
+            "UV Pelt",
+            Modifier,
+            vec![
+                vector("Center", Vec3::ZERO),
+                float("Radius", 2.0, 0.001, 100.0)
+            ]
+        ),
+        extra_def!(
+            UvAutoSeam,
+            "UV Auto Seam",
+            Modifier,
+            vec![float("Angle", 60.0, 0.0, 180.0)]
+        ),
+        extra_def!(CurveIntersect, "Curve Intersect", Modifier, Vec::new()),
+        extra_def!(ObjectMerge, "Object Merge", Combiner, Vec::new()),
+        extra_def!(UnpackPoints, "Unpack Points", Modifier, Vec::new()),
+        extra_def!(
+            EdgeTransport,
+            "Edge Transport",
+            Modifier,
+            vec![text("Attribute", "height")]
+        ),
     ]
 }
 
@@ -2519,7 +4310,13 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
 }
 
 /// A small diamond that sets a key at `frame` (Alt-click removes it).
-fn key_editor(ui: &mut egui::Ui, anim: &mut Anim, channel: u32, frame: f32, value: f32) -> bool {
+pub(crate) fn key_editor(
+    ui: &mut egui::Ui,
+    anim: &mut Anim,
+    channel: u32,
+    frame: f32,
+    value: f32,
+) -> bool {
     let has_key = anim.get(&channel).is_some_and(|curve| curve.has_key(frame));
     let has_any = anim.get(&channel).is_some_and(|curve| !curve.is_empty());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
@@ -2766,7 +4563,8 @@ pub fn to_obj(geo: &Geometry, name: &str) -> String {
     out
 }
 
-/// Serialise the detail as ASCII USD (`.usda`) with one static mesh prim.
+/// Serialise the detail as ASCII USD (`.usda`) with one static mesh prim,
+/// vertex normals and a preview material.
 /// Quads and n-gons arrive as triangle Fans in `faceVertexCounts`, matching the
 /// triangle-only SOP model.
 pub fn to_usda(geo: &Geometry, name: &str) -> String {
@@ -2786,6 +4584,11 @@ pub fn to_usda(geo: &Geometry, name: &str) -> String {
     } else {
         ident
     };
+    let color = if geo.colors.is_empty() {
+        Vec3::new(0.8, 0.8, 0.8)
+    } else {
+        geo.colors.iter().copied().sum::<Vec3>() / geo.colors.len() as f32
+    };
     let mut out = String::with_capacity(geo.point_count() * 40);
     let _ = writeln!(out, "#usda 1.0");
     let _ = writeln!(out, "(");
@@ -2794,6 +4597,30 @@ pub fn to_usda(geo: &Geometry, name: &str) -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "def Xform \"Root\"");
     let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "    def Material \"StreamPreview\"");
+    let _ = writeln!(out, "    {{");
+    let _ = writeln!(
+        out,
+        "        token outputs:surface.connect = </Root/StreamPreview/PreviewSurface.outputs:surface>"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "        def Shader \"PreviewSurface\"");
+    let _ = writeln!(out, "        {{");
+    let _ = writeln!(
+        out,
+        "            uniform token info:id = \"UsdPreviewSurface\""
+    );
+    let _ = writeln!(
+        out,
+        "            color3f inputs:diffuseColor = ({:.6}, {:.6}, {:.6})",
+        color.x, color.y, color.z
+    );
+    let _ = writeln!(out, "            float inputs:metallic = 0.0");
+    let _ = writeln!(out, "            float inputs:roughness = 0.55");
+    let _ = writeln!(out, "            token outputs:surface");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
     let _ = writeln!(out, "    def Mesh \"{ident}\"");
     let _ = writeln!(out, "    {{");
     let _ = write!(out, "        int[] faceVertexCounts = [");
@@ -2818,6 +4645,23 @@ pub fn to_usda(geo: &Geometry, name: &str) -> String {
         );
     }
     let _ = writeln!(out, "]");
+    let _ = write!(out, "        normal3f[] primvars:normals = [");
+    for index in 0..geo.positions.len() {
+        let normal = geo.normals.get(index).copied().unwrap_or(Vec3::Y);
+        let _ = write!(
+            out,
+            "{}({:.6}, {:.6}, {:.6})",
+            if index == 0 { "" } else { ", " },
+            normal.x,
+            normal.y,
+            normal.z
+        );
+    }
+    let _ = writeln!(out, "] (");
+    let _ = writeln!(out, "            interpolation = \"vertex\"");
+    let _ = writeln!(out, "        )");
+    let _ = writeln!(out, "        uniform token subdivisionScheme = \"none\"");
+    let _ = writeln!(out, "        rel material:binding = </Root/StreamPreview>");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
     out
@@ -2833,6 +4677,11 @@ mod tests {
         let text = to_usda(&grid, "my grid");
         assert!(text.starts_with("#usda 1.0"));
         assert!(text.contains("def Mesh \"my_grid\""));
+        assert!(text.contains("def Material \"StreamPreview\""));
+        assert!(text.contains("UsdPreviewSurface"));
+        assert!(text.contains("normal3f[] primvars:normals"));
+        assert!(text.contains("rel material:binding = </Root/StreamPreview>"));
+        assert!(text.contains("subdivisionScheme = \"none\""));
         let restored = crate::import::load(text.as_bytes(), crate::import::Format::Usd, None)
             .expect("import the exported USDA");
         assert_eq!(restored.point_count(), grid.point_count());
@@ -2919,6 +4768,285 @@ mod tests {
         assert!(file_status(&missing.to_string_lossy()).is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_input_operators_pass_the_first_input_through_alone() {
+        let grid = geometry::grid_mesh(glam::Vec2::splat(2.0), 3);
+        for kind in [
+            NodeKind::Loft,
+            NodeKind::Skin,
+            NodeKind::Join,
+            NodeKind::GroupTransfer,
+            NodeKind::AttributeInterpolate,
+        ] {
+            let out = evaluate(kind, &[Some(&grid), None], &defaults(kind));
+            assert_eq!(out.point_count(), grid.point_count(), "{}", kind.label());
+            assert_eq!(out.tri_count(), grid.tri_count(), "{}", kind.label());
+        }
+        // Join is symmetric, so the second input alone must also come through.
+        let joined = evaluate(
+            NodeKind::Join,
+            &[None, Some(&grid)],
+            &defaults(NodeKind::Join),
+        );
+        assert_eq!(joined.point_count(), grid.point_count());
+        assert_eq!(joined.tri_count(), grid.tri_count());
+    }
+
+    #[test]
+    fn every_second_batch_operator_evaluates_with_defaults() {
+        let cube = geometry::box_mesh(Vec3::ONE, 1);
+        for kind in NodeKind::all()[102..].iter().copied() {
+            let values = defaults(kind);
+            let count = max_inputs(kind, &values).max(1);
+            let inputs: Vec<Option<&Geometry>> = (0..count)
+                .map(|index| if index < 2 { Some(&cube) } else { None })
+                .collect();
+            let out = evaluate(kind, &inputs, &values);
+            assert!(
+                out.positions.iter().all(|point| point.is_finite()),
+                "{} produced a non-finite point",
+                kind.label()
+            );
+            for (name, column) in &out.attributes.floats {
+                assert_eq!(
+                    column.len(),
+                    out.point_count(),
+                    "{} float column {name}",
+                    kind.label()
+                );
+            }
+            for (name, column) in &out.attributes.vectors {
+                assert_eq!(
+                    column.len(),
+                    out.point_count(),
+                    "{} vector column {name}",
+                    kind.label()
+                );
+            }
+            for tri in out.indices.chunks_exact(3) {
+                assert!(
+                    tri.iter()
+                        .all(|index| (*index as usize) < out.point_count()),
+                    "{} has an out-of-range index",
+                    kind.label()
+                );
+            }
+            for (name, members) in &out.groups.points {
+                assert!(
+                    members
+                        .iter()
+                        .all(|index| (*index as usize) < out.point_count()),
+                    "{} group {name} has an out-of-range member",
+                    kind.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn second_batch_parameters_change_the_result() {
+        let cube = geometry::box_mesh(Vec3::ONE, 1);
+        let sprite = evaluate(NodeKind::Sprite, &[], &defaults(NodeKind::Sprite));
+        assert_eq!(sprite.point_count(), 4);
+        assert_eq!(sprite.tri_count(), 2);
+
+        let welded = evaluate(
+            NodeKind::PointWeld,
+            &[Some(&cube)],
+            &defaults(NodeKind::PointWeld),
+        );
+        assert_eq!(welded.point_count(), 8);
+
+        let split = evaluate(
+            NodeKind::PolySplit,
+            &[Some(&cube)],
+            &defaults(NodeKind::PolySplit),
+        );
+        assert_eq!(split.tri_count(), 36);
+
+        let filled = evaluate(
+            NodeKind::AttributeFill,
+            &[Some(&cube)],
+            &defaults(NodeKind::AttributeFill),
+        );
+        assert_eq!(filled.attributes.float("mask", 0), Some(1.0));
+        assert_eq!(filled.attributes.floats["mask"].len(), cube.point_count());
+
+        let textured = evaluate(
+            NodeKind::UvTexture,
+            &[Some(&cube)],
+            &defaults(NodeKind::UvTexture),
+        );
+        assert_eq!(
+            textured.attributes.vectors.get("uv").map(Vec::len),
+            Some(cube.point_count())
+        );
+
+        let lsystem = evaluate(NodeKind::LSystem, &[], &defaults(NodeKind::LSystem));
+        assert!(lsystem.point_count() > 100);
+
+        let translated =
+            cube.transformed(Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)), Vec3::ONE);
+        let blended = evaluate(
+            NodeKind::BlendShapes,
+            &[Some(&cube), Some(&translated)],
+            &Values(vec![Value::Float(0.5)]),
+        );
+        let expected = (cube.positions[0].y + translated.positions[0].y) * 0.5;
+        assert!((blended.positions[0].y - expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn point_only_paths_survive_cleanup_operators() {
+        let curve = sop_ops::curve("0, 0, 0; 1, 0, 0; 2, 0, 0", false);
+        assert_eq!(curve.point_count(), 3);
+        for kind in [
+            NodeKind::PointWeld,
+            NodeKind::Unsubdivide,
+            NodeKind::SeparatePieces,
+            NodeKind::PolyDoctor,
+        ] {
+            let out = evaluate(kind, &[Some(&curve)], &defaults(kind));
+            assert_eq!(out.point_count(), 3, "{}", kind.label());
+        }
+        let mut masked = curve;
+        masked
+            .attributes
+            .floats
+            .insert("mask".to_string(), vec![0.0, 1.0, 0.0]);
+        let out = evaluate(
+            NodeKind::BlastByAttribute,
+            &[Some(&masked)],
+            &Values(vec![Value::Text("mask".to_string()), Value::Float(0.5)]),
+        );
+        assert_eq!(out.point_count(), 2);
+    }
+
+    #[test]
+    fn old_parameter_lists_are_padded_not_reset() {
+        let old = Values(vec![
+            Value::Text("keep".to_string()),
+            Value::Enum(0),
+            Value::Float(2.5),
+            Value::Vec3(Vec3::X),
+        ]);
+        let padded = sanitize(NodeKind::AttributeCreate, old);
+        assert_eq!(padded.len(), 5);
+        assert_eq!(padded.string(0), "keep");
+        assert!((padded.f(2) - 2.5).abs() < 1e-6);
+
+        let old = Values(vec![
+            Value::Text("prims".to_string()),
+            Value::Text("0-2".to_string()),
+        ]);
+        let padded = sanitize(NodeKind::GroupCreate, old);
+        assert_eq!(padded.len(), 3);
+        assert_eq!(padded.string(0), "prims");
+    }
+
+    #[test]
+    fn new_attribute_classes_survive_transform_merge_and_subdivide() {
+        let mut geo = geometry::grid_mesh(Vec2::splat(2.0), 4);
+        geo.prim_attributes
+            .floats
+            .insert("mask".to_string(), vec![0.5; geo.tri_count()]);
+        geo.detail_attributes
+            .floats
+            .insert("total".to_string(), vec![1.0]);
+        geo.prim_groups.insert("prims".to_string(), vec![0, 1]);
+
+        let moved = geo.transformed(Mat4::from_translation(Vec3::Y), Vec3::ONE);
+        assert_eq!(
+            moved.prim_attributes.floats["mask"].len(),
+            moved.tri_count()
+        );
+        assert_eq!(moved.detail_attributes.floats["total"], vec![1.0]);
+        assert_eq!(moved.prim_groups["prims"], vec![0, 1]);
+
+        let tris = geo.tri_count() as u32;
+        let merged = Geometry::merged(&[&geo, &geo]);
+        assert_eq!(
+            merged.prim_attributes.floats["mask"].len(),
+            merged.tri_count()
+        );
+        assert_eq!(merged.prim_groups["prims"], vec![0, 1, tris, tris + 1]);
+
+        let refined = sop_ops::refine(&geo, 1);
+        assert_eq!(
+            refined.prim_attributes.floats["mask"].len(),
+            refined.tri_count()
+        );
+        assert_eq!(refined.detail_attributes.floats["total"], vec![1.0]);
+        assert_eq!(refined.prim_groups["prims"], vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn extra_kinds_and_new_classes_round_trip_through_json() {
+        let kind = NodeKind::Extra(7);
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<NodeKind>(&json).unwrap(), kind);
+
+        let mut geo = geometry::grid_mesh(Vec2::splat(2.0), 2);
+        geo.prim_attributes
+            .floats
+            .insert("mask".to_string(), vec![0.5; geo.tri_count()]);
+        geo.detail_attributes
+            .floats
+            .insert("total".to_string(), vec![1.0]);
+        geo.prim_groups.insert("prims".to_string(), vec![0]);
+        let json = serde_json::to_string(&geo).unwrap();
+        let back: Geometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.prim_attributes.floats["mask"].len(), back.tri_count());
+        assert_eq!(back.detail_attributes.floats["total"], vec![1.0]);
+        assert_eq!(back.prim_groups["prims"], vec![0]);
+    }
+
+    #[test]
+    fn the_library_has_507_kinds_and_505_geometry_sops() {
+        let all = NodeKind::all();
+        assert_eq!(all.len(), 507);
+        assert_eq!(NodeKind::PRIMARY.len(), 207);
+        assert_eq!(sop_presets::EXTRA.len(), 300);
+        assert_eq!(
+            all.iter().filter(|kind| !kind.is_scene_object()).count(),
+            505
+        );
+        let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
+        assert_eq!(labels.len(), 507, "node labels must be unique");
+    }
+
+    #[test]
+    fn primitive_and_detail_attribute_classes_are_written() {
+        let grid = geometry::grid_mesh(Vec2::splat(2.0), 4);
+
+        let mut values = defaults(NodeKind::AttributeCreate);
+        values.0[0] = Value::Text("prim_mask".to_string());
+        values.0[4] = Value::Enum(1);
+        let prim = evaluate(NodeKind::AttributeCreate, &[Some(&grid)], &values);
+        assert_eq!(
+            prim.prim_attributes.floats["prim_mask"].len(),
+            prim.tri_count()
+        );
+        assert!(prim.attributes.floats.is_empty());
+
+        let mut values = defaults(NodeKind::AttributeCreate);
+        values.0[0] = Value::Text("total".to_string());
+        values.0[4] = Value::Enum(2);
+        let detail = evaluate(NodeKind::AttributeCreate, &[Some(&grid)], &values);
+        assert_eq!(detail.detail_attributes.floats["total"], vec![1.0]);
+
+        let group = evaluate(
+            NodeKind::GroupCreate,
+            &[Some(&grid)],
+            &Values(vec![
+                Value::Text("prims".to_string()),
+                Value::Text("0-2".to_string()),
+                Value::Enum(1),
+            ]),
+        );
+        assert_eq!(group.prim_groups["prims"], vec![0, 1, 2]);
     }
 
     #[test]

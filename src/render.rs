@@ -1,0 +1,1469 @@
+//! An offline CPU still renderer.
+//!
+//! The viewport is a real-time rasterizer. This module is the offline path: it
+//! traces camera rays against the display geometry, shades with the scene
+//! lights, tests shadows and supersamples each pixel. It maps image textures
+//! through the `uv` attribute, writes beauty and utility AOVs, and filters
+//! sampling noise with an edge-aware denoiser guided by the normal and depth
+//! buffers.
+
+use glam::{Vec2, Vec3};
+
+use crate::geometry::Geometry;
+use crate::nodes::LightData;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderCamera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    /// Vertical field of view in radians.
+    pub fov_y: f32,
+    /// Parallel rays at the Scene View scale, matching an orthographic view.
+    pub ortho: bool,
+}
+
+/// An image texture used by the offline renderer.
+#[derive(Clone, Debug)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    /// Row-major linear colours, one entry per pixel.
+    pub rgb: Vec<Vec3>,
+}
+
+impl Texture {
+    /// Load an 8-bit PNG or a binary/ASCII PPM.
+    pub fn load(path: &std::path::Path) -> Result<Texture, String> {
+        let data = std::fs::read(path).map_err(|error| error.to_string())?;
+        if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return load_png(&data);
+        }
+        if data.starts_with(b"P6") || data.starts_with(b"P3") {
+            return load_ppm(&data);
+        }
+        Err("unsupported texture · use PNG or PPM".to_string())
+    }
+
+    /// A test pattern with `size` / 8 square cells.
+    #[allow(dead_code)]
+    pub fn checker(size: u32, a: Vec3, b: Vec3) -> Texture {
+        let size = size.clamp(2, 1024);
+        let cell = (size / 8).max(1);
+        let mut rgb = Vec::with_capacity((size * size) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let odd = (x / cell + y / cell) % 2 == 1;
+                rgb.push(if odd { b } else { a });
+            }
+        }
+        Texture {
+            width: size,
+            height: size,
+            rgb,
+        }
+    }
+
+    /// Bilinear sample with repeat wrapping.
+    fn sample(&self, uv: Vec2) -> Vec3 {
+        if self.width == 0 || self.height == 0 || self.rgb.is_empty() {
+            return Vec3::ONE;
+        }
+        let w = self.width as f32;
+        let h = self.height as f32;
+        let u = uv.x.rem_euclid(1.0) * w - 0.5;
+        let v = uv.y.rem_euclid(1.0) * h - 0.5;
+        let x0 = u.floor() as i32;
+        let y0 = v.floor() as i32;
+        let tx = u - u.floor();
+        let ty = v - v.floor();
+        let at = |x: i32, y: i32| {
+            let x = x.rem_euclid(self.width as i32) as usize;
+            let y = y.rem_euclid(self.height as i32) as usize;
+            self.rgb[y * self.width as usize + x]
+        };
+        let top = at(x0, y0).lerp(at(x0 + 1, y0), tx);
+        let bottom = at(x0, y0 + 1).lerp(at(x0 + 1, y0 + 1), tx);
+        top.lerp(bottom, ty)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderSettings {
+    pub width: u32,
+    pub height: u32,
+    /// Rays per pixel: 1 is fast, 4 is a clean still.
+    pub samples: u32,
+    /// Filter sampling noise with the normal and depth guides.
+    pub denoise: bool,
+    /// Optional image texture, sampled through `uv`.
+    pub texture: Option<Texture>,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            width: 800,
+            height: 450,
+            samples: 2,
+            denoise: true,
+            texture: None,
+        }
+    }
+}
+
+/// Beauty and utility buffers, each row-major RGBA at the render size.
+pub struct RenderOutput {
+    pub beauty: Vec<u8>,
+    pub normal: Vec<u8>,
+    pub depth: Vec<u8>,
+    pub albedo: Vec<u8>,
+    pub uv: Vec<u8>,
+}
+
+struct Triangle {
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    na: Vec3,
+    nb: Vec3,
+    nc: Vec3,
+    color: Vec3,
+    uv_a: Vec2,
+    uv_b: Vec2,
+    uv_c: Vec2,
+    has_uv: bool,
+}
+
+enum Bvh {
+    Leaf {
+        min: Vec3,
+        max: Vec3,
+        triangles: Vec<usize>,
+    },
+    Branch {
+        min: Vec3,
+        max: Vec3,
+        left: Box<Bvh>,
+        right: Box<Bvh>,
+    },
+}
+
+struct Hit {
+    t: f32,
+    normal: Vec3,
+    color: Vec3,
+    uv: Vec2,
+    has_uv: bool,
+}
+
+struct Shaded {
+    color: Vec3,
+    normal: Vec3,
+    albedo: Vec3,
+    uv: Vec2,
+    depth: f32,
+    hit: bool,
+}
+
+/// Render the geometry and return the beauty pass as row-major RGBA bytes.
+#[allow(dead_code)]
+pub fn render(
+    geometry: &Geometry,
+    camera: &RenderCamera,
+    lights: &[LightData],
+    settings: &RenderSettings,
+) -> Vec<u8> {
+    render_outputs(geometry, camera, lights, settings).beauty
+}
+
+/// Render beauty, normal, depth, albedo and UV buffers.
+pub fn render_outputs(
+    geometry: &Geometry,
+    camera: &RenderCamera,
+    lights: &[LightData],
+    settings: &RenderSettings,
+) -> RenderOutput {
+    let width = settings.width.max(1) as usize;
+    let height = settings.height.max(1) as usize;
+    let samples = settings.samples.clamp(1, 32);
+    let forward = (camera.target - camera.eye)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z);
+    let right = forward.cross(camera.up).try_normalize().unwrap_or(Vec3::X);
+    let up = right.cross(forward);
+    let aspect = width as f32 / height as f32;
+    let tan = (camera.fov_y * 0.5).tan();
+    let ortho_half = camera.eye.distance(camera.target) * tan;
+    let triangles = triangles(geometry, forward, right, up);
+    let bvh = build_bvh(&triangles);
+
+    let pixels = width * height;
+    let mut color = vec![Vec3::ZERO; pixels];
+    let mut normals = vec![Vec3::ZERO; pixels];
+    let mut albedo = vec![Vec3::ZERO; pixels];
+    let mut uvs = vec![Vec2::ZERO; pixels];
+    let mut depth_sum = vec![0.0f32; pixels];
+    let mut hits = vec![0u32; pixels];
+
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = y * width + x;
+            for sample in 0..samples {
+                let jx = hash01(x as u32, y as u32, sample * 2 + 1);
+                let jy = hash01(x as u32, y as u32, sample * 2 + 2);
+                let px = (x as f32 + jx) / width as f32 * 2.0 - 1.0;
+                let py = 1.0 - (y as f32 + jy) / height as f32 * 2.0;
+                let (origin, direction) = if camera.ortho {
+                    (
+                        camera.eye + right * px * ortho_half * aspect + up * py * ortho_half,
+                        forward,
+                    )
+                } else {
+                    (
+                        camera.eye,
+                        (forward + right * px * tan * aspect + up * py * tan).normalize_or(forward),
+                    )
+                };
+                let seed = pixel_seed(x as u32, y as u32, sample);
+                let shaded = shade(
+                    origin,
+                    direction,
+                    bvh.as_ref(),
+                    &triangles,
+                    lights,
+                    settings,
+                    seed,
+                );
+                color[pixel] += shaded.color;
+                normals[pixel] += shaded.normal;
+                albedo[pixel] += shaded.albedo;
+                uvs[pixel] += shaded.uv;
+                if shaded.hit {
+                    depth_sum[pixel] += shaded.depth;
+                    hits[pixel] += 1;
+                }
+            }
+        }
+    }
+
+    let inv = 1.0 / samples as f32;
+    for pixel in 0..pixels {
+        color[pixel] *= inv;
+        normals[pixel] *= inv;
+        albedo[pixel] *= inv;
+        uvs[pixel] *= inv;
+        if hits[pixel] > 0 {
+            depth_sum[pixel] /= hits[pixel] as f32;
+        }
+    }
+    let hit_flags: Vec<bool> = hits.iter().map(|count| *count > 0).collect();
+    if settings.denoise {
+        color = denoise(&color, &normals, &depth_sum, &hit_flags, width, height);
+    }
+
+    let max_depth = depth_sum
+        .iter()
+        .enumerate()
+        .filter(|(pixel, _)| hit_flags[*pixel])
+        .map(|(_, depth)| *depth)
+        .fold(0.0f32, f32::max)
+        .max(0.001);
+
+    let mut beauty = vec![0u8; pixels * 4];
+    let mut normal_bytes = vec![0u8; pixels * 4];
+    let mut depth_bytes = vec![0u8; pixels * 4];
+    let mut albedo_bytes = vec![0u8; pixels * 4];
+    let mut uv_bytes = vec![0u8; pixels * 4];
+    for pixel in 0..pixels {
+        let index = pixel * 4;
+        beauty[index] = to_byte(color[pixel].x);
+        beauty[index + 1] = to_byte(color[pixel].y);
+        beauty[index + 2] = to_byte(color[pixel].z);
+        beauty[index + 3] = 255;
+
+        // Data AOVs store their linear value. Tone mapping belongs to beauty
+        // only, otherwise a normal of 1.0 would not reach 255.
+        let normal = normals[pixel].normalize_or(Vec3::splat(0.5)) * 0.5 + Vec3::splat(0.5);
+        normal_bytes[index] = aov_byte(normal.x);
+        normal_bytes[index + 1] = aov_byte(normal.y);
+        normal_bytes[index + 2] = aov_byte(normal.z);
+        normal_bytes[index + 3] = 255;
+
+        let depth = if hit_flags[pixel] {
+            (depth_sum[pixel] / max_depth).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        depth_bytes[index] = (depth * 255.0) as u8;
+        depth_bytes[index + 1] = depth_bytes[index];
+        depth_bytes[index + 2] = depth_bytes[index];
+        depth_bytes[index + 3] = 255;
+
+        albedo_bytes[index] = aov_byte(albedo[pixel].x);
+        albedo_bytes[index + 1] = aov_byte(albedo[pixel].y);
+        albedo_bytes[index + 2] = aov_byte(albedo[pixel].z);
+        albedo_bytes[index + 3] = 255;
+
+        // Encode UV in the -1..1 range so signs survive. Values outside that
+        // range clamp, as with any 8-bit AOV.
+        uv_bytes[index] = aov_byte(uvs[pixel].x * 0.5 + 0.5);
+        uv_bytes[index + 1] = aov_byte(uvs[pixel].y * 0.5 + 0.5);
+        uv_bytes[index + 2] = 0;
+        uv_bytes[index + 3] = 255;
+    }
+
+    RenderOutput {
+        beauty,
+        normal: normal_bytes,
+        depth: depth_bytes,
+        albedo: albedo_bytes,
+        uv: uv_bytes,
+    }
+}
+
+/// Encode and write a render to a PNG.
+#[allow(dead_code)]
+pub fn write_png(
+    path: &std::path::Path,
+    geometry: &Geometry,
+    camera: &RenderCamera,
+    lights: &[LightData],
+    settings: &RenderSettings,
+) -> std::io::Result<()> {
+    let output = render_outputs(geometry, camera, lights, settings);
+    crate::png::write(
+        path,
+        settings.width.max(1),
+        settings.height.max(1),
+        &output.beauty,
+    )
+}
+
+fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
+    if geometry.indices.is_empty() && !geometry.positions.is_empty() {
+        let normal = -forward;
+        let mut out = Vec::with_capacity(geometry.point_count() * 2);
+        for (index, position) in geometry.positions.iter().enumerate() {
+            let size = geometry
+                .pscale
+                .get(index)
+                .copied()
+                .unwrap_or(0.05)
+                .max(0.01)
+                * 1.5;
+            let color = geometry.colors.get(index).copied().unwrap_or(Vec3::ONE);
+            let corners = [
+                *position - right * size - up * size,
+                *position + right * size - up * size,
+                *position + right * size + up * size,
+                *position - right * size + up * size,
+            ];
+            for triangle in [[0, 1, 2], [0, 2, 3]] {
+                out.push(Triangle {
+                    a: corners[triangle[0]],
+                    b: corners[triangle[1]],
+                    c: corners[triangle[2]],
+                    na: normal,
+                    nb: normal,
+                    nc: normal,
+                    color,
+                    uv_a: Vec2::ZERO,
+                    uv_b: Vec2::ZERO,
+                    uv_c: Vec2::ZERO,
+                    has_uv: false,
+                });
+            }
+        }
+        return out;
+    }
+    let uv_column = geometry.attributes.vectors.get("uv");
+    let uv_at = |index: u32| {
+        uv_column
+            .and_then(|column| column.get(index as usize))
+            .map(|uv| Vec2::new(uv.x, uv.y))
+            .unwrap_or(Vec2::ZERO)
+    };
+    geometry
+        .indices
+        .chunks_exact(3)
+        .filter_map(|tri| {
+            let (a, b, c) = (
+                *geometry.positions.get(tri[0] as usize)?,
+                *geometry.positions.get(tri[1] as usize)?,
+                *geometry.positions.get(tri[2] as usize)?,
+            );
+            let face = (b - a).cross(c - a).normalize_or(Vec3::Y);
+            Some(Triangle {
+                a,
+                b,
+                c,
+                na: geometry
+                    .normals
+                    .get(tri[0] as usize)
+                    .copied()
+                    .unwrap_or(face),
+                nb: geometry
+                    .normals
+                    .get(tri[1] as usize)
+                    .copied()
+                    .unwrap_or(face),
+                nc: geometry
+                    .normals
+                    .get(tri[2] as usize)
+                    .copied()
+                    .unwrap_or(face),
+                color: (geometry
+                    .colors
+                    .get(tri[0] as usize)
+                    .copied()
+                    .unwrap_or(Vec3::ONE)
+                    + geometry
+                        .colors
+                        .get(tri[1] as usize)
+                        .copied()
+                        .unwrap_or(Vec3::ONE)
+                    + geometry
+                        .colors
+                        .get(tri[2] as usize)
+                        .copied()
+                        .unwrap_or(Vec3::ONE))
+                    / 3.0,
+                uv_a: uv_at(tri[0]),
+                uv_b: uv_at(tri[1]),
+                uv_c: uv_at(tri[2]),
+                has_uv: uv_column.is_some_and(|column| column.len() > tri[2] as usize),
+            })
+        })
+        .collect()
+}
+
+fn build_bvh(triangles: &[Triangle]) -> Option<Bvh> {
+    if triangles.is_empty() {
+        return None;
+    }
+    let indices: Vec<usize> = (0..triangles.len()).collect();
+    Some(build_node(triangles, indices))
+}
+
+fn build_node(triangles: &[Triangle], indices: Vec<usize>) -> Bvh {
+    let (min, max) = bounds(triangles, &indices);
+    if indices.len() <= 4 {
+        return Bvh::Leaf {
+            min,
+            max,
+            triangles: indices,
+        };
+    }
+    let extent = max - min;
+    let axis = if extent.x >= extent.y && extent.x >= extent.z {
+        0
+    } else if extent.y >= extent.z {
+        1
+    } else {
+        2
+    };
+    let mut sorted = indices;
+    sorted.sort_by(|a, b| {
+        centroid(&triangles[*a])[axis]
+            .partial_cmp(&centroid(&triangles[*b])[axis])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mid = sorted.len() / 2;
+    let right = sorted.split_off(mid);
+    Bvh::Branch {
+        min,
+        max,
+        left: Box::new(build_node(triangles, sorted)),
+        right: Box::new(build_node(triangles, right)),
+    }
+}
+
+fn centroid(triangle: &Triangle) -> Vec3 {
+    (triangle.a + triangle.b + triangle.c) / 3.0
+}
+
+fn bounds(triangles: &[Triangle], indices: &[usize]) -> (Vec3, Vec3) {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for index in indices {
+        let triangle = &triangles[*index];
+        for point in [triangle.a, triangle.b, triangle.c] {
+            min = min.min(point);
+            max = max.max(point);
+        }
+    }
+    (min, max)
+}
+
+fn shade(
+    origin: Vec3,
+    direction: Vec3,
+    bvh: Option<&Bvh>,
+    triangles: &[Triangle],
+    lights: &[LightData],
+    settings: &RenderSettings,
+    seed: u32,
+) -> Shaded {
+    let Some(hit) = bvh.and_then(|bvh| trace(bvh, triangles, origin, direction, 0.0005, f32::MAX))
+    else {
+        return Shaded {
+            color: sky(direction),
+            normal: Vec3::ZERO,
+            albedo: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            depth: 0.0,
+            hit: false,
+        };
+    };
+    let normal = if hit.normal.dot(direction) > 0.0 {
+        -hit.normal
+    } else {
+        hit.normal
+    };
+    let point = origin + direction * hit.t;
+    let to_eye = (-direction).normalize_or(Vec3::Y);
+    let uv = if hit.has_uv {
+        hit.uv
+    } else {
+        planar_uv(point, normal)
+    };
+    let base = if let Some(texture) = &settings.texture {
+        hit.color * texture.sample(uv)
+    } else {
+        hit.color
+    };
+
+    // Match the viewport mesh shader: a fixed key light, a hemisphere fill and
+    // a small bounce term, then up to four scene lights on top.
+    let key = Vec3::new(0.4, 0.8, 0.5).normalize();
+    let key_wrap = ((normal.dot(key) + 0.25) / 1.25).max(0.0);
+    let key_half = (key + to_eye).normalize_or(Vec3::Y);
+    let key_spec = normal.dot(key_half).max(0.0).powf(48.0) * 0.22;
+    let hemisphere =
+        Vec3::new(0.055, 0.058, 0.064).lerp(Vec3::new(0.42, 0.44, 0.48), normal.y * 0.5 + 0.5);
+    let bounce = normal
+        .dot(Vec3::new(-0.45, 0.15, -0.85).normalize())
+        .max(0.0)
+        * 0.08;
+    let mut direct = Vec3::ZERO;
+    let mut ambient = Vec3::ZERO;
+    for (light_index, light) in lights.iter().take(4).enumerate() {
+        // LIGHT_TYPES: 0 Point, 1 Spot, 2 Distant, 3 Area, 4 Ambient,
+        // 5 Environment. Ambient and environment light every surface.
+        let light_seed = seed.wrapping_add(light_index as u32 * 0x9e37_79b9);
+        match light.kind {
+            0 | 1 => {
+                let offset = light.position - point;
+                let distance = offset.length().max(0.001);
+                let to_light = offset / distance;
+                let spot = if light.kind == 1 {
+                    smoothstep(
+                        light.cone,
+                        light.cone + 0.12,
+                        (-to_light).dot(light.direction),
+                    )
+                } else {
+                    1.0
+                };
+                if spot <= 0.0 {
+                    continue;
+                }
+                let diffuse = normal.dot(to_light).max(0.0);
+                let half_vector = (to_light + to_eye).normalize_or(Vec3::Y);
+                let specular = normal.dot(half_vector).max(0.0).powf(64.0) * 0.16;
+                if (diffuse <= 0.0 && specular <= 0.0)
+                    || !visible(bvh, triangles, point, normal, light.position, distance)
+                {
+                    continue;
+                }
+                direct += light.color
+                    * (diffuse + specular)
+                    * attenuation(distance)
+                    * light.intensity
+                    * spot;
+            }
+            2 => {
+                let to_light = (-light.direction).normalize_or(Vec3::NEG_Y);
+                let diffuse = normal.dot(to_light).max(0.0);
+                let half_vector = (to_light + to_eye).normalize_or(Vec3::Y);
+                let specular = normal.dot(half_vector).max(0.0).powf(64.0) * 0.16;
+                if unblocked(bvh, triangles, point, normal, to_light) {
+                    direct += light.color * (diffuse + specular) * light.intensity * 0.8;
+                }
+            }
+            3 => {
+                // Four stochastic area samples. Their variation between camera
+                // samples is real sampling noise, which the denoiser removes.
+                let travel = light.direction.normalize_or(Vec3::NEG_Y);
+                let mut right = travel.cross(Vec3::Y);
+                if right.length() < 0.001 {
+                    right = Vec3::X;
+                }
+                let right = right.normalize();
+                let up = right.cross(travel).normalize_or(Vec3::Y);
+                for sample in 0..4u32 {
+                    let sx = hash01(light_seed, sample, 11) * 2.0 - 1.0;
+                    let sy = hash01(light_seed, sample, 29) * 2.0 - 1.0;
+                    let source = light.position
+                        + right * sx * light.width * 0.5
+                        + up * sy * light.height * 0.5;
+                    let offset = source - point;
+                    let distance = offset.length().max(0.001);
+                    let to_light = offset / distance;
+                    let diffuse = normal.dot(to_light).max(0.0);
+                    if diffuse <= 0.0 || !visible(bvh, triangles, point, normal, source, distance) {
+                        continue;
+                    }
+                    direct +=
+                        light.color * diffuse * attenuation(distance) * 0.25 * light.intensity;
+                }
+            }
+            4 => ambient += light.color * light.intensity * 0.22,
+            5 => {
+                let horizon = light.color * 0.06;
+                let zenith = light.color * 0.26;
+                ambient += horizon.lerp(zenith, normal.y * 0.5 + 0.5) * light.intensity;
+            }
+            _ => {}
+        }
+    }
+
+    let mut color = base * (hemisphere * 0.42 + key_wrap * 0.58 + bounce);
+    color += base * direct;
+    color += base * ambient;
+    color += Vec3::splat(key_spec) * (Vec3::splat(0.35) + base * 0.65);
+    let rim = (1.0 - normal.dot(to_eye).max(0.0)).powf(3.0) * 0.04;
+    color += base * rim;
+
+    Shaded {
+        color,
+        normal,
+        albedo: base,
+        uv,
+        depth: hit.t,
+        hit: true,
+    }
+}
+
+fn attenuation(distance: f32) -> f32 {
+    1.0 / (1.0 + 0.08 * distance + 0.025 * distance * distance)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A shadow ray from the surface toward a point light or area sample.
+fn visible(
+    bvh: Option<&Bvh>,
+    triangles: &[Triangle],
+    point: Vec3,
+    normal: Vec3,
+    target: Vec3,
+    distance: f32,
+) -> bool {
+    if distance <= 0.01 {
+        return true;
+    }
+    let direction = (target - point) / distance;
+    let origin = point + normal * 0.002;
+    bvh.and_then(|bvh| trace(bvh, triangles, origin, direction, 0.001, distance - 0.01))
+        .is_none()
+}
+
+/// A shadow ray for a distant light, which has no finite target.
+fn unblocked(
+    bvh: Option<&Bvh>,
+    triangles: &[Triangle],
+    point: Vec3,
+    normal: Vec3,
+    direction: Vec3,
+) -> bool {
+    let origin = point + normal * 0.002;
+    bvh.and_then(|bvh| trace(bvh, triangles, origin, direction, 0.001, f32::MAX))
+        .is_none()
+}
+
+fn trace(
+    node: &Bvh,
+    triangles: &[Triangle],
+    origin: Vec3,
+    direction: Vec3,
+    t_min: f32,
+    t_max: f32,
+) -> Option<Hit> {
+    let (min, max) = match node {
+        Bvh::Leaf { min, max, .. } | Bvh::Branch { min, max, .. } => (*min, *max),
+    };
+    if !hit_bounds(origin, direction, min, max, t_min, t_max) {
+        return None;
+    }
+    match node {
+        Bvh::Leaf {
+            triangles: list, ..
+        } => {
+            let mut best: Option<Hit> = None;
+            for index in list {
+                let triangle = &triangles[*index];
+                if let Some((t, u, v)) = intersect(origin, direction, triangle, t_min, t_max)
+                    && best.as_ref().is_none_or(|hit| t < hit.t)
+                {
+                    let w = 1.0 - u - v;
+                    best = Some(Hit {
+                        t,
+                        normal: (triangle.na * w + triangle.nb * u + triangle.nc * v)
+                            .normalize_or(Vec3::Y),
+                        color: triangle.color,
+                        uv: triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v,
+                        has_uv: triangle.has_uv,
+                    });
+                }
+            }
+            best
+        }
+        Bvh::Branch { left, right, .. } => {
+            let a = trace(left, triangles, origin, direction, t_min, t_max);
+            let b = trace(right, triangles, origin, direction, t_min, t_max);
+            match (a, b) {
+                (Some(a), Some(b)) => Some(if a.t <= b.t { a } else { b }),
+                (Some(hit), None) | (None, Some(hit)) => Some(hit),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn intersect(
+    origin: Vec3,
+    direction: Vec3,
+    triangle: &Triangle,
+    t_min: f32,
+    t_max: f32,
+) -> Option<(f32, f32, f32)> {
+    let edge1 = triangle.b - triangle.a;
+    let edge2 = triangle.c - triangle.a;
+    let p = direction.cross(edge2);
+    let det = edge1.dot(p);
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = origin - triangle.a;
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(edge1);
+    let v = direction.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = edge2.dot(q) * inv;
+    (t > t_min && t < t_max).then_some((t, u, v))
+}
+
+fn hit_bounds(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3, t_min: f32, t_max: f32) -> bool {
+    let mut near = t_min;
+    let mut far = t_max;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = direction[axis];
+        if d.abs() < 1e-9 {
+            if o < min[axis] || o > max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut t0 = (min[axis] - o) * inv;
+        let mut t1 = (max[axis] - o) * inv;
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        near = near.max(t0);
+        far = far.min(t1);
+        if near > far {
+            return false;
+        }
+    }
+    true
+}
+
+fn sky(direction: Vec3) -> Vec3 {
+    let t = (direction.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    Vec3::new(0.08, 0.11, 0.16).lerp(Vec3::new(0.35, 0.45, 0.60), t)
+}
+
+/// Planar UV for geometry without a `uv` attribute: project on the plane of
+/// the normal's dominant axis, with one world unit per tile.
+fn planar_uv(point: Vec3, normal: Vec3) -> Vec2 {
+    let n = normal.abs();
+    if n.y >= n.x && n.y >= n.z {
+        Vec2::new(point.x, point.z)
+    } else if n.x >= n.z {
+        Vec2::new(point.z, point.y)
+    } else {
+        Vec2::new(point.x, point.y)
+    }
+}
+
+/// Edge-aware filter of the HDR beauty buffer. Depth and normal discontinuities
+/// keep their hard edges; flat surfaces average away sampling noise.
+fn denoise(
+    color: &[Vec3],
+    normal: &[Vec3],
+    depth: &[f32],
+    hit: &[bool],
+    width: usize,
+    height: usize,
+) -> Vec<Vec3> {
+    const RADIUS: i32 = 2;
+    let mut out = vec![Vec3::ZERO; color.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            let mut sum = Vec3::ZERO;
+            let mut weight_sum = 0.0f32;
+            for dy in -RADIUS..=RADIUS {
+                for dx in -RADIUS..=RADIUS {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
+                        continue;
+                    }
+                    let other = ny as usize * width + nx as usize;
+                    if hit[index] != hit[other] {
+                        continue;
+                    }
+                    let spatial = (-((dx * dx + dy * dy) as f32) / (2.0 * 1.6 * 1.6)).exp();
+                    let weight = if hit[index] {
+                        let delta = (depth[index] - depth[other]).abs();
+                        let scale = 0.02 * depth[index].max(depth[other]).max(1.0);
+                        let depth_weight = (-(delta / scale).powi(2)).exp();
+                        let dot = normal[index].dot(normal[other]).clamp(-1.0, 1.0);
+                        let normal_weight = (-((1.0 - dot).max(0.0)) / 0.02).exp();
+                        spatial * depth_weight * normal_weight
+                    } else {
+                        spatial
+                    };
+                    if weight <= 1e-4 {
+                        continue;
+                    }
+                    sum += color[other] * weight;
+                    weight_sum += weight;
+                }
+            }
+            out[index] = if weight_sum > 0.0 {
+                sum / weight_sum
+            } else {
+                color[index]
+            };
+        }
+    }
+    out
+}
+
+fn pixel_seed(x: u32, y: u32, sample: u32) -> u32 {
+    hash_u32(
+        x.wrapping_mul(0x9e37_79b9)
+            ^ y.wrapping_mul(0x85eb_ca6b)
+            ^ sample.wrapping_mul(0xc2b2_ae35),
+    )
+}
+
+fn hash_u32(mut value: u32) -> u32 {
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7feb_352d);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x846c_a68b);
+    value ^= value >> 16;
+    value
+}
+
+fn hash01(x: u32, y: u32, z: u32) -> f32 {
+    let value = hash_u32(x ^ y.wrapping_mul(0x9e37_79b9) ^ z.wrapping_mul(0x85eb_ca6b));
+    (value & 0x00ff_ffff) as f32 / 0x0100_0000 as f32
+}
+
+fn to_byte(value: f32) -> u8 {
+    let mapped = 1.0 - (-value.max(0.0)).exp();
+    (mapped.powf(1.0 / 2.2) * 255.0).clamp(0.0, 255.0) as u8
+}
+
+/// A linear 0..1 data value for normal, albedo and UV AOVs.
+fn aov_byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn load_png(data: &[u8]) -> Result<Texture, String> {
+    let mut offset = 8;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut color_type = 0u8;
+    let mut bit_depth = 0u8;
+    let mut interlace = 0u8;
+    let mut idat = Vec::new();
+    while offset + 8 <= data.len() {
+        let length = u32::from_be_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]) as usize;
+        let kind = &data[offset + 4..offset + 8];
+        let body = data
+            .get(offset + 8..offset + 8 + length)
+            .ok_or_else(|| "truncated PNG chunk".to_string())?;
+        match kind {
+            b"IHDR" if body.len() >= 13 => {
+                width = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+                height = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+                bit_depth = body[8];
+                color_type = body[9];
+                interlace = body[12];
+            }
+            b"IDAT" => idat.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        offset += 12 + length;
+    }
+    if width == 0 || height == 0 {
+        return Err("PNG has no image header".to_string());
+    }
+    if bit_depth != 8 || !matches!(color_type, 2 | 6) || interlace != 0 {
+        return Err("texture needs an 8-bit, non-interlaced RGB or RGBA PNG".to_string());
+    }
+    let channels = if color_type == 6 { 4 } else { 3 };
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat)
+        .map_err(|error| format!("PNG data: {error:?}"))?;
+    let stride = width as usize * channels;
+    if raw.len() < (stride + 1) * height as usize {
+        return Err("PNG image data is truncated".to_string());
+    }
+    let mut rgb = Vec::with_capacity((width * height) as usize);
+    let mut previous = vec![0u8; stride];
+    for y in 0..height as usize {
+        let start = y * (stride + 1);
+        let filter = raw[start];
+        let row = &raw[start + 1..start + 1 + stride];
+        let mut current = vec![0u8; stride];
+        for x in 0..stride {
+            let left = if x >= channels {
+                current[x - channels]
+            } else {
+                0
+            };
+            let above = previous[x];
+            let upper_left = if x >= channels {
+                previous[x - channels]
+            } else {
+                0
+            };
+            current[x] = match filter {
+                0 => row[x],
+                1 => row[x].wrapping_add(left),
+                2 => row[x].wrapping_add(above),
+                3 => row[x].wrapping_add(((left as u16 + above as u16) / 2) as u8),
+                4 => {
+                    let p = left as i16 + above as i16 - upper_left as i16;
+                    let pa = (p - left as i16).abs();
+                    let pb = (p - above as i16).abs();
+                    let pc = (p - upper_left as i16).abs();
+                    let predictor = if pa <= pb && pa <= pc {
+                        left
+                    } else if pb <= pc {
+                        above
+                    } else {
+                        upper_left
+                    };
+                    row[x].wrapping_add(predictor)
+                }
+                _ => return Err(format!("PNG uses unknown filter {filter}")),
+            };
+        }
+        for x in 0..width as usize {
+            let i = x * channels;
+            rgb.push(Vec3::new(
+                current[i] as f32 / 255.0,
+                current[i + 1] as f32 / 255.0,
+                current[i + 2] as f32 / 255.0,
+            ));
+        }
+        previous = current;
+    }
+    Ok(Texture { width, height, rgb })
+}
+
+fn load_ppm(data: &[u8]) -> Result<Texture, String> {
+    let mut offset = 0usize;
+    let magic = ppm_token(data, &mut offset)?;
+    let binary = match magic {
+        b"P6" => true,
+        b"P3" => false,
+        _ => return Err("unsupported PPM type".to_string()),
+    };
+    let width: u32 = ppm_token(data, &mut offset)?
+        .iter()
+        .fold(0u32, |value, byte| value * 10 + (byte - b'0') as u32);
+    let height: u32 = ppm_token(data, &mut offset)?
+        .iter()
+        .fold(0u32, |value, byte| value * 10 + (byte - b'0') as u32);
+    let max: u32 = ppm_token(data, &mut offset)?
+        .iter()
+        .fold(0u32, |value, byte| value * 10 + (byte - b'0') as u32);
+    if width == 0 || height == 0 || max == 0 {
+        return Err("PPM has an invalid header".to_string());
+    }
+    let scale = 1.0 / max as f32;
+    let mut rgb = Vec::with_capacity((width * height) as usize);
+    if binary {
+        if offset < data.len() && data[offset] == b'\r' {
+            offset += 1;
+        }
+        if offset < data.len() && data[offset].is_ascii_whitespace() {
+            offset += 1;
+        }
+        let bytes = (width * height * 3) as usize;
+        let body = data
+            .get(offset..offset + bytes)
+            .ok_or_else(|| "PPM image data is truncated".to_string())?;
+        for pixel in body.chunks_exact(3) {
+            rgb.push(Vec3::new(
+                pixel[0] as f32 * scale,
+                pixel[1] as f32 * scale,
+                pixel[2] as f32 * scale,
+            ));
+        }
+    } else {
+        for _ in 0..width * height {
+            let mut channel = [0f32; 3];
+            for value in &mut channel {
+                let token = ppm_token(data, &mut offset)?;
+                let number = token
+                    .iter()
+                    .fold(0u32, |value, byte| value * 10 + (byte - b'0') as u32);
+                *value = number as f32 * scale;
+            }
+            rgb.push(Vec3::from(channel));
+        }
+    }
+    Ok(Texture { width, height, rgb })
+}
+
+fn ppm_token<'a>(data: &'a [u8], offset: &mut usize) -> Result<&'a [u8], String> {
+    loop {
+        while *offset < data.len() && data[*offset].is_ascii_whitespace() {
+            *offset += 1;
+        }
+        if *offset < data.len() && data[*offset] == b'#' {
+            while *offset < data.len() && data[*offset] != b'\n' {
+                *offset += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let start = *offset;
+    while *offset < data.len() && !data[*offset].is_ascii_whitespace() {
+        *offset += 1;
+    }
+    if start == *offset {
+        return Err("PPM header is truncated".to_string());
+    }
+    Ok(&data[start..*offset])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_settings(width: u32, height: u32) -> RenderSettings {
+        RenderSettings {
+            width,
+            height,
+            samples: 1,
+            denoise: false,
+            texture: None,
+        }
+    }
+
+    #[test]
+    fn data_aovs_store_linear_values_not_tone_mapped_beauty() {
+        assert_eq!(aov_byte(1.0), 255);
+        assert_eq!(aov_byte(0.0), 0);
+        assert_eq!(aov_byte(0.5), 128);
+        assert_eq!(aov_byte(-3.0), 0);
+        assert_eq!(aov_byte(9.0), 255);
+    }
+
+    #[test]
+    fn a_lit_box_reaches_the_image_and_the_png_encodes() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::new(0.9, 0.5, 0.2);
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [LightData {
+            kind: 2,
+            direction: Vec3::new(-0.4, 0.8, 0.6).normalize(),
+            color: Vec3::ONE,
+            intensity: 2.0,
+            ..LightData::default()
+        }];
+        let settings = base_settings(48, 32);
+        let rgba = render(&geo, &camera, &lights, &settings);
+        assert_eq!(rgba.len(), 48 * 32 * 4);
+        assert!(
+            rgba.chunks_exact(4)
+                .any(|pixel| pixel[3] == 255 && pixel[0] > 20)
+        );
+        let png = crate::png::encode(48, 32, &rgba);
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn a_distant_light_lights_the_face_that_points_at_it() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::ONE;
+        }
+        let mut values = crate::nodes::defaults(crate::nodes::NodeKind::Light);
+        values.0[0] = crate::nodes::Value::Enum(2);
+        values.0[1] = crate::nodes::Value::Color(Vec3::ONE);
+        values.0[2] = crate::nodes::Value::Float(4.0);
+        values.0[3] = crate::nodes::Value::Vec3(Vec3::new(0.0, 0.0, 5.0));
+        values.0[4] = crate::nodes::Value::Vec3(Vec3::ZERO);
+        let light = crate::nodes::light_data(&values);
+        assert!(light.direction.z < -0.9, "the light aims at the target");
+
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(32, 32);
+        let rgba = render(&geo, &camera, &[light], &settings);
+        let center = ((16 * 32 + 16) * 4) as usize;
+        assert!(
+            rgba[center] > 150,
+            "the camera-facing side is lit, got {}",
+            rgba[center]
+        );
+    }
+
+    #[test]
+    fn a_spot_light_only_lights_inside_its_cone() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::ONE;
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let aimed = LightData {
+            kind: 1,
+            position: Vec3::new(0.0, 0.0, 5.0),
+            direction: Vec3::NEG_Z,
+            color: Vec3::ONE,
+            intensity: 4.0,
+            cone: 30.0f32.to_radians().cos(),
+            ..LightData::default()
+        };
+        let away = LightData {
+            direction: Vec3::Z,
+            ..aimed
+        };
+        let settings = base_settings(32, 32);
+        let lit = render(&geo, &camera, &[aimed], &settings);
+        let dark = render(&geo, &camera, &[away], &settings);
+        let center = ((16 * 32 + 16) * 4) as usize;
+        assert!(
+            lit[center] > dark[center] + 30,
+            "the cone lights the face: aimed {}, away {}",
+            lit[center],
+            dark[center]
+        );
+    }
+
+    #[test]
+    fn a_point_light_lights_from_its_own_position() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::ONE;
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 4.0, 0.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [LightData {
+            kind: 0,
+            position: Vec3::new(0.0, 3.0, 0.0),
+            color: Vec3::ONE,
+            intensity: 8.0,
+            ..LightData::default()
+        }];
+        let settings = base_settings(32, 32);
+        let rgba = render(&geo, &camera, &lights, &settings);
+        let center = ((16 * 32 + 16) * 4) as usize;
+        assert!(
+            rgba[center] > 230,
+            "the top face is lit from the point light, got {}",
+            rgba[center]
+        );
+    }
+
+    #[test]
+    fn a_scene_light_shadow_reaches_the_render() {
+        let mut floor = crate::geometry::Geometry::with_capacity(4, 6);
+        for (x, z) in [(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)] {
+            floor.add_point(Vec3::new(x, 0.0, z), Vec3::Y, Vec3::ONE, 0.05);
+        }
+        floor.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        let blocker = crate::geometry::box_mesh(Vec3::splat(1.0), 1);
+        let offset = floor.positions.len() as u32;
+        floor.positions.extend(
+            blocker
+                .positions
+                .iter()
+                .map(|position| *position + Vec3::new(0.0, 1.5, 0.0)),
+        );
+        floor.normals.extend(blocker.normals.iter().copied());
+        floor.colors.extend(blocker.colors.iter().copied());
+        floor
+            .indices
+            .extend(blocker.indices.iter().map(|index| index + offset));
+
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 5.0, 3.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [LightData {
+            kind: 0,
+            position: Vec3::new(0.0, 3.0, 0.0),
+            color: Vec3::ONE,
+            intensity: 6.0,
+            ..LightData::default()
+        }];
+        let settings = base_settings(64, 48);
+        let rgba = render(&floor, &camera, &lights, &settings);
+        let center = ((24 * 64 + 32) * 4) as usize;
+        let side = ((24 * 64 + 58) * 4) as usize;
+        assert!(
+            rgba[side] > rgba[center] + 40,
+            "the blocker shadows the centre: centre {}, side {}",
+            rgba[center],
+            rgba[side]
+        );
+    }
+
+    #[test]
+    fn point_only_geometry_becomes_visible_splats() {
+        let mut geo = crate::geometry::Geometry::with_capacity(3, 0);
+        for position in [
+            Vec3::new(-0.5, 0.0, 0.0),
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(0.5, 0.0, 0.0),
+        ] {
+            geo.add_point(position, Vec3::Y, Vec3::new(1.0, 0.1, 0.1), 0.25);
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(40, 30);
+        let rgba = render(&geo, &camera, &[], &settings);
+        assert!(
+            rgba.chunks_exact(4).any(|pixel| pixel[0] > pixel[1] + 20),
+            "a red splat reaches the image"
+        );
+    }
+
+    fn textured_plane() -> Geometry {
+        let mut geo = Geometry::with_capacity(4, 6);
+        for (position, uv) in [
+            (Vec3::new(-2.0, 0.0, -2.0), Vec2::new(0.0, 0.0)),
+            (Vec3::new(2.0, 0.0, -2.0), Vec2::new(1.0, 0.0)),
+            (Vec3::new(2.0, 0.0, 2.0), Vec2::new(1.0, 1.0)),
+            (Vec3::new(-2.0, 0.0, 2.0), Vec2::new(0.0, 1.0)),
+        ] {
+            geo.add_point(position, Vec3::Y, Vec3::ONE, 0.05);
+            geo.attributes
+                .vectors
+                .entry("uv".to_string())
+                .or_default()
+                .push(Vec3::new(uv.x, uv.y, 0.0));
+        }
+        geo.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        geo
+    }
+
+    #[test]
+    fn a_texture_changes_the_shaded_surface_through_uvs() {
+        let geo = textured_plane();
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 6.0, 0.0),
+            target: Vec3::ZERO,
+            up: Vec3::NEG_Z,
+            fov_y: 60.0f32.to_radians(),
+            ortho: false,
+        };
+        let mut settings = base_settings(96, 96);
+        settings.samples = 2;
+        let plain = render(&geo, &camera, &[], &settings);
+        settings.texture = Some(Texture::checker(
+            64,
+            Vec3::new(1.0, 0.05, 0.05),
+            Vec3::new(0.05, 1.0, 0.05),
+        ));
+        let textured = render(&geo, &camera, &[], &settings);
+        let left = ((36 * 96 + 24) * 4) as usize;
+        let right = ((36 * 96 + 72) * 4) as usize;
+        assert_ne!(
+            &plain[left..left + 4],
+            &textured[left..left + 4],
+            "the texture reaches the beauty pass"
+        );
+        assert!(
+            textured[left] > textured[left + 1] + 40,
+            "the left side shows the red cell: {:?}",
+            &textured[left..left + 4]
+        );
+        assert!(
+            textured[right + 1] > textured[right] + 40,
+            "the right side shows the green cell: {:?}",
+            &textured[right..right + 4]
+        );
+    }
+
+    #[test]
+    fn normal_depth_albedo_and_uv_aovs_are_distinct() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::new(0.8, 0.3, 0.1);
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(2.0, 2.0, 3.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(40, 30);
+        let output = render_outputs(&geo, &camera, &[], &settings);
+        assert_eq!(output.beauty.len(), 40 * 30 * 4);
+        assert_eq!(output.normal.len(), output.beauty.len());
+        assert_ne!(output.normal, output.beauty);
+        assert_ne!(output.depth, output.beauty);
+        assert_ne!(output.normal, output.depth);
+        assert_ne!(output.albedo, output.beauty);
+        assert!(
+            output.uv.chunks_exact(4).all(|pixel| pixel[2] == 0),
+            "the UV AOV keeps blue at zero"
+        );
+    }
+
+    #[test]
+    fn the_denoiser_reduces_noise_and_keeps_edges() {
+        let width = 48;
+        let height = 48;
+        let normal = vec![Vec3::Y; width * height];
+        let depth = vec![4.0f32; width * height];
+        let hit = vec![true; width * height];
+        let mut seed = 7u32;
+        let noisy: Vec<Vec3> = (0..width * height)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let value = ((seed >> 8) & 0xff) as f32 / 255.0 - 0.5;
+                Vec3::splat(0.5 + value * 0.5)
+            })
+            .collect();
+        let variance = |colors: &[Vec3]| {
+            let mean = colors.iter().copied().sum::<Vec3>() / colors.len() as f32;
+            colors
+                .iter()
+                .map(|color| (*color - mean).length_squared())
+                .sum::<f32>()
+                / colors.len() as f32
+        };
+        let filtered = denoise(&noisy, &normal, &depth, &hit, width, height);
+        assert!(
+            variance(&filtered) < variance(&noisy) * 0.5,
+            "flat noise is smoothed: before {}, after {}",
+            variance(&noisy),
+            variance(&filtered)
+        );
+
+        let mut split = vec![Vec3::ZERO; width * height];
+        let mut split_normal = vec![Vec3::Y; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let index = y * width + x;
+                if x >= width / 2 {
+                    split[index] = Vec3::ONE;
+                    split_normal[index] = Vec3::X;
+                }
+            }
+        }
+        let filtered = denoise(&split, &split_normal, &depth, &hit, width, height);
+        let left = (height / 2) * width + width / 2 - 3;
+        let right = (height / 2) * width + width / 2 + 3;
+        assert!(filtered[left].x < 0.1, "the dark side stays dark");
+        assert!(filtered[right].x > 0.9, "the bright side stays bright");
+    }
+
+    #[test]
+    fn a_png_and_a_checker_texture_load() {
+        let texture = Texture::checker(32, Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO);
+        assert_eq!(texture.width, 32);
+        assert_eq!(texture.rgb.len(), 32 * 32);
+        assert_ne!(texture.rgb[0], texture.rgb[4]);
+
+        let mut rgba = Vec::new();
+        for _ in 0..8 * 8 {
+            rgba.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        let png = crate::png::encode(8, 8, &rgba);
+        let path = std::env::temp_dir().join(format!(
+            "stream_texture_{}_{}.png",
+            std::process::id(),
+            hash01(1, 2, 3).to_bits()
+        ));
+        std::fs::write(&path, png).expect("write the test png");
+        let loaded = Texture::load(&path).expect("load the encoded png");
+        std::fs::remove_file(&path).ok();
+        assert_eq!((loaded.width, loaded.height), (8, 8));
+        assert_eq!(loaded.rgb.len(), 64);
+        assert!((loaded.rgb[0].x - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_denoiser_is_on_by_default() {
+        let settings = RenderSettings::default();
+        assert!(settings.denoise);
+        assert!(settings.texture.is_none());
+    }
+}

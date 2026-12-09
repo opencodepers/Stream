@@ -1120,7 +1120,7 @@ impl NetworkEditor {
                     egui::ScrollArea::vertical()
                         .max_height(310.0)
                         .show(ui, |ui| {
-                            for kind in NodeKind::ALL {
+                            for kind in NodeKind::all() {
                                 if let Some(category) = menu.category {
                                     if kind.category() != category {
                                         continue;
@@ -1132,13 +1132,13 @@ impl NetworkEditor {
                                     continue;
                                 }
                                 if theme::menu_item(ui, kind.label()) {
-                                    create = Some(kind);
+                                    create = Some(*kind);
                                 }
                             }
                         });
                     if search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     {
-                        if let Some(kind) = NodeKind::ALL.iter().copied().find(|kind| {
+                        if let Some(kind) = NodeKind::all().iter().copied().find(|kind| {
                             filter.is_empty() || kind.label().to_lowercase().contains(&filter)
                         }) {
                             create = Some(kind);

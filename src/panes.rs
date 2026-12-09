@@ -12,11 +12,364 @@ use crate::anim::Channel;
 use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
 use crate::geometry::Geometry;
 use crate::graph::{Graph, NodeId};
+use crate::hda::{HdaBinding, HdaInterface, HdaParam};
 use crate::icons::{self, Icon};
 use crate::nodes::{self, NodeKind, Value};
 use crate::shelf;
 use crate::theme;
 use crate::viewport::View;
+
+/// The promoted parameter interface of a Subnet asset. Returns true when the
+/// interface or one of its values changed. The child graph is a clone, because
+/// the promotion menus only need to read it while the editor runs.
+pub(crate) fn hda_editor(
+    ui: &mut egui::Ui,
+    hda: &mut Option<HdaInterface>,
+    values: &mut nodes::Values,
+    child: Option<&Graph>,
+    anim: &mut crate::anim::Anim,
+    frame: f32,
+) -> bool {
+    let Some(child) = child else {
+        return false;
+    };
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        theme::overline(ui, "HDA Interface");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if hda.is_some() && theme::text_button(ui, "Remove") {
+                *hda = None;
+                values.0.clear();
+                changed = true;
+            }
+            if let Some(interface) = hda.as_mut()
+                && theme::text_button(ui, "Save defaults")
+            {
+                interface.set_defaults(values);
+                changed = true;
+            }
+        });
+    });
+
+    if hda.is_none() {
+        ui.label(
+            RichText::new("Promote child parameters to make this Subnet a digital asset.")
+                .font(theme::body_small())
+                .color(theme::ON_SURFACE_VARIANT),
+        );
+        if theme::text_button(ui, "Create HDA Interface") {
+            *hda = Some(HdaInterface {
+                label: "Digital Asset".to_string(),
+                description: String::new(),
+                params: Vec::new(),
+            });
+            changed = true;
+        }
+        return changed;
+    }
+
+    let interface = hda.as_mut().expect("the interface exists");
+    changed |= theme::text_field(ui, &mut interface.label, "Asset label").changed();
+    changed |= theme::text_field(ui, &mut interface.description, "Description").changed();
+
+    // Promote one parameter from any child node.
+    let mut promote: Option<(String, usize)> = None;
+    ui.menu_button("Promote parameter…", |ui| {
+        for node_id in child.nodes() {
+            let Some(node) = child.node(node_id) else {
+                continue;
+            };
+            if node.kind == NodeKind::SubnetInput {
+                continue;
+            }
+            ui.menu_button(node.title.clone(), |ui| {
+                for (index, schema) in nodes::def(node.kind).params.iter().enumerate() {
+                    let already = interface.params.iter().any(|param| {
+                        param.binding.as_ref().is_some_and(|binding| {
+                            binding.node == node.title && binding.parameter == index
+                        })
+                    });
+                    if !already && ui.button(schema.label).clicked() {
+                        promote = Some((node.title.clone(), index));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    });
+    if let Some((title, index)) = promote
+        && let Some(id) = child
+            .nodes()
+            .into_iter()
+            .find(|id| child.node(*id).is_some_and(|node| node.title == title))
+        && let Some(parameter) = HdaParam::from_child(child, id, index)
+    {
+        values.0.push(parameter.default.clone());
+        interface.params.push(parameter);
+        changed = true;
+    }
+
+    // Edit promoted parameters: label, binding and membership.
+    let mut remove: Option<usize> = None;
+    for (index, parameter) in interface.params.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut parameter.label)
+                        .desired_width(96.0)
+                        .font(theme::body_small()),
+                )
+                .changed();
+            ui.label(
+                RichText::new(parameter.type_label())
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            let mut rebind: Option<HdaBinding> = None;
+            ui.menu_button(parameter.binding_label(child), |ui| {
+                for node_id in child.nodes() {
+                    let Some(node) = child.node(node_id) else {
+                        continue;
+                    };
+                    if node.kind == NodeKind::SubnetInput {
+                        continue;
+                    }
+                    ui.menu_button(node.title.clone(), |ui| {
+                        for (slot, schema) in nodes::def(node.kind).params.iter().enumerate() {
+                            if ui.button(schema.label).clicked() {
+                                rebind = Some(HdaBinding {
+                                    node: node.title.clone(),
+                                    parameter: slot,
+                                });
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some(binding) = rebind
+                && parameter.rebind(child, &binding)
+            {
+                if let Some(value) = values.0.get_mut(index) {
+                    *value = parameter.default.clone();
+                }
+                changed = true;
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text("Remove parameter")
+                .clicked()
+            {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        interface.remove(index, values);
+        changed = true;
+    }
+
+    // Values the artist edits on every instance of the asset.
+    ui.add_space(4.0);
+    theme::overline(ui, "Asset Parameters");
+    if interface.params.is_empty() {
+        ui.label(
+            RichText::new("No promoted parameters yet.")
+                .font(theme::body_small())
+                .color(theme::ON_SURFACE_VARIANT),
+        );
+    }
+    for (index, parameter) in interface.params.iter().enumerate() {
+        while values.0.len() <= index {
+            values.0.push(parameter.default.clone());
+        }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&parameter.label)
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= hda_value_row(ui, parameter, &mut values.0[index], anim, frame, index);
+            });
+        });
+    }
+    changed
+}
+
+/// Edit one promoted value, including a key diamond on numeric parameters.
+/// Subnet nodes have no static parameters, so channels 0.. map to promoted
+/// values and the graph resolves them with the normal animation path.
+fn hda_value_row(
+    ui: &mut egui::Ui,
+    parameter: &HdaParam,
+    value: &mut Value,
+    anim: &mut crate::anim::Anim,
+    frame: f32,
+    index: usize,
+) -> bool {
+    match value {
+        Value::Float(number) => {
+            let channel = crate::anim::channel(index, 0);
+            let animated = anim.contains_key(&channel);
+            let mut shown = anim
+                .get(&channel)
+                .and_then(|curve| curve.value(frame))
+                .unwrap_or(*number);
+            let edited = ui
+                .add(
+                    egui::DragValue::new(&mut shown)
+                        .speed(parameter.step.max(0.001))
+                        .range(parameter.min..=parameter.max),
+                )
+                .changed();
+            let keyed = nodes::key_editor(ui, anim, channel, frame, shown);
+            if edited {
+                *number = shown;
+                if animated {
+                    let _ = anim
+                        .entry(channel)
+                        .or_insert_with(Channel::default)
+                        .set(frame, shown);
+                }
+            }
+            if keyed && !animated {
+                *number = shown;
+            }
+            edited || keyed
+        }
+        Value::Int(number) => {
+            let channel = crate::anim::channel(index, 0);
+            let animated = anim.contains_key(&channel);
+            let mut shown = anim
+                .get(&channel)
+                .and_then(|curve| curve.value(frame))
+                .map(|value| value.round() as i32)
+                .unwrap_or(*number);
+            let edited = ui
+                .add(
+                    egui::DragValue::new(&mut shown)
+                        .speed(1.0)
+                        .range(parameter.min as i32..=parameter.max as i32),
+                )
+                .changed();
+            let keyed = nodes::key_editor(ui, anim, channel, frame, shown as f32);
+            if edited {
+                *number = shown;
+                if animated {
+                    let _ = anim
+                        .entry(channel)
+                        .or_insert_with(Channel::default)
+                        .set(frame, shown as f32);
+                }
+            }
+            if keyed && !animated {
+                *number = shown;
+            }
+            edited || keyed
+        }
+        Value::Vec3(vector) => {
+            let mut changed = false;
+            for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+                let channel = crate::anim::channel(index, component);
+                let animated = anim.contains_key(&channel);
+                let slot = match component {
+                    0 => &mut vector.x,
+                    1 => &mut vector.y,
+                    _ => &mut vector.z,
+                };
+                let mut shown = anim
+                    .get(&channel)
+                    .and_then(|curve| curve.value(frame))
+                    .unwrap_or(*slot);
+                let edited = theme::number_field(ui, &mut shown, parameter.step.max(0.001));
+                let keyed = nodes::key_editor(ui, anim, channel, frame, shown);
+                if edited {
+                    *slot = shown;
+                    if animated {
+                        let _ = anim
+                            .entry(channel)
+                            .or_insert_with(Channel::default)
+                            .set(frame, shown);
+                    }
+                }
+                if keyed && !animated {
+                    *slot = shown;
+                }
+                changed |= edited || keyed;
+                ui.label(
+                    RichText::new(axis)
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            changed
+        }
+        _ => hda_value_ui(ui, parameter, value),
+    }
+}
+
+/// Edit one promoted value with a control that matches its type.
+fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> bool {
+    match value {
+        Value::Float(number) => ui
+            .add(
+                egui::DragValue::new(number)
+                    .speed(parameter.step.max(0.001))
+                    .range(parameter.min..=parameter.max),
+            )
+            .changed(),
+        Value::Int(number) => ui
+            .add(
+                egui::DragValue::new(number)
+                    .speed(1.0)
+                    .range(parameter.min as i32..=parameter.max as i32),
+            )
+            .changed(),
+        Value::Bool(flag) => theme::switch(ui, flag, ""),
+        Value::Vec3(vector) => {
+            let mut changed = false;
+            for (axis, component) in
+                ["X", "Y", "Z"]
+                    .into_iter()
+                    .zip([&mut vector.x, &mut vector.y, &mut vector.z])
+            {
+                changed |= theme::number_field(ui, component, parameter.step.max(0.001));
+                ui.label(
+                    RichText::new(axis)
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            changed
+        }
+        Value::Color(color) => {
+            let mut rgb = [color.x, color.y, color.z];
+            let changed = ui.color_edit_button_rgb(&mut rgb).changed();
+            *color = glam::Vec3::new(rgb[0], rgb[1], rgb[2]);
+            changed
+        }
+        Value::Enum(selected) => {
+            let current = parameter
+                .options
+                .get(*selected)
+                .cloned()
+                .unwrap_or_else(|| selected.to_string());
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(("hda-enum", parameter.name.as_str()))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (index, option) in parameter.options.iter().enumerate() {
+                        changed |= ui.selectable_value(selected, index, option).changed();
+                    }
+                });
+            changed
+        }
+        Value::Text(text) => ui
+            .add(egui::TextEdit::singleline(text).desired_width(150.0))
+            .changed(),
+    }
+}
 
 impl TabViewer for PaneViewer<'_> {
     type Tab = Pane;
@@ -1483,11 +1836,19 @@ impl PaneViewer<'_> {
         let kind = node.kind;
         let mut params = node.params.clone();
         let mut anim = node.anim.clone();
+        let mut hda = node.hda.clone();
+        let mut hda_values = node.hda_values.clone();
         let mut displayed = self.graph.display == Some(id);
         let frame = self.frame();
         let path = format!("/obj/{}", title.to_lowercase().replace(' ', "_"));
+        let hda_child = if kind == NodeKind::Subnet {
+            self.graph.subnet(id).cloned()
+        } else {
+            None
+        };
 
         let mut changed = false;
+        let mut hda_changed = false;
         let mut display_change = false;
         let mut reset = false;
 
@@ -1539,6 +1900,18 @@ impl PaneViewer<'_> {
                         ui.style_mut().override_font_id = Some(theme::mono(10.5));
                         changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
 
+                        if kind == NodeKind::Subnet {
+                            theme::divider(ui);
+                            hda_changed |= hda_editor(
+                                ui,
+                                &mut hda,
+                                &mut hda_values,
+                                hda_child.as_ref(),
+                                &mut anim,
+                                frame,
+                            );
+                        }
+
                         if !anim.is_empty() {
                             theme::divider(ui);
                             theme::overline(ui, "Animation");
@@ -1566,6 +1939,18 @@ impl PaneViewer<'_> {
             if let Some(node) = self.graph.node_mut(id) {
                 node.title = title;
                 node.params = params;
+                node.anim = anim.clone();
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
+        if hda_changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                if let Some(interface) = &hda {
+                    hda_values = interface.coerce(hda_values);
+                }
+                node.hda = hda;
+                node.hda_values = hda_values;
                 node.anim = anim;
             }
             self.graph.touch(id);
@@ -1578,7 +1963,7 @@ impl PaneViewer<'_> {
         }
     }
 
-    // ---- network -----------------------------------------------------------
+    // ---- digital assets ----------------------------------------------------
 
     fn network_pane(&mut self, ui: &mut egui::Ui) {
         pane_toolbar(ui, |ui| {
@@ -2517,9 +2902,9 @@ fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
                         .color(theme::ON_SURFACE_VARIANT),
                 );
                 egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                    for kind in NodeKind::ALL {
+                    for kind in NodeKind::all() {
                         if theme::menu_item(ui, kind.label()) {
-                            create_sop(viewer.graph, viewer.selected, kind, None);
+                            create_sop(viewer.graph, viewer.selected, *kind, None);
                             viewer.mutated = true;
                             viewer.set_feedback(format!("Added {}", kind.label()));
                             ui.close();
@@ -2996,6 +3381,38 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                     RichText::new(format!("Group  {name}  ·  {} points", members.len()))
                         .font(theme::body_small())
                         .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            let prim_attributes = geometry.prim_attributes.names();
+            if !prim_attributes.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Primitive attributes  {}",
+                        prim_attributes.join(", ")
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            let detail_attributes = geometry.detail_attributes.names();
+            if !detail_attributes.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Detail attributes  {}",
+                        detail_attributes.join(", ")
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            for (name, members) in &geometry.prim_groups {
+                ui.label(
+                    RichText::new(format!(
+                        "Primitive group  {name}  ·  {} prims",
+                        members.len()
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
                 );
             }
             for (name, value) in [

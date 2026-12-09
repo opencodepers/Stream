@@ -5,14 +5,107 @@ All notable changes to Stream are documented in this file. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
 minor releases may change the scene JSON schema or keyboard behaviour.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-09
 
 ### Added
 
+- Offline still renderer: File → Render Still evaluates the display geometry, traces
+  camera rays through a BVH, shades with up to four scene lights, tests shadow rays,
+  supersamples each pixel and writes an 800×450 PNG. It samples PNG and PPM textures
+  through the `uv` attribute, writes normal, depth, albedo and UV AOVs, and runs an
+  edge-aware denoiser. It is not a path tracer and has no shader graph or render farm.
+- Render Still now has a settings dialog: width, height, samples, denoise, AOV output
+  and a texture picker. The picker lists PNG and PPM files beside the output and in
+  `assets/`, or accepts a typed path. A `<stem>_texture.png` beside the output is still
+  used automatically when the texture field is empty.
+- Particle Sim SOP: a deterministic, time-driven particle system with an optional
+  point emitter, staggered births, gravity, life, one ground bounce, speed and seed.
+  It writes `age`, `life` and `v` attributes and appears in the New shelf. The
+  current frame supplies the time by default, so Play moves the system; Manual
+  Time, or a keyed Time channel, holds a fixed time.
+- Vellum, RBD, FLIP and Pyro SOPs. Vellum is a Verlet cloth solver with structural,
+  shear and bend constraints, pins, wind and floor collision. RBD uses quaternion
+  rigid bodies with restitution and floor and body-body sphere collisions. FLIP is
+  a particle-grid fluid with a spatial hash, density relaxation, wall collisions
+  and a particle-to-grid pressure projection. Pyro is
+  a 3D Eulerian smoke grid with advection, buoyancy, dissipation and Jacobi
+  pressure projection. All four are deterministic, follow the timeline by default
+  and expose a Manual Time override.
+- USD export now writes vertex normals and a `UsdPreviewSurface` material bound to
+  the mesh, in addition to points and fan-triangulated faces.
+- File → Export USD… writes the display geometry as ASCII `.usda` directly.
+  Export OBJ still accepts a `.usda` path.
+- HDA assets: a Subnet can promote child parameters into a real digital asset
+  interface. Each promoted parameter keeps its type, range, default and a binding to
+  one child node parameter; the promoted values drive the child network on every
+  evaluation. File → Save HDA Asset writes the child network plus the interface to a
+  `.streamhda` document, and Load HDA Asset restores both. The inspector edits the
+  interface: promote, rename, rebind and remove parameters, set defaults and edit the
+  asset values. Numeric promoted parameters are keyable on the timeline. There is no
+  asset manager or Houdini Engine.
+- 200 more SOPs, bringing the library to 407 operators (405 geometry SOPs). All
+  200 labels match a Houdini SOP label. The batch is data-driven: one table in
+  `src/sop_presets.rs` maps real names to shared geometry, attribute, group, UV
+  and curve operations. It adds 18 generators and 182 modifiers, including
+  Adaptive Prune, Assemble, Attribute Adjust Float/Integer/Vector, Cluster,
+  Convert, Crease, Deformation Wrangle, Detangle, Group by Lasso, Measure
+  Thickness, Planar Inflate/Patch/Pleat/Tiles, Quad Remesh, Remesh Bubbles/Grid,
+  Spline Align/Basis/Clay/Creep/Fillet/Fit/Project/Round/Surfsect/Trim, Split,
+  Wireframe, the Labs geometry and UV tools, and the remaining curve and
+  utility operators in the Houdini index that do not need a simulation, USD or
+  HDA system. Many entries run a simplified, parameterised version of the
+  named Houdini node; the parity page lists that limit.
+- A third breadth batch of 100 SOPs, bringing the library to 507 operators (505
+  geometry SOPs). All 100 labels match a Houdini SOP label. The names cover geometry,
+  deformation, attribute, group, UV, curve and utility families, including Edge Flip
+  (with a coplanarity guard), Point Jitter, Exploded View, Attribute Paint, Attribute
+  from Map, UV Edit, Guide Deform, Hair Generate, Metaball, Point Cloud Normal and
+  Labs Texel Density. The names are backed by shared, parameterised operations: as with
+  the earlier batches, many names map to a subset of the named Houdini node, and the
+  parity page lists that limit.
+- Primitive and detail attributes and primitive groups. Attribute Create now
+  has a Class choice (Point, Primitive, Detail); Group Create writes point or
+  primitive groups; the spreadsheet shows primitive and detail attributes and
+  primitive groups. Stream now covers 5 of 8 Houdini attribute and group
+  classes, up from 2.
+- 100 more SOPs (the first breadth batch), bringing the library to 202
+  operators at that point. All 100 names match a
+  Houdini SOP label. Curves, polygons and topology: Sprite, Point Generate,
+  Spiral, Super Quad, Starburst, Draw Curve, L-System, PolyPath, PolySpline,
+  Tri Bezier, Circle from Edges, Circle Spline, Copy to Curves, Instance,
+  Stitch, PolySplit, PolyCut, PolyDoctor, Triangulate 2D, TriDivide, PolySoup,
+  Poly Bridge, Poly Expand 2D, PolyHinge, PolyPatch, PolyLoft, Unsubdivide,
+  Edge Divide, Point Weld, Chain, Connect Adjacent Pieces, Edge Fracture,
+  Separate Pieces, Linear Reduce, Extract Contours, Extract Centroid and
+  Enumerate Pairs. Attributes and groups: Promote, Sort, Fade, Mirror, Cast,
+  Composite, Swap, Combine, Expression, Fill, Remap, Reorient, Adjust Color,
+  Distance along/from Geometry, Proximity, Transform By Attribute, Rest
+  Position, Blast by Attribute, Transfer by UV, Extract Transform, Group Find
+  Path, Range, Expression, Invert, Promote, from Attribute Boundary and Groups
+  from Name. Deformers, UVs and utility: Inflate, Deflate, Bulge, Shrinkwrap,
+  Ray, Soft Peak, Soft Transform, DeltaMush, Edge Relax, Edge Straighten,
+  Laplacian, Comb, Winding Number, Flatten, Fractal, Sculpt, Trail, Sequence
+  Blend, Blend Shapes, Match Size, Switch-If, Attribute from Parameters, Spline
+  Cap, Edge Equalize, Visibility, UV Layout, UV Texture, UV Fuse, UV Relax, UV
+  Pelt, UV Auto Seam, Curve Intersect, Object Merge, Unpack Points and Edge
+  Transport.
+- 28 more SOPs, bringing the library to 102 operators: Curve, Revolve, Loft,
+  Skin, Join, Ends, Bbox, Bound, Align, Facet, Edge Cusp, Refine, Debride,
+  PolyFill, PolyWire, Hole, Wave, Magnet, Edge Collapse, UV Transform, UV
+  Flatten, Attribute Create, Attribute Randomize, Connectivity, Group, Group
+  Transfer, PolyFrame and Attribute Interpolate. PolyFill matches edges by
+  position and Connectivity matches points by position, so flat-shaded
+  generators close and connect as one surface.
+- Measured parity table (`docs/PARITY.md`): 505 geometry SOPs (507 node kinds)
+  of 1,197 documented names (42.2%), 479 exact matches, 5 of 8 attribute and
+  group classes, 25 of 68 hotkeys exact plus 32 full and 4 partial of 48 UI
+  features, one still renderer with textures, AOVs and a denoiser, five solvers,
+  weighted overall 28.2% (~28%).
+  `tools/parity.py` reproduces the numbers from the saved Houdini pages.
 - USD: ASCII `.usda` meshes import through the File SOP (all `def Mesh`
   prims, polygons fan-triangulated) and export from File → Export as a static
-  mesh prim. Transforms, materials and the prim hierarchy stay outside the
-  SOP preview, as with the other formats.
+  mesh prim with normals and a preview material. USD transforms and the prim
+  hierarchy stay outside the SOP preview, as with the other formats.
 - Viewport transform handles: Move/Rotate/Scale draw axis handles at the
   geometry pivot, dragging one constrains to that axis, and X / V / C force
   the X / Y / Z axis mid-drag. The magnet still snaps the increments.

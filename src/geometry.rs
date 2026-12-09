@@ -62,6 +62,16 @@ pub struct Geometry {
     /// Named point groups. Defaulted for the same reason.
     #[serde(default)]
     pub groups: Groups,
+    /// Named primitive attributes. One value per triangle. Defaulted so older
+    /// scenes open without them.
+    #[serde(default)]
+    pub prim_attributes: Attributes,
+    /// Detail attributes. One value for the whole geometry.
+    #[serde(default)]
+    pub detail_attributes: Attributes,
+    /// Named primitive groups, keyed by triangle index.
+    #[serde(default)]
+    pub prim_groups: std::collections::BTreeMap<String, Vec<u32>>,
 }
 
 impl Geometry {
@@ -78,6 +88,9 @@ impl Geometry {
             pscale: Vec::with_capacity(points),
             attributes: Attributes::default(),
             groups: Groups::default(),
+            prim_attributes: Attributes::default(),
+            detail_attributes: Attributes::default(),
+            prim_groups: std::collections::BTreeMap::new(),
         }
     }
 
@@ -87,6 +100,16 @@ impl Geometry {
 
     pub fn tri_count(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// Number of primitive attribute rows.
+    pub fn prim_count(&self) -> usize {
+        self.tri_count()
+    }
+
+    /// Number of detail attribute rows: one for a non-empty geometry.
+    pub fn detail_count(&self) -> usize {
+        usize::from(!self.is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -190,18 +213,102 @@ impl Geometry {
                 tri.swap(1, 2);
             }
         }
+        out.attributes = self.attributes.clone();
+        out.groups = self.groups.clone();
+        out.prim_attributes = self.prim_attributes.clone();
+        out.detail_attributes = self.detail_attributes.clone();
+        out.prim_groups = self.prim_groups.clone();
         out
     }
 
-    /// Append another stream, offsetting its indices.
+    /// Append another stream, offsetting its indices and carrying every point,
+    /// primitive and detail column so attributes survive Merge and Join.
     pub fn append(&mut self, other: &Geometry) {
-        let offset = self.positions.len() as u32;
+        let point_offset = self.positions.len() as u32;
+        let tri_offset = self.tri_count() as u32;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.colors.extend_from_slice(&other.colors);
         self.pscale.extend_from_slice(&other.pscale);
         self.indices
-            .extend(other.indices.iter().map(|i| i + offset));
+            .extend(other.indices.iter().map(|i| i + point_offset));
+        let total_points = self.positions.len();
+        let total_tris = self.tri_count();
+
+        for (name, column) in &other.attributes.floats {
+            self.attributes
+                .floats
+                .entry(name.clone())
+                .or_insert_with(|| vec![0.0; point_offset as usize])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.attributes.floats {
+            if !other.attributes.floats.contains_key(name) {
+                column.resize(total_points, 0.0);
+            }
+        }
+        for (name, column) in &other.attributes.vectors {
+            self.attributes
+                .vectors
+                .entry(name.clone())
+                .or_insert_with(|| vec![Vec3::ZERO; point_offset as usize])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.attributes.vectors {
+            if !other.attributes.vectors.contains_key(name) {
+                column.resize(total_points, Vec3::ZERO);
+            }
+        }
+        for (name, members) in &other.groups.points {
+            self.groups
+                .points
+                .entry(name.clone())
+                .or_default()
+                .extend(members.iter().map(|index| index + point_offset));
+        }
+
+        for (name, column) in &other.prim_attributes.floats {
+            self.prim_attributes
+                .floats
+                .entry(name.clone())
+                .or_insert_with(|| vec![0.0; tri_offset as usize])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.prim_attributes.floats {
+            if !other.prim_attributes.floats.contains_key(name) {
+                column.resize(total_tris, 0.0);
+            }
+        }
+        for (name, column) in &other.prim_attributes.vectors {
+            self.prim_attributes
+                .vectors
+                .entry(name.clone())
+                .or_insert_with(|| vec![Vec3::ZERO; tri_offset as usize])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.prim_attributes.vectors {
+            if !other.prim_attributes.vectors.contains_key(name) {
+                column.resize(total_tris, Vec3::ZERO);
+            }
+        }
+        for (name, members) in &other.prim_groups {
+            self.prim_groups
+                .entry(name.clone())
+                .or_default()
+                .extend(members.iter().map(|index| index + tri_offset));
+        }
+        for (name, column) in &other.detail_attributes.floats {
+            self.detail_attributes
+                .floats
+                .entry(name.clone())
+                .or_insert_with(|| column.clone());
+        }
+        for (name, column) in &other.detail_attributes.vectors {
+            self.detail_attributes
+                .vectors
+                .entry(name.clone())
+                .or_insert_with(|| column.clone());
+        }
     }
 
     /// Combine several streams into one.

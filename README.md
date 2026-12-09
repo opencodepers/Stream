@@ -44,22 +44,26 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 
 ## Why Stream
 
-- **The network is the interface.** 74 operators across generators, modifiers and
+- **The network is the interface.** 507 operators across generators, modifiers and
   combiners, with ordered inputs, cycle rejection and a single display flag.
 - **A real viewport.** Shaded and wireframe display, a ground grid, transform tools,
   orthographic views and framed geometry — rendered with wgpu.
+- **Stills and solvers.** File → Render Still traces the display geometry with shadows,
+  textures, AOVs, anti-aliasing and a denoiser. Particle, Vellum, RBD, FLIP and Pyro SOPs
+  run on the timeline with manual-time overrides.
 - **A timeline with room.** Transport, current frame, playback mode, In/Out range, FPS and
   a full-width ruler. Keys appear on the ruler and scrub with it.
 - **Bring your own models.** A File SOP reads OBJ, ASCII/binary STL, glTF 2.0 (embedded,
   external or GLB), ASCII/binary FBX meshes and ASCII USD (`.usda`). Drag a model onto the window and it lands
   set as the display operator, ready for Transform, Subdivide and Merge.
-- **Plain files.** Scene JSON at schema version 2, and OBJ export with positions, vertex
-  colors, normals and triangle faces.
+- **Plain files.** Scene JSON at schema version 2, OBJ export with positions, vertex
+  colors, normals and triangle faces, ASCII USD export with normals and a preview material,
+  and `.streamhda` HDA assets with promoted parameters.
 - **One visual language.** The same hexagon-and-play Stream mark is used by the title bar,
   window icon, taskbar icon and website; every other toolbar and pane icon is a Lucide icon
   on a shared grid with one border and spacing system.
-- **A small codebase.** Seventeen product modules plus a test-only UI harness,
-  no plugin runtime and no hidden renderer.
+- **A small codebase.** Twenty-seven product modules plus a test-only UI harness,
+  no plugin runtime and no external renderer.
 
 ## Build from source
 
@@ -167,7 +171,12 @@ show the product name.
 | `src/panes.rs` | Scene View, Parameters, Network, Tree View and other pane bodies. |
 | `src/network.rs` | Node graph canvas, ports, add menu and interaction. |
 | `src/graph.rs` | Directed graph, display flag, revision cache and scene JSON. |
-| `src/nodes.rs` | Operator definitions, parameter UI, evaluation and OBJ export. |
+| `src/nodes.rs` | Operator definitions, parameter UI, evaluation and OBJ and USD export. |
+| `src/render.rs` | CPU still renderer: camera rays, BVH, lights, shadows, textures, AOVs and a denoiser. |
+| `src/sim.rs` | Deterministic particle, Vellum, RBD, FLIP and Pyro solvers. |
+| `src/hda.rs` | Digital asset parameter interface: promoted parameters, types and child bindings. |
+| `src/sop_ops.rs`, `src/sop_curves2.rs`, `src/sop_attrs2.rs`, `src/sop_deform2.rs` | Curve, polygon, attribute, group, deformer and UV operators. |
+| `src/sop_extra.rs` | Shared helpers and dispatch for the second SOP batch. |
 | `src/import.rs` | OBJ, STL, glTF/GLB, FBX and USD importers. |
 | `src/text.rs` | Font SOP outline extraction, tessellation and extrusion. |
 | `src/geometry.rs` | Mesh generation, bounds, winding and OBJ parsing. |
@@ -196,7 +205,7 @@ python3 -m http.server 3000 --directory site
 ```
 
 - `site/index.html` — product landing page
-- `site/docs/index.html` — reference covering the workspace, all 74 operators, viewport,
+- `site/docs/index.html` — reference covering the workspace, all 507 operators, viewport,
   network, animation, files, shortcuts, CLI, architecture and current limits
 
 The site is not deployed by the build. Point any static host at `site/` when you want it
@@ -210,16 +219,20 @@ and six light types: point, spot, distant, area, ambient and environment). Those
 entries create their real node when clicked or dragged onto the Network, and up to four scene
 lights are evaluated at once.
 
-Solver and data-model contexts (including LOP/USD, collisions, particles, grains, Vellum,
-MPM, rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP
-toolshelf and name the missing solver or data model; they do not simulate. The reference-only
-shelf entries state what they need and never create a fake node: Curve Bezier needs an
-editable Bezier-curve SOP, Draw Curve needs an interactive viewport curve tool, Geometry Light
-needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light
-needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass, and Portal
-Light needs portal importance sampling.
+Measured against Houdini's documented surface on 2026-12-09, Stream covers about 28%.
+The counted table, weights and reproduction steps are in [docs/PARITY.md](docs/PARITY.md).
 
-There are still no simulations, image textures or shader authoring. The JSON schema is
+Solver and data-model contexts that Stream does not implement (including LOP/USD, MPM,
+rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP
+toolshelf and name the missing solver or data model. The Vellum context now opens the
+Vellum cloth SOP. The reference-only shelf entries state what they need and never create a
+fake node: Curve Bezier needs an editable Bezier-curve SOP, Draw Curve needs an interactive
+viewport curve tool, Geometry Light needs mesh-area light sampling, Volume Light needs a
+participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light
+needs a photon/caustic pass, and Portal Light needs portal importance sampling.
+
+There is no shader authoring, path tracer or asset manager; the offline renderer has no
+materials beyond vertex colour and an image texture. The JSON schema is
 versioned, but UI and parameters can still change. Scene open accepts Stream JSON only. Model
 import goes through a File SOP and reads geometry only: materials, textures, skinning, cameras
 and animation in an FBX or glTF file are not imported. FBX support covers model meshes and

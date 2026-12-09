@@ -1,8 +1,11 @@
 //! Shelf tab metadata and the operators available from each shelf.
 
+use std::sync::OnceLock;
+
 use crate::graph::{Graph, NodeId};
 use crate::icons::Icon;
 use crate::nodes::NodeKind;
+use crate::sop_presets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShelfTab {
@@ -111,7 +114,7 @@ pub fn context_notice(index: usize) -> &'static str {
         1 => "no collision solver",
         2 | 7 => "no particle solver",
         3 => "no grain solver",
-        4 => "no Vellum solver",
+        4 => "Vellum solver included",
         5 => "no MPM solver",
         6 => "no rig data model",
         8 => "no viscous solver",
@@ -132,7 +135,7 @@ pub fn context_hint(index: usize) -> &'static str {
         1 => "Collisions context · polygon and topology SOPs (collision solver is not included)",
         2 => "Particles context · point and merge SOPs (particle solver is not included)",
         3 => "Grains context · scatter and copy SOPs (grain solver is not included)",
-        4 => "Vellum context · deformation SOPs (cloth solver is not included)",
+        4 => "Vellum context · Vellum cloth solver plus deformation SOPs",
         5 => "MPM context · volume SOPs (MPM solver is not included)",
         6 => "Rigging context · SOP rigging controls (rig data model is not included)",
         7 => "Particles context · point SOPs (particle solver is not included)",
@@ -267,7 +270,7 @@ const fn unavailable(label: &'static str, icon: Icon, reason: &'static str) -> S
     }
 }
 
-const CREATE: [ShelfTool; 26] = [
+const CREATE: [ShelfTool; 27] = [
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
     tool("Tube", Icon::Tube, NodeKind::Tube),
@@ -287,6 +290,7 @@ const CREATE: [ShelfTool; 26] = [
         "Draw Curve needs an interactive viewport curve-editing tool; it is not implemented",
     ),
     tool("Path", Icon::Path, NodeKind::Path),
+    tool("Curve", Icon::Curve, NodeKind::Curve),
     alias("Spray Paint", Icon::Spray, NodeKind::Scatter, "Spray Paint"),
     tool("Font", Icon::Text, NodeKind::Font),
     tool("Platonic Solid", Icon::Polyhedron, NodeKind::Platonic),
@@ -398,7 +402,8 @@ const POLYGONS: [ShelfTool; 12] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const DEFORM: [ShelfTool; 6] = [
+const DEFORM: [ShelfTool; 7] = [
+    tool("Vellum", Icon::Shaded, NodeKind::Vellum),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Taper", Icon::Scale, NodeKind::Taper),
@@ -470,7 +475,7 @@ const VOLUME: [ShelfTool; 4] = [
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
 ];
 
-const NEW: [ShelfTool; 74] = [
+const NEW: [ShelfTool; 207] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -532,6 +537,11 @@ const NEW: [ShelfTool; 74] = [
     tool("PolyExtrude", Icon::Box, NodeKind::PolyExtrude),
     tool("Capsule", Icon::Tube, NodeKind::Capsule),
     tool("Add", Icon::Line, NodeKind::Add),
+    tool("Particle Sim", Icon::Spray, NodeKind::ParticleSim),
+    tool("Vellum", Icon::Shaded, NodeKind::Vellum),
+    tool("RBD", Icon::Box, NodeKind::Rbd),
+    tool("FLIP", Icon::Sphere, NodeKind::Flip),
+    tool("Pyro", Icon::Spray, NodeKind::Pyro),
     tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
@@ -553,6 +563,190 @@ const NEW: [ShelfTool; 74] = [
     tool("UV Unwrap", Icon::Grid, NodeKind::UvUnwrap),
     tool("For-Each", Icon::Loop, NodeKind::ForEach),
     tool("Subnet", Icon::Group, NodeKind::Subnet),
+    tool("Curve", Icon::Curve, NodeKind::Curve),
+    tool("Revolve", Icon::Rotate, NodeKind::Revolve),
+    tool("Loft", Icon::Grid, NodeKind::Loft),
+    tool("Skin", Icon::Group, NodeKind::Skin),
+    tool("Join", Icon::Line, NodeKind::Join),
+    tool("Ends", Icon::Line, NodeKind::Ends),
+    tool("Bbox", Icon::Box, NodeKind::Bbox),
+    tool("Bound", Icon::Sphere, NodeKind::Bound),
+    tool("Align", Icon::Move, NodeKind::Align),
+    tool("Facet", Icon::Polyhedron, NodeKind::Facet),
+    tool("Edge Cusp", Icon::Frame, NodeKind::EdgeCusp),
+    tool("Refine", Icon::Grid, NodeKind::Refine),
+    tool("Debride", Icon::Close, NodeKind::Debride),
+    tool("PolyFill", Icon::Frame, NodeKind::PolyFill),
+    tool("PolyWire", Icon::Curve, NodeKind::PolyWire),
+    tool("Hole", Icon::Circle, NodeKind::Hole),
+    tool("Wave", Icon::Curve, NodeKind::Wave),
+    tool("Magnet", Icon::Magnet, NodeKind::Magnet),
+    tool("Edge Collapse", Icon::Close, NodeKind::EdgeCollapse),
+    tool("UV Transform", Icon::Grid, NodeKind::UvTransform),
+    tool("UV Flatten", Icon::Grid, NodeKind::UvFlatten),
+    tool("Attribute Create", Icon::Tree, NodeKind::AttributeCreate),
+    tool(
+        "Attribute Randomize",
+        Icon::Spray,
+        NodeKind::AttributeRandomize,
+    ),
+    tool("Connectivity", Icon::Group, NodeKind::Connectivity),
+    tool("Group", Icon::Group, NodeKind::Group),
+    tool("Group Transfer", Icon::Group, NodeKind::GroupTransfer),
+    tool("PolyFrame", Icon::Line, NodeKind::PolyFrame),
+    tool(
+        "Attribute Interpolate",
+        Icon::Tree,
+        NodeKind::AttributeInterpolate,
+    ),
+    tool("Sprite", Icon::Grid, NodeKind::Sprite),
+    tool("Point Generate", Icon::Spray, NodeKind::PointGenerate),
+    tool("Spiral", Icon::Curve, NodeKind::Spiral),
+    tool("Super Quad", Icon::Sphere, NodeKind::SuperQuad),
+    tool("Starburst", Icon::Circle, NodeKind::Starburst),
+    tool("Draw Curve", Icon::Curve, NodeKind::DrawCurve),
+    tool("L-System", Icon::Tree, NodeKind::LSystem),
+    tool("PolyPath", Icon::Path, NodeKind::PolyPath),
+    tool("PolySpline", Icon::Curve, NodeKind::PolySpline),
+    tool("Tri Bezier", Icon::Polyhedron, NodeKind::TriBezier),
+    tool("Circle from Edges", Icon::Circle, NodeKind::CircleFromEdges),
+    tool("Circle Spline", Icon::Circle, NodeKind::CircleSpline),
+    tool("Copy to Curves", Icon::CopyToPoints, NodeKind::CopyToCurves),
+    tool("Instance", Icon::CopyToPoints, NodeKind::Instance),
+    tool("Stitch", Icon::Group, NodeKind::Stitch),
+    tool("PolySplit", Icon::Frame, NodeKind::PolySplit),
+    tool("PolyCut", Icon::Close, NodeKind::PolyCut),
+    tool("PolyDoctor", Icon::Group, NodeKind::PolyDoctor),
+    tool("Triangulate 2D", Icon::Grid, NodeKind::Triangulate2D),
+    tool("TriDivide", Icon::Grid, NodeKind::TriDivide),
+    tool("PolySoup", Icon::Polyhedron, NodeKind::PolySoup),
+    tool("Poly Bridge", Icon::Group, NodeKind::PolyBridge),
+    tool("Poly Expand 2D", Icon::Scale, NodeKind::PolyExpand2D),
+    tool("PolyHinge", Icon::Rotate, NodeKind::PolyHinge),
+    tool("PolyPatch", Icon::Polyhedron, NodeKind::PolyPatch),
+    tool("PolyLoft", Icon::Grid, NodeKind::PolyLoft),
+    tool("Unsubdivide", Icon::Close, NodeKind::Unsubdivide),
+    tool("Edge Divide", Icon::Grid, NodeKind::EdgeDivide),
+    tool("Point Weld", Icon::Group, NodeKind::PointWeld),
+    tool("Chain", Icon::Line, NodeKind::Chain),
+    tool(
+        "Connect Adjacent Pieces",
+        Icon::Line,
+        NodeKind::ConnectAdjacentPieces,
+    ),
+    tool("Edge Fracture", Icon::Close, NodeKind::EdgeFracture),
+    tool("Separate Pieces", Icon::Group, NodeKind::SeparatePieces),
+    tool("Linear Reduce", Icon::Line, NodeKind::LinearReduce),
+    tool("Extract Contours", Icon::Line, NodeKind::ExtractContours),
+    tool("Extract Centroid", Icon::Circle, NodeKind::ExtractCentroid),
+    tool("Enumerate Pairs", Icon::Tree, NodeKind::EnumeratePairs),
+    tool("Attribute Promote", Icon::Tree, NodeKind::AttributePromote),
+    tool("Attribute Sort", Icon::Tree, NodeKind::AttributeSort),
+    tool("Attribute Fade", Icon::Shaded, NodeKind::AttributeFade),
+    tool("Attribute Mirror", Icon::Move, NodeKind::AttributeMirror),
+    tool("Attribute Cast", Icon::Tree, NodeKind::AttributeCast),
+    tool(
+        "Attribute Composite",
+        Icon::Tree,
+        NodeKind::AttributeComposite,
+    ),
+    tool("Attribute Swap", Icon::Tree, NodeKind::AttributeSwap),
+    tool("Attribute Combine", Icon::Group, NodeKind::AttributeCombine),
+    tool(
+        "Attribute Expression",
+        Icon::Tree,
+        NodeKind::AttributeExpression,
+    ),
+    tool("Attribute Fill", Icon::Tree, NodeKind::AttributeFill),
+    tool("Attribute Remap", Icon::Tree, NodeKind::AttributeRemap),
+    tool(
+        "Attribute Reorient",
+        Icon::Rotate,
+        NodeKind::AttributeReorient,
+    ),
+    tool(
+        "Attribute Adjust Color",
+        Icon::Shaded,
+        NodeKind::AttributeAdjustColor,
+    ),
+    tool(
+        "Distance along Geometry",
+        Icon::Tree,
+        NodeKind::DistanceAlongGeometry,
+    ),
+    tool(
+        "Distance from Geometry",
+        Icon::Tree,
+        NodeKind::DistanceFromGeometry,
+    ),
+    tool("Proximity", Icon::Tree, NodeKind::Proximity),
+    tool(
+        "Transform By Attribute",
+        Icon::Move,
+        NodeKind::TransformByAttribute,
+    ),
+    tool("Rest Position", Icon::Tree, NodeKind::RestPosition),
+    tool(
+        "Blast by Attribute",
+        Icon::Close,
+        NodeKind::BlastByAttribute,
+    ),
+    tool(
+        "Attribute Transfer by UV",
+        Icon::Tree,
+        NodeKind::AttributeTransferByUV,
+    ),
+    tool("Extract Transform", Icon::Move, NodeKind::ExtractTransform),
+    tool("Group Find Path", Icon::Tree, NodeKind::GroupFindPath),
+    tool("Group Range", Icon::Group, NodeKind::GroupRange),
+    tool("Group Expression", Icon::Tree, NodeKind::GroupExpression),
+    tool("Group Invert", Icon::Group, NodeKind::GroupInvert),
+    tool("Group Promote", Icon::Group, NodeKind::GroupPromote),
+    tool(
+        "Group from Attribute Boundary",
+        Icon::Group,
+        NodeKind::GroupFromAttributeBoundary,
+    ),
+    tool("Groups from Name", Icon::Tree, NodeKind::GroupsFromName),
+    tool("Inflate", Icon::Sphere, NodeKind::Inflate),
+    tool("Deflate", Icon::Sphere, NodeKind::Deflate),
+    tool("Bulge", Icon::Sphere, NodeKind::Bulge),
+    tool("Shrinkwrap", Icon::Sphere, NodeKind::Shrinkwrap),
+    tool("Ray", Icon::Line, NodeKind::Ray),
+    tool("Soft Peak", Icon::Magnet, NodeKind::SoftPeak),
+    tool("Soft Transform", Icon::Move, NodeKind::SoftTransform),
+    tool("DeltaMush", Icon::Shaded, NodeKind::DeltaMush),
+    tool("Edge Relax", Icon::Grid, NodeKind::EdgeRelax),
+    tool("Edge Straighten", Icon::Line, NodeKind::EdgeStraighten),
+    tool("Laplacian", Icon::Shaded, NodeKind::Laplacian),
+    tool("Comb", Icon::Curve, NodeKind::Comb),
+    tool("Winding Number", Icon::Sphere, NodeKind::WindingNumber),
+    tool("Flatten", Icon::Scale, NodeKind::Flatten),
+    tool("Fractal", Icon::Spray, NodeKind::Fractal),
+    tool("Sculpt", Icon::Magnet, NodeKind::Sculpt),
+    tool("Trail", Icon::Line, NodeKind::Trail),
+    tool("Sequence Blend", Icon::Loop, NodeKind::SequenceBlend),
+    tool("Blend Shapes", Icon::Loop, NodeKind::BlendShapes),
+    tool("Match Size", Icon::Scale, NodeKind::MatchSize),
+    tool("Switch-If", Icon::Snap, NodeKind::SwitchIf),
+    tool(
+        "Attribute from Parameters",
+        Icon::Tree,
+        NodeKind::AttributeFromParameters,
+    ),
+    tool("Spline Cap", Icon::Circle, NodeKind::SplineCap),
+    tool("Edge Equalize", Icon::Grid, NodeKind::EdgeEqualize),
+    tool("Visibility", Icon::Shaded, NodeKind::Visibility),
+    tool("UV Layout", Icon::Grid, NodeKind::UvLayout),
+    tool("UV Texture", Icon::Grid, NodeKind::UvTexture),
+    tool("UV Fuse", Icon::Group, NodeKind::UvFuse),
+    tool("UV Relax", Icon::Grid, NodeKind::UvRelax),
+    tool("UV Pelt", Icon::Circle, NodeKind::UvPelt),
+    tool("UV Auto Seam", Icon::Frame, NodeKind::UvAutoSeam),
+    tool("Curve Intersect", Icon::Line, NodeKind::CurveIntersect),
+    tool("Object Merge", Icon::Group, NodeKind::ObjectMerge),
+    tool("Unpack Points", Icon::Polyhedron, NodeKind::UnpackPoints),
+    tool("Edge Transport", Icon::Tree, NodeKind::EdgeTransport),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -571,8 +765,20 @@ pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
         ShelfTab::Terrain => &TERRAIN,
         ShelfTab::Simplify => &SIMPLIFY,
         ShelfTab::Volume => &VOLUME,
-        ShelfTab::New => &NEW,
+        ShelfTab::New => all_new_tools(),
     }
+}
+
+/// The New shelf holds every primary node and the breadth batch.
+fn all_new_tools() -> &'static [ShelfTool] {
+    static ALL: OnceLock<Vec<ShelfTool>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut entries = NEW.to_vec();
+        for (id, spec) in sop_presets::EXTRA.iter().enumerate() {
+            entries.push(tool(spec.label, spec.icon, NodeKind::Extra(id as u16)));
+        }
+        entries
+    })
 }
 
 /// Shelf icon for a node type, used by the New shelf and tree lists.
@@ -631,6 +837,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::PolyExtrude => Icon::Box,
         NodeKind::Capsule => Icon::Tube,
         NodeKind::Add => Icon::Line,
+        NodeKind::ParticleSim => Icon::Spray,
+        NodeKind::Vellum => Icon::Shaded,
+        NodeKind::Rbd => Icon::Box,
+        NodeKind::Flip => Icon::Sphere,
+        NodeKind::Pyro => Icon::Spray,
         NodeKind::Clean => Icon::Spray,
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,
@@ -653,6 +864,135 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::ForEach => Icon::Loop,
         NodeKind::Subnet => Icon::Group,
         NodeKind::SubnetInput => Icon::Null,
+        NodeKind::Curve => Icon::Curve,
+        NodeKind::Revolve => Icon::Rotate,
+        NodeKind::Loft => Icon::Grid,
+        NodeKind::Skin => Icon::Group,
+        NodeKind::Join => Icon::Line,
+        NodeKind::Ends => Icon::Line,
+        NodeKind::Bbox => Icon::Box,
+        NodeKind::Bound => Icon::Sphere,
+        NodeKind::Align => Icon::Move,
+        NodeKind::Facet => Icon::Polyhedron,
+        NodeKind::EdgeCusp => Icon::Frame,
+        NodeKind::Refine => Icon::Grid,
+        NodeKind::Debride => Icon::Close,
+        NodeKind::PolyFill => Icon::Frame,
+        NodeKind::PolyWire => Icon::Curve,
+        NodeKind::Hole => Icon::Circle,
+        NodeKind::Wave => Icon::Curve,
+        NodeKind::Magnet => Icon::Magnet,
+        NodeKind::EdgeCollapse => Icon::Close,
+        NodeKind::UvTransform => Icon::Grid,
+        NodeKind::UvFlatten => Icon::Grid,
+        NodeKind::AttributeCreate => Icon::Tree,
+        NodeKind::AttributeRandomize => Icon::Spray,
+        NodeKind::Connectivity => Icon::Group,
+        NodeKind::Group => Icon::Group,
+        NodeKind::GroupTransfer => Icon::Group,
+        NodeKind::PolyFrame => Icon::Line,
+        NodeKind::AttributeInterpolate => Icon::Tree,
+        NodeKind::Sprite => Icon::Grid,
+        NodeKind::PointGenerate => Icon::Spray,
+        NodeKind::Spiral => Icon::Curve,
+        NodeKind::SuperQuad => Icon::Sphere,
+        NodeKind::Starburst => Icon::Circle,
+        NodeKind::DrawCurve => Icon::Curve,
+        NodeKind::LSystem => Icon::Tree,
+        NodeKind::PolyPath => Icon::Path,
+        NodeKind::PolySpline => Icon::Curve,
+        NodeKind::TriBezier => Icon::Polyhedron,
+        NodeKind::CircleFromEdges => Icon::Circle,
+        NodeKind::CircleSpline => Icon::Circle,
+        NodeKind::CopyToCurves => Icon::CopyToPoints,
+        NodeKind::Instance => Icon::CopyToPoints,
+        NodeKind::Stitch => Icon::Group,
+        NodeKind::PolySplit => Icon::Frame,
+        NodeKind::PolyCut => Icon::Close,
+        NodeKind::PolyDoctor => Icon::Group,
+        NodeKind::Triangulate2D => Icon::Grid,
+        NodeKind::TriDivide => Icon::Grid,
+        NodeKind::PolySoup => Icon::Polyhedron,
+        NodeKind::PolyBridge => Icon::Group,
+        NodeKind::PolyExpand2D => Icon::Scale,
+        NodeKind::PolyHinge => Icon::Rotate,
+        NodeKind::PolyPatch => Icon::Polyhedron,
+        NodeKind::PolyLoft => Icon::Grid,
+        NodeKind::Unsubdivide => Icon::Close,
+        NodeKind::EdgeDivide => Icon::Grid,
+        NodeKind::PointWeld => Icon::Group,
+        NodeKind::Chain => Icon::Line,
+        NodeKind::ConnectAdjacentPieces => Icon::Line,
+        NodeKind::EdgeFracture => Icon::Close,
+        NodeKind::SeparatePieces => Icon::Group,
+        NodeKind::LinearReduce => Icon::Line,
+        NodeKind::ExtractContours => Icon::Line,
+        NodeKind::ExtractCentroid => Icon::Circle,
+        NodeKind::EnumeratePairs => Icon::Tree,
+        NodeKind::AttributePromote => Icon::Tree,
+        NodeKind::AttributeSort => Icon::Tree,
+        NodeKind::AttributeFade => Icon::Shaded,
+        NodeKind::AttributeMirror => Icon::Move,
+        NodeKind::AttributeCast => Icon::Tree,
+        NodeKind::AttributeComposite => Icon::Tree,
+        NodeKind::AttributeSwap => Icon::Tree,
+        NodeKind::AttributeCombine => Icon::Group,
+        NodeKind::AttributeExpression => Icon::Tree,
+        NodeKind::AttributeFill => Icon::Tree,
+        NodeKind::AttributeRemap => Icon::Tree,
+        NodeKind::AttributeReorient => Icon::Rotate,
+        NodeKind::AttributeAdjustColor => Icon::Shaded,
+        NodeKind::DistanceAlongGeometry => Icon::Tree,
+        NodeKind::DistanceFromGeometry => Icon::Tree,
+        NodeKind::Proximity => Icon::Tree,
+        NodeKind::TransformByAttribute => Icon::Move,
+        NodeKind::RestPosition => Icon::Tree,
+        NodeKind::BlastByAttribute => Icon::Close,
+        NodeKind::AttributeTransferByUV => Icon::Tree,
+        NodeKind::ExtractTransform => Icon::Move,
+        NodeKind::GroupFindPath => Icon::Tree,
+        NodeKind::GroupRange => Icon::Group,
+        NodeKind::GroupExpression => Icon::Tree,
+        NodeKind::GroupInvert => Icon::Group,
+        NodeKind::GroupPromote => Icon::Group,
+        NodeKind::GroupFromAttributeBoundary => Icon::Group,
+        NodeKind::GroupsFromName => Icon::Tree,
+        NodeKind::Inflate => Icon::Sphere,
+        NodeKind::Deflate => Icon::Sphere,
+        NodeKind::Bulge => Icon::Sphere,
+        NodeKind::Shrinkwrap => Icon::Sphere,
+        NodeKind::Ray => Icon::Line,
+        NodeKind::SoftPeak => Icon::Magnet,
+        NodeKind::SoftTransform => Icon::Move,
+        NodeKind::DeltaMush => Icon::Shaded,
+        NodeKind::EdgeRelax => Icon::Grid,
+        NodeKind::EdgeStraighten => Icon::Line,
+        NodeKind::Laplacian => Icon::Shaded,
+        NodeKind::Comb => Icon::Curve,
+        NodeKind::WindingNumber => Icon::Sphere,
+        NodeKind::Flatten => Icon::Scale,
+        NodeKind::Fractal => Icon::Spray,
+        NodeKind::Sculpt => Icon::Magnet,
+        NodeKind::Trail => Icon::Line,
+        NodeKind::SequenceBlend => Icon::Loop,
+        NodeKind::BlendShapes => Icon::Loop,
+        NodeKind::MatchSize => Icon::Scale,
+        NodeKind::SwitchIf => Icon::Snap,
+        NodeKind::AttributeFromParameters => Icon::Tree,
+        NodeKind::SplineCap => Icon::Circle,
+        NodeKind::EdgeEqualize => Icon::Grid,
+        NodeKind::Visibility => Icon::Shaded,
+        NodeKind::UvLayout => Icon::Grid,
+        NodeKind::UvTexture => Icon::Grid,
+        NodeKind::UvFuse => Icon::Group,
+        NodeKind::UvRelax => Icon::Grid,
+        NodeKind::UvPelt => Icon::Circle,
+        NodeKind::UvAutoSeam => Icon::Frame,
+        NodeKind::CurveIntersect => Icon::Line,
+        NodeKind::ObjectMerge => Icon::Group,
+        NodeKind::UnpackPoints => Icon::Polyhedron,
+        NodeKind::EdgeTransport => Icon::Tree,
+        NodeKind::Extra(id) => sop_presets::EXTRA[id as usize].icon,
     }
 }
 
@@ -686,8 +1026,8 @@ mod tests {
     #[test]
     fn the_new_shelf_lists_every_node_kind() {
         let new_tools = tools(ShelfTab::New);
-        assert_eq!(new_tools.len(), NodeKind::ALL.len());
-        for kind in NodeKind::ALL {
+        assert_eq!(new_tools.len(), NodeKind::all().len());
+        for &kind in NodeKind::all() {
             assert!(
                 new_tools.iter().any(|tool| tool.kind == Some(kind)),
                 "{} is missing from the New shelf",
@@ -703,7 +1043,7 @@ mod tests {
             "no collision solver",
             "no particle solver",
             "no grain solver",
-            "no Vellum solver",
+            "Vellum solver included",
             "no MPM solver",
             "no rig data model",
             "no particle solver",
@@ -732,6 +1072,11 @@ mod tests {
             assert!(!hint.is_empty(), "context {index} has no hint");
             if matches!(index, 10 | 11) {
                 assert_eq!(notice, "native SOP tools", "context {index}");
+            } else if index == 4 {
+                assert!(
+                    hint.contains("Vellum cloth solver"),
+                    "context 4 must name the included solver: {hint}"
+                );
             } else {
                 assert!(
                     hint.contains("not included"),
@@ -950,7 +1295,7 @@ mod tests {
             }
         }
         assert!(
-            checked >= NodeKind::ALL.len(),
+            checked >= NodeKind::all().len(),
             "every node kind must be creatable by a drop"
         );
     }

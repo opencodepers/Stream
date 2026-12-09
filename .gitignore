@@ -17,3 +17,6 @@ Thumbs.db
 *.swo
 .idea/
 .vscode/
+
+# Python cache from tools/parity.py
+__pycache__/

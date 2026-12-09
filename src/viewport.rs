@@ -1521,7 +1521,12 @@ impl ViewportResources {
                 pass.set_index_buffer(wire.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.mesh.wire_count, 0, 0..1);
             }
-            // Point-only geometry (Line, Scatter) draws as little crosses.
+        }
+
+        // Point-only geometry (Line, Scatter, Particle Sim) draws as little
+        // crosses in shaded and wireframe views; without this a shaded point
+        // cloud has no triangles and disappears.
+        if callback.wireframe || self.mesh.index.is_none() {
             if let (Some(vertex), Some(marker)) =
                 (&self.mesh.marker_vertex, &self.mesh.marker_index)
             {

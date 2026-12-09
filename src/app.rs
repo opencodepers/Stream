@@ -164,6 +164,10 @@ enum Action {
     Load,
     Import,
     Export,
+    ExportUsd,
+    SaveAsset,
+    LoadAsset,
+    Render,
     Quit,
     Undo,
     Redo,
@@ -199,6 +203,10 @@ enum PromptMode {
     Load,
     Import,
     Export,
+    ExportUsd,
+    SaveAsset,
+    LoadAsset,
+    Render,
 }
 
 impl PromptMode {
@@ -208,13 +216,20 @@ impl PromptMode {
             PromptMode::Load => "Open scene",
             PromptMode::Import => "Import model",
             PromptMode::Export => "Export OBJ",
+            PromptMode::ExportUsd => "Export USD",
+            PromptMode::SaveAsset => "Save HDA asset",
+            PromptMode::LoadAsset => "Load HDA asset",
+            PromptMode::Render => "Render still",
         }
     }
 
     fn default_path(self) -> &'static str {
         match self {
             PromptMode::Export => "export.obj",
+            PromptMode::ExportUsd => "export.usda",
             PromptMode::Import => "model.glb",
+            PromptMode::SaveAsset | PromptMode::LoadAsset => "asset.streamhda",
+            PromptMode::Render => "render.png",
             _ => "scene.json",
         }
     }
@@ -223,6 +238,11 @@ impl PromptMode {
         match self {
             PromptMode::Import => crate::import::FORMAT_HINT,
             PromptMode::Export => "export.obj",
+            PromptMode::ExportUsd => "export.usda · ASCII mesh with normals and a preview material",
+            PromptMode::SaveAsset | PromptMode::LoadAsset => {
+                "asset.streamhda · Subnet plus promoted parameter interface"
+            }
+            PromptMode::Render => "render.png · 800×450 PNG with AOVs and an optional _texture.png",
             _ => "scene.json",
         }
     }
@@ -233,6 +253,10 @@ impl PromptMode {
             PromptMode::Load => "Open",
             PromptMode::Import => "Import",
             PromptMode::Export => "Export",
+            PromptMode::ExportUsd => "Export",
+            PromptMode::SaveAsset => "Save asset",
+            PromptMode::LoadAsset => "Load asset",
+            PromptMode::Render => "Render",
         }
     }
 }
@@ -242,6 +266,12 @@ struct Prompt {
     mode: PromptMode,
     path: String,
     error: Option<String>,
+    render_width: u32,
+    render_height: u32,
+    render_samples: u32,
+    render_denoise: bool,
+    render_aovs: bool,
+    texture: String,
 }
 
 impl Default for Prompt {
@@ -251,8 +281,33 @@ impl Default for Prompt {
             mode: PromptMode::Save,
             path: PromptMode::Save.default_path().to_string(),
             error: None,
+            render_width: 800,
+            render_height: 450,
+            render_samples: 2,
+            render_denoise: true,
+            render_aovs: true,
+            texture: String::new(),
         }
     }
+}
+
+/// PNG and PPM paths in a folder, for the texture picker.
+fn image_files(folder: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("ppm")
+                })
+        })
+        .map(|path| path.display().to_string())
+        .collect()
 }
 
 impl Prompt {
@@ -279,6 +334,9 @@ struct Clip {
     kind: NodeKind,
     params: Values,
     anim: Anim,
+    subnet: Option<Box<Graph>>,
+    hda: Option<crate::hda::HdaInterface>,
+    hda_values: Values,
 }
 
 struct Shot {
@@ -355,7 +413,7 @@ fn component_spec(points: &[u32]) -> String {
                 start = Some(point);
                 previous = point;
             }
-            Some(begin) if point == previous + 1 => previous = point,
+            Some(_) if point == previous + 1 => previous = point,
             Some(begin) => {
                 parts.push(if begin == previous {
                     format!("{begin}")
@@ -554,6 +612,9 @@ impl App {
             kind: node.kind,
             params: node.params.clone(),
             anim: node.anim.clone(),
+            subnet: node.subnet.clone(),
+            hda: node.hda.clone(),
+            hda_values: node.hda_values.clone(),
         });
         self.notify(ctx, format!("Copied {title}"));
     }
@@ -585,6 +646,12 @@ impl App {
         let id =
             self.active_graph_mut()
                 .add_node_with(title, clip.kind, clip.params, clip.anim, pos);
+        if let Some(node) = self.active_graph_mut().node_mut(id) {
+            node.subnet = clip.subnet;
+            node.hda = clip.hda;
+            node.hda_values = clip.hda_values;
+        }
+        self.active_graph_mut().touch(id);
         self.selected = Some(id);
         self.notify(ctx, "Pasted the operator");
         true
@@ -741,6 +808,8 @@ impl App {
         };
         let kind = node.kind;
         let params = node.params.clone();
+        let hda = node.hda.clone();
+        let hda_values = node.hda_values.clone();
         let mut anim = node.anim.clone();
         let frame = self.timeline.frame;
         let mut channels = 0;
@@ -777,6 +846,37 @@ impl App {
                 channels += 1;
             }
         }
+        if let Some(interface) = &hda {
+            for (index, parameter) in interface.params.iter().enumerate() {
+                let components = match parameter.default {
+                    Value::Float(_) | Value::Int(_) => 1,
+                    Value::Vec3(_) => 3,
+                    _ => 0,
+                };
+                for component in 0..components {
+                    let channel = crate::anim::channel(index, component);
+                    let base = match hda_values.0.get(index) {
+                        Some(Value::Float(value)) => *value,
+                        Some(Value::Int(value)) => *value as f32,
+                        Some(Value::Vec3(value)) => match component {
+                            0 => value.x,
+                            1 => value.y,
+                            _ => value.z,
+                        },
+                        _ => continue,
+                    };
+                    let value = anim
+                        .get(&channel)
+                        .and_then(|curve| curve.value(frame))
+                        .unwrap_or(base);
+                    let curve = anim.entry(channel).or_insert_with(Channel::default);
+                    if curve.set(frame, value) {
+                        keys += 1;
+                    }
+                    channels += 1;
+                }
+            }
+        }
         {
             let graph = self.active_graph_mut();
             if let Some(node) = graph.node_mut(id) {
@@ -805,7 +905,7 @@ impl App {
         };
         let animated = node.anim.values().filter(|curve| !curve.is_empty()).count();
         let keys: usize = node.anim.values().map(|curve| curve.keys.len()).sum();
-        let total: usize = nodes::def(node.kind)
+        let mut total: usize = nodes::def(node.kind)
             .params
             .iter()
             .map(|param| match param.default {
@@ -814,6 +914,17 @@ impl App {
                 _ => 0,
             })
             .sum();
+        if let Some(interface) = &node.hda {
+            total += interface
+                .params
+                .iter()
+                .map(|param| match param.default {
+                    Value::Float(_) | Value::Int(_) => 1,
+                    Value::Vec3(_) => 3,
+                    _ => 0,
+                })
+                .sum::<usize>();
+        }
         (keys, animated, total)
     }
 
@@ -838,6 +949,10 @@ impl App {
             Action::Load => self.prompt.open_as(PromptMode::Load),
             Action::Import => self.prompt.open_as(PromptMode::Import),
             Action::Export => self.prompt.open_as(PromptMode::Export),
+            Action::ExportUsd => self.prompt.open_as(PromptMode::ExportUsd),
+            Action::SaveAsset => self.prompt.open_as(PromptMode::SaveAsset),
+            Action::LoadAsset => self.prompt.open_as(PromptMode::LoadAsset),
+            Action::Render => self.prompt.open_as(PromptMode::Render),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Undo => self.undo(ctx),
             Action::Redo => self.redo(ctx),
@@ -1415,11 +1530,19 @@ impl App {
         let mut title = node.title.clone();
         let mut params = node.params.clone();
         let mut anim = node.anim.clone();
+        let mut hda = node.hda.clone();
+        let mut hda_values = node.hda_values.clone();
+        let hda_child = if kind == NodeKind::Subnet {
+            self.graph.subnet(id).cloned()
+        } else {
+            None
+        };
         let mut displayed = self.graph.display == Some(id);
         let frame = self.timeline.frame;
         let path = format!("/obj/{}", title.to_lowercase().replace(' ', "_"));
 
         let mut changed = false;
+        let mut hda_changed = false;
         let mut display_change = false;
         let mut reset = false;
 
@@ -1445,6 +1568,17 @@ impl App {
         });
         ui.style_mut().override_font_id = Some(theme::mono(10.5));
         changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
+        if kind == NodeKind::Subnet {
+            theme::divider(ui);
+            hda_changed |= crate::panes::hda_editor(
+                ui,
+                &mut hda,
+                &mut hda_values,
+                hda_child.as_ref(),
+                &mut anim,
+                frame,
+            );
+        }
 
         if reset {
             params = nodes::defaults(kind);
@@ -1455,9 +1589,21 @@ impl App {
             if let Some(node) = self.graph.node_mut(id) {
                 node.title = title;
                 node.params = params;
+                node.anim = anim.clone();
+            }
+            self.graph.touch(id);
+        }
+        if hda_changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                if let Some(interface) = &hda {
+                    hda_values = interface.coerce(hda_values);
+                }
+                node.hda = hda;
+                node.hda_values = hda_values;
                 node.anim = anim;
             }
             self.graph.touch(id);
+            changed = true;
         }
         if display_change {
             self.graph
@@ -1542,8 +1688,25 @@ impl App {
                     ui.close();
                 }
                 theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Save HDA Asset…", "") {
+                    action = Some(Action::SaveAsset);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Load HDA Asset…", "") {
+                    action = Some(Action::LoadAsset);
+                    ui.close();
+                }
+                theme::divider(ui);
                 if theme::menu_item_shortcut(ui, "Export OBJ…", "") {
                     action = Some(Action::Export);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Export USD…", "") {
+                    action = Some(Action::ExportUsd);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Render Still…", "") {
+                    action = Some(Action::Render);
                     ui.close();
                 }
                 theme::divider(ui);
@@ -1639,6 +1802,10 @@ impl App {
                 theme::divider(ui);
                 if theme::menu_item_shortcut(ui, "Export OBJ…", "") {
                     action = Some(Action::Export);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Export USD…", "") {
+                    action = Some(Action::ExportUsd);
                     ui.close();
                 }
             });
@@ -2129,6 +2296,69 @@ impl App {
             );
             ui.add_space(8.0);
             theme::text_field(ui, &mut self.prompt.path, self.prompt.mode.hint());
+            if self.prompt.mode == PromptMode::Render {
+                ui.add_space(10.0);
+                theme::overline(ui, "Render Settings");
+                ui.horizontal(|ui| {
+                    ui.label("Width");
+                    ui.add(
+                        egui::DragValue::new(&mut self.prompt.render_width)
+                            .speed(8.0)
+                            .range(64..=4096),
+                    );
+                    ui.label("Height");
+                    ui.add(
+                        egui::DragValue::new(&mut self.prompt.render_height)
+                            .speed(8.0)
+                            .range(64..=4096),
+                    );
+                    ui.label("Samples");
+                    ui.add(
+                        egui::DragValue::new(&mut self.prompt.render_samples)
+                            .speed(1.0)
+                            .range(1..=16),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.prompt.render_denoise, "Denoise");
+                    ui.checkbox(&mut self.prompt.render_aovs, "Write AOVs");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Texture");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.prompt.texture)
+                            .hint_text("none · or a PNG/PPM path")
+                            .desired_width(240.0),
+                    );
+                    ui.menu_button("Choose…", |ui| {
+                        if ui.button("None").clicked() {
+                            self.prompt.texture.clear();
+                            ui.close();
+                        }
+                        let folder = std::path::Path::new(&self.prompt.path)
+                            .parent()
+                            .filter(|parent| !parent.as_os_str().is_empty())
+                            .unwrap_or_else(|| std::path::Path::new("."));
+                        let mut files = image_files(folder);
+                        files.extend(image_files(std::path::Path::new("assets")));
+                        files.sort();
+                        files.dedup();
+                        if files.is_empty() {
+                            ui.label(
+                                RichText::new("No PNG or PPM files in this folder")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        for file in files {
+                            if ui.button(&file).clicked() {
+                                self.prompt.texture = file;
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
             if self.prompt.mode == PromptMode::Import {
                 ui.add_space(4.0);
                 ui.label(
@@ -2227,7 +2457,7 @@ impl App {
                     Err(error) => self.prompt.error = Some(error),
                 }
             }
-            PromptMode::Export => {
+            PromptMode::Export | PromptMode::ExportUsd => {
                 let Some(geometry) = self.graph.evaluate() else {
                     self.prompt.error =
                         Some("The display operator produced no geometry".to_string());
@@ -2239,10 +2469,11 @@ impl App {
                     .and_then(|id| self.graph.node(id))
                     .map(|node| node.title.clone())
                     .unwrap_or_else(|| "geometry".to_string());
-                let usd = std::path::Path::new(&path)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("usda"));
+                let usd = self.prompt.mode == PromptMode::ExportUsd
+                    || std::path::Path::new(&path)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("usda"));
                 let text = if usd {
                     nodes::to_usda(&geometry, &name)
                 } else {
@@ -2263,6 +2494,184 @@ impl App {
                         );
                     }
                     Err(error) => self.prompt.error = Some(error.to_string()),
+                }
+            }
+            PromptMode::SaveAsset => {
+                let Some(id) = self.selected else {
+                    self.prompt.error = Some("Select a Subnet to save as an asset".to_string());
+                    return;
+                };
+                let exported = self.active_graph().export_subnet_asset(id);
+                match exported {
+                    Ok(text) => {
+                        if let Some(parent) = std::path::Path::new(&path).parent()
+                            && !parent.as_os_str().is_empty()
+                        {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        match std::fs::write(&path, text) {
+                            Ok(()) => {
+                                self.prompt.open = false;
+                                self.notify(ctx, format!("Saved subnet asset to {path}"));
+                            }
+                            Err(error) => self.prompt.error = Some(error.to_string()),
+                        }
+                    }
+                    Err(error) => self.prompt.error = Some(error),
+                }
+            }
+            PromptMode::LoadAsset => {
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        self.prompt.error = Some(error.to_string());
+                        return;
+                    }
+                };
+                let title = std::path::Path::new(&path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(|stem| stem.replace(['_', '-'], " "))
+                    .filter(|stem| !stem.trim().is_empty())
+                    .unwrap_or_else(|| "Subnet Asset".to_string());
+                let pos = self
+                    .selected
+                    .and_then(|id| self.active_graph().node(id))
+                    .map(|node| [node.pos[0] + 40.0, node.pos[1] + 40.0])
+                    .unwrap_or([40.0, 40.0]);
+                let before = self.graph.clone();
+                let previous = self.selected;
+                let imported = self
+                    .active_graph_mut()
+                    .import_subnet_asset(&text, &title, pos);
+                match imported {
+                    Ok(id) => {
+                        self.active_graph_mut().set_display(Some(id));
+                        self.selected = Some(id);
+                        self.record(before, previous, self.timeline);
+                        self.prompt.open = false;
+                        self.notify(ctx, format!("Loaded subnet asset {title}"));
+                    }
+                    Err(error) => self.prompt.error = Some(error),
+                }
+            }
+            PromptMode::Render => {
+                let Some(geometry) = self.active_graph_mut().evaluate() else {
+                    self.prompt.error =
+                        Some("The display operator produced no geometry".to_string());
+                    return;
+                };
+                let mut settings = crate::render::RenderSettings {
+                    width: self.prompt.render_width.clamp(64, 4096),
+                    height: self.prompt.render_height.clamp(64, 4096),
+                    samples: self.prompt.render_samples.clamp(1, 16),
+                    denoise: self.prompt.render_denoise,
+                    texture: None,
+                };
+                let output_path = std::path::Path::new(&path);
+                if !self.prompt.texture.trim().is_empty() {
+                    match crate::render::Texture::load(std::path::Path::new(
+                        self.prompt.texture.trim(),
+                    )) {
+                        Ok(texture) => settings.texture = Some(texture),
+                        Err(error) => {
+                            self.prompt.error = Some(error);
+                            return;
+                        }
+                    }
+                } else if let Some(stem) = output_path.file_stem().and_then(|stem| stem.to_str())
+                    && let Some(parent) = output_path.parent()
+                {
+                    // Fallback: a texture named `<stem>_texture.png` or `.ppm`
+                    // next to the output is picked up automatically.
+                    for extension in ["png", "ppm"] {
+                        let candidate = parent.join(format!("{stem}_texture.{extension}"));
+                        if candidate.is_file() {
+                            if let Ok(texture) = crate::render::Texture::load(&candidate) {
+                                settings.texture = Some(texture);
+                            }
+                            break;
+                        }
+                    }
+                }
+                let aspect = settings.width as f32 / settings.height.max(1) as f32;
+                let camera = if let Some(pose) = self.viewport.camera_override {
+                    crate::render::RenderCamera {
+                        eye: pose.eye,
+                        target: pose.target,
+                        up: pose.up,
+                        fov_y: 2.0 * ((pose.fov_x * 0.5).tan() / aspect).atan(),
+                        ortho: false,
+                    }
+                } else {
+                    let camera = &self.viewport.camera;
+                    let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
+                    let (sin_pitch, cos_pitch) = camera.pitch.sin_cos();
+                    crate::render::RenderCamera {
+                        eye: camera.target
+                            + glam::Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw)
+                                * camera.distance,
+                        target: camera.target,
+                        up: glam::Vec3::Y,
+                        fov_y: camera.fov_y,
+                        ortho: camera.ortho,
+                    }
+                };
+                if let Some(parent) = std::path::Path::new(&path).parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let outputs = crate::render::render_outputs(
+                    &geometry,
+                    &camera,
+                    &self.viewport.lights,
+                    &settings,
+                );
+                let width = settings.width.max(1);
+                let height = settings.height.max(1);
+                let mut written = 0usize;
+                let mut failure = None;
+                let mut images: Vec<(Option<&str>, &Vec<u8>)> = vec![(None, &outputs.beauty)];
+                if self.prompt.render_aovs {
+                    images.extend([
+                        (Some("normal"), &outputs.normal),
+                        (Some("depth"), &outputs.depth),
+                        (Some("albedo"), &outputs.albedo),
+                        (Some("uv"), &outputs.uv),
+                    ]);
+                }
+                for (suffix, buffer) in images {
+                    let target = match suffix {
+                        Some(suffix) => output_path.with_file_name(format!(
+                            "{}_{suffix}.png",
+                            output_path
+                                .file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .unwrap_or("render")
+                        )),
+                        None => output_path.to_path_buf(),
+                    };
+                    match crate::png::write(&target, width, height, buffer) {
+                        Ok(()) => written += 1,
+                        Err(error) => {
+                            failure = Some(error.to_string());
+                            break;
+                        }
+                    }
+                }
+                match failure {
+                    None => {
+                        self.prompt.open = false;
+                        self.notify(
+                            ctx,
+                            format!(
+                                "Rendered {geometry_points} points to {path} · {written} images",
+                                geometry_points = geometry.point_count()
+                            ),
+                        );
+                    }
+                    Some(error) => self.prompt.error = Some(error),
                 }
             }
         }
@@ -3479,6 +3888,26 @@ mod tests {
     }
 
     #[test]
+    fn the_texture_picker_lists_png_and_ppm_files_only() {
+        let folder = std::env::temp_dir().join(format!(
+            "stream-texture-picker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.subsec_nanos())
+        ));
+        std::fs::create_dir_all(&folder).expect("create the picker folder");
+        std::fs::write(folder.join("checker.png"), b"not a real image").expect("write png");
+        std::fs::write(folder.join("noise.ppm"), b"P3").expect("write ppm");
+        std::fs::write(folder.join("notes.txt"), b"ignore me").expect("write txt");
+        let files = image_files(&folder);
+        assert_eq!(files.len(), 2, "only image files are listed: {files:?}");
+        assert!(files.iter().any(|file| file.ends_with("checker.png")));
+        assert!(files.iter().any(|file| file.ends_with("noise.ppm")));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn point_runs_compress_into_a_group_spec() {
         assert_eq!(component_spec(&[5, 0, 1, 2, 9]), "0-2 5 9");
         assert_eq!(component_spec(&[7]), "7");
@@ -3490,8 +3919,8 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let mut app = App::headless();
-        // Context 4 is the Vellum tab; it opens the Deform SOP shelf and says
-        // that no Vellum solver is included.
+        // Context 4 is the Vellum tab; it opens the Deform shelf, which now
+        // starts with the real Vellum cloth solver.
         app.context_tab = Some(4);
         let entries = shelf::tools(shelf::context_shelf(4));
         let tool = *entries.first().expect("context shelf must expose a tool");
@@ -3603,7 +4032,7 @@ mod tests {
             }
         }
         assert!(
-            checked >= NodeKind::ALL.len(),
+            checked >= NodeKind::all().len(),
             "every node kind must be reachable from a shelf entry"
         );
     }
