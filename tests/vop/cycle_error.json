@@ -1,0 +1,13 @@
+{
+  "op": "cycle",
+  "shape": "grid",
+  "size": 2.0,
+  "divisions": 2,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Add", "inputs": [2, null], "values": [] },
+      { "id": 2, "kind": "Add", "inputs": [1, null], "values": [] }
+    ],
+    "outputs": [{ "name": "f@v", "from": 1 }]
+  }
+}

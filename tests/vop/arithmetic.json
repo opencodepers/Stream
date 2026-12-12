@@ -1,0 +1,44 @@
+{
+  "op": "graph",
+  "shape": "point",
+  "size": 2.0,
+  "divisions": 2,
+  "expect": {
+    "add": [7.0],
+    "sub": [-1.0],
+    "mul": [12.0],
+    "div": [0.75],
+    "pow": [81.0],
+    "sin": [0.14112],
+    "cos": [-0.9899925],
+    "length": [5.0],
+    "compare": [1.0]
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "inputs": [], "values": [0.0, 3.0, 0.0, 0.0] },
+      { "id": 2, "kind": "Constant", "inputs": [], "values": [0.0, 4.0, 0.0, 0.0] },
+      { "id": 3, "kind": "Add", "inputs": [1, 2], "values": [] },
+      { "id": 4, "kind": "Subtract", "inputs": [1, 2], "values": [] },
+      { "id": 5, "kind": "Multiply", "inputs": [1, 2], "values": [] },
+      { "id": 6, "kind": "Divide", "inputs": [1, 2], "values": [] },
+      { "id": 7, "kind": "Pow", "inputs": [1, 2], "values": [] },
+      { "id": 8, "kind": "Sin", "inputs": [1], "values": [] },
+      { "id": 9, "kind": "Cos", "inputs": [1], "values": [] },
+      { "id": 10, "kind": "Constant", "inputs": [], "values": [1.0, 3.0, 4.0, 0.0] },
+      { "id": 11, "kind": "Length", "inputs": [10], "values": [] },
+      { "id": 12, "kind": "Compare", "inputs": [1, 2], "values": [0.0] }
+    ],
+    "outputs": [
+      { "name": "f@add", "from": 3 },
+      { "name": "f@sub", "from": 4 },
+      { "name": "f@mul", "from": 5 },
+      { "name": "f@div", "from": 6 },
+      { "name": "f@pow", "from": 7 },
+      { "name": "f@sin", "from": 8 },
+      { "name": "f@cos", "from": 9 },
+      { "name": "f@length", "from": 11 },
+      { "name": "f@compare", "from": 12 }
+    ]
+  }
+}

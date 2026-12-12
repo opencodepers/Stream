@@ -1,0 +1,10 @@
+{
+  "op": "unknown",
+  "shape": "grid",
+  "size": 2.0,
+  "divisions": 2,
+  "graph": {
+    "nodes": [{ "id": 1, "kind": "Add", "inputs": [], "values": [] }],
+    "outputs": []
+  }
+}

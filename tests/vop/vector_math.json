@@ -1,0 +1,28 @@
+{
+  "op": "graph",
+  "shape": "point",
+  "size": 2.0,
+  "divisions": 2,
+  "expect": {
+    "dot": [0.0],
+    "cross": [[4.0, -3.0, 0.0]],
+    "normalize": [[0.6, 0.8, 0.0]],
+    "size": [5.0]
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "inputs": [], "values": [1.0, 3.0, 4.0, 0.0] },
+      { "id": 2, "kind": "Constant", "inputs": [], "values": [1.0, 0.0, 0.0, 1.0] },
+      { "id": 3, "kind": "Dot", "inputs": [1, 2], "values": [] },
+      { "id": 4, "kind": "Cross", "inputs": [1, 2], "values": [] },
+      { "id": 5, "kind": "Normalize", "inputs": [1], "values": [] },
+      { "id": 6, "kind": "Length", "inputs": [1], "values": [] }
+    ],
+    "outputs": [
+      { "name": "f@dot", "from": 3 },
+      { "name": "v@cross", "from": 4 },
+      { "name": "v@normalize", "from": 5 },
+      { "name": "f@size", "from": 6 }
+    ]
+  }
+}

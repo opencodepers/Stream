@@ -76,6 +76,8 @@ pub enum NodeKind {
     PopNetwork,
     /// A FEM network: a tetrahedral body, an ordered FEM chain and resumable state.
     FemNetwork,
+    /// A VOP network: a graph of typed nodes evaluated per point or primitive.
+    VopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -607,6 +609,7 @@ impl NodeKind {
             NodeKind::DopNetwork => "DOP Network",
             NodeKind::PopNetwork => "POP Network",
             NodeKind::FemNetwork => "FEM Network",
+            NodeKind::VopNetwork => "VOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2663,6 +2666,10 @@ fn eval_fem_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::fem::evaluate(inputs, p)
 }
 
+fn eval_vop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vop::evaluate(inputs, p)
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3148,6 +3155,18 @@ for point in geo.points():
                 int("Frame", 1, 1, 100000),
             ],
             eval: eval_fem_network,
+        },
+        NodeDef {
+            kind: NodeKind::VopNetwork,
+            label: "VOP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "vop"),
+                text("Input attribute", "amount"),
+                choice("Run on", 0, &["Points", "Primitives"]),
+                text("VOP graph", ""),
+            ],
+            eval: eval_vop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,

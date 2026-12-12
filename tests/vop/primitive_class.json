@@ -1,0 +1,13 @@
+{
+  "op": "primitive",
+  "class": "primitive",
+  "shape": "box",
+  "size": 2.0,
+  "divisions": 2,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "inputs": [], "values": [0.0, 1.0, 0.0, 0.0] }
+    ],
+    "outputs": [{ "name": "f@face", "from": 1 }]
+  }
+}

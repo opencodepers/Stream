@@ -1,0 +1,15 @@
+{
+  "op": "binding",
+  "shapes": ["grid", "box"],
+  "size": 4.0,
+  "divisions": 8,
+  "bind": "amount",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Parameter", "inputs": [], "values": [0.0] },
+      { "id": 2, "kind": "Constant", "inputs": [], "values": [0.0, 2.0, 0.0, 0.0] },
+      { "id": 3, "kind": "Multiply", "inputs": [1, 2], "values": [] }
+    ],
+    "outputs": [{ "name": "f@twice", "from": 3 }]
+  }
+}

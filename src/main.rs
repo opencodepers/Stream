@@ -58,6 +58,9 @@ mod text;
 mod theme;
 mod vex;
 mod viewport;
+mod vop;
+#[cfg(test)]
+mod vop_scenarios;
 
 fn main() -> eframe::Result<()> {
     python::init();
@@ -75,6 +78,7 @@ fn main() -> eframe::Result<()> {
     let mut dop_bench = false;
     let mut pop_bench = false;
     let mut fem_bench = false;
+    let mut vop_bench = false;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -114,6 +118,10 @@ fn main() -> eframe::Result<()> {
             }
             "--fem-bench" => {
                 fem_bench = true;
+                index += 1;
+            }
+            "--vop-bench" => {
+                vop_bench = true;
                 index += 1;
             }
             "--python-script" => {
@@ -202,6 +210,7 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --fem-bench     time a tet build and a settling cook, and the state files"
                 );
+                println!("  --vop-bench     time a VOP graph over 100,000 points");
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -246,6 +255,10 @@ fn main() -> eframe::Result<()> {
     }
     if fem_bench {
         fem_benchmark();
+        return Ok(());
+    }
+    if vop_bench {
+        vop_benchmark();
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -539,6 +552,138 @@ fn pop_benchmark() {
         bytes as f64 / 1e6 / 60.0
     );
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A VOP graph over 100,000 points: the default two node graph, then an eight
+/// node graph with two outputs.
+fn vop_benchmark() {
+    use crate::vop::{self, Class, Graph, Settings, VopKind, VopNode, VopOutput};
+    let mut geometry = crate::geometry::Geometry::with_capacity(100_000, 0);
+    for index in 0..100_000 {
+        let column = (index % 400) as f32 / 400.0;
+        let row = (index / 400) as f32 / 250.0;
+        geometry.add_point(
+            glam::Vec3::new(column * 4.0 - 2.0, 0.0, row * 4.0 - 2.0),
+            glam::Vec3::Y,
+            glam::Vec3::ONE,
+            1.0,
+        );
+    }
+    geometry.attributes.floats.insert(
+        "amount".to_string(),
+        (0..100_000).map(|i| (i % 400) as f32 / 400.0).collect(),
+    );
+    let settings = Settings {
+        name: "bench".to_string(),
+        bind: "amount".to_string(),
+        class: Class::Point,
+    };
+
+    let short = Graph::default_graph();
+    let start = std::time::Instant::now();
+    let (out, report) = vop::run(&short, &geometry, &settings).expect("vop run");
+    let elapsed = start.elapsed();
+    println!(
+        "VOP {} nodes, {} steps, {} points, {} outputs: {:.2} ms ({:.3} us per point)",
+        short.nodes.len(),
+        report.steps,
+        geometry.point_count(),
+        report.outputs.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        elapsed.as_secs_f64() * 1_000_000.0 / geometry.point_count() as f64
+    );
+    println!(
+        "VOP wrote {} with {} values, first {}",
+        out.attributes
+            .vectors
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
+        out.colors.len(),
+        report
+            .outputs
+            .first()
+            .map(|output| output.samples.join(" "))
+            .unwrap_or_default()
+    );
+
+    // A longer graph: noise, a ramp, arithmetic, a mix and a second output.
+    let mut long = Graph {
+        nodes: vec![
+            VopNode {
+                id: 1,
+                kind: "Noise".to_string(),
+                inputs: vec![None],
+                values: VopKind::Noise.defaults(),
+            },
+            VopNode {
+                id: 2,
+                kind: "Ramp".to_string(),
+                inputs: vec![Some(1)],
+                values: VopKind::Ramp.defaults(),
+            },
+            VopNode {
+                id: 3,
+                kind: "Sin".to_string(),
+                inputs: vec![Some(1)],
+                values: Vec::new(),
+            },
+            VopNode {
+                id: 4,
+                kind: "Constant".to_string(),
+                inputs: vec![],
+                values: vec![0.0, 0.25, 0.0, 0.0],
+            },
+            VopNode {
+                id: 5,
+                kind: "Multiply".to_string(),
+                inputs: vec![Some(3), Some(4)],
+                values: Vec::new(),
+            },
+            VopNode {
+                id: 6,
+                kind: "Add".to_string(),
+                inputs: vec![Some(1), Some(5)],
+                values: Vec::new(),
+            },
+            VopNode {
+                id: 7,
+                kind: "Length".to_string(),
+                inputs: vec![Some(2)],
+                values: Vec::new(),
+            },
+            VopNode {
+                id: 8,
+                kind: "Mix".to_string(),
+                inputs: vec![Some(2), Some(2), Some(7)],
+                values: Vec::new(),
+            },
+        ],
+        outputs: vec![
+            VopOutput {
+                name: "Cd".to_string(),
+                from: 2,
+            },
+            VopOutput {
+                name: "f@amount".to_string(),
+                from: 6,
+            },
+        ],
+    };
+    long.nodes.shrink_to_fit();
+    let start = std::time::Instant::now();
+    let (_, report) = vop::run(&long, &geometry, &settings).expect("vop long run");
+    let elapsed = start.elapsed();
+    println!(
+        "VOP {} nodes, {} steps, {} points, {} outputs: {:.2} ms ({:.3} us per point)",
+        long.nodes.len(),
+        report.steps,
+        geometry.point_count(),
+        report.outputs.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        elapsed.as_secs_f64() * 1_000_000.0 / geometry.point_count() as f64
+    );
 }
 
 /// A FEM run: the tet build for a box and a sphere, a settling cook, and the

@@ -21,6 +21,7 @@ use crate::pop;
 use crate::shelf;
 use crate::theme;
 use crate::viewport::View;
+use crate::vop;
 
 /// The promoted parameter interface of a Subnet asset. Returns true when the
 /// interface or one of its values changed. The child graph is a clone, because
@@ -396,6 +397,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::DopNetwork => self.dop_network(ui),
             Pane::PopNetwork => self.pop_network(ui),
             Pane::FemNetwork => self.fem_network(ui),
+            Pane::VopNetwork => self.vop_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -3622,6 +3624,433 @@ impl PaneViewer<'_> {
             });
         if changed {
             self.mutated = true;
+        }
+    }
+}
+
+impl PaneViewer<'_> {
+    /// The VOP pane: the printed result of the last cook, the graph's nodes,
+    /// the selected node's type and parameters, the wires and the outputs.
+    /// Evaluation is play-free, so there is no transport bar.
+    fn vop_network(&mut self, ui: &mut egui::Ui) {
+        let selected = *self.selected;
+        let is_vop = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::VopNetwork);
+        let mut graph = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::VopNetwork)
+            .map(|node| vop::graph_from_values(&node.params))
+            .unwrap_or_default();
+        let title = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::VopNetwork)
+            .map(|node| node.title.clone());
+        let report = vop::last_report();
+        let error = vop::last_error();
+        if self.vop_selected == 0 {
+            self.vop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+        }
+        let mut changed = false;
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("VOP network")
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(6.0);
+            let summary = match &report {
+                Some(report) => format!(
+                    "{} · {} nodes · {} steps · {} points · {} prims · {:.2} ms",
+                    report.class.label(),
+                    report.nodes,
+                    report.steps,
+                    report.points,
+                    report.prims,
+                    report.milliseconds
+                ),
+                None => "not cooked yet".to_string(),
+            };
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(title) = &title {
+                    let bind = report
+                        .as_ref()
+                        .map(|report| report.bind.clone())
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!("{title} · bind {bind}"))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Result");
+                    ui.label(
+                        RichText::new("per point, from the last cook")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &report {
+                    Some(report) => {
+                        for output in &report.outputs {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({}): {} values · first {}",
+                                    output.name,
+                                    output.kind.label(),
+                                    output.count,
+                                    output.samples.join("  ")
+                                ))
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE),
+                            );
+                        }
+                        if report.outputs.is_empty() {
+                            ui.label(
+                                RichText::new("The graph writes no attribute yet.")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                    }
+                    None => empty_state(
+                        ui,
+                        "VOP Network",
+                        "Cook a VOP Network operator to print its result.",
+                    ),
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Graph");
+                    ui.label(
+                        RichText::new(format!("{} nodes", graph.nodes.len()))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_vop {
+                    ui.label(
+                        RichText::new("Select a VOP Network operator to edit its graph.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for node in &graph.nodes {
+                    let input_list = if node.inputs.is_empty() {
+                        "no input".to_string()
+                    } else {
+                        node.inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, source)| match source {
+                                Some(source) => format!("in{slot} ← {source}"),
+                                None => format!("in{slot} ← –"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.vop_selected == node.id,
+                                format!("{}  {}", node.id, node.kind),
+                            )
+                            .clicked()
+                        {
+                            self.vop_selected = node.id;
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · out {}",
+                                input_list,
+                                node.output_kind().label()
+                            ))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Selected node");
+                    ui.label(
+                        RichText::new("type and parameters")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let selected_id = self.vop_selected;
+                let mut remove: Option<u32> = None;
+                let mut wires: Vec<(usize, Option<u32>)> = Vec::new();
+                let mut values: Vec<(usize, f32)> = Vec::new();
+                if let Some(node) = graph.node(selected_id).cloned() {
+                    let output = node.output_kind();
+                    ui.label(
+                        RichText::new(format!("{}  ·  out {}", node.kind, output.label()))
+                            .font(theme::medium(12.0))
+                            .color(theme::ON_SURFACE),
+                    );
+                    if let Some(kind) = node.kind_of() {
+                        let names = kind.input_names();
+                        let kinds = kind.input_kinds();
+                        for slot in 0..names.len() {
+                            let candidates: Vec<(u32, String)> = graph
+                                .candidates(selected_id, slot)
+                                .into_iter()
+                                .map(|id| {
+                                    let label = graph
+                                        .node(id)
+                                        .map(|candidate| candidate.kind.clone())
+                                        .unwrap_or_default();
+                                    (id, label)
+                                })
+                                .collect();
+                            let current = node.input(slot);
+                            let socket = kinds.get(slot).copied().unwrap_or(vop::SocketKind::Float);
+                            let mut picked = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{} ({})", names[slot], socket.label()))
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                egui::ComboBox::from_id_salt(("vop-in", selected_id, slot))
+                                    .selected_text(match current {
+                                        Some(source) => format!("{source}"),
+                                        None => "—".to_string(),
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(current.is_none(), "—").clicked() {
+                                            picked = None;
+                                        }
+                                        for (id, label) in &candidates {
+                                            if ui
+                                                .selectable_label(
+                                                    current == Some(*id),
+                                                    format!("{id} {label}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                picked = Some(*id);
+                                            }
+                                        }
+                                    });
+                            });
+                            if picked != current {
+                                wires.push((slot, picked));
+                            }
+                        }
+                        let labels = kind.value_labels();
+                        for (index, label) in labels.iter().enumerate() {
+                            let current = node.values.get(index).copied().unwrap_or(0.0);
+                            let mut value = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                match kind.value_choice(index) {
+                                    Some(options) => {
+                                        let picked = options
+                                            .get(current as usize)
+                                            .copied()
+                                            .unwrap_or(options[0]);
+                                        egui::ComboBox::from_id_salt((
+                                            "vop-value",
+                                            selected_id,
+                                            index,
+                                        ))
+                                        .selected_text(picked)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for (choice, option) in options.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            current as usize == choice,
+                                                            *option,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        value = choice as f32;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    None => {
+                                        theme::number_field(ui, &mut value, 0.01);
+                                    }
+                                }
+                            });
+                            if (value - current).abs() > f32::EPSILON {
+                                values.push((index, value));
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} is not a VOP node kind", node.kind))
+                                .font(theme::body_small())
+                                .color(theme::ERROR),
+                        );
+                    }
+                    if ui.button("Delete node").clicked() {
+                        remove = Some(selected_id);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("The graph is empty. Add a node below.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+                for (slot, source) in wires {
+                    graph.connect(selected_id, slot, source);
+                    changed = true;
+                }
+                if let Some(node) = graph.node_mut(selected_id) {
+                    for (index, value) in values {
+                        if node.values.len() <= index {
+                            node.values.resize(index + 1, 0.0);
+                        }
+                        node.values[index] = value;
+                    }
+                }
+                if let Some(id) = remove {
+                    graph.remove(id);
+                    self.vop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Add node");
+                    let mut add: Option<vop::VopKind> = None;
+                    egui::ComboBox::from_id_salt("vop-add")
+                        .selected_text("choose a node")
+                        .show_ui(ui, |ui| {
+                            for kind in vop::VopKind::ALL {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    add = Some(kind);
+                                }
+                            }
+                        });
+                    if let Some(kind) = add {
+                        let id = graph.add(kind);
+                        self.vop_selected = id;
+                        changed = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Outputs");
+                    ui.label(
+                        RichText::new("attribute names, f@ or v@ or c@ for a forced type")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let entries: Vec<(u32, String)> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| (node.id, node.kind.clone()))
+                    .collect();
+                let mut drop_output: Option<usize> = None;
+                for index in 0..graph.outputs.len() {
+                    let source = graph.outputs[index].from;
+                    let mut name = graph.outputs[index].name.clone();
+                    let mut picked = source;
+                    let mut changed_name = false;
+                    ui.horizontal(|ui| {
+                        changed_name = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .desired_width(110.0)
+                                    .font(theme::body_small()),
+                            )
+                            .changed();
+                        egui::ComboBox::from_id_salt(("vop-out", index))
+                            .selected_text(format!("from {source}"))
+                            .show_ui(ui, |ui| {
+                                for (id, label) in &entries {
+                                    if ui
+                                        .selectable_label(*id == source, format!("{id} {label}"))
+                                        .clicked()
+                                    {
+                                        picked = *id;
+                                    }
+                                }
+                            });
+                        if ui.small_button("Remove").clicked() {
+                            drop_output = Some(index);
+                        }
+                    });
+                    if changed_name {
+                        graph.outputs[index].name = name;
+                        changed = true;
+                    }
+                    if picked != source {
+                        graph.outputs[index].from = picked;
+                        changed = true;
+                    }
+                }
+                if let Some(index) = drop_output {
+                    graph.outputs.remove(index);
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add output").clicked() {
+                        if let Some(last) = graph.nodes.last() {
+                            graph.outputs.push(vop::VopOutput {
+                                name: "f@value".to_string(),
+                                from: last.id,
+                            });
+                            changed = true;
+                        }
+                    }
+                });
+            });
+
+        if changed {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                vop::store_graph(&mut node.params, &graph);
+            }
+            self.mutated = true;
+            // Rebuild the report against the edited graph on the next cook.
+            if let Some(node) = selected.and_then(|id| self.graph.node(id)) {
+                if let Ok(graph) = vop::Graph::parse(node.params.string(vop::P_GRAPH)) {
+                    let settings = vop::Settings::from_values(&node.params);
+                    if let Some(geometry) = self.geometry.clone() {
+                        let _ = vop::run(&graph, &geometry, &settings);
+                    }
+                }
+            }
         }
     }
 }
