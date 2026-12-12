@@ -1,0 +1,19 @@
+{
+  "op": "bridge",
+  "frames": 6,
+  "fps": 24,
+  "rate": 24,
+  "life": 1.0,
+  "birth_group": 2,
+  "radius": 0.05,
+  "emit_mode": "cone",
+  "emit_speed": 2.0,
+  "cone_angle": 30,
+  "gravity": [0.0, -9.8, 0.0],
+  "force_group": 0,
+  "age_kill": true,
+  "source_points": 9,
+  "source_size": 1.0,
+  "source_y": 2.0,
+  "source_normal": [0.0, 1.0, 0.0]
+}

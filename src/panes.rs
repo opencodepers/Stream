@@ -16,6 +16,7 @@ use crate::graph::{Graph, NodeId};
 use crate::hda::{HdaBinding, HdaInterface, HdaParam};
 use crate::icons::{self, Icon};
 use crate::nodes::{self, NodeKind, Value};
+use crate::pop;
 use crate::shelf;
 use crate::theme;
 use crate::viewport::View;
@@ -392,6 +393,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::CompositeView => self.composite_view(ui),
             Pane::MotionFxView => self.motion_fx_view(ui),
             Pane::DopNetwork => self.dop_network(ui),
+            Pane::PopNetwork => self.pop_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -3295,6 +3297,208 @@ impl PaneViewer<'_> {
             self.mutated = true;
         }
     }
+}
+
+impl PaneViewer<'_> {
+    /// The POP pane: play, pause and step, the particle count and table, and
+    /// each POP node in chain order with only its own parameters.
+    fn pop_network(&mut self, ui: &mut egui::Ui) {
+        let frame = self.frame();
+        let selected = *self.selected;
+        let is_pop = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::PopNetwork);
+        let chain: Vec<(&'static str, &'static [usize])> = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::PopNetwork)
+            .map(|node| {
+                pop::Network::from_values(&node.params)
+                    .nodes
+                    .iter()
+                    .map(|link| (link.name(), link.params()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setting = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::PopNetwork)
+            .map(|node| {
+                let network = pop::Network::from_values(&node.params);
+                (
+                    node.title.clone(),
+                    network.name.clone(),
+                    network.cache.clone(),
+                    network.resume,
+                )
+            });
+
+        let mut playing = *self.playing;
+        let mut step = false;
+        pane_toolbar(ui, |ui| {
+            let icon = if playing {
+                theme::TransportIcon::Pause
+            } else {
+                theme::TransportIcon::Play
+            };
+            if theme::transport(ui, icon, true).clicked() {
+                playing = !playing;
+            }
+            if theme::transport(ui, theme::TransportIcon::StepForward, false).clicked() {
+                step = true;
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("frame {frame:.0}"))
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((title, name, cache, resume)) = &setting {
+                    let label = if *resume {
+                        format!("{title} · resuming from {cache}")
+                    } else if name != title {
+                        format!("{title} · {name}")
+                    } else {
+                        title.clone()
+                    };
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+        *self.playing = playing;
+        if step {
+            self.timeline.step(1.0);
+            self.graph.set_frame(self.timeline.frame);
+            self.mutated = true;
+        }
+
+        let state = pop::last_state();
+        let error = pop::last_error();
+        let mut changed = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Particles");
+                    let count = state
+                        .as_ref()
+                        .map(|state| state.particles.len())
+                        .unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{count}"))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &state {
+                    Some(state) if !state.particles.is_empty() => particle_table(ui, state),
+                    Some(_) => {
+                        ui.label(
+                            RichText::new("The network cooked with no particles.")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                    None => empty_state(
+                        ui,
+                        "POP Network",
+                        "Cook a POP Network operator to list its particles.",
+                    ),
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "POP chain");
+                    ui.label(
+                        RichText::new("in order")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_pop {
+                    ui.label(
+                        RichText::new("Select a POP Network operator to edit its chain.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for (name, params) in &chain {
+                    ui.add_space(6.0);
+                    theme::overline(ui, name);
+                    if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                        changed |= nodes::params_ui_subset(
+                            ui,
+                            NodeKind::PopNetwork,
+                            &mut node.params,
+                            &mut node.anim,
+                            frame,
+                            Some(params),
+                        );
+                    }
+                }
+                if chain.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No POP node is on. Turn on Birth, Emit velocity, Force or Age.",
+                        )
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        if changed {
+            self.mutated = true;
+        }
+    }
+}
+
+fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
+    egui::Grid::new("pop-particles")
+        .num_columns(6)
+        .striped(true)
+        .spacing([14.0, 3.0])
+        .show(ui, |ui| {
+            for header in ["ID", "Group", "Age", "Life", "Speed", "Position"] {
+                ui.label(
+                    RichText::new(header)
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            ui.end_row();
+            for particle in state.particles.iter().take(300) {
+                for cell in [
+                    format!("{}", particle.id),
+                    format!("{}", particle.group),
+                    format!("{:.2}", particle.age),
+                    format!("{:.2}", particle.life),
+                    format!("{:.2}", particle.velocity.length()),
+                    format!(
+                        "{:.2}, {:.2}, {:.2}",
+                        particle.position.x, particle.position.y, particle.position.z
+                    ),
+                ] {
+                    ui.label(
+                        RichText::new(cell)
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE),
+                    );
+                }
+                ui.end_row();
+            }
+        });
 }
 
 fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {

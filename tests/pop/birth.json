@@ -1,0 +1,29 @@
+{
+  "op": "birth",
+  "frames": 24,
+  "fps": 24,
+  "rate": 24,
+  "life": 1.0,
+  "life_variance": 0.5,
+  "birth_mode": "surface",
+  "birth_group": 0,
+  "radius": 0.05,
+  "emit_mode": "normal",
+  "emit_speed": 1.0,
+  "cone_angle": 30,
+  "gravity": [
+    0.0,
+    -9.8,
+    0.0
+  ],
+  "force_group": 0,
+  "age_kill": false,
+  "source_points": 16,
+  "source_size": 1.0,
+  "source_y": 2.0,
+  "source_normal": [
+    0.0,
+    1.0,
+    0.0
+  ]
+}

@@ -31,6 +31,7 @@ pub enum Pane {
     CompositeView,
     MotionFxView,
     DopNetwork,
+    PopNetwork,
     GeometrySpreadsheet,
     Parameters,
     Network,
@@ -41,12 +42,13 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 12] = [
+    pub const ALL: [Pane; 13] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
         Pane::MotionFxView,
         Pane::DopNetwork,
+        Pane::PopNetwork,
         Pane::GeometrySpreadsheet,
         Pane::Parameters,
         Pane::Network,
@@ -63,6 +65,7 @@ impl Pane {
             Pane::CompositeView => "Composite View",
             Pane::MotionFxView => "Motion FX View",
             Pane::DopNetwork => "DOP Network",
+            Pane::PopNetwork => "POP Network",
             Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
             Pane::Parameters => "Parameters",
             Pane::Network => "/obj",
@@ -3600,6 +3603,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::TreeView,
             Pane::MaterialPalette,
             Pane::DopNetwork,
+            Pane::PopNetwork,
             Pane::DopeSheet,
             Pane::UvView,
         ],

@@ -72,6 +72,8 @@ pub enum NodeKind {
     FileCache,
     /// A DOP network: solver objects, a microsolver chain and resumable state.
     DopNetwork,
+    /// A POP network: a particle stream, an ordered POP chain and resumable state.
+    PopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -601,6 +603,7 @@ impl NodeKind {
             NodeKind::Ripple => "Ripple",
             NodeKind::FileCache => "File Cache",
             NodeKind::DopNetwork => "DOP Network",
+            NodeKind::PopNetwork => "POP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -1300,7 +1303,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
             .map_or(1, |spec| spec.inputs);
     }
     match kind {
-        NodeKind::DopNetwork => 2,
+        NodeKind::DopNetwork | NodeKind::PopNetwork => 2,
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
@@ -2649,6 +2652,10 @@ fn eval_dop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::dop::evaluate(inputs, p)
 }
 
+fn eval_pop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pop::evaluate(inputs, p)
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3060,6 +3067,47 @@ for point in geo.points():
                 int("Frame", 1, 1, 100000),
             ],
             eval: eval_dop_network,
+        },
+        NodeDef {
+            kind: NodeKind::PopNetwork,
+            label: "POP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "pop"),
+                float("FPS", 24.0, 1.0, 240.0),
+                boolean("Birth", true),
+                float("Birth rate", 24.0, 0.0, 100000.0),
+                float("Birth life", 1.0, 0.01, 600.0),
+                float("Life variance", 0.0, 0.0, 1.0),
+                choice("Birth from", 0, &["Surface", "Volume"]),
+                choice("Birth group", 0, &["Group 0", "Group 1", "Alternate"]),
+                float("Particle radius", 0.05, 0.001, 100.0),
+                boolean("Emit velocity", true),
+                choice("Emit mode", 0, &["Normal", "Cone", "Inherit"]),
+                float("Emit speed", 2.0, -100.0, 100.0),
+                float("Cone angle", 30.0, 0.0, 180.0),
+                boolean("Force", true),
+                vector("Gravity", Vec3::new(0.0, -9.8, 0.0)),
+                vector("Wind", Vec3::ZERO),
+                float("Drag", 0.0, 0.0, 20.0),
+                choice("Force group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("Collision", false),
+                choice("Collision mode", 0, &["Kill", "Slide"]),
+                float("Bounce", 0.2, 0.0, 0.95),
+                float("Friction", 0.5, 0.0, 1.0),
+                choice("Collision group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("Age", true),
+                boolean("Kill at end of life", true),
+                choice("Age group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("Group", false),
+                choice("Group from", 0, &["All", "Group 0", "Group 1"]),
+                int("Group to", 1, 0, 1),
+                text("Cache path", "stream_pop"),
+                boolean("Resume", false),
+                boolean("Write", false),
+                int("Frame", 1, 1, 100000),
+            ],
+            eval: eval_pop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,

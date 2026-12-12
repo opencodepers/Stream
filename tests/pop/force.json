@@ -1,0 +1,21 @@
+{
+  "op": "force",
+  "frames": 24,
+  "fps": 24,
+  "rate": 24,
+  "life": 2.0,
+  "birth_group": 0,
+  "radius": 0.05,
+  "emit_mode": "normal",
+  "emit_speed": 1.0,
+  "cone_angle": 30,
+  "gravity": [0.0, -9.8, 0.0],
+  "wind": [1.0, 0.0, 0.0],
+  "drag": 0.5,
+  "force_group": 0,
+  "age_kill": true,
+  "source_points": 9,
+  "source_size": 1.0,
+  "source_y": 2.0,
+  "source_normal": [0.0, 1.0, 0.0]
+}

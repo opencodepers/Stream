@@ -31,6 +31,9 @@ mod network;
 mod nodes;
 mod panes;
 mod png;
+mod pop;
+#[cfg(test)]
+mod pop_scenarios;
 mod python;
 mod render;
 mod shelf;
@@ -67,6 +70,7 @@ fn main() -> eframe::Result<()> {
     let mut python_bench = false;
     let mut sim_bench = false;
     let mut dop_bench = false;
+    let mut pop_bench = false;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -98,6 +102,10 @@ fn main() -> eframe::Result<()> {
             }
             "--dop-bench" => {
                 dop_bench = true;
+                index += 1;
+            }
+            "--pop-bench" => {
+                pop_bench = true;
                 index += 1;
             }
             "--python-script" => {
@@ -182,6 +190,7 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --dop-bench     time a 120-frame DOP cook with and without state files"
                 );
+                println!("  --pop-bench     time a POP cook, a collision cook and the state files");
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -218,6 +227,10 @@ fn main() -> eframe::Result<()> {
     }
     if dop_bench {
         dop_benchmark();
+        return Ok(());
+    }
+    if pop_bench {
+        pop_benchmark();
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -405,6 +418,110 @@ fn dop_benchmark() {
         bytes as f64 / 1e6,
         saved.as_secs_f64() * 1000.0,
         bytes as f64 / 1e6 / 120.0
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A POP cook: a 64 x 64 birth source, 240 particles per second, 60 frames,
+/// then the same run with a collision box, then with the state written each
+/// frame.
+fn pop_benchmark() {
+    use crate::pop::{Birth, Collision, CollisionMode, EmitMode, Force, GroupFilter, Network};
+    use glam::Vec3;
+    let mut source = crate::geometry::grid_mesh(glam::Vec2::splat(2.0), 64);
+    source.compute_normals();
+    let network = Network {
+        name: "bench".to_string(),
+        fps: 24.0,
+        cache: String::new(),
+        resume: false,
+        write: false,
+        nodes: vec![
+            crate::pop::PopNode::Birth(Birth {
+                rate: 240.0,
+                life: 3.0,
+                life_variance: 0.2,
+                mode: crate::pop::BirthMode::Surface,
+                group: 2,
+                radius: 0.02,
+            }),
+            crate::pop::PopNode::EmitVelocity(crate::pop::EmitVelocity {
+                mode: EmitMode::Cone,
+                speed: 2.0,
+                cone_angle: 30.0,
+            }),
+            crate::pop::PopNode::Force(Force {
+                gravity: Vec3::new(0.0, -9.8, 0.0),
+                wind: Vec3::ZERO,
+                drag: 0.0,
+                group: GroupFilter::All,
+            }),
+            crate::pop::PopNode::Age(crate::pop::Age {
+                increment: true,
+                kill: true,
+                group: GroupFilter::All,
+            }),
+        ],
+    };
+    let start = std::time::Instant::now();
+    let cook = crate::pop::cook(&network, &source, &crate::geometry::Geometry::new(), 60)
+        .expect("pop cook");
+    let plain = start.elapsed();
+    println!(
+        "POP {} particles, 60 frames from 4096 source points: {:.2} ms ({:.3} ms/frame)",
+        cook.state.particles.len(),
+        plain.as_secs_f64() * 1000.0,
+        plain.as_secs_f64() * 1000.0 / 60.0
+    );
+
+    let mut floor = crate::geometry::Geometry::new();
+    floor.add_point(Vec3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
+    floor
+        .attributes
+        .vectors
+        .insert("extent".to_string(), vec![Vec3::new(4.0, 0.1, 4.0)]);
+    let mut colliding = network.clone();
+    colliding
+        .nodes
+        .push(crate::pop::PopNode::Collision(Collision {
+            mode: CollisionMode::Slide,
+            bounce: 0.2,
+            friction: 0.5,
+            group: GroupFilter::All,
+        }));
+    let start = std::time::Instant::now();
+    let cook = crate::pop::cook(&colliding, &source, &floor, 60).expect("pop collision cook");
+    let collision_time = start.elapsed();
+    println!(
+        "POP with a collision box: {} particles, 60 frames: {:.2} ms",
+        cook.state.particles.len(),
+        collision_time.as_secs_f64() * 1000.0
+    );
+
+    let directory = std::env::temp_dir().join("stream-pop-bench");
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut writing = network.clone();
+    writing.cache = directory.to_string_lossy().to_string();
+    writing.write = true;
+    let start = std::time::Instant::now();
+    let cook = crate::pop::cook(&writing, &source, &crate::geometry::Geometry::new(), 60)
+        .expect("pop state cook");
+    let saved = start.elapsed();
+    let bytes: u64 = std::fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|meta| meta.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    println!(
+        "POP state files: {} frames, {:.2} MB in {:.0} ms ({:.3} MB per file)",
+        cook.stepped,
+        bytes as f64 / 1e6,
+        saved.as_secs_f64() * 1000.0,
+        bytes as f64 / 1e6 / 60.0
     );
     let _ = std::fs::remove_dir_all(&directory);
 }

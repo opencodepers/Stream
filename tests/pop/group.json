@@ -1,0 +1,20 @@
+{
+  "op": "group",
+  "frames": 8,
+  "fps": 24,
+  "rate": 48,
+  "life": 2.0,
+  "birth_group": 2,
+  "radius": 0.05,
+  "emit_mode": "normal",
+  "emit_speed": 1.0,
+  "cone_angle": 0,
+  "gravity": [0.0, -9.8, 0.0],
+  "force_group": 0,
+  "age_kill": true,
+  "group_to": 1,
+  "source_points": 9,
+  "source_size": 1.0,
+  "source_y": 2.0,
+  "source_normal": [0.0, 1.0, 0.0]
+}
