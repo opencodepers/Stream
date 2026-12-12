@@ -308,23 +308,27 @@ CHOP Network SOP node with eleven channel operators.
 ## 8. TOPs and the render farm (PDG)
 
 Houdini: PDG work items, schedulers (Local, HQueue, Deadline, Tractor, Python)
-and farm management. Stream: a command-line single render or USD export
-(`src/main.rs`, `src/headless.rs`).
+and farm management. Stream: a work item model, a graph of twelve scheduling
+nodes and a local queue that runs one real command at a time (`src/top.rs`).
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| TOP/PDG network | Work-item graph | None | Missing | XL |
-| Work items and attributes | Typed work items with attributes | None | Missing | XL |
-| Dependencies and partitioning | Partitioners, processors, feedback | None | Missing | L |
-| Local scheduler | In-process and out-of-process local jobs | One synchronous render | Missing | M |
+| TOP/PDG network | Work-item graph | A TOP context: a TOP Network SOP node holds a graph of twelve nodes that cooks to a list of work items, and a TOP Network pane shows them (`src/top.rs`, `src/panes.rs`) | Done | - |
+| Work items and attributes | Typed work items with attributes | An id, a frame range, a partition, an index, input ids, a text, float and int attribute dictionary, a state, a file list and an exit code (`src/top.rs`) | Done | - |
+| Dependencies and partitioning | Partitioners, processors, feedback | Wait for All adds dependencies, Split, Wedge, Merge and Partition By Attribute group items, and a topological sort orders them (`tests` in `src/top.rs`) | Done | - |
+| Wedging and caching | Parameter wedges and cached results | A wedge makes one branch per value; every item writes its own cache folder and is skipped when its files are newer than its inputs (`a_second_cook_runs_nothing_and_makes_the_same_items`, `touching_one_input_runs_exactly_that_item`) | Done | - |
+| Local scheduler | In-process and out-of-process local jobs | One item at a time in one process: a real shell command with a real exit code, or a material render, or a SOP cook (`ten_items_write_ten_real_files`) | Done | - |
+| Render scheduler pane | Queue and monitor renders | The TOP pane lists the work items with state, frame and partition, the counts of waiting, running, done, failed, cached and skipped, and the selected item's attributes and files | Done | - |
+| Parallel local jobs | Core and thread counts | None; one item at a time on one thread | Missing | M |
+| Feedback loops | Feedback and upstream dependency | None | Missing | M |
+| Priorities, retries and item limits | Job priority, retries, cascade | None | Missing | M |
 | HQueue scheduler | Houdini's free farm | None | Missing | L |
 | Deadline and Tractor schedulers | Commercial farm integration | None | Missing | L |
 | Python scheduler | Custom Python scheduler | None | Missing | M |
-| Path mapping and data layers | PDG path map and data layer panes | None | Missing | M |
-| Wedging and caching | Parameter wedges and cached results | None | Missing | L |
-| Farm status and priority | Job states, priorities, retries | None | Missing | M |
+| PDG Python API | `pdg` module and Python nodes | None | Missing | L |
+| Path mapping and data layers | PDG path map and data layer panes | None; one cache folder per graph | Missing | M |
 | Render gallery | Background renders with thumbnails | None | Missing | M |
-| Render scheduler pane | Queue and monitor renders | None | Missing | M |
+| Distributed farm | Workers across machines | None; one machine | Missing | XL |
 
 ## 9. Materials and shaders
 
@@ -449,6 +453,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
+| TOP context | Work item network | A TOP Network pane: the work items with their state, frame, partition and index, the counts of every state, the selected item's attributes, inputs, exit code, log and files, the node list, the selected node's type, name, text and values, and Cook and Plan buttons (`src/panes.rs`, `src/top.rs`) | Done | - |
 | MAT context | Shading network | A Material Network pane: a shaded sphere preview of the graph, the node list with each node's wires, the selected node's type, name, inputs and values, and the value that node gives at a point on the preview sphere (`src/panes.rs`, `src/shader.rs`, `src/matrender.rs`) | Done | - |
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
@@ -550,23 +555,24 @@ The order is chosen by daily use and by what unblocks the most later work.
 | LOPs and USD | 9 | 12 |
 | COPs | 4 | 8 |
 | CHOPs | 3 | 8 |
-| TOPs and the farm | 0 | 12 |
+| TOPs and the farm | 6 | 10 |
 | Materials and shaders | 7 | 18 |
 | Render output | 5 | 16 |
 | Animation | 6 | 10 |
-| UI | 24 | 18 |
+| UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **125** | **176** |
+| **Total** | **132** | **174** |
 
-Total rows: **301**. Done: **125**. Missing: **176**.
+Total rows: **306**. Done: **132**. Missing: **174**.
 
 The five largest gaps in plain terms:
 
-1. Three of Houdini's nine node contexts do not exist here: TOP, OBJ and APEX.
-   DOP, POP, FEM, VOP, CHOP, LOP and COP exist as one SOP node each, with their
-   own objects, particles, bodies, node graphs, channel graphs, USD stages or
-   image graphs, not as separate graph contexts.
+1. Two of Houdini's nine node contexts do not exist here: OBJ and APEX. DOP,
+   POP, FEM, VOP, CHOP, LOP, COP, MAT and TOP exist as one SOP node each, with
+   their own objects, particles, bodies, node graphs, channel graphs, USD
+   stages, image graphs, shading graphs or work item lists, not as separate
+   graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks

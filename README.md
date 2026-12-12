@@ -329,6 +329,20 @@ by more than half a level. The pane shows the picture with its resolution and pl
 the value under the cursor. See [docs/COP.md](docs/COP.md). It reads and writes 8-bit
 PNG only: no EXR, no 16-bit PNG, no image sequence and no GPU.
 
+The **TOP Network** node schedules work. A TOP graph cooks to a list of work items:
+each one has an id, a frame or a frame range, a partition, an index, the items it
+depends on, an attribute dictionary, a state and the files it writes. It ships 12 nodes
+(File Pattern, Range, Wedge, Split, Wait for All, Merge, Partition By Attribute, Filter By
+Expression, Sort, Command, ROP Fetch and Subnet), so a `$F4` pattern becomes a real file
+name, a wedge makes one branch per value and a Command runs a real shell command per item
+and reads its exit code. The cook orders the items by dependency, runs them one at a time,
+skips an item whose files are newer than its inputs, and marks everything downstream of a
+failed item as skipped instead of done. The pane lists the items with their state and the
+counts of every state, and shows the selected item's attributes and files;
+`--top-cook <graph.json>` cooks a graph and writes its files, and `--top-bench` times a
+1,000 item cook and a dependency sort. See [docs/TOP.md](docs/TOP.md). There is no farm:
+no workers across machines, no threads, no priorities or retries, and no PDG Python.
+
 The **Material Network** node is a shading graph that runs per pixel. A material is a
 graph of 17 node kinds (Constant, Parameter, Dot, Cross, Normalize, Mix, Multiply, Add,
 Pow, Noise, Checker, UV Lookup, Fresnel, Normal Map, Bump, Principled and Output) that

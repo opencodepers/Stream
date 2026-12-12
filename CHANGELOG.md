@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- The TOP network and a work item model. A TOP Network SOP node holds a graph of
+  scheduling nodes that cooks to a list of work items (`src/top.rs`). A work
+  item has an id, a frame or a frame range, a partition, an index, the ids it
+  depends on, a text, float and int attribute dictionary, a state (waiting,
+  running, done, failed, cached or skipped), a list of output files, an exit code
+  and a log. Twelve nodes ship and each does real work: File Pattern with `$F`,
+  `$F2`, `$F3`, `$F4` and `$OS` substitution, Range, Wedge, Split, Wait for All,
+  Merge, Partition By Attribute, Filter By Expression, Sort, Command (a real
+  shell command per item, with its exit code), ROP Fetch (a material render or a
+  SOP cook per item) and Subnet. The cook orders the items with a topological
+  sort, runs them one at a time, skips an item whose output files are newer than
+  its inputs, and marks everything downstream of a failed item skipped rather
+  than done. Every item that writes files gets its own cache folder. A TOP
+  Network pane shows the items with their state and the counts of every state,
+  the selected item's attributes, inputs, exit code, log and files, and cooks on
+  demand; `--top-cook <graph.json>` cooks a graph and writes the files, and
+  `--top-bench` times a 1,000 item cook and a dependency sort. Eighteen unit
+  tests check the order, the cache, a failing item, thirty files from a merge of
+  three branches, a wedge, a filter and a real PNG from a ROP Fetch.
+  `docs/TOP.md` covers it and `docs/PARITY.md` is now 132 done and 174 missing.
 - The material and shader system. A material is our own graph of nodes that run
   per pixel (`src/shader.rs`): seventeen kinds (Constant, Parameter, Dot, Cross,
   Normalize, Mix, Multiply, Add, Pow, Noise, Checker, UV Lookup, Fresnel, Normal
