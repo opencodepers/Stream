@@ -1,0 +1,9 @@
+{
+  "op": "unknown",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] }
+    ],
+    "output": 1
+  }
+}

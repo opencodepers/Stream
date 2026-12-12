@@ -1,0 +1,18 @@
+{
+  "op": "cook",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Xform", "name": "/root/left", "attribute": "Scope", "inputs": [1], "values": [] },
+      { "id": 3, "kind": "Stage", "name": "other", "inputs": [], "values": [] },
+      { "id": 4, "kind": "Xform", "name": "/other/right", "attribute": "Scope", "inputs": [3], "values": [] },
+      { "id": 5, "kind": "Switch", "inputs": [2, 4], "values": [1.0] }
+    ],
+    "output": 5
+  },
+  "prims": {
+    "/other/right": { "kind": "Scope" }
+  },
+  "contains": ["def Scope \"right\""],
+  "absent": ["def Scope \"left\""]
+}

@@ -17,6 +17,7 @@ use crate::geometry::Geometry;
 use crate::graph::{Graph, NodeId};
 use crate::hda::{HdaBinding, HdaInterface, HdaParam};
 use crate::icons::{self, Icon};
+use crate::lop;
 use crate::nodes::{self, NodeKind, Value};
 use crate::pop;
 use crate::shelf;
@@ -400,6 +401,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::FemNetwork => self.fem_network(ui),
             Pane::VopNetwork => self.vop_network(ui),
             Pane::ChopNetwork => self.chop_network(ui),
+            Pane::LopNetwork => self.lop_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -4524,6 +4526,524 @@ impl PaneViewer<'_> {
         if changed {
             if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
                 chop::store_graph(&mut node.params, &graph);
+            }
+            self.mutated = true;
+        }
+    }
+}
+
+impl PaneViewer<'_> {
+    /// The LOP pane: the flattened prim list of the last cook, the layer list,
+    /// the graph's nodes and the selected node's parameters. A stage description
+    /// is play-free, so there is no transport bar.
+    fn lop_network(&mut self, ui: &mut egui::Ui) {
+        let selected = *self.selected;
+        let is_lop = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::LopNetwork);
+        let mut graph = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::LopNetwork)
+            .map(|node| lop::graph_from_values(&node.params))
+            .unwrap_or_default();
+        let title = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::LopNetwork)
+            .map(|node| node.title.clone());
+        let report = lop::last_report();
+        let error = lop::last_error();
+        if self.lop_selected == 0 {
+            self.lop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+        }
+        let mut changed = false;
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("LOP network")
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(6.0);
+            let summary = match &report {
+                Some(report) => format!(
+                    "{} nodes · {} layers · {} prims · cook {:.2} ms · flatten {:.2} ms",
+                    report.nodes,
+                    report.layers,
+                    report.prims,
+                    report.milliseconds,
+                    report.flatten_milliseconds
+                ),
+                None => "not cooked yet".to_string(),
+            };
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(title) = &title {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Flattened stage");
+                    ui.label(
+                        RichText::new("the composed prims, strongest opinion first")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &report {
+                    Some(report) => {
+                        let count = report.summaries.len();
+                        if count == 0 {
+                            ui.label(
+                                RichText::new("The stage has no prims yet.")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        for (index, prim) in report.summaries.iter().enumerate() {
+                            if ui
+                                .selectable_label(
+                                    self.lop_prim == index,
+                                    format!("{:>2}  {}  ({})", index + 1, prim.path, prim.kind),
+                                )
+                                .clicked()
+                            {
+                                self.lop_prim = index;
+                            }
+                        }
+                    }
+                    None => empty_state(
+                        ui,
+                        "LOP Network",
+                        "Cook a LOP Network operator to describe its stage.",
+                    ),
+                }
+
+                if let Some(report) = &report {
+                    if let Some(prim) = report.summaries.get(self.lop_prim) {
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Prim attributes");
+                            ui.label(
+                                RichText::new(format!("{} ({})", prim.path, prim.kind))
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        });
+                        if prim.attributes.is_empty() {
+                            ui.label(
+                                RichText::new("This prim carries no attributes.")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        for (name, value) in &prim.attributes {
+                            ui.label(
+                                RichText::new(format!("{name} = {value}"))
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE),
+                            );
+                        }
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Graph");
+                    let output = graph.output_node().unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_lop {
+                    ui.label(
+                        RichText::new("Select a LOP Network operator to edit its graph.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for node in &graph.nodes {
+                    let wires = if node.inputs.is_empty() {
+                        "no input".to_string()
+                    } else {
+                        node.inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, source)| match source {
+                                Some(source) => format!("in{slot} ← {source}"),
+                                None => format!("in{slot} ← –"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    };
+                    let label = if node.name.trim().is_empty() {
+                        node.kind.clone()
+                    } else {
+                        format!("{} {}", node.kind, node.name)
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.lop_selected == node.id,
+                                format!("{}  {}", node.id, label),
+                            )
+                            .clicked()
+                        {
+                            self.lop_selected = node.id;
+                        }
+                        ui.label(
+                            RichText::new(wires)
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Selected node");
+                    ui.label(
+                        RichText::new("type and parameters")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let selected_id = self.lop_selected;
+                let mut remove: Option<u32> = None;
+                let mut wires: Vec<(usize, Option<u32>)> = Vec::new();
+                let mut values: Vec<(usize, f32)> = Vec::new();
+                let mut fields: Vec<(usize, String)> = Vec::new();
+                if let Some(node) = graph.node(selected_id).cloned() {
+                    ui.label(
+                        RichText::new(node.kind.clone())
+                            .font(theme::medium(12.0))
+                            .color(theme::ON_SURFACE),
+                    );
+                    if let Some(kind) = node.kind_of() {
+                        let string_fields: [(usize, &str, String); 3] = [
+                            (0, kind.name_label(), node.name.clone()),
+                            (1, kind.path_label(), node.path.clone()),
+                            (2, kind.attribute_label(), node.attribute.clone()),
+                        ];
+                        for (slot, label, current) in string_fields {
+                            if label.is_empty() {
+                                continue;
+                            }
+                            let has_choice = kind == lop::LopKind::Modify && slot == 2;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                if has_choice {
+                                    let options = [
+                                        "Xform", "Scope", "Mesh", "Cube", "Sphere", "Material",
+                                        "Shader",
+                                    ];
+                                    let mut picked = current.clone();
+                                    egui::ComboBox::from_id_salt(("lop-type", selected_id))
+                                        .selected_text(if current.is_empty() {
+                                            "Xform"
+                                        } else {
+                                            current.as_str()
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            for option in options {
+                                                if ui
+                                                    .selectable_label(current == option, option)
+                                                    .clicked()
+                                                {
+                                                    picked = option.to_string();
+                                                }
+                                            }
+                                        });
+                                    if picked != current {
+                                        fields.push((slot, picked));
+                                    }
+                                } else if kind == lop::LopKind::Subnet && slot == 1 {
+                                    ui.label(
+                                        RichText::new(if current.is_empty() {
+                                            "empty graph"
+                                        } else {
+                                            "nested graph"
+                                        })
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                    );
+                                } else {
+                                    let mut text = current.clone();
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut text)
+                                                .desired_width(if slot == 1 {
+                                                    200.0
+                                                } else {
+                                                    150.0
+                                                })
+                                                .font(theme::body_small()),
+                                        )
+                                        .changed()
+                                    {
+                                        fields.push((slot, text));
+                                    }
+                                }
+                            });
+                        }
+                        if kind == lop::LopKind::Modify {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Token value")
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                let mut text = node.value.clone();
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .desired_width(150.0)
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    fields.push((3, text));
+                                }
+                            });
+                        }
+                        let names = kind.input_names();
+                        for slot in 0..names.len() {
+                            let candidates: Vec<(u32, String)> = graph
+                                .candidates(selected_id, slot)
+                                .into_iter()
+                                .map(|id| {
+                                    let label = graph
+                                        .node(id)
+                                        .map(|candidate| candidate.kind.clone())
+                                        .unwrap_or_default();
+                                    (id, label)
+                                })
+                                .collect();
+                            let current = node.input(slot);
+                            let mut picked = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(names[slot])
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                egui::ComboBox::from_id_salt(("lop-in", selected_id, slot))
+                                    .selected_text(match current {
+                                        Some(source) => format!("{source}"),
+                                        None => "—".to_string(),
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(current.is_none(), "—").clicked() {
+                                            picked = None;
+                                        }
+                                        for (id, label) in &candidates {
+                                            if ui
+                                                .selectable_label(
+                                                    current == Some(*id),
+                                                    format!("{id} {label}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                picked = Some(*id);
+                                            }
+                                        }
+                                    });
+                            });
+                            if picked != current {
+                                wires.push((slot, picked));
+                            }
+                        }
+                        for (index, label) in kind.value_labels().iter().enumerate() {
+                            let current = node.values.get(index).copied().unwrap_or(0.0);
+                            let mut value = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                match kind.value_choice(index) {
+                                    Some(options) => {
+                                        let picked = options
+                                            .get(current as usize)
+                                            .copied()
+                                            .unwrap_or(options[0]);
+                                        egui::ComboBox::from_id_salt((
+                                            "lop-value",
+                                            selected_id,
+                                            index,
+                                        ))
+                                        .selected_text(picked)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for (choice, option) in options.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            current as usize == choice,
+                                                            *option,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        value = choice as f32;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    None => {
+                                        theme::number_field(ui, &mut value, 0.01);
+                                    }
+                                }
+                            });
+                            if (value - current).abs() > f32::EPSILON {
+                                values.push((index, value));
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} is not a LOP node kind", node.kind))
+                                .font(theme::body_small())
+                                .color(theme::ERROR),
+                        );
+                    }
+                    if ui.button("Delete node").clicked() {
+                        remove = Some(selected_id);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("The graph is empty. Add a node below.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+                for (slot, source) in wires {
+                    graph.connect(selected_id, slot, source);
+                    changed = true;
+                }
+                if let Some(node) = graph.node_mut(selected_id) {
+                    for (slot, text) in fields {
+                        match slot {
+                            0 => node.name = text,
+                            1 => node.path = text,
+                            2 => node.attribute = text,
+                            _ => node.value = text,
+                        }
+                        changed = true;
+                    }
+                    for (index, value) in values {
+                        if node.values.len() <= index {
+                            node.values.resize(index + 1, 0.0);
+                        }
+                        node.values[index] = value;
+                    }
+                }
+                if let Some(id) = remove {
+                    graph.remove(id);
+                    self.lop_selected = graph.output_node().unwrap_or(0);
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Add node");
+                    let mut add: Option<lop::LopKind> = None;
+                    egui::ComboBox::from_id_salt("lop-add")
+                        .selected_text("choose a node")
+                        .show_ui(ui, |ui| {
+                            for kind in lop::LopKind::ALL {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    add = Some(kind);
+                                }
+                            }
+                        });
+                    if let Some(kind) = add {
+                        let id = graph.add(kind);
+                        self.lop_selected = id;
+                        changed = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Output node");
+                    ui.label(
+                        RichText::new("the stage that leaves the network")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let current = graph.output_node().unwrap_or(0);
+                let mut picked = current;
+                egui::ComboBox::from_id_salt("lop-output")
+                    .selected_text(format!("{current}"))
+                    .show_ui(ui, |ui| {
+                        for node in &graph.nodes {
+                            if ui
+                                .selectable_label(
+                                    current == node.id,
+                                    format!("{} {}", node.id, node.kind),
+                                )
+                                .clicked()
+                            {
+                                picked = node.id;
+                            }
+                        }
+                    });
+                if picked != current {
+                    graph.output = Some(picked);
+                    changed = true;
+                }
+
+                if let Some(report) = &report {
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        theme::overline(ui, "Flattened USD");
+                        ui.label(
+                            RichText::new("the text written to .usda")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                    let head: Vec<&str> = report.flat_text.lines().take(40).collect();
+                    ui.label(
+                        RichText::new(head.join("\n"))
+                            .font(theme::mono(11.0))
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+
+        if changed {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                lop::store_graph(&mut node.params, &graph);
             }
             self.mutated = true;
         }

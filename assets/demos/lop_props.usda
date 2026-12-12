@@ -1,0 +1,18 @@
+#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "root"
+{
+    def Xform "geo"
+    {
+        def Mesh "box"
+        {
+            token custom:label = "props"
+            float size = 1.000000
+        }
+    }
+}

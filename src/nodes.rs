@@ -79,6 +79,7 @@ pub enum NodeKind {
     /// A VOP network: a graph of typed nodes evaluated per point or primitive.
     VopNetwork,
     ChopNetwork,
+    LopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -612,6 +613,7 @@ impl NodeKind {
             NodeKind::FemNetwork => "FEM Network",
             NodeKind::VopNetwork => "VOP Network",
             NodeKind::ChopNetwork => "CHOP Network",
+            NodeKind::LopNetwork => "LOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2682,6 +2684,16 @@ fn eval_chop_network(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
     }
 }
 
+/// A LOP network describes a stage, not geometry: it passes its input straight
+/// on. The cook runs here so the pane always prints a fresh stage.
+fn eval_lop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let _ = crate::lop::cook(p);
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => Geometry::new(),
+    }
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3193,6 +3205,13 @@ for point in geo.points():
                 text("CHOP graph", ""),
             ],
             eval: eval_chop_network,
+        },
+        NodeDef {
+            kind: NodeKind::LopNetwork,
+            label: "LOP Network",
+            category: Category::Modifier,
+            params: vec![text("Name", "lop"), text("LOP graph", "")],
+            eval: eval_lop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,

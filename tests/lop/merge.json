@@ -1,0 +1,21 @@
+{
+  "op": "compose",
+  "layers": 2,
+  "root_layer": "left",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "left", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Modify", "name": "/left", "attribute": "custom:who", "value": "left", "inputs": [1], "values": [4.0, 0.0] },
+      { "id": 3, "kind": "Stage", "name": "right", "inputs": [], "values": [] },
+      { "id": 4, "kind": "Modify", "name": "/right", "attribute": "custom:who", "value": "right", "inputs": [3], "values": [4.0, 0.0] },
+      { "id": 5, "kind": "Merge", "inputs": [2, 4], "values": [] },
+      { "id": 6, "kind": "Modify", "name": "/left", "attribute": "custom:who", "value": "merged", "inputs": [5], "values": [4.0, 0.0] }
+    ],
+    "output": 6
+  },
+  "attributes": {
+    "/left#custom:who": "\"merged\"",
+    "/right#custom:who": "\"right\""
+  },
+  "contains": ["def Xform \"left\"", "def Xform \"right\""]
+}

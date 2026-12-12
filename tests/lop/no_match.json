@@ -1,0 +1,11 @@
+{
+  "op": "error",
+  "error": "no prim matching",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Modify", "name": "/root/nothing", "attribute": "custom:x", "inputs": [1], "values": [0.0, 1.0] }
+    ],
+    "output": 2
+  }
+}

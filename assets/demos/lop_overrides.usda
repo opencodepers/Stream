@@ -1,0 +1,18 @@
+#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "root"
+{
+    token custom:note = "from the sublayer"
+    def Xform "geo"
+    {
+        def Scope "extra"
+        {
+            float count = 3.000000
+        }
+    }
+}

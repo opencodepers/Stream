@@ -1,0 +1,36 @@
+{
+  "op": "cook",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      {
+        "id": 2,
+        "kind": "Xform",
+        "name": "/root/geo/box",
+        "attribute": "Cube",
+        "inputs": [1],
+        "values": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+      },
+      {
+        "id": 3,
+        "kind": "Transform",
+        "name": "/root/geo/box",
+        "inputs": [2],
+        "values": [0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0]
+      }
+    ],
+    "output": 3
+  },
+  "prims": {
+    "/root": { "kind": "Xform" },
+    "/root/geo": { "kind": "Xform" },
+    "/root/geo/box": { "kind": "Cube", "xformOpOrder": "xformOp:transform" }
+  },
+  "contains": [
+    "defaultPrim = \"root\"",
+    "def Cube \"box\"",
+    "matrix4d xformOp:transform",
+    "xformOpOrder = [\"xformOp:transform\"]"
+  ],
+  "absent": ["def Material"]
+}

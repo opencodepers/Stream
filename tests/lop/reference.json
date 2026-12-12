@@ -1,0 +1,30 @@
+{
+  "op": "flatten_write",
+  "files": {
+    "props.usda": "#usda 1.0\n(\n    defaultPrim = \"root\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\ndef Xform \"root\"\n{\n    def Xform \"geo\"\n    {\n        def Mesh \"box\"\n        {\n            token custom:label = \"props\"\n            float size = 1.000000\n        }\n    }\n}\n"
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Reference", "name": "/root/props", "path": "$DIR/props.usda", "inputs": [1], "values": [] },
+      { "id": 3, "kind": "Modify", "name": "/root/props/geo/box", "attribute": "size", "inputs": [2], "values": [0.0, 2.0] },
+      { "id": 4, "kind": "Modify", "name": "/root/props/geo/box", "attribute": "custom:tag", "value": "local", "inputs": [3], "values": [4.0, 0.0] }
+    ],
+    "output": 4
+  },
+  "prims": {
+    "/root/props/geo/box": {
+      "kind": "Mesh",
+      "size": "float 2.000000",
+      "custom:label": "token \"props\"",
+      "custom:tag": "token \"local\""
+    }
+  },
+  "contains": [
+    "def Mesh \"box\"",
+    "float size = 2.000000",
+    "token custom:label = \"props\"",
+    "token custom:tag = \"local\""
+  ],
+  "absent": ["def over"]
+}

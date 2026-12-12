@@ -1,0 +1,21 @@
+{
+  "op": "cook",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Subnet", "inputs": [1], "value": "$SUBNET" }
+    ],
+    "output": 2
+  },
+  "subnet": {
+    "nodes": [
+      { "id": 1, "kind": "Xform", "name": "/root/inside", "attribute": "Sphere", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Modify", "name": "/root/inside", "attribute": "radius", "inputs": [1], "values": [0.0, 0.5] }
+    ],
+    "output": 2
+  },
+  "prims": {
+    "/root/inside": { "kind": "Sphere", "radius": "float 0.500000" }
+  },
+  "contains": ["def Sphere \"inside\"", "float radius = 0.500000"]
+}

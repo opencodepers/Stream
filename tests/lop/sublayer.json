@@ -1,0 +1,26 @@
+{
+  "op": "flatten_write",
+  "files": {
+    "base.usda": "#usda 1.0\n(\n    defaultPrim = \"root\"\n)\n\ndef Xform \"root\"\n{\n    token custom:note = \"from the sublayer\"\n    def Xform \"geo\"\n    {\n        token custom:note = \"sub geometry\"\n        def Scope \"extra\"\n        {\n            float count = 3.000000\n        }\n    }\n}\n"
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Sublayer", "path": "$DIR/base.usda", "inputs": [1], "values": [] },
+      { "id": 3, "kind": "Modify", "name": "root", "attribute": "custom:note", "value": "from the root layer", "inputs": [2], "values": [4.0, 0.0] }
+    ],
+    "output": 3
+  },
+  "prims": {
+    "/root": { "custom:note": "token \"from the root layer\"" },
+    "/root/geo": { "custom:note": "token \"sub geometry\"" },
+    "/root/geo/extra": { "kind": "Scope", "count": "float 3.000000" }
+  },
+  "contains": [
+    "token custom:note = \"from the root layer\"",
+    "token custom:note = \"sub geometry\"",
+    "def Scope \"extra\"",
+    "float count = 3.000000"
+  ],
+  "absent": ["from the sublayer"]
+}

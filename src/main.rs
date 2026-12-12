@@ -32,6 +32,9 @@ mod headless;
 mod icons;
 mod import;
 mod logo;
+mod lop;
+#[cfg(test)]
+mod lop_scenarios;
 mod lucide;
 mod network;
 mod nodes;
@@ -83,6 +86,8 @@ fn main() -> eframe::Result<()> {
     let mut fem_bench = false;
     let mut vop_bench = false;
     let mut chop_bench = false;
+    let mut lop_bench = false;
+    let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -131,6 +136,16 @@ fn main() -> eframe::Result<()> {
             "--chop-bench" => {
                 chop_bench = true;
                 index += 1;
+            }
+            "--lop-bench" => {
+                lop_bench = true;
+                index += 1;
+            }
+            "--lop-flatten" => {
+                if let (Some(graph), Some(out)) = (args.get(index + 1), args.get(index + 2)) {
+                    lop_flatten = Some((graph.clone(), out.clone()));
+                }
+                index += 3;
             }
             "--python-script" => {
                 if let Some(path) = args.get(index + 1) {
@@ -222,6 +237,10 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --chop-bench    time a 10 node CHOP graph at 240 samples over 100 frames"
                 );
+                println!("  --lop-bench     time a 10 node LOP graph and a flatten of 100 prims");
+                println!(
+                    "  --lop-flatten <graph.json> <out.usda>  cook a LOP graph, flatten it and write the file"
+                );
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -274,6 +293,27 @@ fn main() -> eframe::Result<()> {
     }
     if chop_bench {
         chop_benchmark();
+        return Ok(());
+    }
+    if lop_bench {
+        lop_benchmark();
+        return Ok(());
+    }
+    if let Some((graph_path, out_path)) = lop_flatten {
+        match flatten_graph_file(&graph_path, &out_path) {
+            Ok(report) => {
+                println!(
+                    "LOP {} nodes, {} layers, {} prims, flatten {:.2} ms",
+                    report.nodes, report.layers, report.prims, report.flatten_milliseconds
+                );
+                println!("{}", report.prim_list());
+                println!("wrote {out_path}", out_path = out_path);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -567,6 +607,139 @@ fn pop_benchmark() {
         bytes as f64 / 1e6 / 60.0
     );
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Cook a LOP graph from a file, flatten it and write the `.usda`.
+fn flatten_graph_file(graph_path: &str, out_path: &str) -> Result<crate::lop::Report, String> {
+    let text = std::fs::read_to_string(graph_path)
+        .map_err(|error| format!("cannot read {graph_path}: {error}"))?;
+    let graph = crate::lop::Graph::parse(&text)?;
+    crate::lop::write_flat(out_path, &graph)
+}
+
+/// A ten node LOP graph, then a flatten of a hundred prims.
+fn lop_benchmark() {
+    use crate::lop::{self, AttrValue, Graph, Layer, LopKind, LopNode, Prim, Stage};
+    let node =
+        |id: u32, kind: LopKind, name: &str, inputs: Vec<Option<u32>>, values: Vec<f32>| LopNode {
+            id,
+            kind: kind.name().to_string(),
+            name: name.to_string(),
+            path: String::new(),
+            attribute: if kind == LopKind::Xform {
+                "Cube".to_string()
+            } else {
+                String::new()
+            },
+            value: String::new(),
+            inputs,
+            values: if values.is_empty() {
+                kind.defaults()
+            } else {
+                values
+            },
+        };
+    let graph = Graph {
+        nodes: vec![
+            node(1, LopKind::Stage, "root", vec![], vec![]),
+            node(2, LopKind::Xform, "/root/geo/base", vec![Some(1)], vec![]),
+            node(
+                3,
+                LopKind::Transform,
+                "/root/geo",
+                vec![Some(2)],
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+            node(
+                4,
+                LopKind::Modify,
+                "/root/geo",
+                vec![Some(3)],
+                vec![0.0, 2.5],
+            ),
+            node(5, LopKind::Xform, "/root/geo/inner", vec![Some(4)], vec![]),
+            node(6, LopKind::Group, "geo", vec![Some(5)], vec![]),
+            node(
+                7,
+                LopKind::Xform,
+                "/root/materials/mat",
+                vec![Some(6)],
+                vec![],
+            ),
+            node(
+                8,
+                LopKind::AssignMaterial,
+                "/root/materials/mat",
+                vec![Some(7)],
+                vec![],
+            ),
+            node(
+                9,
+                LopKind::Xform,
+                "/root/lighting/key",
+                vec![Some(8)],
+                vec![],
+            ),
+            node(
+                10,
+                LopKind::Transform,
+                "/root/lighting",
+                vec![Some(9)],
+                vec![0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+        ],
+        output: Some(10),
+    };
+    let start = std::time::Instant::now();
+    let (stage, report) = lop::run(&graph).expect("lop cook");
+    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "LOP {} nodes, {} steps, {} layers, {} prims: {:.3} ms (cook {:.3} ms, flatten {:.3} ms)",
+        report.nodes,
+        report.steps,
+        report.layers,
+        report.prims,
+        elapsed,
+        report.milliseconds,
+        report.flatten_milliseconds
+    );
+    println!("LOP prims: {}", report.prim_list().replace('\n', " "));
+    println!("LOP flattened {} bytes of .usda", report.flat_text.len());
+    let _ = stage;
+
+    // A stage of a hundred prims, flattened on its own.
+    let mut layer = Layer::new("many");
+    layer.default_prim = Some("/root".to_string());
+    layer.set_prim(Prim::new("/root", "Xform"));
+    for index in 0..100 {
+        let mut prim = Prim::new(&format!("/root/geo/box_{index}"), "Cube");
+        prim.set_transform(glam::Mat4::from_translation(glam::Vec3::new(
+            index as f32,
+            0.0,
+            0.0,
+        )));
+        prim.attributes
+            .insert("size".to_string(), AttrValue::Float(1.0));
+        layer.set_prim(prim);
+    }
+    let stage = Stage::new(layer);
+    let start = std::time::Instant::now();
+    let flat = stage.flatten();
+    let flatten = start.elapsed().as_secs_f32() * 1000.0;
+    let start = std::time::Instant::now();
+    let text = lop::to_usda(&flat);
+    let write = start.elapsed().as_secs_f32() * 1000.0;
+    let start = std::time::Instant::now();
+    let parsed = lop::parse_usda(&text).expect("read the flatten back");
+    let read = start.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "LOP flatten 100 prims: {:.3} ms, write {:.3} ms, {} bytes, read back {:.3} ms, {} prims",
+        flatten,
+        write,
+        text.len(),
+        read,
+        parsed.prims.len()
+    );
 }
 
 /// A ten node CHOP graph with four channels at 240 samples, cooked at 100

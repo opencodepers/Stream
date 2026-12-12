@@ -1,0 +1,26 @@
+{
+  "op": "cook",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+      { "id": 2, "kind": "Xform", "name": "/root/geo/box_a", "attribute": "Cube", "inputs": [1], "values": [] },
+      { "id": 3, "kind": "Xform", "name": "/root/geo/box_b", "attribute": "Sphere", "inputs": [2], "values": [] },
+      { "id": 4, "kind": "Xform", "name": "/root/materials/mat", "attribute": "Material", "inputs": [3], "values": [] },
+      { "id": 5, "kind": "Group", "name": "boxes", "path": "/root/geo", "inputs": [4], "values": [] }
+    ],
+    "output": 5
+  },
+  "prims": {
+    "/root": {
+      "collection:boxes:expansionRule": "token \"explicitOnly\"",
+      "collection:boxes:includes": "rel [</root/geo>, </root/geo/box_a>, </root/geo/box_b>]"
+    },
+    "/root/materials/mat": { "kind": "Material" }
+  },
+  "contains": [
+    "rel collection:boxes:includes = [</root/geo>, </root/geo/box_a>, </root/geo/box_b>]",
+    "token collection:boxes:expansionRule = \"explicitOnly\"",
+    "def Material \"mat\""
+  ],
+  "absent": ["/root/materials/mat>"]
+}

@@ -1,0 +1,11 @@
+{
+  "op": "error",
+  "error": "loop",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Transform", "name": "/root", "inputs": [2], "values": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] },
+      { "id": 2, "kind": "Modify", "name": "/root", "attribute": "custom:x", "inputs": [1], "values": [0.0, 1.0] }
+    ],
+    "output": 2
+  }
+}

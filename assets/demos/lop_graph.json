@@ -1,0 +1,22 @@
+{
+  "nodes": [
+    { "id": 1, "kind": "Stage", "name": "root", "inputs": [], "values": [] },
+    { "id": 2, "kind": "Sublayer", "path": "assets/demos/lop_overrides.usda", "inputs": [1], "values": [] },
+    { "id": 3, "kind": "Reference", "name": "/root/props", "path": "assets/demos/lop_props.usda", "inputs": [2], "values": [] },
+    {
+      "id": 4,
+      "kind": "Xform",
+      "name": "/root/geo/table",
+      "attribute": "Cube",
+      "inputs": [3],
+      "values": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0]
+    },
+    { "id": 5, "kind": "Modify", "name": "/root/props/geo/box", "attribute": "size", "inputs": [4], "values": [0.0, 2.0] },
+    { "id": 6, "kind": "Modify", "name": "/root/props/geo/box", "attribute": "custom:tag", "value": "local", "inputs": [5], "values": [4.0, 0.0] },
+    { "id": 7, "kind": "Group", "name": "geo", "path": "/root/geo", "inputs": [6], "values": [] },
+    { "id": 8, "kind": "Xform", "name": "/root/materials/grey", "attribute": "Material", "inputs": [7], "values": [] },
+    { "id": 9, "kind": "Assign Material", "name": "/root/materials/grey", "path": "table", "inputs": [8], "values": [] },
+    { "id": 10, "kind": "Transform", "name": "/root/geo/table", "inputs": [9], "values": [1.0, 2.0, 0.0, 0.0, 45.0, 0.0, 1.0, 1.0, 1.0] }
+  ],
+  "output": 10
+}
