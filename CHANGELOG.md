@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The POP network. A POP Network SOP node holds a particle stream beside the DOP
+  objects: every particle has an id, position, velocity, age, life, group, mass,
+  radius, colour, birth normal and source velocity. The fixed chain Birth (from
+  a surface or a volume, with a rate and a life spread), Emit Velocity (normal,
+  cone or inherit), Force (gravity, wind, drag), Collision (kill or slide), Age
+  and Group runs in order every frame, and five of them take a group filter so
+  one chain treats two groups differently. The whole stream of a frame is one
+  JSON `pop.NNNN.pop` file, and a cook that resumes from frame 20 matches a
+  fresh 1-40 cook byte for byte. The output is SOP geometry with `age`, `life`,
+  `id`, `v`, `group`, `mass`, `radius` and `Cd`, so a POP result caches and
+  renders like any other geometry. A POP Network pane lists the particles, the
+  chain with each node's own parameters, and play, pause and step. Eleven unit
+  tests in `src/pop.rs`, eleven scenario files in `tests/pop/` and `docs/POP.md`
+  cover it. The DOP box collider now also pushes a body out through the nearest
+  face when it is deep inside, which the POP slide mode needed.
+  `docs/PARITY.md` is now 101 done and 182 missing.
 - The DOP network. A DOP Network SOP node holds solver objects with their own
   transform, mass, velocity and lifetime, and runs the fixed chain Spawn,
   Gravity, Wind, Ripple, Wire, Rigid Body and Lifetime on them in order. The

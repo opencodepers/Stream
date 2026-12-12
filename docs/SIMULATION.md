@@ -3,11 +3,14 @@
 Phase 3 adds three production pieces to the simulation rows: a ripple solver, a
 wire with plasticity and collider objects, and a per-frame file cache that
 resumes and retimes. Phase 3b adds the DOP network itself: solver objects, an
-ordered microsolver chain and resumable per-frame state, in `docs/DOP.md`.
-POPs, Pyro extras and GPU solvers are still missing; see the end of this page.
+ordered microsolver chain and resumable per-frame state, in `docs/DOP.md`. A
+POP network sits on the same base: a particle stream, six POP nodes and
+resumable per-frame state, in `docs/POP.md`. The rest of the POP node library,
+Pyro extras and GPU solvers are still missing; see the end of this page.
 
 Source: `src/sim.rs` (ripple), `src/sop_labs.rs` (wire), `src/cache.rs` (file
-cache). Cases: `tests/sim/*.json`.
+cache), `src/dop.rs` (DOP network), `src/pop.rs` (POP network). Cases:
+`tests/sim/*.json`, `tests/dop/*.json`, `tests/pop/*.json`.
 
 ## Ripple solver
 
@@ -122,8 +125,9 @@ with 120 steps and several sub-steps each.
 
 ## What this phase still cannot do
 
-- No POP network or POP nodes. The DOP network holds objects and a chain, not
-  particle streams.
+- No POP node library beyond Birth, Emit Velocity, Force, Collision, Age and
+  Group, and no VEX or Python POP node.
+- Particles do not collide with each other or with DOP objects.
 - No Pyro temperature, fuel, combustion or sparse grids.
 - No FLIP whitewater, foam, spray, surface tension or viscosity extras beyond
   the existing particle-grid solver.

@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 281 capabilities: **99 done** and **182 missing**, each with the Stream file or the
+lists 283 capabilities: **101 done** and **182 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -268,8 +268,14 @@ transform, mass, velocity and lifetime, a fixed chain of microsolvers (Spawn, Gr
 Wind, Ripple, Wire, Rigid Body, Lifetime), one JSON state file per frame, and a resume
 that matches a fresh cook bit for bit. It writes and reads SOP geometry in both
 directions, and it has its own pane with the object list, the chain and play, pause and
-step. See [docs/DOP.md](docs/DOP.md). It has no constraints, no gas fields and no POP
-nodes yet.
+step. See [docs/DOP.md](docs/DOP.md). It has no constraints and no gas fields.
+
+The **POP Network** node is a real particle network: a particle stream with an id,
+position, velocity, age, life and a group, a fixed chain of six POP nodes (Birth, Emit
+Velocity, Force, Collision, Age, Group) with a group filter, and one JSON state file per
+frame that resumes bit for bit. The output is SOP geometry with `age`, `life`, `id`, `v`,
+`group` and `Cd`, and its own pane shows the particle table and the chain. See
+[docs/POP.md](docs/POP.md). It has six POP nodes, no VEX node and no particle collision.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no
