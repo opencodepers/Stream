@@ -1,0 +1,20 @@
+{
+  "op": "resample",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["sine"],
+  "length": { "sine": 13 },
+  "at": {
+    "sine": { "0": 0.0, "3": 1.0, "6": 0.0, "9": -1.0, "12": 0.0 }
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Wave", "name": "sine", "inputs": [], "values": [0.0, 1.0, 1.0, 0.0, 0.0] },
+      { "id": 2, "kind": "Resample", "inputs": [1], "values": [12.0, 13.0] }
+    ],
+    "output": 2
+  }
+}

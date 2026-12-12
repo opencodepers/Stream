@@ -1,0 +1,24 @@
+{
+  "op": "merge_switch",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["one", "picked"],
+  "length": { "one": 24, "picked": 24 },
+  "at": {
+    "one": { "0": 1.0, "12": 1.0 },
+    "picked": { "0": 2.0, "6": 2.0, "12": 1.0, "18": 1.0 }
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "name": "one", "inputs": [], "values": [1.0] },
+      { "id": 2, "kind": "Constant", "name": "two", "inputs": [], "values": [2.0] },
+      { "id": 3, "kind": "Wave", "name": "gate", "inputs": [], "values": [1.0, 1.0, 1.0, 0.0, 0.0] },
+      { "id": 4, "kind": "Switch", "name": "picked", "inputs": [1, 2, 3], "values": [] },
+      { "id": 5, "kind": "Merge", "inputs": [1, 4], "values": [] }
+    ],
+    "output": 5
+  }
+}

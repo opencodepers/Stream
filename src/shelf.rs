@@ -328,7 +328,7 @@ const CREATE: [ShelfTool; 27] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 44] = [
+const MODIFY: [ShelfTool; 45] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -381,6 +381,7 @@ const MODIFY: [ShelfTool; 44] = [
     tool("POP Network", Icon::Sphere, NodeKind::PopNetwork),
     tool("FEM Network", Icon::Group, NodeKind::FemNetwork),
     tool("VOP Network", Icon::Tree, NodeKind::VopNetwork),
+    tool("CHOP Network", Icon::Loop, NodeKind::ChopNetwork),
 ];
 
 const MODEL: [ShelfTool; 14] = [
@@ -870,6 +871,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::PopNetwork => Icon::Sphere,
         NodeKind::FemNetwork => Icon::Group,
         NodeKind::VopNetwork => Icon::Tree,
+        NodeKind::ChopNetwork => Icon::Loop,
         NodeKind::AttributeCopy => Icon::Tree,
         NodeKind::Measure => Icon::Grid,
         NodeKind::Sort => Icon::Snap,

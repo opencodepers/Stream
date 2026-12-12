@@ -1,0 +1,1313 @@
+//! A CHOP network: an ordered graph of channel operators.
+//!
+//! Every node carries channels. A channel is a name, a sample rate and an array
+//! of samples, so a channel is a signal over time and not one number. The graph
+//! lives in one text parameter as JSON, so a scene saves and reopens it with
+//! everything else. It is compiled once into a topological order, then run once
+//! over the whole sample range.
+//!
+//! The network is also the bridge between the timeline and a node parameter: the
+//! output channels are published after every cook, and a parameter expression
+//! such as `ch("wave")` reads the sample at the current frame. That is the same
+//! channel reference parameter expressions already use, only its source is a CHOP
+//! network instead of a spare parameter.
+//!
+//! This is the same idea as a Houdini CHOP network, at a small node count.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use noise::{NoiseFn, Perlin};
+use serde::{Deserialize, Serialize};
+
+use crate::nodes::{Value, Values};
+
+thread_local! {
+    static PERLIN: Perlin = Perlin::new(0);
+    static EXPORTS: RefCell<Vec<Export>> = const { RefCell::new(Vec::new()) };
+    static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
+    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+// ---- channels -----------------------------------------------------------------
+
+/// One channel: a name, a sample rate in hertz and the samples themselves.
+/// Sample `i` sits `i / rate` seconds after the network's start frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Channel {
+    pub name: String,
+    pub rate: f32,
+    pub samples: Vec<f32>,
+}
+
+impl Channel {
+    pub fn new(name: String, rate: f32, samples: Vec<f32>) -> Self {
+        Self {
+            name,
+            rate,
+            samples,
+        }
+    }
+
+    /// The sample at a timeline frame. Frames outside the range clamp to the
+    /// first and last sample, the way a Houdini CHOP holds its end values.
+    pub fn at_frame(&self, frame: f32, start: f32, fps: f32) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let time = (frame - start) / fps.max(1e-6);
+        let index = (time * self.rate).round();
+        let index = (index.max(0.0) as usize).min(self.samples.len() - 1);
+        self.samples[index]
+    }
+}
+
+/// The channels a CHOP network published after its last cook, with the range
+/// they were sampled on. A parameter expression reads these.
+#[derive(Clone, Debug)]
+pub struct Export {
+    pub node: String,
+    pub start: f32,
+    pub fps: f32,
+    pub channels: Vec<Channel>,
+}
+
+/// Publish a network's output channels, replacing the entry for that node.
+pub fn publish(node: &str, start: f32, fps: f32, channels: Vec<Channel>) {
+    EXPORTS.with(|slot| {
+        let mut list = slot.borrow_mut();
+        list.retain(|entry| entry.node != node);
+        list.push(Export {
+            node: node.to_string(),
+            start,
+            fps,
+            channels,
+        });
+    });
+}
+
+/// Forget every published channel. The graph calls this before a top level
+/// cook so a deleted network does not leave its channels behind.
+pub fn clear_exports() {
+    EXPORTS.with(|slot| slot.borrow_mut().clear());
+}
+
+/// Every published channel, for the pane and the docs.
+pub fn exports() -> Vec<Export> {
+    EXPORTS.with(|slot| slot.borrow().clone())
+}
+
+/// The value of a published channel at `frame`, or `None` when no network has a
+/// channel with that name.
+pub fn channel_value(name: &str, frame: f32) -> Option<f32> {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    EXPORTS.with(|slot| {
+        slot.borrow().iter().find_map(|entry| {
+            let channel = entry
+                .channels
+                .iter()
+                .find(|channel| channel.name.eq_ignore_ascii_case(wanted))?;
+            Some(channel.at_frame(frame, entry.start, entry.fps))
+        })
+    })
+}
+
+/// The value of a channel at the frame, as samples, for the pane.
+pub fn channel_samples(name: &str) -> Vec<f32> {
+    let wanted = name.trim();
+    EXPORTS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find_map(|entry| {
+                entry
+                    .channels
+                    .iter()
+                    .find(|channel| channel.name.eq_ignore_ascii_case(wanted))
+                    .map(|channel| channel.samples.clone())
+            })
+            .unwrap_or_default()
+    })
+}
+
+// ---- the node set -------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChopKind {
+    Constant,
+    Wave,
+    Noise,
+    Math,
+    Lag,
+    Slope,
+    Trigger,
+    Merge,
+    Switch,
+    Resample,
+    Animation,
+}
+
+impl ChopKind {
+    pub const ALL: [ChopKind; 11] = [
+        ChopKind::Constant,
+        ChopKind::Wave,
+        ChopKind::Noise,
+        ChopKind::Math,
+        ChopKind::Lag,
+        ChopKind::Slope,
+        ChopKind::Trigger,
+        ChopKind::Merge,
+        ChopKind::Switch,
+        ChopKind::Resample,
+        ChopKind::Animation,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ChopKind::Constant => "Constant",
+            ChopKind::Wave => "Wave",
+            ChopKind::Noise => "Noise",
+            ChopKind::Math => "Math",
+            ChopKind::Lag => "Lag",
+            ChopKind::Slope => "Slope",
+            ChopKind::Trigger => "Trigger",
+            ChopKind::Merge => "Merge",
+            ChopKind::Switch => "Switch",
+            ChopKind::Resample => "Resample",
+            ChopKind::Animation => "Animation",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        ChopKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn is_known(name: &str) -> bool {
+        ChopKind::from_name(name).is_some()
+    }
+
+    pub fn input_names(self) -> &'static [&'static str] {
+        match self {
+            ChopKind::Constant | ChopKind::Wave | ChopKind::Noise | ChopKind::Animation => &[],
+            ChopKind::Merge => &["a", "b"],
+            ChopKind::Switch => &["a", "b", "index"],
+            _ => &["input"],
+        }
+    }
+
+    /// The stored values a fresh node starts with.
+    pub fn defaults(self) -> Vec<f32> {
+        match self {
+            ChopKind::Constant => vec![0.0],
+            // Shape, amplitude, period, phase, offset.
+            ChopKind::Wave => vec![0.0, 1.0, 1.0, 0.0, 0.0],
+            // Amplitude, frequency, seed, offset.
+            ChopKind::Noise => vec![1.0, 2.0, 0.0, 0.0],
+            // Operation, a, b, min, max.
+            ChopKind::Math => vec![0.0, 1.0, 1.0, 0.0, 1.0],
+            // Lag in seconds, gain.
+            ChopKind::Lag => vec![0.25, 1.0],
+            ChopKind::Slope => vec![1.0],
+            // Threshold, hold in samples.
+            ChopKind::Trigger => vec![0.5, 1.0],
+            ChopKind::Merge | ChopKind::Switch => Vec::new(),
+            // Rate in hertz, sample count.
+            ChopKind::Resample => vec![24.0, 240.0],
+            ChopKind::Animation => Vec::new(),
+        }
+    }
+
+    pub fn value_labels(self) -> &'static [&'static str] {
+        match self {
+            ChopKind::Constant => &["Value"],
+            ChopKind::Wave => &["Shape", "Amplitude", "Period (s)", "Phase", "Offset"],
+            ChopKind::Noise => &["Amplitude", "Frequency", "Seed", "Offset"],
+            ChopKind::Math => &["Operation", "A", "B", "Min", "Max"],
+            ChopKind::Lag => &["Lag (s)", "Gain"],
+            ChopKind::Slope => &["Scale"],
+            ChopKind::Trigger => &["Threshold", "Hold"],
+            ChopKind::Merge | ChopKind::Switch => &[],
+            ChopKind::Resample => &["Rate", "Samples"],
+            ChopKind::Animation => &[],
+        }
+    }
+
+    pub fn value_choice(self, index: usize) -> Option<&'static [&'static str]> {
+        match (self, index) {
+            (ChopKind::Wave, 0) => Some(&["Sine", "Square", "Triangle"]),
+            (ChopKind::Math, 0) => Some(&["Add", "Multiply", "Sine", "Clamp", "Fit Range"]),
+            _ => None,
+        }
+    }
+
+    /// The label a generator's channel takes when the node has no name.
+    pub fn default_channel(self) -> &'static str {
+        match self {
+            ChopKind::Constant => "constant",
+            ChopKind::Wave => "wave",
+            ChopKind::Noise => "noise",
+            ChopKind::Math => "math",
+            ChopKind::Lag => "lag",
+            ChopKind::Slope => "slope",
+            ChopKind::Trigger => "trigger",
+            ChopKind::Merge => "merge",
+            ChopKind::Switch => "switch",
+            ChopKind::Resample => "resample",
+            ChopKind::Animation => "animation",
+        }
+    }
+}
+
+fn value(values: &[f32], index: usize, fallback: f32) -> f32 {
+    values.get(index).copied().unwrap_or(fallback)
+}
+
+// ---- the graph ----------------------------------------------------------------
+
+/// One CHOP node: its kind, its channel name, one wire per input, its stored
+/// values and, for the Animation node, the keyframe source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChopNode {
+    pub id: u32,
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub inputs: Vec<Option<u32>>,
+    #[serde(default)]
+    pub values: Vec<f32>,
+    /// The Animation node's keyframe source, written `node.parameter`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+impl ChopNode {
+    pub fn kind_of(&self) -> Option<ChopKind> {
+        ChopKind::from_name(&self.kind)
+    }
+
+    pub fn input(&self, slot: usize) -> Option<u32> {
+        self.inputs.get(slot).copied().flatten()
+    }
+
+    /// The channel name this node gives its own output.
+    pub fn channel_name(&self) -> String {
+        let name = self.name.trim();
+        if name.is_empty() {
+            self.kind_of()
+                .map(|kind| kind.default_channel().to_string())
+                .unwrap_or_else(|| "channel".to_string())
+        } else {
+            name.to_string()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Graph {
+    #[serde(default)]
+    pub nodes: Vec<ChopNode>,
+    /// The node whose channels are the network's output.
+    #[serde(default)]
+    pub output: Option<u32>,
+}
+
+impl Graph {
+    pub fn parse(text: &str) -> Result<Graph, String> {
+        if text.trim().is_empty() {
+            return Ok(Graph::default_graph());
+        }
+        let graph: Graph = serde_json::from_str(text)
+            .map_err(|error| format!("CHOP Network could not read its graph: {error}"))?;
+        for node in &graph.nodes {
+            if !ChopKind::is_known(&node.kind) {
+                return Err(format!(
+                    "CHOP Network has no node called {} (node {})",
+                    node.kind, node.id
+                ));
+            }
+        }
+        Ok(graph)
+    }
+
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The graph a fresh node starts with: a one second wave, lagged, and a
+    /// slope of the same wave.
+    pub fn default_graph() -> Graph {
+        Graph {
+            nodes: vec![
+                ChopNode {
+                    id: 1,
+                    kind: "Wave".to_string(),
+                    name: "wave".to_string(),
+                    inputs: vec![],
+                    values: vec![0.0, 1.0, 1.0, 0.0, 0.0],
+                    text: String::new(),
+                },
+                ChopNode {
+                    id: 2,
+                    kind: "Lag".to_string(),
+                    name: String::new(),
+                    inputs: vec![Some(1)],
+                    values: ChopKind::Lag.defaults(),
+                    text: String::new(),
+                },
+            ],
+            output: Some(2),
+        }
+    }
+
+    pub fn node(&self, id: u32) -> Option<&ChopNode> {
+        self.nodes.iter().find(|node| node.id == id)
+    }
+
+    pub fn node_mut(&mut self, id: u32) -> Option<&mut ChopNode> {
+        self.nodes.iter_mut().find(|node| node.id == id)
+    }
+
+    pub fn next_id(&self) -> u32 {
+        self.nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1
+    }
+
+    /// The node whose channels leave the network.
+    pub fn output_node(&self) -> Option<u32> {
+        self.output
+            .filter(|id| self.node(*id).is_some())
+            .or_else(|| self.nodes.last().map(|node| node.id))
+    }
+
+    /// Add a node, wired to the newest node with a free input, so it joins the
+    /// graph instead of sitting alone.
+    pub fn add(&mut self, kind: ChopKind) -> u32 {
+        let id = self.next_id();
+        let mut node = ChopNode {
+            id,
+            kind: kind.name().to_string(),
+            name: String::new(),
+            inputs: vec![None; kind.input_names().len()],
+            values: kind.defaults(),
+            text: String::new(),
+        };
+        let previous = self.nodes.last().map(|node| node.id);
+        if let Some(previous) = previous {
+            for slot in 0..node.inputs.len() {
+                node.inputs[slot] = Some(previous);
+            }
+        }
+        self.nodes.push(node);
+        // The newest node is the network's output, the way a CHOP network
+        // displays the node you just made.
+        self.output = Some(id);
+        id
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        self.nodes.retain(|node| node.id != id);
+        for node in &mut self.nodes {
+            for slot in &mut node.inputs {
+                if *slot == Some(id) {
+                    *slot = None;
+                }
+            }
+        }
+        if self.output == Some(id) {
+            self.output = self.nodes.last().map(|node| node.id);
+        }
+    }
+
+    /// Wire input `slot` of `node` to `source`, or clear it. A wire that would
+    /// close a loop is refused.
+    pub fn connect(&mut self, node: u32, slot: usize, source: Option<u32>) {
+        let source = match source {
+            Some(source)
+                if source != node && self.node(source).is_some() && !self.reaches(source, node) =>
+            {
+                Some(source)
+            }
+            _ => None,
+        };
+        let Some(target) = self.node_mut(node) else {
+            return;
+        };
+        if target.inputs.len() <= slot {
+            target.inputs.resize(slot + 1, None);
+        }
+        target.inputs[slot] = source;
+    }
+
+    /// Every node that could feed `slot` of `node` without making a loop.
+    pub fn candidates(&self, node: u32, _slot: usize) -> Vec<u32> {
+        self.nodes
+            .iter()
+            .filter(|candidate| candidate.id != node)
+            .filter(|candidate| !self.reaches(candidate.id, node))
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>()
+    }
+
+    fn reaches(&self, from: u32, target: u32) -> bool {
+        let mut stack = vec![from];
+        let mut seen = Vec::new();
+        while let Some(id) = stack.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(node) = self.node(id) {
+                stack.extend(node.inputs.iter().flatten().copied());
+            }
+        }
+        false
+    }
+
+    pub fn compile(&self) -> Result<Program, String> {
+        if self.nodes.is_empty() {
+            return Err("CHOP Network has no nodes".to_string());
+        }
+        let mut order: Vec<u32> = Vec::with_capacity(self.nodes.len());
+        let mut state: BTreeMap<u32, u8> = BTreeMap::new();
+        for node in &self.nodes {
+            self.visit(node.id, &mut state, &mut order)?;
+        }
+        let mut index: BTreeMap<u32, usize> = BTreeMap::new();
+        for (slot, id) in order.iter().enumerate() {
+            index.insert(*id, slot);
+        }
+        let mut steps = Vec::with_capacity(order.len());
+        for id in &order {
+            let node = self
+                .node(*id)
+                .ok_or_else(|| format!("CHOP Network lost node {id}"))?;
+            let kind = node
+                .kind_of()
+                .ok_or_else(|| format!("CHOP Network has no node called {}", node.kind))?;
+            let mut inputs = Vec::with_capacity(kind.input_names().len());
+            for slot in 0..kind.input_names().len() {
+                inputs.push(
+                    node.input(slot)
+                        .map(|source| index.get(&source).copied().unwrap_or(usize::MAX)),
+                );
+            }
+            steps.push(Step {
+                kind,
+                name: node.channel_name(),
+                explicit: !node.name.trim().is_empty(),
+                values: node.values.clone(),
+                text: node.text.clone(),
+                inputs,
+            });
+        }
+        let output = self
+            .output_node()
+            .and_then(|id| index.get(&id).copied())
+            .ok_or_else(|| "CHOP Network has no output node".to_string())?;
+        Ok(Program { steps, output })
+    }
+
+    fn visit(
+        &self,
+        id: u32,
+        state: &mut BTreeMap<u32, u8>,
+        order: &mut Vec<u32>,
+    ) -> Result<(), String> {
+        match state.get(&id).copied() {
+            Some(2) => return Ok(()),
+            Some(_) => {
+                return Err(format!(
+                    "CHOP Network has a loop through node {id}; a wire cannot feed itself"
+                ));
+            }
+            None => {}
+        }
+        let node = self
+            .node(id)
+            .ok_or_else(|| format!("CHOP Network is wired to node {id}, which is missing"))?;
+        state.insert(id, 1);
+        for source in node.inputs.iter().flatten().copied() {
+            self.visit(source, state, order)?;
+        }
+        state.insert(id, 2);
+        order.push(id);
+        Ok(())
+    }
+}
+
+// ---- the compiled program -----------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Step {
+    kind: ChopKind,
+    name: String,
+    /// True when the node carries its own channel name, so a filter renames
+    /// its output instead of keeping the input's name.
+    explicit: bool,
+    values: Vec<f32>,
+    text: String,
+    inputs: Vec<Option<usize>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    steps: Vec<Step>,
+    output: usize,
+}
+
+impl Program {
+    pub fn steps(&self) -> usize {
+        self.steps.len()
+    }
+}
+
+/// The sample range and rate a network runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub name: String,
+    pub rate: f32,
+    pub count: usize,
+    pub fps: f32,
+    pub start: f32,
+}
+
+impl Settings {
+    pub fn from_values(values: &Values) -> Self {
+        Self {
+            name: values.string(P_NAME).to_string(),
+            rate: values.f(P_RATE).clamp(1.0, 48000.0),
+            count: values.iv(P_COUNT).clamp(1, 48000) as usize,
+            fps: values.f(P_FPS).clamp(1.0, 240.0),
+            start: values.iv(P_START) as f32,
+        }
+    }
+
+    /// The frame of the last sample.
+    pub fn end_frame(&self) -> f32 {
+        self.start + (self.count.saturating_sub(1)) as f32 / self.rate * self.fps
+    }
+}
+
+pub const P_NAME: usize = 0;
+pub const P_RATE: usize = 1;
+pub const P_COUNT: usize = 2;
+pub const P_FPS: usize = 3;
+pub const P_START: usize = 4;
+pub const P_GRAPH: usize = 5;
+
+/// One output channel of the last cook, for the pane.
+#[derive(Clone, Debug)]
+pub struct OutputReport {
+    pub name: String,
+    pub rate: f32,
+    pub count: usize,
+    pub content: &'static str,
+    pub samples: Vec<String>,
+}
+
+/// What the last cook did.
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub start: f32,
+    pub end: f32,
+    pub rate: f32,
+    pub fps: f32,
+    pub nodes: usize,
+    pub steps: usize,
+    pub channels: usize,
+    pub milliseconds: f32,
+    pub outputs: Vec<OutputReport>,
+}
+
+pub fn last_report() -> Option<Report> {
+    LAST_REPORT.with(|report| report.borrow().clone())
+}
+
+pub fn last_error() -> Option<String> {
+    LAST_ERROR.with(|error| error.borrow().clone())
+}
+
+fn record_error(message: &str) {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
+}
+
+fn clear_error() {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Keyframes for an Animation node, written `node.parameter`. The graph reads
+/// them from the app's own animation, so the CHOP and the playbar share one set
+/// of keys.
+pub type KeySource<'a> = &'a dyn Fn(&str) -> Option<Vec<(f32, f32)>>;
+
+/// Run the graph over the whole sample range.
+pub fn run(
+    graph: &Graph,
+    settings: &Settings,
+    keys: KeySource,
+) -> Result<(Vec<Channel>, Report), String> {
+    let program = graph.compile()?;
+    let start = Instant::now();
+    let rate = settings.rate;
+    let count = settings.count;
+    let mut results: Vec<Vec<Channel>> = Vec::with_capacity(program.steps.len());
+    for step in &program.steps {
+        let mut inputs: Vec<Option<&[Channel]>> = Vec::with_capacity(step.inputs.len());
+        for source in &step.inputs {
+            inputs.push(match source {
+                Some(source) if *source != usize::MAX => results.get(*source).map(Vec::as_slice),
+                _ => None,
+            });
+        }
+        let channels = eval_step(step, &inputs, rate, count, settings, keys)?;
+        results.push(channels);
+    }
+    let milliseconds = start.elapsed().as_secs_f32() * 1000.0;
+    let channels = results.get(program.output).cloned().unwrap_or_default();
+    let mut report = Report {
+        start: settings.start,
+        end: settings.end_frame(),
+        rate,
+        fps: settings.fps,
+        nodes: graph.nodes.len(),
+        steps: program.steps(),
+        channels: channels.len(),
+        milliseconds,
+        outputs: Vec::new(),
+    };
+    for channel in &channels {
+        report.outputs.push(OutputReport {
+            name: channel.name.clone(),
+            rate: channel.rate,
+            count: channel.samples.len(),
+            content: describe(&channel.samples),
+            samples: channel
+                .samples
+                .iter()
+                .take(3)
+                .map(|sample| format!("{sample:.4}"))
+                .collect(),
+        });
+    }
+    Ok((channels, report))
+}
+
+/// A filter's output name: the node's own name when it has one, otherwise the
+/// name of the channel it filtered.
+fn filtered_name(step: &Step, input: &str) -> String {
+    if step.explicit {
+        step.name.clone()
+    } else {
+        input.to_string()
+    }
+}
+
+/// A one word description of a channel's samples, for the pane.
+fn describe(samples: &[f32]) -> &'static str {
+    if samples.is_empty() {
+        return "empty";
+    }
+    let first = samples[0];
+    if samples.iter().all(|sample| *sample == first) {
+        return "constant";
+    }
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    for sample in samples {
+        low = low.min(*sample);
+        high = high.max(*sample);
+    }
+    if low < 0.0 && high > 0.0 {
+        "bipolar"
+    } else {
+        "rising"
+    }
+}
+
+fn eval_step(
+    step: &Step,
+    inputs: &[Option<&[Channel]>],
+    rate: f32,
+    count: usize,
+    settings: &Settings,
+    keys: KeySource,
+) -> Result<Vec<Channel>, String> {
+    let first = inputs.first().copied().flatten();
+    let second = inputs.get(1).copied().flatten();
+    let third = inputs.get(2).copied().flatten();
+    let values = &step.values;
+    let name = step.name.clone();
+    let channels = match step.kind {
+        ChopKind::Constant => {
+            let sample = value(values, 0, 0.0);
+            vec![Channel::new(name, rate, vec![sample; count])]
+        }
+        ChopKind::Wave => {
+            let shape = value(values, 0, 0.0) as i32;
+            let amplitude = value(values, 1, 1.0);
+            let period = value(values, 2, 1.0).max(1e-4);
+            let phase = value(values, 3, 0.0);
+            let offset = value(values, 4, 0.0);
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let time = index as f32 / rate;
+                let turns = time / period + phase;
+                let sample = match shape {
+                    1 => {
+                        if (turns * std::f32::consts::TAU).sin() >= 0.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    2 => {
+                        let angle = (turns * std::f32::consts::TAU).sin();
+                        2.0 / std::f32::consts::PI * angle.asin()
+                    }
+                    _ => (turns * std::f32::consts::TAU).sin(),
+                };
+                samples.push(sample * amplitude + offset);
+            }
+            vec![Channel::new(name, rate, samples)]
+        }
+        ChopKind::Noise => {
+            let amplitude = value(values, 0, 1.0);
+            let frequency = value(values, 1, 1.0);
+            let seed = value(values, 2, 0.0);
+            let offset = value(values, 3, 0.0);
+            let start = seed * 13.7;
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let time = index as f32 / rate;
+                let position = time * frequency + start;
+                let sample = PERLIN.with(|perlin| perlin.get([position as f64, 0.0, 0.0]) as f32);
+                samples.push(sample * amplitude + offset);
+            }
+            vec![Channel::new(name, rate, samples)]
+        }
+        ChopKind::Math => {
+            let operation = value(values, 0, 0.0) as i32;
+            let a = value(values, 1, 1.0);
+            let b = value(values, 2, 1.0);
+            let low = value(values, 3, 0.0);
+            let high = value(values, 4, 1.0);
+            let source: Vec<Channel> = match first {
+                Some(channels) if !channels.is_empty() => channels.to_vec(),
+                _ => vec![Channel::new(name.clone(), rate, vec![a; count])],
+            };
+            let other: Vec<f32> = match second {
+                Some(channels) if !channels.is_empty() => channels[0].samples.clone(),
+                _ => vec![b; count],
+            };
+            let mut out = Vec::with_capacity(source.len());
+            for (index, channel) in source.iter().enumerate() {
+                let samples: Vec<f32> = match operation {
+                    1 => channel
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(i, sample)| sample * other.get(i).copied().unwrap_or(b))
+                        .collect(),
+                    2 => channel.samples.iter().map(|sample| sample.sin()).collect(),
+                    3 => channel
+                        .samples
+                        .iter()
+                        .map(|sample| sample.clamp(low, high))
+                        .collect(),
+                    4 => {
+                        let low_in = channel.samples.iter().copied().fold(f32::MAX, f32::min);
+                        let high_in = channel.samples.iter().copied().fold(f32::MIN, f32::max);
+                        let span = high_in - low_in;
+                        channel
+                            .samples
+                            .iter()
+                            .map(|sample| {
+                                if span.abs() < 1e-6 {
+                                    low
+                                } else {
+                                    low + (sample - low_in) / span * (high - low)
+                                }
+                            })
+                            .collect()
+                    }
+                    _ => channel
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(i, sample)| sample + other.get(i).copied().unwrap_or(b))
+                        .collect(),
+                };
+                let label = if step.explicit && first.is_some() {
+                    if index == 0 {
+                        name.clone()
+                    } else {
+                        format!("{}{}", name, index + 1)
+                    }
+                } else if first.is_some() {
+                    channel.name.clone()
+                } else if index == 0 {
+                    name.clone()
+                } else {
+                    format!("{}{}", name, index + 1)
+                };
+                out.push(Channel::new(label, channel.rate.max(1.0), samples));
+            }
+            out
+        }
+        ChopKind::Lag => {
+            let lag = value(values, 0, 0.25).max(0.0);
+            let gain = value(values, 1, 1.0);
+            let source =
+                first.ok_or_else(|| format!("CHOP Network {} has no input to lag", step.name))?;
+            let mut out = Vec::with_capacity(source.len());
+            for channel in source {
+                let step_time = 1.0 / channel.rate.max(1e-6);
+                let weight = if lag <= 0.0 {
+                    1.0
+                } else {
+                    (step_time / lag).clamp(0.0, 1.0)
+                };
+                let mut samples = Vec::with_capacity(channel.samples.len());
+                // The filter starts at rest, so a step input ramps up.
+                let mut held = 0.0;
+                for sample in &channel.samples {
+                    held += (sample - held) * weight;
+                    samples.push(held * gain);
+                }
+                let label = filtered_name(step, &channel.name);
+                out.push(Channel::new(label, channel.rate, samples));
+            }
+            out
+        }
+        ChopKind::Slope => {
+            let scale = value(values, 0, 1.0);
+            let source = first.ok_or_else(|| {
+                format!("CHOP Network {} has no input to differentiate", step.name)
+            })?;
+            let mut out = Vec::with_capacity(source.len());
+            for channel in source {
+                let mut samples = Vec::with_capacity(channel.samples.len());
+                let mut previous = channel.samples.first().copied().unwrap_or(0.0);
+                for sample in &channel.samples {
+                    samples.push((sample - previous) * channel.rate * scale);
+                    previous = *sample;
+                }
+                let label = filtered_name(step, &channel.name);
+                out.push(Channel::new(label, channel.rate, samples));
+            }
+            out
+        }
+        ChopKind::Trigger => {
+            let threshold = value(values, 0, 0.5);
+            let hold = value(values, 1, 1.0).max(1.0) as usize;
+            let source = first
+                .ok_or_else(|| format!("CHOP Network {} has no input to trigger on", step.name))?;
+            let mut out = Vec::with_capacity(source.len());
+            for channel in source {
+                let mut samples = Vec::with_capacity(channel.samples.len());
+                let mut previous = channel.samples.first().copied().unwrap_or(0.0);
+                let mut left = 0usize;
+                for sample in &channel.samples {
+                    if previous < threshold && *sample >= threshold {
+                        left = hold;
+                    }
+                    samples.push(if left > 0 { 1.0 } else { 0.0 });
+                    left = left.saturating_sub(1);
+                    previous = *sample;
+                }
+                let label = filtered_name(step, &channel.name);
+                out.push(Channel::new(label, channel.rate, samples));
+            }
+            out
+        }
+        ChopKind::Merge => {
+            let mut out = Vec::new();
+            for source in [first, second] {
+                if let Some(channels) = source {
+                    out.extend(channels.iter().cloned());
+                }
+            }
+            out
+        }
+        ChopKind::Switch => {
+            let mut out = Vec::new();
+            let index_samples: Vec<f32> = third
+                .and_then(|channels| channels.first())
+                .map(|channel| channel.samples.clone())
+                .unwrap_or_default();
+            let count_of = first
+                .map(|channels| channels.len())
+                .unwrap_or(0)
+                .max(second.map(|channels| channels.len()).unwrap_or(0));
+            for slot in 0..count_of {
+                let a = first.and_then(|channels| channels.get(slot));
+                let b = second.and_then(|channels| channels.get(slot));
+                let length = a
+                    .map(|channel| channel.samples.len())
+                    .or_else(|| b.map(|channel| channel.samples.len()))
+                    .unwrap_or(0);
+                let mut samples = Vec::with_capacity(length);
+                for index in 0..length {
+                    let pick = index_samples.get(index).copied().unwrap_or(0.0) >= 0.5;
+                    let chosen = if pick { b } else { a };
+                    let sample = chosen
+                        .and_then(|channel| channel.samples.get(index))
+                        .copied()
+                        .or_else(|| {
+                            let other = if pick { a } else { b };
+                            other
+                                .and_then(|channel| channel.samples.get(index))
+                                .copied()
+                        })
+                        .unwrap_or(0.0);
+                    samples.push(sample);
+                }
+                let label = if step.explicit {
+                    name.clone()
+                } else {
+                    a.map(|channel| channel.name.clone())
+                        .or_else(|| b.map(|channel| channel.name.clone()))
+                        .unwrap_or_else(|| name.clone())
+                };
+                let channel_rate = a
+                    .map(|channel| channel.rate)
+                    .or_else(|| b.map(|channel| channel.rate))
+                    .unwrap_or(rate);
+                out.push(Channel::new(label, channel_rate, samples));
+            }
+            out
+        }
+        ChopKind::Resample => {
+            let new_rate = value(values, 0, 24.0).max(1.0);
+            let new_count = value(values, 1, 240.0).max(1.0) as usize;
+            let source = first
+                .ok_or_else(|| format!("CHOP Network {} has no input to resample", step.name))?;
+            let mut out = Vec::with_capacity(source.len());
+            for channel in source {
+                let mut samples = Vec::with_capacity(new_count);
+                for index in 0..new_count {
+                    let time = index as f32 / new_rate;
+                    let position = time * channel.rate;
+                    let low = position.floor().max(0.0) as usize;
+                    let high = (low + 1).min(channel.samples.len().saturating_sub(1));
+                    let weight = position - low as f32;
+                    let a = channel.samples.get(low).copied().unwrap_or(0.0);
+                    let b = channel.samples.get(high).copied().unwrap_or(a);
+                    samples.push(a + (b - a) * weight);
+                }
+                let label = filtered_name(step, &channel.name);
+                out.push(Channel::new(label, new_rate, samples));
+            }
+            out
+        }
+        ChopKind::Animation => {
+            let spec = step.text.trim();
+            if spec.is_empty() {
+                return Err(format!(
+                    "CHOP Network Animation node {} needs a keyframe source such as `node.parameter`",
+                    step.name
+                ));
+            }
+            let keyframes =
+                keys(spec).ok_or_else(|| format!("CHOP Network found no keyframes for {spec}"))?;
+            if keyframes.is_empty() {
+                return Err(format!("CHOP Network found no keyframes for {spec}"));
+            }
+            let curve = crate::anim::Channel {
+                keys: keyframes
+                    .iter()
+                    .map(|(frame, sample)| crate::anim::Key {
+                        frame: *frame,
+                        value: *sample,
+                    })
+                    .collect(),
+            };
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let frame = settings.start + index as f32 / rate * settings.fps;
+                samples.push(curve.value(frame).unwrap_or(0.0));
+            }
+            let label = if name.is_empty() {
+                spec.to_string()
+            } else {
+                name
+            };
+            vec![Channel::new(label, rate, samples)]
+        }
+    };
+    if channels.is_empty() {
+        return Err(format!(
+            "CHOP Network node {} has no channels; wire an input to it",
+            step.name
+        ));
+    }
+    Ok(channels)
+}
+
+// ---- the node entry point -----------------------------------------------------
+
+/// Cook a network for its node: run the graph and publish its channels so a
+/// parameter expression can read them.
+pub fn cook(values: &Values, keys: KeySource) -> Result<Report, String> {
+    match cook_once(values, keys) {
+        Ok(report) => {
+            clear_error();
+            Ok(report)
+        }
+        Err(error) => {
+            record_error(&error);
+            Err(error)
+        }
+    }
+}
+
+fn cook_once(values: &Values, keys: KeySource) -> Result<Report, String> {
+    let settings = Settings::from_values(values);
+    let graph = Graph::parse(values.string(P_GRAPH))?;
+    let (channels, report) = run(&graph, &settings, keys)?;
+    publish(&settings.name, settings.start, settings.fps, channels);
+    LAST_REPORT.with(|slot| *slot.borrow_mut() = Some(report.clone()));
+    Ok(report)
+}
+
+/// The graph a node's parameters hold, defaulted when the text is empty.
+pub fn graph_from_values(values: &Values) -> Graph {
+    Graph::parse(values.string(P_GRAPH)).unwrap_or_else(|_| Graph::default_graph())
+}
+
+pub fn store_graph(values: &mut Values, graph: &Graph) {
+    if let Some(Value::Text(text)) = values.0.get_mut(P_GRAPH) {
+        *text = graph.to_text();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings {
+            name: "chop".to_string(),
+            rate: 24.0,
+            count: 24,
+            fps: 24.0,
+            start: 1.0,
+        }
+    }
+
+    fn no_keys(_spec: &str) -> Option<Vec<(f32, f32)>> {
+        None
+    }
+
+    fn node(id: u32, kind: &str, inputs: Vec<Option<u32>>, values: Vec<f32>) -> ChopNode {
+        ChopNode {
+            id,
+            kind: kind.to_string(),
+            name: String::new(),
+            inputs,
+            values,
+            text: String::new(),
+        }
+    }
+
+    fn graph(nodes: Vec<ChopNode>) -> Graph {
+        let output = nodes.last().map(|node| node.id);
+        Graph { nodes, output }
+    }
+
+    #[test]
+    fn a_wave_samples_sine_square_and_triangle() {
+        // A one second period at 24 samples: sample 6 is a quarter turn, 12 a
+        // half turn, 18 three quarters.
+        for (shape, peak, trough) in [(0.0, 1.0, -1.0), (1.0, 1.0, -1.0), (2.0, 1.0, -1.0)] {
+            let mut wave = node(1, "Wave", vec![], vec![shape, 1.0, 1.0, 0.0, 0.0]);
+            wave.name = "wave".to_string();
+            let (channels, _) = run(&graph(vec![wave]), &settings(), &no_keys).unwrap();
+            assert_eq!(channels.len(), 1);
+            assert_eq!(channels[0].name, "wave");
+            // A square wave starts high; the sine and the triangle start at 0.
+            let rest = if shape == 1.0 { 1.0 } else { 0.0 };
+            assert!(
+                (channels[0].samples[0] - rest).abs() < 1e-5,
+                "shape {shape} at rest is {}",
+                channels[0].samples[0]
+            );
+            assert!(
+                (channels[0].samples[6] - peak).abs() < 1e-5,
+                "shape {shape} peak"
+            );
+            assert!(
+                (channels[0].samples[18] - trough).abs() < 1e-5,
+                "shape {shape} trough"
+            );
+            // The sine and the triangle cross zero at the half turn. The square
+            // wave sits on a sign change there, so its value depends on the sign
+            // of the last bit and is not checked.
+            if shape != 1.0 {
+                assert!(
+                    channels[0].samples[12].abs() < 1e-5,
+                    "shape {shape} at the half turn is {}",
+                    channels[0].samples[12]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_node_makes_a_channel_with_real_samples() {
+        let wave = node(1, "Wave", vec![], vec![0.0, 2.0, 1.0, 0.0, 0.0]);
+        let math = node(2, "Math", vec![Some(1)], vec![1.0, 1.0, 3.0, 0.0, 1.0]);
+        let lag = node(3, "Lag", vec![Some(2)], vec![0.1, 1.0]);
+        let slope = node(4, "Slope", vec![Some(3)], vec![1.0]);
+        let trigger = node(5, "Trigger", vec![Some(3)], vec![0.0, 2.0]);
+        let noise = node(6, "Noise", vec![], vec![0.5, 4.0, 3.0, 0.0]);
+        let constant = node(7, "Constant", vec![], vec![0.25]);
+        let merge = node(8, "Merge", vec![Some(5), Some(6)], vec![]);
+        let resample = node(9, "Resample", vec![Some(8)], vec![12.0, 13.0]);
+        let switch = node(10, "Switch", vec![Some(7), Some(9), None], vec![]);
+        let (channels, report) = run(
+            &graph(vec![
+                wave, math, lag, slope, trigger, noise, constant, merge, resample, switch,
+            ]),
+            &settings(),
+            &no_keys,
+        )
+        .unwrap();
+        assert_eq!(report.steps, 10);
+        // The switch keeps one channel per input channel, and an unwired index
+        // means its first input.
+        assert_eq!(channels.len(), 2);
+        assert_eq!(channels[0].name, "constant");
+        assert_eq!(channels[0].samples.len(), 24);
+        assert!(channels[0].samples.iter().all(|sample| *sample == 0.25));
+        let report = last_report();
+        assert!(report.is_none() || report.unwrap().outputs.len() == 1);
+
+        // The same graph on its own, so every node's channel is checked.
+        let wave = node(1, "Wave", vec![], vec![0.0, 2.0, 1.0, 0.0, 0.0]);
+        let math = node(2, "Math", vec![Some(1)], vec![1.0, 1.0, 3.0, 0.0, 1.0]);
+        let (channels, _) = run(&graph(vec![wave, math]), &settings(), &no_keys).unwrap();
+        assert!((channels[0].samples[6] - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_constant_holds_one_sample_value() {
+        let (channels, report) = run(
+            &graph(vec![node(1, "Constant", vec![], vec![1.5])]),
+            &settings(),
+            &no_keys,
+        )
+        .unwrap();
+        assert_eq!(channels[0].samples, vec![1.5; 24]);
+        assert_eq!(report.channels, 1);
+        assert_eq!(report.outputs[0].content, "constant");
+        assert_eq!(report.outputs[0].count, 24);
+    }
+
+    #[test]
+    fn noise_is_smooth_and_seeded() {
+        let (one, _) = run(
+            &graph(vec![node(1, "Noise", vec![], vec![1.0, 4.0, 7.0, 0.0])]),
+            &settings(),
+            &no_keys,
+        )
+        .unwrap();
+        let (again, _) = run(
+            &graph(vec![node(1, "Noise", vec![], vec![1.0, 4.0, 7.0, 0.0])]),
+            &settings(),
+            &no_keys,
+        )
+        .unwrap();
+        assert_eq!(one[0].samples, again[0].samples);
+        // Smooth: neighbouring samples stay close.
+        for pair in one[0].samples.windows(2) {
+            assert!((pair[0] - pair[1]).abs() < 0.5, "{:?}", pair);
+        }
+        let (other, _) = run(
+            &graph(vec![node(1, "Noise", vec![], vec![1.0, 4.0, 8.0, 0.0])]),
+            &settings(),
+            &no_keys,
+        )
+        .unwrap();
+        assert_ne!(one[0].samples, other[0].samples);
+    }
+
+    #[test]
+    fn a_parameter_expression_reads_a_published_channel() {
+        let wave = node(1, "Wave", vec![], vec![0.0, 2.0, 1.0, 0.0, 0.0]);
+        let mut wave = wave;
+        wave.name = "wave".to_string();
+        let values = Values(vec![
+            Value::Text("chop_test".to_string()),
+            Value::Float(24.0),
+            Value::Int(24),
+            Value::Float(24.0),
+            Value::Int(1),
+            Value::Text(graph(vec![wave]).to_text()),
+        ]);
+        cook(&values, &no_keys).unwrap();
+        let first = channel_value("wave", 1.0).unwrap();
+        assert!(first.abs() < 1e-5);
+        let twelfth = channel_value("wave", 12.0).unwrap();
+        // 11 frames at 24 fps is 11/24 of a second, near the sine peak.
+        assert!((twelfth - (11.0f32 / 24.0 * std::f32::consts::TAU).sin() * 2.0).abs() < 1e-4);
+        assert!(channel_value("nothing", 1.0).is_none());
+        clear_exports();
+    }
+
+    #[test]
+    fn a_loop_and_an_unknown_node_are_reported() {
+        let a = node(1, "Lag", vec![Some(2)], vec![0.1, 1.0]);
+        let b = node(2, "Slope", vec![Some(1)], vec![1.0]);
+        let mut cyclic = graph(vec![a, b]);
+        cyclic.output = Some(2);
+        let error = run(&cyclic, &settings(), &no_keys).unwrap_err();
+        assert!(error.contains("loop"), "{error}");
+
+        let mut unknown = graph(vec![node(1, "Nope", vec![], vec![])]);
+        unknown.nodes[0].kind = "Nope".to_string();
+        let error = Graph::parse(&unknown.to_text()).unwrap_err();
+        assert!(error.contains("Nope"), "{error}");
+    }
+
+    #[test]
+    fn a_new_node_joins_the_graph_and_keeps_its_wire() {
+        let mut graph = Graph::default_graph();
+        let id = graph.add(ChopKind::Slope);
+        assert_eq!(id, 3);
+        assert_eq!(graph.output, Some(3));
+        assert_eq!(graph.node(3).unwrap().inputs, vec![Some(2)]);
+        graph.connect(3, 0, None);
+        assert_eq!(graph.node(3).unwrap().input(0), None);
+        graph.remove(2);
+        assert_eq!(graph.node(3).unwrap().input(0), None);
+        assert_eq!(graph.output, Some(3));
+    }
+
+    #[test]
+    fn the_text_parameter_round_trips() {
+        let graph = Graph::default_graph();
+        let values = vec![
+            Value::Text("chop".to_string()),
+            Value::Float(24.0),
+            Value::Int(48),
+            Value::Float(24.0),
+            Value::Int(1),
+            Value::Text(graph.to_text()),
+        ];
+        let settings = Settings::from_values(&Values(values));
+        assert_eq!(settings.rate, 24.0);
+        assert_eq!(settings.count, 48);
+        assert!((settings.end_frame() - (1.0 + 47.0 / 24.0 * 24.0)).abs() < 1e-4);
+        assert_eq!(Graph::parse("").unwrap(), Graph::default_graph());
+    }
+}

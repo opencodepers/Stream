@@ -1,0 +1,31 @@
+{
+  "op": "animation",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["size"],
+  "keys": {
+    "box1.Size": [
+      { "frame": 1.0, "value": 2.0 },
+      { "frame": 11.0, "value": 6.0 }
+    ]
+  },
+  "at": {
+    "size": { "0": 2.0, "5": 4.0 }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "Animation",
+        "name": "size",
+        "inputs": [],
+        "values": [],
+        "text": "box1.Size"
+      }
+    ],
+    "output": 1
+  }
+}

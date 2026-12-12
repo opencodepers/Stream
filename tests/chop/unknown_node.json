@@ -1,0 +1,14 @@
+{
+  "op": "unknown",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Wave", "inputs": [], "values": [0.0, 1.0, 1.0, 0.0, 0.0] }
+    ],
+    "output": 1
+  }
+}

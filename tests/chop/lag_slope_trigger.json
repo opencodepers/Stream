@@ -1,0 +1,26 @@
+{
+  "op": "filter",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "tolerance": 1e-4,
+  "channels": ["lagged", "rate", "pulse"],
+  "at": {
+    "lagged": { "0": 0.0416667, "1": 0.0815972, "2": 0.1198642 },
+    "rate": { "1": 0.9583333, "2": 0.9184028 },
+    "pulse": { "15": 0.0, "16": 1.0, "17": 1.0, "18": 1.0, "19": 0.0 }
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "name": "step", "inputs": [], "values": [1.0] },
+      { "id": 2, "kind": "Lag", "name": "lagged", "inputs": [1], "values": [1.0, 1.0] },
+      { "id": 3, "kind": "Slope", "name": "rate", "inputs": [2], "values": [1.0] },
+      { "id": 4, "kind": "Trigger", "name": "pulse", "inputs": [2], "values": [0.5, 3.0] },
+      { "id": 5, "kind": "Merge", "inputs": [2, 3], "values": [] },
+      { "id": 6, "kind": "Merge", "inputs": [5, 4], "values": [] }
+    ],
+    "output": 6
+  }
+}

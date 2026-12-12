@@ -14,8 +14,17 @@ const FPS: f64 = 24.0;
 /// Evaluate `source` at `frame`, with named spare values available as
 /// variables. Returns a readable diagnostic when the text does not parse or
 /// evaluates to a non-finite number.
+///
+/// `ch("name")` reads a channel a CHOP network published, and then a spare
+/// parameter with that name, so a channel graph can drive a parameter. Only
+/// `hou.` and `chs()` need the Python runtime; everything else is evaluated
+/// here.
 pub fn evaluate(source: &str, frame: f32, spare: &[(String, f32)]) -> Result<f32, String> {
-    let uses_python = source.contains("hou.") || source.contains("ch(") || source.contains("chs(");
+    let native = evaluate_native(source, frame, spare);
+    if native.is_ok() {
+        return native;
+    }
+    let uses_python = source.contains("hou.") || source.contains("chs(");
     if uses_python {
         let value = crate::python::eval_expression(source, frame, spare)?;
         if !value.is_finite() {
@@ -23,6 +32,27 @@ pub fn evaluate(source: &str, frame: f32, spare: &[(String, f32)]) -> Result<f32
         }
         return Ok(value as f32);
     }
+    let tokens = tokenize(source)?;
+    let mut parser = Parser {
+        tokens,
+        cursor: 0,
+        frame: frame as f64,
+        spare,
+    };
+    let value = parser.expression()?;
+    if parser.cursor != parser.tokens.len() {
+        return Err(format!(
+            "unexpected token {:?}",
+            parser.tokens[parser.cursor]
+        ));
+    }
+    if !value.is_finite() {
+        return Err("the expression is not a finite number".to_string());
+    }
+    Ok(value as f32)
+}
+
+fn evaluate_native(source: &str, frame: f32, spare: &[(String, f32)]) -> Result<f32, String> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
@@ -70,6 +100,8 @@ enum Token {
     Equal,
     LessEqual,
     GreaterEqual,
+    /// A quoted name, used by `ch("name")` and `chs("name")`.
+    Text(String),
 }
 
 fn tokenize(source: &str) -> Result<Vec<Token>, String> {
@@ -140,6 +172,18 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
                     chars.next();
                 }
                 tokens.push(Token::Equal);
+            }
+            '"' => {
+                chars.next();
+                let mut text = String::new();
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some(next) => text.push(next),
+                        None => return Err("a quoted name needs a closing `\"`".to_string()),
+                    }
+                }
+                tokens.push(Token::Text(text));
             }
             '$' => {
                 chars.next();
@@ -333,20 +377,53 @@ impl Parser<'_> {
                     "e" => Ok(std::f64::consts::E),
                     "frame" => Ok(self.frame),
                     "time" => Ok(self.frame / FPS),
-                    _ => self
-                        .spare
-                        .iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(&name))
-                        .map(|(_, value)| *value as f64)
-                        .ok_or_else(|| format!("unknown name `{name}`")),
+                    _ => {
+                        if let Some((_, value)) = self
+                            .spare
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+                        {
+                            return Ok(*value as f64);
+                        }
+                        crate::chop::channel_value(&name, self.frame as f32)
+                            .map(|value| value as f64)
+                            .ok_or_else(|| format!("unknown name `{name}`"))
+                    }
                 }
             }
+            Some(Token::Text(text)) => Err(format!(
+                "`\"{text}\"` is a name, not a number; use it as ch(\"{text}\")"
+            )),
             Some(token) => Err(format!("unexpected token {token:?}")),
             None => Err("the expression ends early".to_string()),
         }
     }
 
+    /// The channel reference: a published CHOP channel first, then a spare
+    /// parameter.
+    fn channel(&mut self, name: &str) -> Result<f64, String> {
+        if let Some(value) = crate::chop::channel_value(name, self.frame as f32) {
+            return Ok(value as f64);
+        }
+        self.spare
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, value)| *value as f64)
+            .ok_or_else(|| format!("unknown channel `{name}`"))
+    }
+
     fn call(&mut self, name: &str) -> Result<f64, String> {
+        // `ch("wave")` and `chs("wave")` take a quoted name, not a number.
+        if let Some(Token::Text(text)) = self.peek().cloned() {
+            self.cursor += 1;
+            if self.take() != Some(Token::Right) {
+                return Err(format!("`{name}` takes one quoted name"));
+            }
+            return match name {
+                "ch" | "chs" => self.channel(&text),
+                other => Err(format!("`{other}` does not take a name")),
+            };
+        }
         let mut args = Vec::new();
         if self.peek() != Some(&Token::Right) {
             loop {

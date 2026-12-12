@@ -15,6 +15,9 @@ mod anim;
 mod app;
 mod attributes;
 mod cache;
+mod chop;
+#[cfg(test)]
+mod chop_scenarios;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;
@@ -79,6 +82,7 @@ fn main() -> eframe::Result<()> {
     let mut pop_bench = false;
     let mut fem_bench = false;
     let mut vop_bench = false;
+    let mut chop_bench = false;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -122,6 +126,10 @@ fn main() -> eframe::Result<()> {
             }
             "--vop-bench" => {
                 vop_bench = true;
+                index += 1;
+            }
+            "--chop-bench" => {
+                chop_bench = true;
                 index += 1;
             }
             "--python-script" => {
@@ -211,6 +219,9 @@ fn main() -> eframe::Result<()> {
                     "  --fem-bench     time a tet build and a settling cook, and the state files"
                 );
                 println!("  --vop-bench     time a VOP graph over 100,000 points");
+                println!(
+                    "  --chop-bench    time a 10 node CHOP graph at 240 samples over 100 frames"
+                );
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -259,6 +270,10 @@ fn main() -> eframe::Result<()> {
     }
     if vop_bench {
         vop_benchmark();
+        return Ok(());
+    }
+    if chop_bench {
+        chop_benchmark();
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -552,6 +567,128 @@ fn pop_benchmark() {
         bytes as f64 / 1e6 / 60.0
     );
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A ten node CHOP graph with four channels at 240 samples, cooked at 100
+/// frames.
+fn chop_benchmark() {
+    use crate::chop::{self, Channel, ChopKind, ChopNode, Graph};
+    let node = |id: u32, name: &str, kind: ChopKind, inputs: Vec<Option<u32>>, values: Vec<f32>| {
+        ChopNode {
+            id,
+            kind: kind.name().to_string(),
+            name: name.to_string(),
+            inputs,
+            values: if values.is_empty() {
+                kind.defaults()
+            } else {
+                values
+            },
+            text: String::new(),
+        }
+    };
+    let graph = Graph {
+        nodes: vec![
+            node(
+                1,
+                "wave",
+                ChopKind::Wave,
+                vec![],
+                vec![0.0, 1.0, 1.0, 0.0, 0.0],
+            ),
+            node(
+                2,
+                "noise",
+                ChopKind::Noise,
+                vec![],
+                vec![0.5, 4.0, 3.0, 0.0],
+            ),
+            node(
+                3,
+                "sum",
+                ChopKind::Math,
+                vec![Some(1), Some(2)],
+                vec![0.0, 1.0, 1.0, 0.0, 1.0],
+            ),
+            node(4, "lagged", ChopKind::Lag, vec![Some(3)], vec![0.1, 1.0]),
+            node(5, "rate", ChopKind::Slope, vec![Some(4)], vec![1.0]),
+            node(6, "pulse", ChopKind::Trigger, vec![Some(5)], vec![0.5, 2.0]),
+            node(7, "", ChopKind::Merge, vec![Some(5), Some(6)], vec![]),
+            node(
+                8,
+                "triangle",
+                ChopKind::Wave,
+                vec![],
+                vec![2.0, 0.8, 2.0, 0.25, 0.0],
+            ),
+            node(9, "", ChopKind::Merge, vec![Some(7), Some(8)], vec![]),
+            node(10, "", ChopKind::Merge, vec![Some(9), Some(1)], vec![]),
+        ],
+        output: Some(10),
+    };
+    let settings = chop::Settings {
+        name: "bench".to_string(),
+        rate: 24.0,
+        count: 240,
+        fps: 24.0,
+        start: 1.0,
+    };
+    let keys = |_spec: &str| None;
+    let (channels, report) = chop::run(&graph, &settings, &keys).expect("chop cook");
+    println!(
+        "CHOP {} nodes, {} steps, {} channels at {} samples: {:.2} ms",
+        report.nodes,
+        report.steps,
+        channels.len(),
+        channels
+            .first()
+            .map_or(0, |channel: &Channel| channel.samples.len()),
+        report.milliseconds
+    );
+    let names: Vec<String> = channels
+        .iter()
+        .map(|channel| format!("{}[{}]", channel.name, channel.samples.len()))
+        .collect();
+    println!("CHOP channels: {}", names.join(" "));
+    println!(
+        "CHOP first samples: {}",
+        channels
+            .iter()
+            .map(|channel| format!("{:.4}", channel.samples[0]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+
+    // 100 frames of playback: each frame publishes the channels and reads the
+    // sample the timeline asks for.
+    let frames: Vec<f32> = (1..=100).map(|frame| frame as f32).collect();
+    let start = std::time::Instant::now();
+    let mut checksum = 0.0f32;
+    for frame in &frames {
+        chop::publish("bench", settings.start, settings.fps, channels.clone());
+        checksum += chop::channel_value("wave", *frame).unwrap_or(0.0);
+    }
+    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "CHOP {} frames: {:.2} ms ({:.3} ms per frame), checksum {:.4}",
+        frames.len(),
+        elapsed,
+        elapsed / frames.len() as f32,
+        checksum
+    );
+
+    // A cook per frame, which is what a timeline scrub does.
+    let start = std::time::Instant::now();
+    for frame in &frames {
+        let _ = frame;
+        chop::run(&graph, &settings, &keys).expect("chop cook");
+    }
+    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "CHOP 100 full cooks: {:.2} ms ({:.3} ms per cook)",
+        elapsed,
+        elapsed / frames.len() as f32
+    );
 }
 
 /// A VOP graph over 100,000 points: the default two node graph, then an eight

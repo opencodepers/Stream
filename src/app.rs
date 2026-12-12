@@ -34,6 +34,7 @@ pub enum Pane {
     PopNetwork,
     FemNetwork,
     VopNetwork,
+    ChopNetwork,
     GeometrySpreadsheet,
     Parameters,
     Network,
@@ -44,7 +45,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 15] = [
+    pub const ALL: [Pane; 16] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -53,6 +54,7 @@ impl Pane {
         Pane::PopNetwork,
         Pane::FemNetwork,
         Pane::VopNetwork,
+        Pane::ChopNetwork,
         Pane::GeometrySpreadsheet,
         Pane::Parameters,
         Pane::Network,
@@ -72,6 +74,7 @@ impl Pane {
             Pane::PopNetwork => "POP Network",
             Pane::FemNetwork => "FEM Network",
             Pane::VopNetwork => "VOP Network",
+            Pane::ChopNetwork => "CHOP Network",
             Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
             Pane::Parameters => "Parameters",
             Pane::Network => "/obj",
@@ -3612,6 +3615,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::PopNetwork,
             Pane::FemNetwork,
             Pane::VopNetwork,
+            Pane::ChopNetwork,
             Pane::DopeSheet,
             Pane::UvView,
         ],
@@ -3848,6 +3852,7 @@ impl App {
                 key_all_requested: false,
                 mutated: false,
                 vop_selected: 0,
+                chop_selected: 0,
             };
             egui::CentralPanel::default()
                 .frame(
@@ -3946,6 +3951,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) mutated: bool,
     /// The VOP node the VOP Network pane has selected.
     pub(crate) vop_selected: u32,
+    /// The CHOP node the CHOP Network pane has selected.
+    pub(crate) chop_selected: u32,
 }
 
 #[cfg(test)]

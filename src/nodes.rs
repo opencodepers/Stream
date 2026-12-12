@@ -78,6 +78,7 @@ pub enum NodeKind {
     FemNetwork,
     /// A VOP network: a graph of typed nodes evaluated per point or primitive.
     VopNetwork,
+    ChopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -610,6 +611,7 @@ impl NodeKind {
             NodeKind::PopNetwork => "POP Network",
             NodeKind::FemNetwork => "FEM Network",
             NodeKind::VopNetwork => "VOP Network",
+            NodeKind::ChopNetwork => "CHOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2670,6 +2672,16 @@ fn eval_vop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::vop::evaluate(inputs, p)
 }
 
+/// A CHOP network makes channels, not geometry: it passes its input straight
+/// on. The graph cooks it before any node resolves a parameter, so its
+/// channels are ready when an expression reads them.
+fn eval_chop_network(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => Geometry::new(),
+    }
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3167,6 +3179,20 @@ for point in geo.points():
                 text("VOP graph", ""),
             ],
             eval: eval_vop_network,
+        },
+        NodeDef {
+            kind: NodeKind::ChopNetwork,
+            label: "CHOP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "chop"),
+                float("Sample rate", 24.0, 1.0, 1000.0),
+                int("Samples", 240, 1, 48000),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Start frame", 1, 0, 100000),
+                text("CHOP graph", ""),
+            ],
+            eval: eval_chop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,

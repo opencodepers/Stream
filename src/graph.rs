@@ -778,6 +778,13 @@ impl Graph {
         if self.g.node_weight(root).is_none() {
             return None;
         }
+        // A CHOP network publishes its channels before any node resolves a
+        // parameter, so `ch("wave")` reads the sample at this frame whatever
+        // the cook order is. A child network keeps the parent's channels.
+        if external.is_none() {
+            crate::chop::clear_exports();
+        }
+        self.publish_chop_channels();
         let order = self.evaluation_order(root);
         let mut signatures: HashMap<NodeId, u64> = HashMap::new();
         let mut evaluated: HashMap<NodeId, Arc<Geometry>> = HashMap::new();
@@ -887,6 +894,49 @@ impl Graph {
         }
 
         evaluated.get(&root).cloned()
+    }
+
+    /// Cook every CHOP Network node in this network once, so its channels are
+    /// available to a parameter expression.
+    fn publish_chop_channels(&self) {
+        let values: Vec<Values> = self
+            .g
+            .node_weights()
+            .filter(|node| node.kind == NodeKind::ChopNetwork)
+            .map(|node| node.resolved(self.frame))
+            .collect();
+        for values in values {
+            let source = |spec: &str| self.keyframes(spec);
+            let _ = crate::chop::cook(&values, &source);
+        }
+    }
+
+    /// The keyframes an Animation CHOP names, written `node.parameter`. This is
+    /// the app's own animation, so a channel graph and the playbar share one set
+    /// of keys.
+    fn keyframes(&self, spec: &str) -> Option<Vec<(f32, f32)>> {
+        let (node_name, parameter) = spec.split_once('.').unwrap_or((spec, ""));
+        let node = self
+            .g
+            .node_weights()
+            .find(|node| node.title == node_name.trim())?;
+        let schema = crate::nodes::def(node.kind);
+        let wanted = parameter.trim();
+        let index = match wanted.parse::<usize>() {
+            Ok(index) => index,
+            Err(_) => schema
+                .params
+                .iter()
+                .position(|param| param.label.eq_ignore_ascii_case(wanted))?,
+        };
+        let curve = node.anim.get(&crate::anim::channel(index, 0))?;
+        Some(
+            curve
+                .keys
+                .iter()
+                .map(|key| (key.frame, key.value))
+                .collect(),
+        )
     }
 
     /// A snapshot of the graph for HOM calls made by a Python SOP.

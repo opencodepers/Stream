@@ -1,0 +1,16 @@
+{
+  "op": "noise",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 48,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["noise"],
+  "length": { "noise": 48 },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Noise", "name": "noise", "inputs": [], "values": [1.0, 4.0, 7.0, 0.0] }
+    ],
+    "output": 1
+  }
+}

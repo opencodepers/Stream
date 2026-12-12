@@ -1,0 +1,25 @@
+{
+  "op": "shapes",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 48,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["sine", "square", "triangle"],
+  "at": {
+    "sine": { "0": 0.0, "6": 1.0, "12": 0.0, "18": -1.0 },
+    "square": { "6": 1.0, "18": -1.0 },
+    "triangle": { "0": 0.0, "6": 1.0, "12": 0.0, "18": -1.0 }
+  },
+  "length": { "sine": 48, "square": 48, "triangle": 48 },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Wave", "name": "sine", "inputs": [], "values": [0.0, 1.0, 1.0, 0.0, 0.0] },
+      { "id": 2, "kind": "Wave", "name": "square", "inputs": [], "values": [1.0, 1.0, 1.0, 0.0, 0.0] },
+      { "id": 3, "kind": "Wave", "name": "triangle", "inputs": [], "values": [2.0, 1.0, 1.0, 0.0, 0.0] },
+      { "id": 4, "kind": "Merge", "inputs": [1, 2], "values": [] },
+      { "id": 5, "kind": "Merge", "inputs": [4, 3], "values": [] }
+    ],
+    "output": 5
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "op": "cycle",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Lag", "inputs": [2], "values": [0.1, 1.0] },
+      { "id": 2, "kind": "Slope", "inputs": [1], "values": [1.0] }
+    ],
+    "output": 2
+  }
+}
