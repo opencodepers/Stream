@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-11.
+- Audited: 2026-12-12.
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -69,8 +69,8 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
-pair in `src/sop_labs.rs`; **64 VEX functions**; **16 expression functions**;
-**11 UI panes**; **1 node context** (SOP); **208 tests**.
+pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
+**11 UI panes**; **1 node context** (SOP); **216 tests**.
 
 ---
 
@@ -157,8 +157,9 @@ frame for resume and retime.
 Houdini: a compiled language with types, arrays, structs, control flow, user
 functions, geometry queries, and SOP/POP/DOP/CHOP/COP/CVEX/shader contexts.
 Stream: a real interpreter in `src/vex/` (lexer, parser, evaluator, standard
-library), 64 built-in functions, four SOP run modes, 61 snippet tests in
-`tests/vex/`.
+library), 72 built-in functions, structs, geometry queries and creation, four
+SOP run modes, a per-thread parse cache, and 66 snippet files plus seven unit
+tests in `src/vex/tests.rs`.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -167,13 +168,13 @@ library), 64 built-in functions, four SOP run modes, 61 snippet tests in
 | Comparison and boolean operators | Equality, ordering, and, or, not | Full set, short-circuit `&&` and `||` (`src/vex/ast.rs`, `src/vex/eval.rs`) | Done | - |
 | `@P`, `@Cd`, `@uv` access | Full vector and swizzle access | Whole-vector and component reads and writes (`src/vex/eval.rs`) | Done | - |
 | Attribute types | float, int, vector, matrix, string, dict | int, float, vector2/3/4, matrix2/3, string, dict and arrays; implicit casts (`src/vex/mod.rs`, `src/attributes.rs`) | Done | - |
-| Math functions | Large library | 64 built-ins in `src/vex/stdlib.rs` | Done | - |
-| Geometry functions | `neighbours`, `primuv`, `intersect`, `xyzdist`, `npoints` | `point`, `prim`, `vertex`, `npoints`, `nprims`, `set*attrib`; no `neighbours`, `primuv`, `intersect`, `xyzdist` (`src/vex/stdlib.rs`) | Missing | L |
+| Math functions | Large library | 72 built-ins in `src/vex/stdlib.rs` | Done | - |
+| Geometry functions | `neighbours`, `primuv`, `intersect`, `xyzdist`, `npoints` | All of them: `neighbours` by shared edge, `primuv` by barycentric uv, `intersect` by ray and `xyzdist` by closest point, with reference out-arguments; `point`, `prim`, `vertex`, `npoints`, `nprims` and `set*attrib` as before (`src/vex/stdlib.rs`, `src/vex/eval.rs`, `tests/vex/62_neighbours.vex`, `63_primuv.vex`, `64_intersect.vex`, `65_xyzdist.vex`) | Done | - |
 | Control flow | if/else, for, while, foreach, break, return | All forms, plus do/while and continue (`src/vex/ast.rs`, `src/vex/eval.rs`) | Done | - |
 | Arrays and dictionaries | Native arrays, structs, dictionaries | Typed arrays, array literals and dicts; no structs (`src/vex/eval.rs`, `tests/vex/11_array.vex`) | Done | - |
 | User functions | `function` definitions | Typed parameters, defaults, multiple functions, recursion (`src/vex/eval.rs`) | Done | - |
 | String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
-| Geometry creation | addpoint, addprim, setpointattrib | `setpointattrib` and the other `set*attrib` functions; no `addpoint`, `addprim` (`src/vex/stdlib.rs`) | Missing | L |
+| Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
 | VEX in POPs | POP Wrangle and VOP | None | Missing | L |
 | VEX in DOPs | Geometry and gas field wrangles | None | Missing | L |
 | VEX in CHOPs | VEX CHOP | None | Missing | L |
@@ -181,10 +182,10 @@ library), 64 built-in functions, four SOP run modes, 61 snippet tests in
 | CVEX context | Snippet and fur CVEX | None | Missing | L |
 | VOP networks | Visual VEX networks compiled to VEX | None | Missing | XL |
 | VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
-| Compile cache and performance | VCC, cached compiled code | Parses once per cook, interns attribute names, interprets per element (`src/vex/eval.rs`) | Missing | M |
+| Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
 | Error reporting | Line/column compile errors, element runtime errors | Compile errors name line and column; runtime errors name the node and element and leave the input unchanged (`src/vex/mod.rs`, `src/vex/tests.rs`) | Done | - |
-| Structs | User-defined structs | None | Missing | M |
+| Structs | User-defined structs | Declared structs with typed fields, a constructor in field order, and field read and write; no methods, inheritance, field defaults or struct attributes (`src/vex/ast.rs`, `tests/vex/66_struct.vex`) | Done | - |
 
 ## 4. Python and the expression language
 
@@ -511,7 +512,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 15 | 14 |
 | DOPs and simulation | 12 | 17 |
-| VEX | 12 | 11 |
+| VEX | 15 | 8 |
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 6 | 13 |
 | COPs | 0 | 10 |
@@ -523,17 +524,17 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 17 | 23 |
 | HDA and SDK | 3 | 10 |
 | File formats | 10 | 12 |
-| **Total** | **93** | **188** |
+| **Total** | **96** | **185** |
 
-Total rows: **281**. Done: **93**. Missing: **188**.
+Total rows: **281**. Done: **96**. Missing: **185**.
 
 The five largest gaps in plain terms:
 
 1. Eight of Houdini's nine node contexts do not exist here: DOP, LOP, VOP,
    CHOP, COP, TOP, OBJ and APEX. Stream has only the SOP graph.
-2. VEX has types, control flow, arrays, dictionaries, functions, strings and
-   four SOP run modes, but no structs, POP/DOP/CHOP/COP/CVEX contexts, VOPs,
-   shaders, or `neighbours`/`primuv`/`intersect`/`xyzdist` queries.
+2. VEX has types, structs, control flow, arrays, dictionaries, functions,
+   strings, geometry queries, geometry creation and four SOP run modes, but no
+   compiled code, no POP/DOP/CHOP/COP/CVEX contexts, and no VOPs or shaders.
 3. There is no Python and no HOM. Houdini's main scripting and pipeline layer
    is absent.
 4. The nine solvers are single SOPs. They have no DOP graph, no constraints,

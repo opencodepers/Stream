@@ -26,7 +26,7 @@ percentage is re-measured when it lands, not promised in advance.
 | POP/DOP simulations | Particle, Vellum, RBD, FLIP, Pyro, Wire, Ocean, Hair Guides, MPM, FEM, Crowd and Rig SOPs: particles, cloth, rigid bodies, a particle fluid, grid smoke, a cable solver, wave surfaces, snow/sand, a soft body, steering agents and a skinned skeleton; no production ocean or DOP network | ~45% |
 | LOP/USD | ASCII `.usda` mesh import; stage export with a mesh or point instancer, camera, lights and a `UsdPreviewSurface` material; no LOP network or stage editing | ~20% |
 | COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
-| VEX/VOPs/Python/hscript | VEX-style wrangle expressions; no VOP networks, Python or hscript | ~8% |
+| VEX/VOPs/Python/hscript | a VEX interpreter (types, structs, control flow, functions, strings, dictionaries, 72 built-ins, geometry queries and creation, four run modes), a Python SOP and Python parameter expressions; no VOP networks or hscript | 15 of 23 audit rows are Done |
 | Shading, materials, textures | per-vertex `Cd` and `pscale`, one image texture in the still renderer; no shader graph | ~15% |
 | Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG output and an optional path tracer with next-event estimation and 16 bounces; no shader graph or render farm | ~45% |
 | File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD meshes in; OBJ and ASCII USD out; scene JSON | ~7% |

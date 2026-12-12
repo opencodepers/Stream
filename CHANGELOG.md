@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- VEX depth: geometry queries, geometry creation, structs and a parse cache.
+  `neighbours`, `primuv`, `intersect` and `xyzdist` read the input geometry,
+  and `intersect` and `xyzdist` fill reference arguments as Houdini does.
+  `addpoint` and `addprim` build new points and triangles, so a wrangle can
+  create geometry and not only edit it. `struct` declarations with typed
+  fields, a constructor and field read and write join the language. A snippet
+  is parsed once and the tree is kept by source text, so later cooks skip the
+  parse. Six new snippet files in `tests/vex/` (66 in total) and seven unit
+  tests in `src/vex/tests.rs` cover the additions, which start at the same
+  time as a fix that serialises calls into `hou`, because CPython can switch
+  threads between bytecodes and two cooks could swap its module globals.
+  `docs/PARITY.md` is now 96 done and 185 missing.
 - Simulation depth. A new Ripple SOP solves a damped 2D wave equation with
   input sources, fixed edges and stable sub-stepping. Wire gains elasticity,
   plasticity with permanent rest lengths, a sphere collider and collider
