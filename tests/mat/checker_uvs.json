@@ -1,0 +1,17 @@
+{
+  "name": "checker_uvs",
+  "op": "value",
+  "tolerance": 1e-6,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Checker", "values": [8.0, 8.0, 0.1, 0.2, 0.3, 0.9, 0.8, 0.7] },
+      { "id": 2, "kind": "Principled", "inputs": [1, null, null, null, null, null, null], "values": [] },
+      { "id": 3, "kind": "Output", "inputs": [2] }
+    ],
+    "output": 3
+  },
+  "cases": [
+    { "node": 1, "vector": [0.1, 0.2, 0.3], "surface": { "uv": [0.02, 0.02] } },
+    { "node": 1, "vector": [0.9, 0.8, 0.7], "surface": { "uv": [0.2, 0.02] } }
+  ]
+}

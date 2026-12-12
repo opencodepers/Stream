@@ -19,8 +19,10 @@ use crate::graph::{Graph, NodeId};
 use crate::hda::{HdaBinding, HdaInterface, HdaParam};
 use crate::icons::{self, Icon};
 use crate::lop;
+use crate::matrender;
 use crate::nodes::{self, NodeKind, Value};
 use crate::pop;
+use crate::shader;
 use crate::shelf;
 use crate::theme;
 use crate::viewport::View;
@@ -404,6 +406,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::ChopNetwork => self.chop_network(ui),
             Pane::LopNetwork => self.lop_network(ui),
             Pane::CopNetwork => self.cop_network(ui),
+            Pane::MatNetwork => self.mat_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -4535,6 +4538,455 @@ impl PaneViewer<'_> {
 }
 
 impl PaneViewer<'_> {
+    /// The Material pane: the shading nodes, the selected node's parameters and
+    /// a small render of a sphere shaded with the material.
+    fn mat_network(&mut self, ui: &mut egui::Ui) {
+        let selected = *self.selected;
+        let is_mat = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::MatNetwork);
+        let mut graph = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::MatNetwork)
+            .map(|node| shader::graph_from_values(&node.params))
+            .unwrap_or_default();
+        let title = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::MatNetwork)
+            .map(|node| node.title.clone());
+        if self.mat_selected == 0 {
+            self.mat_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+        }
+        let mut changed = false;
+
+        // The preview: a sphere shaded with the graph, rebuilt only when the
+        // graph changes.
+        let text = graph.to_text();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        text.hash(&mut hasher);
+        let key = hasher.finish();
+        let mut preview = None;
+        if key != self.mat_preview_key || self.mat_texture.is_none() {
+            if let Ok(material) = shader::SurfaceShader::compile(&graph) {
+                let mut layer = lop::Layer::new("preview");
+                layer.set_prim(lop::Prim::new("/root/sphere", "Sphere"));
+                let stage = lop::Stage::new(layer);
+                let (meshes, _) = matrender::scene_from_stage(&stage, &material);
+                let camera = matrender::Camera {
+                    eye: glam::Vec3::new(0.0, 0.0, 3.4),
+                    target: glam::Vec3::ZERO,
+                    up: glam::Vec3::Y,
+                    fov_y: 40f32.to_radians(),
+                };
+                let lights = [
+                    shader::Light::white(glam::Vec3::new(0.45, 0.75, 0.55).normalize(), 1.1),
+                    shader::Light::white(glam::Vec3::new(-0.6, 0.2, 0.2).normalize(), 0.35),
+                ];
+                let (frame, _) =
+                    matrender::render(&meshes, &camera, &lights, glam::Vec3::splat(0.04), 96, 96);
+                preview = Some(frame);
+            }
+            self.mat_preview_key = key;
+        }
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("Material network")
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(6.0);
+            let summary = format!(
+                "{} nodes · {} steps",
+                graph.nodes.len(),
+                shader::SurfaceShader::compile(&graph)
+                    .map(|material| material.steps())
+                    .unwrap_or(0)
+            );
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(title) = &title {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Preview");
+                    ui.label(
+                        RichText::new("a sphere shaded with this material")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(preview) = &preview {
+                    let colors = egui::ColorImage::from_rgba_unmultiplied(
+                        [preview.width as usize, preview.height as usize],
+                        &preview.to_rgba8(),
+                    );
+                    let handle = match &mut self.mat_texture {
+                        Some(handle) => {
+                            handle.set(colors, egui::TextureOptions::LINEAR);
+                            handle
+                        }
+                        None => self.mat_texture.insert(ui.ctx().load_texture(
+                            "mat-preview",
+                            colors,
+                            egui::TextureOptions::LINEAR,
+                        )),
+                    };
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(160.0), Sense::hover());
+                    ui.painter().image(
+                        handle.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else if let Some(handle) = &self.mat_texture {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(160.0), Sense::hover());
+                    ui.painter().image(
+                        handle.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if let Err(error) = shader::SurfaceShader::compile(&graph) {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Graph");
+                    let output = graph.output_node().unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_mat {
+                    ui.label(
+                        RichText::new("Select a Material Network operator to edit its graph.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for node in &graph.nodes {
+                    let wires = if node.inputs.is_empty() {
+                        "no input".to_string()
+                    } else {
+                        node.inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, source)| match source {
+                                Some(source) => format!("in{slot} ← {source}"),
+                                None => format!("in{slot} ← –"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.mat_selected == node.id,
+                                format!("{}  {}", node.id, node.kind),
+                            )
+                            .clicked()
+                        {
+                            self.mat_selected = node.id;
+                        }
+                        ui.label(
+                            RichText::new(format!("{} · {}", wires, node.label()))
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Selected node");
+                    ui.label(
+                        RichText::new("type, name, wires and values")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let selected_id = self.mat_selected;
+                let mut remove: Option<u32> = None;
+                let mut wires: Vec<(usize, Option<u32>)> = Vec::new();
+                let mut values: Vec<(usize, f32)> = Vec::new();
+                let mut rename: Option<String> = None;
+                if let Some(node) = graph.node(selected_id).cloned() {
+                    ui.label(
+                        RichText::new(format!("{}  ·  {}", node.kind, node.label()))
+                            .font(theme::medium(12.0))
+                            .color(theme::ON_SURFACE),
+                    );
+                    if let Some(kind) = node.kind_of() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Name")
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                            let mut name = node.name.clone();
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut name)
+                                        .desired_width(120.0)
+                                        .font(theme::body_small()),
+                                )
+                                .changed()
+                            {
+                                rename = Some(name);
+                            }
+                        });
+                        let names = kind.input_names();
+                        for slot in 0..names.len() {
+                            let candidates: Vec<(u32, String)> = graph
+                                .candidates(selected_id, slot)
+                                .into_iter()
+                                .map(|id| {
+                                    let label = graph
+                                        .node(id)
+                                        .map(|candidate| candidate.kind.clone())
+                                        .unwrap_or_default();
+                                    (id, label)
+                                })
+                                .collect();
+                            let current = node.input(slot);
+                            let mut picked = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(names[slot])
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                egui::ComboBox::from_id_salt(("mat-in", selected_id, slot))
+                                    .selected_text(match current {
+                                        Some(source) => format!("{source}"),
+                                        None => "—".to_string(),
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(current.is_none(), "—").clicked() {
+                                            picked = None;
+                                        }
+                                        for (id, label) in &candidates {
+                                            if ui
+                                                .selectable_label(
+                                                    current == Some(*id),
+                                                    format!("{id} {label}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                picked = Some(*id);
+                                            }
+                                        }
+                                    });
+                            });
+                            if picked != current {
+                                wires.push((slot, picked));
+                            }
+                        }
+                        for (index, label) in kind.value_labels().iter().enumerate() {
+                            let current = node.values.get(index).copied().unwrap_or(0.0);
+                            let mut value = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                match kind.value_choice(index) {
+                                    Some(options) => {
+                                        let picked = options
+                                            .get(current as usize)
+                                            .copied()
+                                            .unwrap_or(options[0]);
+                                        egui::ComboBox::from_id_salt((
+                                            "mat-value",
+                                            selected_id,
+                                            index,
+                                        ))
+                                        .selected_text(picked)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for (choice, option) in options.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            current as usize == choice,
+                                                            *option,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        value = choice as f32;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    None => {
+                                        theme::number_field(ui, &mut value, 0.01);
+                                    }
+                                }
+                            });
+                            if (value - current).abs() > f32::EPSILON {
+                                values.push((index, value));
+                            }
+                        }
+
+                        // The number this node gives at a point on the preview
+                        // sphere, which is how a Mix or a Fresnel is read while
+                        // it is being authored.
+                        if let Ok(material) = shader::SurfaceShader::compile(&graph) {
+                            let surface = shader::Surface::facing(
+                                glam::Vec3::new(0.0, 1.0, 0.0),
+                                glam::Vec3::Y,
+                                glam::Vec3::new(0.35, 0.9, 0.45).normalize(),
+                                glam::Vec2::new(0.35, 0.65),
+                            );
+                            if let Some(value) = material.value_at(selected_id, &surface) {
+                                let text = match value {
+                                    shader::Value::Float(value) => format!("{value:.4}"),
+                                    shader::Value::Vector(vector) => {
+                                        format!("{:.3}  {:.3}  {:.3}", vector.x, vector.y, vector.z)
+                                    }
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Value at the preview point")
+                                            .font(theme::label_small())
+                                            .color(theme::ON_SURFACE_VARIANT),
+                                    );
+                                    ui.label(
+                                        RichText::new(text)
+                                            .font(theme::body_small())
+                                            .color(theme::ON_SURFACE),
+                                    );
+                                });
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} is not a shading node kind", node.kind))
+                                .font(theme::body_small())
+                                .color(theme::ERROR),
+                        );
+                    }
+                    if ui.button("Delete node").clicked() {
+                        remove = Some(selected_id);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("The graph is empty. Add a node below.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+                for (slot, source) in wires {
+                    graph.connect(selected_id, slot, source);
+                    changed = true;
+                }
+                if let Some(node) = graph.node_mut(selected_id) {
+                    if let Some(name) = rename {
+                        node.name = name;
+                        changed = true;
+                    }
+                    for (index, value) in values {
+                        if node.values.len() <= index {
+                            node.values.resize(index + 1, 0.0);
+                        }
+                        node.values[index] = value;
+                        changed = true;
+                    }
+                }
+                if let Some(id) = remove {
+                    graph.remove(id);
+                    self.mat_selected = graph.output_node().unwrap_or(0);
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Add node");
+                    let mut add: Option<shader::ShaderKind> = None;
+                    egui::ComboBox::from_id_salt("mat-add")
+                        .selected_text("choose a node")
+                        .show_ui(ui, |ui| {
+                            for kind in shader::ShaderKind::ALL {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    add = Some(kind);
+                                }
+                            }
+                        });
+                    if let Some(kind) = add {
+                        let id = graph.add(kind);
+                        self.mat_selected = id;
+                        changed = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Output");
+                    ui.label(
+                        RichText::new("the node that answers the surface")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let current = graph.output_node().unwrap_or(0);
+                let mut picked = current;
+                egui::ComboBox::from_id_salt("mat-output")
+                    .selected_text(format!("{current}"))
+                    .show_ui(ui, |ui| {
+                        for node in &graph.nodes {
+                            if ui
+                                .selectable_label(
+                                    current == node.id,
+                                    format!("{} {}", node.id, node.kind),
+                                )
+                                .clicked()
+                            {
+                                picked = node.id;
+                            }
+                        }
+                    });
+                if picked != current {
+                    graph.output = Some(picked);
+                    changed = true;
+                }
+            });
+
+        if changed {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                shader::store_graph(&mut node.params, &graph);
+            }
+            self.mutated = true;
+        }
+    }
+
     /// The COP pane: the picture from the last cook with its resolution and
     /// planes, the value under the cursor, the node list and the selected
     /// node's parameters.

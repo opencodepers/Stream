@@ -37,6 +37,7 @@ pub enum Pane {
     ChopNetwork,
     LopNetwork,
     CopNetwork,
+    MatNetwork,
     GeometrySpreadsheet,
     Parameters,
     Network,
@@ -47,7 +48,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 18] = [
+    pub const ALL: [Pane; 19] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -59,6 +60,7 @@ impl Pane {
         Pane::ChopNetwork,
         Pane::LopNetwork,
         Pane::CopNetwork,
+        Pane::MatNetwork,
         Pane::GeometrySpreadsheet,
         Pane::Parameters,
         Pane::Network,
@@ -81,6 +83,7 @@ impl Pane {
             Pane::ChopNetwork => "CHOP Network",
             Pane::LopNetwork => "LOP Network",
             Pane::CopNetwork => "COP Network",
+            Pane::MatNetwork => "Material Network",
             Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
             Pane::Parameters => "Parameters",
             Pane::Network => "/obj",
@@ -3624,6 +3627,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::ChopNetwork,
             Pane::LopNetwork,
             Pane::CopNetwork,
+            Pane::MatNetwork,
             Pane::DopeSheet,
             Pane::UvView,
         ],
@@ -3865,6 +3869,9 @@ impl App {
                 lop_prim: 0,
                 cop_selected: 0,
                 cop_texture: None,
+                mat_selected: 0,
+                mat_texture: None,
+                mat_preview_key: 0,
             };
             egui::CentralPanel::default()
                 .frame(
@@ -3973,6 +3980,13 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) cop_selected: u32,
     /// The preview texture the COP pane keeps between frames.
     pub(crate) cop_texture: Option<egui::TextureHandle>,
+    /// The shading node the Material pane has selected.
+    pub(crate) mat_selected: u32,
+    /// The preview texture the Material pane keeps between frames.
+    pub(crate) mat_texture: Option<egui::TextureHandle>,
+    /// The graph the preview texture was made from, so it is only rebuilt when
+    /// the graph changes.
+    pub(crate) mat_preview_key: u64,
 }
 
 #[cfg(test)]

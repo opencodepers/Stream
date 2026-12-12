@@ -1,0 +1,22 @@
+{
+  "name": "mix_ends",
+  "op": "value",
+  "tolerance": 1e-6,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "values": [0.0, 0.0, 0.0] },
+      { "id": 2, "kind": "Constant", "values": [1.0, 1.0, 1.0] },
+      { "id": 3, "kind": "Mix", "inputs": [1, 2, null], "values": [0.0] },
+      { "id": 4, "kind": "Mix", "inputs": [1, 2, null], "values": [0.5] },
+      { "id": 5, "kind": "Mix", "inputs": [1, 2, null], "values": [1.0] },
+      { "id": 6, "kind": "Principled", "inputs": [3, null, null, null, null, null, null], "values": [] },
+      { "id": 7, "kind": "Output", "inputs": [6] }
+    ],
+    "output": 7
+  },
+  "cases": [
+    { "node": 3, "float": 0.0 },
+    { "node": 4, "float": 0.5 },
+    { "node": 5, "float": 1.0 }
+  ]
+}

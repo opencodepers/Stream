@@ -643,12 +643,13 @@ pub enum LopKind {
     Merge,
     Group,
     AssignMaterial,
+    Material,
     Switch,
     Subnet,
 }
 
 impl LopKind {
-    pub const ALL: [LopKind; 11] = [
+    pub const ALL: [LopKind; 12] = [
         LopKind::Stage,
         LopKind::Sublayer,
         LopKind::Reference,
@@ -658,6 +659,7 @@ impl LopKind {
         LopKind::Merge,
         LopKind::Group,
         LopKind::AssignMaterial,
+        LopKind::Material,
         LopKind::Switch,
         LopKind::Subnet,
     ];
@@ -673,6 +675,7 @@ impl LopKind {
             LopKind::Merge => "Merge",
             LopKind::Group => "Group",
             LopKind::AssignMaterial => "Assign Material",
+            LopKind::Material => "Material",
             LopKind::Switch => "Switch",
             LopKind::Subnet => "Subnet",
         }
@@ -711,6 +714,18 @@ impl LopKind {
                 "Scale Z",
             ],
             LopKind::Modify => &["Type", "X", "Y", "Z"],
+            LopKind::Material => &[
+                "Base Red",
+                "Base Green",
+                "Base Blue",
+                "Roughness",
+                "Metallic",
+                "Specular",
+                "Emission Red",
+                "Emission Green",
+                "Emission Blue",
+                "Opacity",
+            ],
             LopKind::Switch => &["Input"],
             _ => &[],
         }
@@ -722,6 +737,7 @@ impl LopKind {
                 vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
             }
             LopKind::Modify => vec![0.0, 1.0, 0.0, 0.0],
+            LopKind::Material => vec![0.8, 0.8, 0.8, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             LopKind::Switch => vec![0.0],
             _ => Vec::new(),
         }
@@ -744,7 +760,7 @@ impl LopKind {
             LopKind::Reference => "Target path",
             LopKind::Xform | LopKind::Transform | LopKind::Modify => "Prim path",
             LopKind::Group => "Collection",
-            LopKind::AssignMaterial => "Material path",
+            LopKind::AssignMaterial | LopKind::Material => "Material path",
             LopKind::Sublayer | LopKind::Merge | LopKind::Switch | LopKind::Subnet => "",
         }
     }
@@ -755,6 +771,7 @@ impl LopKind {
             LopKind::Sublayer => "Sublayer file",
             LopKind::Reference => "Reference file",
             LopKind::Group | LopKind::AssignMaterial => "Match",
+            LopKind::Material => "Shading graph",
             LopKind::Subnet => "Nested graph",
             _ => "",
         }
@@ -773,6 +790,7 @@ impl LopKind {
         match self {
             LopKind::Stage => "/root",
             LopKind::Xform => "/root/geo/prim",
+            LopKind::Material => "/root/materials/material",
             _ => "",
         }
     }
@@ -781,7 +799,7 @@ impl LopKind {
 // ---- the graph ----------------------------------------------------------------
 
 /// One LOP node.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LopNode {
     pub id: u32,
     pub kind: String,
@@ -1372,6 +1390,60 @@ fn eval_step(
                     AttrValue::Rel(vec![material.clone()]),
                 );
             }
+            Ok(stage)
+        }
+        LopKind::Material => {
+            let mut stage = input(&step.name)?;
+            let path = if step.name.trim().is_empty() {
+                "/root/materials/material".to_string()
+            } else {
+                step.name.trim().to_string()
+            };
+            let number = |index: usize, fallback: f32| value(&step.values, index, fallback);
+            let mut material = Prim::new(&path, "Material");
+            // A material points at the shader that makes its surface.
+            material.attributes.insert(
+                "outputs:surface".to_string(),
+                AttrValue::Rel(vec![format!("{path}/Surface")]),
+            );
+            let mut shader = Prim::new(&format!("{path}/Surface"), "Shader");
+            shader.attributes.insert(
+                "info:id".to_string(),
+                AttrValue::Token("UsdPreviewSurface".to_string()),
+            );
+            shader.attributes.insert(
+                "inputs:diffuseColor".to_string(),
+                AttrValue::Color3f(number(0, 0.8), number(1, 0.8), number(2, 0.8)),
+            );
+            shader.attributes.insert(
+                "inputs:roughness".to_string(),
+                AttrValue::Float(number(3, 0.5)),
+            );
+            shader.attributes.insert(
+                "inputs:metallic".to_string(),
+                AttrValue::Float(number(4, 0.0)),
+            );
+            shader.attributes.insert(
+                "inputs:specular".to_string(),
+                AttrValue::Float(number(5, 1.0)),
+            );
+            shader.attributes.insert(
+                "inputs:emissiveColor".to_string(),
+                AttrValue::Color3f(number(6, 0.0), number(7, 0.0), number(8, 0.0)),
+            );
+            shader.attributes.insert(
+                "inputs:opacity".to_string(),
+                AttrValue::Float(number(9, 1.0)),
+            );
+            // A shading graph turns the inputs into the whole material.
+            if !step.file.trim().is_empty() {
+                shader.attributes.insert(
+                    "string stream:shader".to_string(),
+                    AttrValue::Text(step.file.clone()),
+                );
+            }
+            stage.root_mut().set_prim(material);
+            stage.root_mut().set_prim(shader);
             Ok(stage)
         }
         LopKind::Switch => {

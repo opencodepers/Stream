@@ -1,0 +1,12 @@
+{
+  "name": "lambert_60",
+  "op": "shade",
+  "base_color": [0.5, 0.5, 0.5],
+  "roughness": 1.0,
+  "metallic": 0.0,
+  "specular": 0.0,
+  "surface": { "normal": [0, 1, 0], "view": [0, 1, 0] },
+  "lights": [{ "direction": [0.866025, 0.5, 0], "intensity": 1.0 }],
+  "tolerance": 0.001,
+  "color": [0.25, 0.25, 0.25]
+}

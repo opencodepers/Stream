@@ -1,0 +1,18 @@
+{
+  "name": "metallic_highlight",
+  "op": "specular",
+  "normal": [0, 1, 0],
+  "view": [0, 1, 0],
+  "f0": 0.9,
+  "cases": [
+    { "roughness": 0.02, "light": [0, 1, 0] },
+    { "roughness": 0.02, "light": [0.258819, 0.965926, 0] },
+    { "roughness": 1.0, "light": [0, 1, 0] },
+    { "roughness": 1.0, "light": [0.258819, 0.965926, 0] }
+  ],
+  "ratios": [
+    { "a": 1, "b": 0, "max": 0.01 },
+    { "a": 3, "b": 2, "min": 0.1 },
+    { "a": 0, "b": 2, "min": 10.0 }
+  ]
+}

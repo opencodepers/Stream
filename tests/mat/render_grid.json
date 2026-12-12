@@ -1,0 +1,16 @@
+{
+  "name": "render_grid",
+  "op": "render",
+  "size": [24, 16],
+  "base_color": [0.8, 0.4, 0.2],
+  "roughness": 1.0,
+  "metallic": 0.0,
+  "specular": 0.0,
+  "grid": { "columns": 20, "rows": 12, "half_width": 2.0, "half_height": 1.0 },
+  "camera": { "eye": [0, 0, 2.4], "target": [0, 0, 0], "fov": 70 },
+  "lights": [{ "direction": [0, 0, 1], "intensity": 1.0 }],
+  "triangles": 480,
+  "pixels": [
+    { "x": 12, "y": 8, "rgb": [0.8, 0.4, 0.2] }
+  ]
+}

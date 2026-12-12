@@ -1,0 +1,11 @@
+{
+  "name": "bad_output",
+  "op": "bad_output",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "values": [1.0, 0.0, 0.0] },
+      { "id": 2, "kind": "Output", "inputs": [1] }
+    ],
+    "output": 2
+  }
+}

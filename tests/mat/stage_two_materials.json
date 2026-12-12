@@ -1,0 +1,50 @@
+{
+  "name": "stage_two_materials",
+  "op": "stage",
+  "size": [64, 64],
+  "camera": { "eye": [0, 0, 9], "target": [0, 0, 0], "fov": 45 },
+  "lights": [{ "direction": [0, 0, 1], "intensity": 1.0 }],
+  "default": [0.1, 0.1, 0.5],
+  "lop_graph": {
+    "nodes": [
+      { "id": 1, "kind": "Stage", "name": "stage" },
+      { "id": 2, "kind": "Xform", "name": "/root/geo/left", "attribute": "Cube", "inputs": [1], "values": [-2.4, 0, 0, 0, 0, 0, 1, 1, 1] },
+      { "id": 3, "kind": "Xform", "name": "/root/geo/middle", "attribute": "Cube", "inputs": [2], "values": [0, 0, 0, 0, 0, 0, 1, 1, 1] },
+      { "id": 4, "kind": "Xform", "name": "/root/geo/right", "attribute": "Cube", "inputs": [3], "values": [2.4, 0, 0, 0, 0, 0, 1, 1, 1] },
+      { "id": 5, "kind": "Material", "name": "/root/materials/red", "inputs": [4], "values": [0.9, 0.1, 0.1, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] },
+      { "id": 6, "kind": "Material", "name": "/root/materials/green", "inputs": [5], "values": [0.1, 0.8, 0.2, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] },
+      { "id": 7, "kind": "Assign Material", "name": "/root/materials/red", "path": "left", "inputs": [6] },
+      { "id": 8, "kind": "Assign Material", "name": "/root/materials/green", "path": "right", "inputs": [7] }
+    ],
+    "output": 8
+  },
+  "bindings": {
+    "/root/geo/left": "/root/materials/red",
+    "/root/geo/right": "/root/materials/green"
+  },
+  "attributes": {
+    "/root/materials/red": {
+      "outputs:surface": ["/root/materials/red/Surface"]
+    },
+    "/root/materials/red/Surface": {
+      "info:id": "UsdPreviewSurface",
+      "inputs:diffuseColor": [0.9, 0.1, 0.1],
+      "inputs:roughness": 1.0,
+      "inputs:metallic": 0.0,
+      "inputs:opacity": 1.0
+    },
+    "/root/materials/green/Surface": {
+      "inputs:diffuseColor": [0.1, 0.8, 0.2],
+      "inputs:specular": 0.0
+    }
+  },
+  "materials": 2,
+  "material_paths": ["/root/materials/green", "/root/materials/red"],
+  "shaded_prims": 3,
+  "stage_triangles": 36,
+  "pixels": [
+    { "x": 10, "y": 32, "rgb": [0.9, 0.1, 0.1] },
+    { "x": 32, "y": 32, "rgb": [0.1, 0.1, 0.5] },
+    { "x": 54, "y": 32, "rgb": [0.1, 0.8, 0.2] }
+  ]
+}

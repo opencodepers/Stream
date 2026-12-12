@@ -1,0 +1,10 @@
+{
+  "name": "unknown_node",
+  "op": "unknown",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "values": [0.0, 0.0, 0.0] }
+    ],
+    "output": 1
+  }
+}

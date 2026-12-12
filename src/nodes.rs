@@ -82,6 +82,9 @@ pub enum NodeKind {
     LopNetwork,
     /// A COP network: an ordered graph of image operators that cooks a picture.
     CopNetwork,
+    /// A material network: a shading graph that answers the quantities a
+    /// surface needs.
+    MatNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -617,6 +620,7 @@ impl NodeKind {
             NodeKind::ChopNetwork => "CHOP Network",
             NodeKind::LopNetwork => "LOP Network",
             NodeKind::CopNetwork => "COP Network",
+            NodeKind::MatNetwork => "Material Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2707,6 +2711,16 @@ fn eval_cop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     }
 }
 
+/// A material network describes a surface, not geometry: it passes its input
+/// straight on. The graph is compiled so a broken material says so at cook time.
+fn eval_mat_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let _ = crate::shader::compile(p);
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => Geometry::new(),
+    }
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3225,6 +3239,13 @@ for point in geo.points():
             category: Category::Modifier,
             params: vec![text("Name", "lop"), text("LOP graph", "")],
             eval: eval_lop_network,
+        },
+        NodeDef {
+            kind: NodeKind::MatNetwork,
+            label: "Material Network",
+            category: Category::Modifier,
+            params: vec![text("Name", "mat"), text("Material graph", "")],
+            eval: eval_mat_network,
         },
         NodeDef {
             kind: NodeKind::CopNetwork,

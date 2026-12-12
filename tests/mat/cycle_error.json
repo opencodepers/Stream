@@ -1,0 +1,12 @@
+{
+  "name": "cycle_error",
+  "op": "cycle",
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Normalize", "inputs": [2] },
+      { "id": 2, "kind": "Normalize", "inputs": [1] },
+      { "id": 3, "kind": "Output", "inputs": [2] }
+    ],
+    "output": 3
+  }
+}

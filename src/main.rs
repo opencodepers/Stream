@@ -39,6 +39,9 @@ mod lop;
 #[cfg(test)]
 mod lop_scenarios;
 mod lucide;
+#[cfg(test)]
+mod mat_scenarios;
+mod matrender;
 mod network;
 mod nodes;
 mod panes;
@@ -48,6 +51,7 @@ mod pop;
 mod pop_scenarios;
 mod python;
 mod render;
+mod shader;
 mod shelf;
 mod sim;
 #[cfg(test)]
@@ -90,6 +94,9 @@ fn main() -> eframe::Result<()> {
     let mut vop_bench = false;
     let mut chop_bench = false;
     let mut cop_bench = false;
+    let mut mat_bench = false;
+    let mut mat_render: Option<String> = None;
+    let mut mat_stage: Option<String> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -144,6 +151,22 @@ fn main() -> eframe::Result<()> {
             "--cop-bench" => {
                 cop_bench = true;
                 index += 1;
+            }
+            "--mat-bench" => {
+                mat_bench = true;
+                index += 1;
+            }
+            "--mat-render" => {
+                if let Some(path) = args.get(index + 1) {
+                    mat_render = Some(path.clone());
+                }
+                index += 2;
+            }
+            "--mat-stage" => {
+                if let Some(path) = args.get(index + 1) {
+                    mat_stage = Some(path.clone());
+                }
+                index += 2;
             }
             "--lop-bench" => {
                 lop_bench = true;
@@ -248,6 +271,11 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --cop-bench     time a 10 node COP graph at 1024x1024 and a radius 20 blur"
                 );
+                println!("  --mat-bench     time a 512x512 quad and a 50,000 triangle shade");
+                println!(
+                    "  --mat-render <out.png>  shade SOP geometry with a material and write it"
+                );
+                println!("  --mat-stage <out.png>   shade a LOP stage and write it");
                 println!("  --lop-bench     time a 10 node LOP graph and a flatten of 100 prims");
                 println!(
                     "  --lop-flatten <graph.json> <out.usda>  cook a LOP graph, flatten it and write the file"
@@ -308,6 +336,22 @@ fn main() -> eframe::Result<()> {
     }
     if cop_bench {
         cop_benchmark();
+        return Ok(());
+    }
+    if mat_bench {
+        mat_benchmark();
+        return Ok(());
+    }
+    if let Some(path) = mat_render {
+        if let Err(error) = mat_render_sop(&path) {
+            eprintln!("MAT render failed: {error}");
+        }
+        return Ok(());
+    }
+    if let Some(path) = mat_stage {
+        if let Err(error) = mat_render_stage(&path) {
+            eprintln!("MAT stage render failed: {error}");
+        }
         return Ok(());
     }
     if lop_bench {
@@ -755,6 +799,298 @@ fn lop_benchmark() {
         read,
         parsed.prims.len()
     );
+}
+
+/// The two lights the demos and the bench use: a warm key and a cool fill.
+fn demo_lights() -> [crate::shader::Light; 2] {
+    [
+        crate::shader::Light::new(
+            glam::Vec3::new(0.5, 0.8, 0.45).normalize(),
+            glam::Vec3::new(1.0, 0.96, 0.9),
+            1.15,
+        ),
+        crate::shader::Light::new(
+            glam::Vec3::new(-0.7, 0.25, 0.3).normalize(),
+            glam::Vec3::new(0.8, 0.88, 1.0),
+            0.4,
+        ),
+    ]
+}
+
+/// Shade the SOP geometry Stream already makes: a grid, a box and a sphere,
+/// each with its own material, and write the frame as a PNG.
+fn mat_render_sop(path: &str) -> Result<(), String> {
+    use crate::graph::Graph as SceneGraph;
+    use crate::matrender::{self, Camera};
+    use crate::nodes::NodeKind;
+    use crate::shader::{self, SurfaceShader};
+
+    let mut scene = SceneGraph::new();
+    let grid = scene.add_node(NodeKind::Grid, [0.0, 0.0]);
+    let box_node = scene.add_node(NodeKind::Box, [2.0, 0.0]);
+    let sphere_node = scene.add_node(NodeKind::Sphere, [4.0, 0.0]);
+    let grid_geometry = scene
+        .evaluate_node(grid)
+        .ok_or_else(|| "the grid did not cook".to_string())?;
+    let box_geometry = scene
+        .evaluate_node(box_node)
+        .ok_or_else(|| "the box did not cook".to_string())?;
+    let sphere_geometry = scene
+        .evaluate_node(sphere_node)
+        .ok_or_else(|| "the sphere did not cook".to_string())?;
+
+    // A checker floor, a metal box and a ceramic sphere. The floor is a real
+    // shading graph; the other two are one Principled surface each.
+    let checker = SurfaceShader::compile(&shader::Graph::default_graph())?;
+    let metal = SurfaceShader::compile(&shader::principled_graph(
+        glam::Vec3::new(0.9, 0.62, 0.28),
+        0.32,
+        0.6,
+        1.0,
+    ))?;
+    let ceramic = SurfaceShader::compile(&shader::principled_graph(
+        glam::Vec3::new(0.22, 0.55, 0.62),
+        0.3,
+        0.0,
+        1.0,
+    ))?;
+
+    let meshes = vec![
+        matrender::mesh_from_geometry(&grid_geometry, checker).transformed(
+            glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::new(5.0, 1.0, 5.0),
+                glam::Quat::IDENTITY,
+                glam::Vec3::new(0.0, -1.0, 0.0),
+            ),
+        ),
+        matrender::mesh_from_geometry(&box_geometry, metal).transformed(
+            glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::splat(0.9),
+                glam::Quat::from_rotation_y(0.5),
+                glam::Vec3::new(-1.1, -0.55, 0.2),
+            ),
+        ),
+        matrender::mesh_from_geometry(&sphere_geometry, ceramic).transformed(
+            glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::splat(0.85),
+                glam::Quat::IDENTITY,
+                glam::Vec3::new(1.1, -0.55, -0.2),
+            ),
+        ),
+    ];
+    let camera = Camera {
+        eye: glam::Vec3::new(0.6, 2.2, 4.6),
+        target: glam::Vec3::new(0.0, -0.4, 0.0),
+        up: glam::Vec3::Y,
+        fov_y: 42f32.to_radians(),
+    };
+    let (frame, stats) = matrender::render(
+        &meshes,
+        &camera,
+        &demo_lights(),
+        glam::Vec3::splat(0.05),
+        640,
+        400,
+    );
+    frame.write_png(std::path::Path::new(path))?;
+    println!(
+        "MAT SOP render: {} meshes, {} triangles, {}x{}, {:.1} ms",
+        stats.materials, stats.triangles, stats.width, stats.height, stats.milliseconds
+    );
+    println!(
+        "MAT SOP centre pixel: {:.3} {:.3} {:.3} -> bytes {} {} {}",
+        frame.at(320, 200).x,
+        frame.at(320, 200).y,
+        frame.at(320, 200).z,
+        frame.byte(320, 200, 0),
+        frame.byte(320, 200, 1),
+        frame.byte(320, 200, 2)
+    );
+    println!("MAT wrote {path}");
+    Ok(())
+}
+
+/// A LOP stage with three prims and two materials, shaded the way the stage
+/// says: each prim uses the material its `material:binding` names, and a prim
+/// with no binding uses the default.
+fn mat_render_stage(path: &str) -> Result<(), String> {
+    use crate::lop::{self, LopKind, LopNode};
+    use crate::matrender::{self, Camera};
+    use crate::shader::{self, SurfaceShader};
+
+    let xform = |id: u32, prim_path: &str, kind: &str, x: f32| LopNode {
+        id,
+        kind: LopKind::Xform.name().to_string(),
+        name: prim_path.to_string(),
+        attribute: kind.to_string(),
+        inputs: vec![Some(id - 1)],
+        values: vec![x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ..LopNode::default()
+    };
+    let material = |id: u32, prim_path: &str, values: Vec<f32>, graph: &str| LopNode {
+        id,
+        kind: LopKind::Material.name().to_string(),
+        name: prim_path.to_string(),
+        path: graph.to_string(),
+        inputs: vec![Some(id - 1)],
+        values,
+        ..LopNode::default()
+    };
+    let assign = |id: u32, material_path: &str, rule: &str| LopNode {
+        id,
+        kind: LopKind::AssignMaterial.name().to_string(),
+        name: material_path.to_string(),
+        path: rule.to_string(),
+        inputs: vec![Some(id - 1)],
+        ..LopNode::default()
+    };
+    let graph = lop::Graph {
+        nodes: vec![
+            LopNode {
+                id: 1,
+                kind: LopKind::Stage.name().to_string(),
+                name: "stage".to_string(),
+                ..LopNode::default()
+            },
+            xform(2, "/root/geo/left", "Cube", -2.4),
+            xform(3, "/root/geo/middle", "Cube", 0.0),
+            xform(4, "/root/geo/right", "Sphere", 2.4),
+            material(
+                5,
+                "/root/materials/metal",
+                vec![0.92, 0.66, 0.32, 0.32, 0.6, 1.0, 0.0, 0.0, 0.0, 1.0],
+                "",
+            ),
+            material(
+                6,
+                "/root/materials/checker",
+                vec![0.8, 0.8, 0.8, 0.4, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                &shader::Graph::default_graph().to_text(),
+            ),
+            assign(7, "/root/materials/metal", "left"),
+            assign(8, "/root/materials/checker", "right"),
+        ],
+        output: Some(8),
+    };
+    let stage = lop::eval_graph(&graph, None)?;
+    let default = SurfaceShader::fixed(shader::Shaded::diffuse(glam::Vec3::new(0.75, 0.2, 0.22)));
+    let (meshes, stage_stats) = matrender::scene_from_stage(&stage, &default);
+    let camera = Camera {
+        eye: glam::Vec3::new(0.0, 0.6, 7.0),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_y: 45f32.to_radians(),
+    };
+    let (frame, stats) = matrender::render(
+        &meshes,
+        &camera,
+        &demo_lights(),
+        glam::Vec3::splat(0.05),
+        640,
+        400,
+    );
+    frame.write_png(std::path::Path::new(path))?;
+    println!(
+        "MAT stage: {} prims, {} shaded, {} materials, {} triangles, {:.1} ms",
+        stage_stats.prims,
+        stage_stats.shaded,
+        stage_stats.materials,
+        stats.triangles,
+        stats.milliseconds
+    );
+    let found = matrender::materials_of(&stage);
+    println!(
+        "MAT materials: {} ({})",
+        found.len(),
+        found
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let composed = stage.compose();
+    for (prim_path, prim) in &composed {
+        let binding = match prim.attributes.get("material:binding") {
+            Some(lop::AttrValue::Rel(targets)) => targets.join(","),
+            _ => "-".to_string(),
+        };
+        println!("MAT prim {prim_path} ({}) binding {binding}", prim.kind);
+    }
+    println!(
+        "MAT stage pixels: left {:?} middle {:?} right {:?}",
+        frame
+            .at(90, 200)
+            .to_array()
+            .map(|value| (value * 100.0).round() / 100.0),
+        frame
+            .at(320, 200)
+            .to_array()
+            .map(|value| (value * 100.0).round() / 100.0),
+        frame
+            .at(540, 200)
+            .to_array()
+            .map(|value| (value * 100.0).round() / 100.0)
+    );
+    println!("MAT wrote {path}");
+    Ok(())
+}
+
+/// One quad at 512x512 with one Principled surface, three runs, then a 50,000
+/// triangle mesh at the same size.
+fn mat_benchmark() {
+    use crate::matrender::{self, Camera};
+    use crate::shader::{self, SurfaceShader};
+    let material = SurfaceShader::compile(&shader::principled_graph(
+        glam::Vec3::new(0.6, 0.6, 0.6),
+        0.4,
+        0.0,
+        1.0,
+    ))
+    .expect("the bench material compiles");
+    let camera = Camera {
+        eye: glam::Vec3::new(0.0, 0.0, 2.0),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_y: 90f32.to_radians(),
+    };
+    for run in 1..=3 {
+        let mesh = matrender::quad(2.0, material.clone());
+        let (frame, stats) = matrender::render(
+            &[mesh],
+            &camera,
+            &demo_lights(),
+            glam::Vec3::splat(0.05),
+            512,
+            512,
+        );
+        println!(
+            "MAT quad 512x512 run {run}: {} triangles, 1 material, {:.1} ms, centre {:.3} {:.3} {:.3}",
+            stats.triangles,
+            stats.milliseconds,
+            frame.at(256, 256).x,
+            frame.at(256, 256).y,
+            frame.at(256, 256).z
+        );
+    }
+    for run in 1..=3 {
+        let mesh = matrender::grid_mesh(200, 125, 2.0, 1.25, material.clone());
+        let (frame, stats) = matrender::render(
+            &[mesh],
+            &camera,
+            &demo_lights(),
+            glam::Vec3::splat(0.05),
+            512,
+            512,
+        );
+        println!(
+            "MAT 50,000 triangles 512x512 run {run}: {} triangles, {:.1} ms, centre {:.3} {:.3} {:.3}",
+            stats.triangles,
+            stats.milliseconds,
+            frame.at(256, 256).x,
+            frame.at(256, 256).y,
+            frame.at(256, 256).z
+        );
+    }
 }
 
 /// A ten node COP graph at 1024x1024, then a radius 20 blur at the same size.

@@ -1,0 +1,17 @@
+{
+  "name": "fresnel_ends",
+  "op": "value",
+  "tolerance": 0.001,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Fresnel", "values": [1.5] },
+      { "id": 2, "kind": "Principled", "inputs": [null, null, null, null, null, null, null], "values": [] },
+      { "id": 3, "kind": "Output", "inputs": [2] }
+    ],
+    "output": 3
+  },
+  "cases": [
+    { "node": 1, "float": 0.04, "surface": { "normal": [0, 1, 0], "view": [0, 1, 0] } },
+    { "node": 1, "float": 0.919, "surface": { "normal": [0, 1, 0], "view": [0.999848, 0.017452, 0] } }
+  ]
+}
