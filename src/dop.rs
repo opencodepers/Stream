@@ -312,7 +312,7 @@ pub struct Collider {
 
 impl Collider {
     /// Push a sphere out of the collider and reflect its velocity.
-    fn resolve(
+    pub fn resolve(
         &self,
         position: Vec3,
         velocity: Vec3,
@@ -338,20 +338,35 @@ impl Collider {
                 if distance >= radius {
                     return (position, velocity, false);
                 }
-                let normal = if distance > 1e-6 {
-                    delta / distance
-                } else {
-                    Vec3::Y
-                };
-                let surface = self.center + closest + normal * radius;
-                let inward = velocity.dot(normal);
-                let mut out_velocity = velocity;
-                if inward < 0.0 {
-                    out_velocity -= normal * (inward * (1.0 + restitution));
-                    let tangent = out_velocity - normal * out_velocity.dot(normal);
-                    out_velocity -= tangent * friction.clamp(0.0, 1.0);
+                if distance <= 1e-6 {
+                    // Deep inside the box: leave through the nearest face, so
+                    // the body never stays inside a thick collider.
+                    let gaps = half - Vec3::new(offset.x.abs(), offset.y.abs(), offset.z.abs());
+                    let axis = if gaps.x <= gaps.y && gaps.x <= gaps.z {
+                        0
+                    } else if gaps.y <= gaps.z {
+                        1
+                    } else {
+                        2
+                    };
+                    let sign = if offset[axis] < 0.0 { -1.0 } else { 1.0 };
+                    let mut normal = Vec3::ZERO;
+                    normal[axis] = sign;
+                    let mut surface = self.center + offset;
+                    surface[axis] = sign * (half[axis] + radius);
+                    return (
+                        surface,
+                        bounce_away(velocity, normal, restitution, friction),
+                        true,
+                    );
                 }
-                (surface, out_velocity, true)
+                let normal = delta / distance;
+                let surface = self.center + closest + normal * radius;
+                (
+                    surface,
+                    bounce_away(velocity, normal, restitution, friction),
+                    true,
+                )
             }
             None => {
                 let direct = self.center.distance(position);
@@ -363,17 +378,26 @@ impl Collider {
                     return (position, velocity, false);
                 }
                 let surface = self.center + normal * (self.radius + radius);
-                let inward = velocity.dot(normal);
-                let mut out_velocity = velocity;
-                if inward < 0.0 {
-                    out_velocity -= normal * (inward * (1.0 + restitution));
-                    let tangent = out_velocity - normal * out_velocity.dot(normal);
-                    out_velocity -= tangent * friction.clamp(0.0, 1.0);
-                }
-                (surface, out_velocity, true)
+                (
+                    surface,
+                    bounce_away(velocity, normal, restitution, friction),
+                    true,
+                )
             }
         }
     }
+}
+
+/// Reflect the inward part of a velocity and damp the tangential part.
+fn bounce_away(velocity: Vec3, normal: Vec3, restitution: f32, friction: f32) -> Vec3 {
+    let inward = velocity.dot(normal);
+    let mut out = velocity;
+    if inward < 0.0 {
+        out -= normal * (inward * (1.0 + restitution));
+        let tangent = out - normal * out.dot(normal);
+        out -= tangent * friction.clamp(0.0, 1.0);
+    }
+    out
 }
 
 /// Read the collider points of input 1. A point is a sphere with `radius` or
