@@ -1037,39 +1037,70 @@ fn project(velocity: &mut [Vec3], grid: &Grid, iterations: usize) {
 
 // ---- ripple solver ------------------------------------------------------------
 
-/// A damped 2D wave equation on a square heightfield. Input points act as
-/// sources; with no input, one source sits at the centre. The solver
-/// sub-steps to keep the wave speed stable at every resolution.
-pub fn ripple(input: Option<&Geometry>, p: &Values) -> Geometry {
-    let time = p.f(0).max(0.0);
-    let resolution = p.iv(1).clamp(16, 256) as usize;
-    let size = p.f(2).clamp(0.5, 20.0);
-    let speed = p.f(3).clamp(0.1, 30.0);
-    let damping = p.f(4).clamp(0.8, 1.0);
-    let source_radius = p.f(5).clamp(0.05, 2.0);
-    let amplitude = p.f(6).clamp(0.0, 10.0);
+/// The damped 2D wave field on a square heightfield. The Ripple SOP rebuilds
+/// it from time zero on every cook; a DOP object keeps the same field between
+/// frames, so the solver is written once and stepped by whoever owns it.
+#[derive(Clone, Debug)]
+pub struct RippleField {
+    pub resolution: usize,
+    pub size: f32,
+    pub speed: f32,
+    pub damping: f32,
+    pub source_radius: f32,
+    pub amplitude: f32,
+    pub height: Vec<f32>,
+    pub velocity: Vec<f32>,
+}
 
-    let sources: Vec<Vec2> = match input.filter(|geo| !geo.positions.is_empty()) {
-        Some(geometry) => geometry
-            .positions
-            .iter()
-            .map(|position| Vec2::new(position.x, position.z))
-            .collect(),
-        None => vec![Vec2::ZERO],
-    };
-    let spacing = size / (resolution.saturating_sub(1)) as f32;
-    let dt = 1.0 / 60.0;
-    // A five-point Laplacian is stable while c*dt/spacing stays below 0.7.
-    let substeps = (speed * dt / (spacing * 0.5)).ceil().max(1.0) as usize;
-    let sub_dt = dt / substeps as f32;
-    let coefficient = speed * speed * sub_dt * sub_dt / (spacing * spacing);
-    let steps = (time * 60.0).ceil().clamp(0.0, 600.0) as usize;
+impl RippleField {
+    pub fn new(
+        resolution: usize,
+        size: f32,
+        speed: f32,
+        damping: f32,
+        source_radius: f32,
+        amplitude: f32,
+    ) -> Self {
+        let resolution = resolution.clamp(16, 256);
+        Self {
+            resolution,
+            size: size.clamp(0.5, 20.0),
+            speed: speed.clamp(0.1, 30.0),
+            damping: damping.clamp(0.8, 1.0),
+            source_radius: source_radius.clamp(0.05, 2.0),
+            amplitude: amplitude.clamp(0.0, 10.0),
+            height: vec![0.0; resolution * resolution],
+            velocity: vec![0.0; resolution * resolution],
+        }
+    }
 
-    let mut height = vec![0.0f32; resolution * resolution];
-    let mut velocity = vec![0.0f32; resolution * resolution];
-    for _ in 0..steps {
+    /// Rebuild a field from stored arrays, as a DOP state does on resume.
+    pub fn restore(&mut self, height: &[f32], velocity: &[f32]) {
+        let count = (self.resolution * self.resolution).min(height.len());
+        for index in 0..count {
+            self.height[index] = height[index];
+        }
+        let count = (self.resolution * self.resolution).min(velocity.len());
+        for index in 0..count {
+            self.velocity[index] = velocity[index];
+        }
+    }
+
+    pub fn spacing(&self) -> f32 {
+        self.size / (self.resolution.saturating_sub(1)) as f32
+    }
+
+    /// Advance the field by `dt` seconds. The step is sub-stepped so the
+    /// five-point Laplacian stays stable at every resolution and wave speed.
+    pub fn advance(&mut self, dt: f32, sources: &[Vec2]) {
+        let resolution = self.resolution;
+        let spacing = self.spacing();
+        let dt = dt.clamp(0.0, 0.25);
+        let substeps = (self.speed * dt / (spacing * 0.5)).ceil().max(1.0) as usize;
+        let sub_dt = dt / substeps as f32;
+        let coefficient = self.speed * self.speed * sub_dt * sub_dt / (spacing * spacing);
         for _ in 0..substeps {
-            for source in &sources {
+            for source in sources {
                 let centre = (resolution as f32 - 1.0) * 0.5;
                 let min_x = (source.x / spacing + centre).floor() as isize - 2;
                 let max_x = (source.x / spacing + centre).ceil() as isize + 2;
@@ -1080,85 +1111,123 @@ pub fn ripple(input: Option<&Geometry>, p: &Values) -> Geometry {
                         let px = (x as f32 - (resolution as f32 - 1.0) * 0.5) * spacing;
                         let pz = (z as f32 - (resolution as f32 - 1.0) * 0.5) * spacing;
                         let distance = Vec2::new(px - source.x, pz - source.y).length();
-                        let falloff =
-                            (-(distance * distance) / (source_radius * source_radius)).exp();
-                        height[(z as usize) * resolution + x as usize] +=
-                            amplitude * falloff * sub_dt;
+                        let falloff = (-(distance * distance)
+                            / (self.source_radius * self.source_radius))
+                            .exp();
+                        self.height[(z as usize) * resolution + x as usize] +=
+                            self.amplitude * falloff * sub_dt;
                     }
                 }
             }
             for z in 1..resolution - 1 {
                 for x in 1..resolution - 1 {
                     let index = z * resolution + x;
-                    let laplacian = height[index - 1]
-                        + height[index + 1]
-                        + height[index - resolution]
-                        + height[index + resolution]
-                        - 4.0 * height[index];
-                    velocity[index] = (velocity[index] + coefficient * laplacian) * damping;
+                    let laplacian = self.height[index - 1]
+                        + self.height[index + 1]
+                        + self.height[index - resolution]
+                        + self.height[index + resolution]
+                        - 4.0 * self.height[index];
+                    self.velocity[index] =
+                        (self.velocity[index] + coefficient * laplacian) * self.damping;
                 }
             }
-            for index in 0..height.len() {
-                height[index] += velocity[index];
+            for index in 0..self.height.len() {
+                self.height[index] += self.velocity[index];
             }
             // Fixed edges reflect the wave back into the field.
             for x in 0..resolution {
-                height[x] = 0.0;
-                velocity[x] = 0.0;
+                self.height[x] = 0.0;
+                self.velocity[x] = 0.0;
                 let bottom = (resolution - 1) * resolution + x;
-                height[bottom] = 0.0;
-                velocity[bottom] = 0.0;
+                self.height[bottom] = 0.0;
+                self.velocity[bottom] = 0.0;
             }
             for z in 0..resolution {
                 let left = z * resolution;
                 let right = left + resolution - 1;
-                height[left] = 0.0;
-                velocity[left] = 0.0;
-                height[right] = 0.0;
-                velocity[right] = 0.0;
+                self.height[left] = 0.0;
+                self.velocity[left] = 0.0;
+                self.height[right] = 0.0;
+                self.velocity[right] = 0.0;
             }
         }
     }
 
-    let mut out = Geometry::with_capacity(
-        resolution * resolution,
-        (resolution - 1) * (resolution - 1) * 2,
-    );
-    for z in 0..resolution {
-        for x in 0..resolution {
-            let position = Vec3::new(
-                (x as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
-                height[z * resolution + x],
-                (z as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
-            );
-            let value = height[z * resolution + x];
-            let color = Vec3::new(0.12, 0.32, 0.65)
-                .lerp(Vec3::new(0.55, 0.82, 1.0), value.clamp(0.0, 1.0) * 0.75);
-            out.add_point(position, Vec3::Y, color, 1.0);
+    /// The field as a heightfield grid with `height`, `ripple` and
+    /// `wave_velocity` attributes and rebuilt normals.
+    pub fn geometry(&self) -> Geometry {
+        let resolution = self.resolution;
+        let spacing = self.spacing();
+        let height = &self.height;
+        let velocity = &self.velocity;
+        let mut out = Geometry::with_capacity(
+            resolution * resolution,
+            (resolution - 1) * (resolution - 1) * 2,
+        );
+        for z in 0..resolution {
+            for x in 0..resolution {
+                let position = Vec3::new(
+                    (x as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
+                    height[z * resolution + x],
+                    (z as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
+                );
+                let value = height[z * resolution + x];
+                let color = Vec3::new(0.12, 0.32, 0.65)
+                    .lerp(Vec3::new(0.55, 0.82, 1.0), value.clamp(0.0, 1.0) * 0.75);
+                out.add_point(position, Vec3::Y, color, 1.0);
+            }
         }
-    }
-    let stride = resolution as u32;
-    for z in 0..resolution as u32 - 1 {
-        for x in 0..resolution as u32 - 1 {
-            let a = z * stride + x;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            out.add_tri(a, b, d);
-            out.add_tri(a, d, c);
+        let stride = resolution as u32;
+        for z in 0..resolution as u32 - 1 {
+            for x in 0..stride - 1 {
+                let a = z * stride + x;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                out.add_tri(a, b, d);
+                out.add_tri(a, d, c);
+            }
         }
+        out.attributes
+            .floats
+            .insert("height".to_string(), height.clone());
+        out.attributes
+            .floats
+            .insert("ripple".to_string(), height.clone());
+        out.attributes
+            .floats
+            .insert("wave_velocity".to_string(), velocity.clone());
+        out.compute_normals();
+        out
     }
-    out.attributes
-        .floats
-        .insert("height".to_string(), height.clone());
-    out.attributes
-        .floats
-        .insert("ripple".to_string(), height.clone());
-    out.attributes
-        .floats
-        .insert("wave_velocity".to_string(), velocity);
-    out.compute_normals();
-    out
+}
+
+/// A damped 2D wave equation on a square heightfield. Input points act as
+/// sources; with no input, one source sits at the centre. The solver
+/// sub-steps to keep the wave speed stable at every resolution.
+pub fn ripple(input: Option<&Geometry>, p: &Values) -> Geometry {
+    let time = p.f(0).max(0.0);
+    let resolution = p.iv(1).clamp(16, 256) as usize;
+    let size = p.f(2);
+    let speed = p.f(3);
+    let damping = p.f(4);
+    let source_radius = p.f(5);
+    let amplitude = p.f(6);
+
+    let sources: Vec<Vec2> = match input.filter(|geo| !geo.positions.is_empty()) {
+        Some(geometry) => geometry
+            .positions
+            .iter()
+            .map(|position| Vec2::new(position.x, position.z))
+            .collect(),
+        None => vec![Vec2::ZERO],
+    };
+    let steps = (time * 60.0).ceil().clamp(0.0, 600.0) as usize;
+    let mut field = RippleField::new(resolution, size, speed, damping, source_radius, amplitude);
+    for _ in 0..steps {
+        field.advance(1.0 / 60.0, &sources);
+    }
+    field.geometry()
 }
 
 #[cfg(test)]

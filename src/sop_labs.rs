@@ -1465,76 +1465,124 @@ fn resample_polyline(points: &[Vec3], segments: usize) -> Vec<Vec3> {
     out
 }
 
-/// A verlet cable. The first and last points are pinned by default; the rest
-/// fall under gravity and keep their rest length with distance constraints.
-pub fn wire(
-    geo: &Geometry,
-    time: f32,
-    segments: u32,
-    gravity: f32,
-    stiffness: f32,
-    iterations: u32,
-    pin_start: bool,
-    pin_end: bool,
-    elasticity: f32,
-    plasticity: f32,
-    collider_radius: f32,
-    collider_center: Vec3,
-    colliders: &[(Vec3, f32)],
-) -> Geometry {
-    if geo.point_count() < 2 {
-        return geo.clone();
+/// The state of one verlet cable. The Wire SOP steps it from time zero on
+/// every cook; a DOP wire object keeps the same state between frames, so the
+/// solver is written once and stepped by whoever owns it.
+#[derive(Clone, Debug)]
+pub struct WireCable {
+    /// Anchor positions, used by the pins and by the plasticity rest lengths.
+    pub base: Vec<Vec3>,
+    pub points: Vec<Vec3>,
+    pub previous: Vec<Vec3>,
+    pub rest: Vec<f32>,
+    pub pin_start: bool,
+    pub pin_end: bool,
+}
+
+impl WireCable {
+    /// Resample the input polyline to `segments` spans and start at rest.
+    pub fn resampled(positions: &[Vec3], segments: usize, pin_start: bool, pin_end: bool) -> Self {
+        let base = resample_polyline(positions, segments);
+        let rest = base
+            .windows(2)
+            .map(|pair| pair[0].distance(pair[1]))
+            .collect();
+        Self {
+            points: base.clone(),
+            previous: base.clone(),
+            base,
+            rest,
+            pin_start,
+            pin_end,
+        }
     }
-    let count = segments.clamp(2, 256) as usize;
-    let base = resample_polyline(&geo.positions, count);
-    let mut points = base.clone();
-    let mut previous = base.clone();
-    let mut rest: Vec<f32> = base
-        .windows(2)
-        .map(|pair| pair[0].distance(pair[1]))
-        .collect();
-    let steps = (time.max(0.0) * 60.0).round().clamp(0.0, 360.0) as usize;
-    let dt = 1.0 / 60.0;
-    let stiffness = stiffness.clamp(0.0, 1.0) * elasticity.clamp(0.0, 1.0);
-    let plasticity = plasticity.clamp(0.0, 1.0);
-    let collider_radius = collider_radius.max(0.0);
-    for _ in 0..steps {
-        for index in 1..points.len().saturating_sub(1) {
-            let velocity = (points[index] - previous[index]) * 0.995;
-            previous[index] = points[index];
-            points[index] += velocity + Vec3::Y * gravity * dt * dt;
+
+    /// Rebuild a cable from stored arrays, as a DOP state does on resume.
+    pub fn restore(
+        base: Vec<Vec3>,
+        points: Vec<Vec3>,
+        previous: Vec<Vec3>,
+        rest: Vec<f32>,
+        pin_start: bool,
+        pin_end: bool,
+    ) -> Self {
+        let mut out = Self {
+            points,
+            previous,
+            rest,
+            base,
+            pin_start,
+            pin_end,
+        };
+        let count = out.points.len();
+        out.previous.resize(count, Vec3::ZERO);
+        out.base.resize(count, Vec3::ZERO);
+        if out.rest.len() + 1 < count {
+            out.rest.resize(count.saturating_sub(1), 0.0);
+        }
+        out
+    }
+
+    /// One frame of `dt` seconds: gravity, distance constraints, pins,
+    /// plasticity and collision with the floor, a sphere and collider points.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        dt: f32,
+        gravity: f32,
+        stiffness: f32,
+        iterations: u32,
+        plasticity: f32,
+        collider_radius: f32,
+        collider_center: Vec3,
+        colliders: &[(Vec3, f32)],
+    ) {
+        if self.points.len() < 2 {
+            return;
+        }
+        let stiffness = stiffness.clamp(0.0, 1.0);
+        let plasticity = plasticity.clamp(0.0, 1.0);
+        let collider_radius = collider_radius.max(0.0);
+        for index in 1..self.points.len().saturating_sub(1) {
+            let velocity = (self.points[index] - self.previous[index]) * 0.995;
+            self.previous[index] = self.points[index];
+            self.points[index] += velocity + Vec3::Y * gravity * dt * dt;
         }
         for _ in 0..iterations.clamp(1, 32) {
-            for index in 0..points.len() - 1 {
-                let delta = points[index + 1] - points[index];
-                let distance = delta.length().max(1e-6);
-                let correction = delta * ((distance - rest[index]) / distance) * 0.5 * stiffness;
-                if !(index == 0 && pin_start) {
-                    points[index] += correction;
+            for index in 0..self.points.len() - 1 {
+                if index >= self.rest.len() {
+                    break;
                 }
-                if !(index + 1 == points.len() - 1 && pin_end) {
-                    points[index + 1] -= correction;
+                let delta = self.points[index + 1] - self.points[index];
+                let distance = delta.length().max(1e-6);
+                let correction =
+                    delta * ((distance - self.rest[index]) / distance) * 0.5 * stiffness;
+                if !(index == 0 && self.pin_start) {
+                    self.points[index] += correction;
+                }
+                if !(index + 1 == self.points.len() - 1 && self.pin_end) {
+                    self.points[index + 1] -= correction;
                 }
                 // Plasticity: a stretch past ten percent slowly becomes the
                 // new rest length, so the wire keeps part of the deformation.
                 if plasticity > 0.0 {
-                    let distance = points[index].distance(points[index + 1]);
-                    let stretch = (distance - rest[index]) / rest[index].max(1e-6);
+                    let distance = self.points[index].distance(self.points[index + 1]);
+                    let stretch = (distance - self.rest[index]) / self.rest[index].max(1e-6);
                     if stretch.abs() > 0.1 {
-                        rest[index] += (distance - rest[index]) * plasticity * 0.05;
-                        rest[index] = rest[index].max(1e-4);
+                        self.rest[index] += (distance - self.rest[index]) * plasticity * 0.05;
+                        self.rest[index] = self.rest[index].max(1e-4);
                     }
                 }
             }
         }
-        if pin_start {
-            points[0] = base[0];
+        if self.pin_start && !self.base.is_empty() {
+            self.points[0] = self.base[0];
         }
-        if pin_end {
-            let last = points.len() - 1;
-            points[last] = base[last];
+        if self.pin_end && !self.base.is_empty() {
+            let last = self.points.len() - 1;
+            self.points[last] = self.base[last.min(self.base.len() - 1)];
         }
-        for point in &mut points {
+        for point in &mut self.points {
             point.y = point.y.max(0.0);
             if collider_radius > 0.0 {
                 let offset = *point - collider_center;
@@ -1556,6 +1604,58 @@ pub fn wire(
             }
         }
     }
+
+    /// Stretch per segment, with a trailing pad so it has one value per point.
+    pub fn tension(&self) -> Vec<f32> {
+        (0..self.points.len().saturating_sub(1))
+            .map(|index| {
+                self.points[index].distance(self.points[index + 1])
+                    / self.rest.get(index).copied().unwrap_or(1.0).max(1e-6)
+                    - 1.0
+            })
+            .chain(std::iter::once(0.0))
+            .collect()
+    }
+}
+
+/// A verlet cable. The first and last points are pinned by default; the rest
+/// fall under gravity and keep their rest length with distance constraints.
+#[allow(clippy::too_many_arguments)]
+pub fn wire(
+    geo: &Geometry,
+    time: f32,
+    segments: u32,
+    gravity: f32,
+    stiffness: f32,
+    iterations: u32,
+    pin_start: bool,
+    pin_end: bool,
+    elasticity: f32,
+    plasticity: f32,
+    collider_radius: f32,
+    collider_center: Vec3,
+    colliders: &[(Vec3, f32)],
+) -> Geometry {
+    if geo.point_count() < 2 {
+        return geo.clone();
+    }
+    let count = segments.clamp(2, 256) as usize;
+    let mut cable = WireCable::resampled(&geo.positions, count, pin_start, pin_end);
+    let steps = (time.max(0.0) * 60.0).round().clamp(0.0, 360.0) as usize;
+    let stiffness = stiffness.clamp(0.0, 1.0) * elasticity.clamp(0.0, 1.0);
+    for _ in 0..steps {
+        cable.step(
+            1.0 / 60.0,
+            gravity,
+            stiffness,
+            iterations,
+            plasticity,
+            collider_radius,
+            collider_center,
+            colliders,
+        );
+    }
+    let points = cable.points.clone();
     let mut out = Geometry::with_capacity(points.len(), 0);
     for position in &points {
         out.add_point(*position, Vec3::Y, Vec3::ONE, 1.0);
@@ -1564,14 +1664,10 @@ pub fn wire(
         .map(|index| Vec3::new(index as f32 / (points.len().max(2) - 1) as f32, 0.0, 0.0))
         .collect();
     out.attributes.vectors.insert("uv".to_string(), uv);
-    let tension: Vec<f32> = (0..points.len().saturating_sub(1))
-        .map(|index| points[index].distance(points[index + 1]) / rest[index].max(1e-6) - 1.0)
-        .chain(std::iter::once(0.0))
-        .collect();
     out.attributes
         .floats
-        .insert("wire_tension".to_string(), tension);
-    let mut rest_points = rest;
+        .insert("wire_tension".to_string(), cable.tension());
+    let mut rest_points = cable.rest;
     rest_points.push(0.0);
     out.attributes
         .floats
