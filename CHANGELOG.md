@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- The VOP network. A VOP Network SOP node holds a graph of typed nodes and wires
+  in a text parameter, so it saves and reopens with the scene. The graph is
+  compiled once into a topological order and then run for every point or every
+  primitive; each output writes a named attribute, so `Cd`, `N`, `P`,
+  `f@amount`, `v@dir` and `c@tint` all work, and `Cd`, `N` and `P` reach the
+  built-in arrays. Eighteen nodes ship: Constant (float, vector, colour),
+  Parameter (the bound attribute, `P`, `N`, the point number or the primitive
+  number), Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length,
+  Noise, Ramp, Mix, Compare, Switch, Sin, Cos and Pow. A Parameter node reads the
+  attribute named by the node's Input attribute parameter, so one graph runs on
+  any geometry. A wire that would make a loop is refused. A VOP Network pane
+  prints the result of the last cook, lists the nodes, edits the selected node's
+  type, inputs and values, adds and deletes nodes, and edits the outputs. The
+  ramp had a real bug, found by the hand computed scenario: it interpolated
+  every segment from the first stop instead of the previous one. Thirteen unit
+  tests in `src/vop.rs`, nine scenario files in `tests/vop/`, a `--vop-bench`
+  run and `docs/VOP.md` cover it. `docs/PARITY.md` is now 106 done and 182
+  missing.
 - The FEM network. A FEM Network SOP node fills a closed surface, or a box, with
   tetrahedra at a chosen resolution and simulates them as one body: rest and
   current node positions, velocities, lumped masses and a tetrahedron index

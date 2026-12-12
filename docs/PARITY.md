@@ -70,8 +70,9 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**14 UI panes**; **1 node context** (SOP, with DOP, POP and FEM network nodes
-that hold solver objects, particles and tetrahedral bodies); **251 tests**.
+**15 UI panes**; **1 node context** (SOP, with DOP, POP, FEM and VOP network
+nodes that hold solver objects, particles, tetrahedral bodies and node graphs);
+**265 tests**.
 
 ---
 
@@ -190,7 +191,8 @@ tests in `src/vex/tests.rs`.
 | VEX in CHOPs | VEX CHOP | None | Missing | L |
 | VEX in COPs | VEX generator and filter | None | Missing | L |
 | CVEX context | Snippet and fur CVEX | None | Missing | L |
-| VOP networks | Visual VEX networks compiled to VEX | None | Missing | XL |
+| VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`) | Done | - |
+| VOP node library | About 500 VOP and VEX nodes | 18 nodes: Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos and Pow. No wrangle, texture, geometry, volume or shading VOP, and no VEX code generation (`src/vop.rs`) | Missing | XL |
 | VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
 | Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
@@ -427,7 +429,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | OBJ context | Object network | None | Missing | XL |
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
-| VOP context | Shader and VEX networks | None | Missing | XL |
+| VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
 | LOP context | USD stage network | None | Missing | XL |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | None | Missing | XL |
@@ -523,7 +525,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 15 | 14 |
 | DOPs and simulation | 17 | 16 |
-| VEX | 15 | 8 |
+| VEX | 16 | 8 |
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 6 | 13 |
 | COPs | 0 | 10 |
@@ -532,21 +534,23 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Materials and shaders | 3 | 14 |
 | Render output | 5 | 16 |
 | Animation | 5 | 11 |
-| UI | 19 | 22 |
+| UI | 20 | 21 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **104** | **182** |
+| **Total** | **106** | **181** |
 
-Total rows: **286**. Done: **104**. Missing: **182**.
+Total rows: **287**. Done: **106**. Missing: **181**.
 
 The five largest gaps in plain terms:
 
-1. Seven of Houdini's nine node contexts do not exist here: LOP, VOP, CHOP,
-   COP, TOP, OBJ and APEX. A DOP network exists as one SOP node with its own
-   objects and microsolver chain, not as a separate graph context.
+1. Six of Houdini's nine node contexts do not exist here: LOP, CHOP, COP,
+   TOP, OBJ and APEX. DOP, POP, FEM and VOP exist as one SOP node each, with
+   their own objects, particles, bodies or node graph, not as separate graph
+   contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
-   compiled code, no POP/DOP/CHOP/COP/CVEX contexts, and no VOPs or shaders.
+   compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks
+   exist as their own SOP node and graph, not as VEX code.
 3. There is no Python and no HOM. Houdini's main scripting and pipeline layer
    is absent.
 4. The standalone solvers are single SOPs with no constraints. The DOP network

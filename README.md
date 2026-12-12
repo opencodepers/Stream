@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 286 capabilities: **104 done** and **182 missing**, each with the Stream file or the
+lists 287 capabilities: **106 done** and **181 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -286,6 +286,16 @@ state file per frame that resumes bit for bit. The output is the deformed surfac
 geometry with a normal per vertex, so it caches and renders, and its own pane shows the
 tet count, the pin count, the body table and the chain. See [docs/FEM.md](docs/FEM.md). It
 has no attach, fuse, target or self-collision, and its tet mesh follows a grid.
+
+The **VOP Network** node is a real node graph: typed input and output sockets, wires
+between the nodes, and one evaluation per point or per primitive that writes a real
+attribute. It ships 18 nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot,
+Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos and Pow), it reads a
+named input attribute per point so a graph works on any geometry, and it writes `Cd`, `N`,
+`P`, `f@name` and `v@name`. The graph lives in the node and saves with the scene, and its
+pane prints the result, lists the nodes, edits the selected node's type, parameters and
+wires, and adds nodes. See [docs/VOP.md](docs/VOP.md). It has no VEX code generation, no
+wrangle node and no shading VOP.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no
