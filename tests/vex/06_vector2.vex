@@ -1,0 +1,7 @@
+// @run points
+// @expect length@0 = 10
+// @expect result@0 = 14
+vector2 a = {3, 4};
+vector2 b = a * 2;
+@length = length(b);
+@result = b.x + b.y;

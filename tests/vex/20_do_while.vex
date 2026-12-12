@@ -1,0 +1,7 @@
+// @run points
+// @expect result@0 = 3
+int i = 0;
+do {
+    i++;
+} while (i < 3);
+@result = i;

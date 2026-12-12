@@ -1,0 +1,5 @@
+// @run points
+// @expect P@2 = 5 5 5
+// @expect result@0 = 1
+setpointattrib(0, "P", 2, {5, 5, 5});
+@result = 1;

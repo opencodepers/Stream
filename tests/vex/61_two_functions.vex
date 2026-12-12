@@ -1,0 +1,9 @@
+// @run points
+// @expect result@0 = 11
+float double_value(float x) {
+    return x * 2;
+}
+float add_one(float x) {
+    return x + 1;
+}
+@result = double_value(5.0) + add_one(0.0);

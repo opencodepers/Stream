@@ -1,0 +1,6 @@
+// @run vertices
+// @expect vertex@0 = 0
+// @expect vertex@1 = 1
+// @expect px@1 = 1
+@vertex = @vtxnum;
+@px = @P.x;

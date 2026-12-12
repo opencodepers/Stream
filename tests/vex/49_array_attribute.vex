@@ -1,0 +1,5 @@
+// @run points
+// @expect arr@0 = [1, 2, 9]
+float a[] = {1, 2, 3};
+a[2] = 9;
+@arr = a;

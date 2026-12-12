@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 0 1 0
+vector a[] = {{1, 0, 0}, {0, 1, 0}};
+@result = a[1];

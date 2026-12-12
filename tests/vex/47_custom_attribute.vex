@@ -1,0 +1,4 @@
+// @run points
+// @expect weight@0 = 1
+// @expect weight@1 = 3
+@weight = @P.x * 2 + 1;

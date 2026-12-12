@@ -1,0 +1,5 @@
+// @run points
+// @expect range@0 = 1
+// @expect stable@0 = 1
+@range = (rand(42) >= 0 && rand(42) < 1) ? 1 : 0;
+@stable = (rand(42) == rand(42)) ? 1 : 0;

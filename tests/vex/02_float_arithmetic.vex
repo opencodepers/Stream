@@ -1,0 +1,5 @@
+// @run points
+// @expect result@0 = 3.25
+float a = 1.5;
+float b = 2;
+@result = a * b + 0.25;

@@ -1,0 +1,6 @@
+// @run points
+// @expect result@0 = 2530
+// @expect result@1 = 2531
+// @expect seconds@0 = 1
+@result = @ptnum + @numpt * 10 + @Frame * 100;
+@seconds = @Time;

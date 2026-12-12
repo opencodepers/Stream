@@ -1,0 +1,9 @@
+// @run points
+// @expect result@0 = 6
+float x = 1;
+float y = 0;
+{
+    float x = 5;
+    y = x;
+}
+@result = y + x;

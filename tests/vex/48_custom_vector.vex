@@ -1,0 +1,3 @@
+// @run points
+// @expect dir@1 = 1 0 0
+@dir = normalize(@P + {0.001, 0, 0});

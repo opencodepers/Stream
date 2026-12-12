@@ -1,0 +1,5 @@
+// @run points
+// @expect result@0 = 20
+int a = 1 << 4;
+int b = 32 >> 3;
+@result = a + b;

@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 72
+string s = "hello";
+@result = find(s, "ll") + strlen(substr(s, 1, 3)) + atoi("42") + atof("2.5") * 10;

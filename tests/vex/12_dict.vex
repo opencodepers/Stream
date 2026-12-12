@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 3
+dict d = {"a": 1, "b": 2};
+@result = d["a"] + d["b"];

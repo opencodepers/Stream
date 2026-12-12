@@ -1,0 +1,5 @@
+// @run points
+// @expect result@0 = 0 1 0
+// @expect count@0 = 3
+@result = point(0, "P", 2);
+@count = npoints(0);

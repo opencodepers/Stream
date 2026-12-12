@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 5
+string a[] = split("a,b,c", ",");
+@result = strlen(join(a, "-"));

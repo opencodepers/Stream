@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 20
+// @expect result@1 = 41
+@result = @id + @pscale * 10 + @uv.x;

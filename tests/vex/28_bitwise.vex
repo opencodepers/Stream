@@ -1,0 +1,6 @@
+// @run points
+// @expect result@0 = 572
+int a = 6 & 3;
+int b = 6 | 3;
+int c = 6 ^ 3;
+@result = a + b * 10 + c * 100;

@@ -1,0 +1,6 @@
+// @run points
+// @expect result@0 = [12, 2, 3]
+vector v = {1, 2, 3};
+float z = v.z;
+v.x = 9;
+@result = {v.x + z, v.y, v.z};

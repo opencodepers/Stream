@@ -1,0 +1,5 @@
+// @run points
+// @expect scalar@0 = 2.5
+// @expect vector@0 = 5 10 15
+@scalar = lerp(0.0, 10.0, 0.25);
+@vector = lerp({0, 0, 0}, {10, 20, 30}, 0.5);

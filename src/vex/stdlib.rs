@@ -1,0 +1,1035 @@
+//! The VEX standard library: maths, noise, strings, channels and geometry.
+
+use std::collections::BTreeMap;
+
+use glam::{Vec2, Vec3, Vec4};
+use noise::{NoiseFn, Perlin};
+
+use super::eval::{AttrKind, Class, Interp};
+use super::{Type, Value, VexError};
+use crate::attributes::Attributes;
+use crate::geometry::Geometry;
+
+thread_local! {
+    static PERLIN: Perlin = Perlin::new(1337);
+}
+
+fn noise3(point: Vec3) -> f64 {
+    PERLIN.with(|noise| {
+        let value = noise.get([point.x as f64, point.y as f64, point.z as f64]);
+        (value + 1.0) * 0.5
+    })
+}
+
+impl<'a> Interp<'a> {
+    pub(super) fn builtin(&mut self, name: &str, args: Vec<Value>) -> Result<Value, VexError> {
+        match name {
+            "float" => {
+                let value = args.first().cloned().unwrap_or(Value::Float(0.0));
+                value.coerce(&Type::Float).map_err(|m| self.rt(m))
+            }
+            "int" => {
+                let value = args.first().cloned().unwrap_or(Value::Int(0));
+                value.coerce(&Type::Int).map_err(|m| self.rt(m))
+            }
+            "string" => {
+                let value = args.first().cloned().unwrap_or(Value::Str(String::new()));
+                Ok(Value::Str(display_value(&value)))
+            }
+            "vector" | "vector3" => match args.len() {
+                0 => Ok(Value::Vec3(Vec3::ZERO)),
+                1 => Ok(Value::Vec3(self.vec3(&args[0])?)),
+                3 => Ok(Value::Vec3(Vec3::new(
+                    self.num(&args[0])? as f32,
+                    self.num(&args[1])? as f32,
+                    self.num(&args[2])? as f32,
+                ))),
+                _ => Err(self.rt("vector() takes 0, 1 or 3 arguments")),
+            },
+            "vector2" => match args.len() {
+                0 => Ok(Value::Vec2(Vec2::ZERO)),
+                1 => Ok(Value::Vec2(self.vec2(&args[0])?)),
+                2 => Ok(Value::Vec2(Vec2::new(
+                    self.num(&args[0])? as f32,
+                    self.num(&args[1])? as f32,
+                ))),
+                _ => Err(self.rt("vector2() takes 0, 1 or 2 arguments")),
+            },
+            "vector4" => match args.len() {
+                0 => Ok(Value::Vec4(Vec4::ZERO)),
+                1 => Ok(Value::Vec4(self.vec4(&args[0])?)),
+                4 => Ok(Value::Vec4(Vec4::new(
+                    self.num(&args[0])? as f32,
+                    self.num(&args[1])? as f32,
+                    self.num(&args[2])? as f32,
+                    self.num(&args[3])? as f32,
+                ))),
+                _ => Err(self.rt("vector4() takes 0, 1 or 4 arguments")),
+            },
+            "matrix3" => {
+                if args.is_empty() {
+                    return Ok(Value::Mat3([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+                }
+                if args.len() == 9 {
+                    let mut matrix = [0.0; 9];
+                    for (slot, value) in matrix.iter_mut().zip(&args) {
+                        *slot = self.num(value)?;
+                    }
+                    return Ok(Value::Mat3(matrix));
+                }
+                Err(self.rt("matrix3() takes 0 or 9 arguments"))
+            }
+            "matrix2" => {
+                if args.is_empty() {
+                    return Ok(Value::Mat2([1.0, 0.0, 0.0, 1.0]));
+                }
+                if args.len() == 4 {
+                    let mut matrix = [0.0; 4];
+                    for (slot, value) in matrix.iter_mut().zip(&args) {
+                        *slot = self.num(value)?;
+                    }
+                    return Ok(Value::Mat2(matrix));
+                }
+                Err(self.rt("matrix2() takes 0 or 4 arguments"))
+            }
+            "length" => {
+                let value = args
+                    .first()
+                    .ok_or_else(|| self.rt("length needs a value"))?;
+                Ok(Value::Float(match value {
+                    Value::Vec2(v) => v.length() as f64,
+                    Value::Vec3(v) => v.length() as f64,
+                    Value::Vec4(v) => v.length() as f64,
+                    other => self.num(other)?.abs(),
+                }))
+            }
+            "distance" => {
+                let a = self.arg(&args, 0, "distance needs two values")?;
+                let b = self.arg(&args, 1, "distance needs two values")?;
+                Ok(Value::Float((self.vec3(a)? - self.vec3(b)?).length() as f64))
+            }
+            "normalize" => {
+                let value = self.vec3(self.arg(&args, 0, "normalize needs a vector")?)?;
+                let length = value.length();
+                Ok(Value::Vec3(if length > 0.0 {
+                    value / length
+                } else {
+                    Vec3::ZERO
+                }))
+            }
+            "dot" => {
+                let a = self.vec3(self.arg(&args, 0, "dot needs two vectors")?)?;
+                let b = self.vec3(self.arg(&args, 1, "dot needs two vectors")?)?;
+                Ok(Value::Float(a.dot(b) as f64))
+            }
+            "cross" => {
+                let a = self.vec3(self.arg(&args, 0, "cross needs two vectors")?)?;
+                let b = self.vec3(self.arg(&args, 1, "cross needs two vectors")?)?;
+                Ok(Value::Vec3(a.cross(b)))
+            }
+            "lerp" => {
+                let a = self.arg(&args, 0, "lerp needs three values")?;
+                let b = self.arg(&args, 1, "lerp needs three values")?;
+                let t = self.num(self.arg(&args, 2, "lerp needs three values")?)?;
+                Ok(
+                    if matches!(a, Value::Vec3(_) | Value::Array(_))
+                        || matches!(b, Value::Vec3(_) | Value::Array(_))
+                    {
+                        let a = self.vec3(a)?;
+                        let b = self.vec3(b)?;
+                        Value::Vec3(a + (b - a) * t as f32)
+                    } else {
+                        Value::Float(self.num(a)? + (self.num(b)? - self.num(a)?) * t)
+                    },
+                )
+            }
+            "fit" => {
+                let value = self.num(self.arg(&args, 0, "fit needs five values")?)?;
+                let old_min = self.num(self.arg(&args, 1, "fit needs five values")?)?;
+                let old_max = self.num(self.arg(&args, 2, "fit needs five values")?)?;
+                let new_min = self.num(self.arg(&args, 3, "fit needs five values")?)?;
+                let new_max = self.num(self.arg(&args, 4, "fit needs five values")?)?;
+                let t = if old_max == old_min {
+                    0.0
+                } else {
+                    (value - old_min) / (old_max - old_min)
+                };
+                Ok(Value::Float(new_min + (new_max - new_min) * t))
+            }
+            "fit01" => {
+                let value = self.num(self.arg(&args, 0, "fit01 needs three values")?)?;
+                let new_min = self.num(self.arg(&args, 1, "fit01 needs three values")?)?;
+                let new_max = self.num(self.arg(&args, 2, "fit01 needs three values")?)?;
+                Ok(Value::Float(new_min + (new_max - new_min) * value))
+            }
+            "clamp" => {
+                let value = self.arg(&args, 0, "clamp needs three values")?.clone();
+                let low = self.num(self.arg(&args, 1, "clamp needs three values")?)?;
+                let high = self.num(self.arg(&args, 2, "clamp needs three values")?)?;
+                Ok(map_value(&value, |v| v.clamp(low, high)))
+            }
+            "abs" => {
+                let value = self.arg(&args, 0, "abs needs a value")?;
+                if let Value::Int(value) = value {
+                    Ok(Value::Int(value.abs()))
+                } else {
+                    Ok(map_value(value, f64::abs))
+                }
+            }
+            "floor" => Ok(map_value(
+                self.arg(&args, 0, "floor needs a value")?,
+                f64::floor,
+            )),
+            "ceil" => Ok(map_value(
+                self.arg(&args, 0, "ceil needs a value")?,
+                f64::ceil,
+            )),
+            "round" => Ok(map_value(
+                self.arg(&args, 0, "round needs a value")?,
+                f64::round,
+            )),
+            "frac" => Ok(map_value(self.arg(&args, 0, "frac needs a value")?, |v| {
+                v - v.floor()
+            })),
+            "sqrt" => Ok(map_value(
+                self.arg(&args, 0, "sqrt needs a value")?,
+                f64::sqrt,
+            )),
+            "sin" => Ok(map_value(
+                self.arg(&args, 0, "sin needs a value")?,
+                f64::sin,
+            )),
+            "cos" => Ok(map_value(
+                self.arg(&args, 0, "cos needs a value")?,
+                f64::cos,
+            )),
+            "tan" => Ok(map_value(
+                self.arg(&args, 0, "tan needs a value")?,
+                f64::tan,
+            )),
+            "asin" => Ok(map_value(
+                self.arg(&args, 0, "asin needs a value")?,
+                f64::asin,
+            )),
+            "acos" => Ok(map_value(
+                self.arg(&args, 0, "acos needs a value")?,
+                f64::acos,
+            )),
+            "atan" => Ok(map_value(
+                self.arg(&args, 0, "atan needs a value")?,
+                f64::atan,
+            )),
+            "atan2" => {
+                let y = self.num(self.arg(&args, 0, "atan2 needs two values")?)?;
+                let x = self.num(self.arg(&args, 1, "atan2 needs two values")?)?;
+                Ok(Value::Float(y.atan2(x)))
+            }
+            "pow" => {
+                let base = self.arg(&args, 0, "pow needs two values")?;
+                let exponent = self.num(self.arg(&args, 1, "pow needs two values")?)?;
+                Ok(map_value(base, |v| v.powf(exponent)))
+            }
+            "min" => self.min_max(&args, true),
+            "max" => self.min_max(&args, false),
+            "exp" => Ok(map_value(
+                self.arg(&args, 0, "exp needs a value")?,
+                f64::exp,
+            )),
+            "log" => Ok(map_value(self.arg(&args, 0, "log needs a value")?, f64::ln)),
+            "radians" => Ok(map_value(
+                self.arg(&args, 0, "radians needs a value")?,
+                f64::to_radians,
+            )),
+            "degrees" => Ok(map_value(
+                self.arg(&args, 0, "degrees needs a value")?,
+                f64::to_degrees,
+            )),
+            "noise" => {
+                if args.len() < 3 {
+                    let point = self.vec3(self.arg(&args, 0, "noise needs a vector")?)?;
+                    Ok(Value::Float(noise3(point)))
+                } else {
+                    let point = Vec3::new(
+                        self.num(&args[0])? as f32,
+                        self.num(&args[1])? as f32,
+                        self.num(&args[2])? as f32,
+                    );
+                    Ok(Value::Float(noise3(point)))
+                }
+            }
+            "curlnoise" => {
+                let point = self.vec3(self.arg(&args, 0, "curlnoise needs a vector")?)?;
+                Ok(Value::Vec3(curl_noise(point)))
+            }
+            "rand" => {
+                if let Some(seed) = args.first() {
+                    Ok(Value::Float(seed_random(seed)))
+                } else {
+                    Ok(Value::Float(self.random()))
+                }
+            }
+            "ch" | "chf" => {
+                let name = self.str(&args, 0)?;
+                Ok(Value::Float(self.channel(name).unwrap_or(0.0)))
+            }
+            "chi" => {
+                let name = self.str(&args, 0)?;
+                Ok(Value::Int(self.channel(name).unwrap_or(0.0) as i64))
+            }
+            "chv" => {
+                let name = self.str(&args, 0)?;
+                let value = self.channel(name).unwrap_or(0.0) as f32;
+                Ok(Value::Vec3(Vec3::splat(value)))
+            }
+            "chiramp" => {
+                let name = self.str(&args, 0)?.to_string();
+                let position =
+                    self.num(self.arg(&args, 1, "chiramp needs a name and a position")?)?;
+                let end_name = format!("{name}_end");
+                let start = self.channel(&name).unwrap_or(0.0);
+                let end = self.channel(&end_name).unwrap_or(start);
+                let position = position.clamp(0.0, 1.0);
+                Ok(Value::Float(start + (end - start) * position))
+            }
+            "sprintf" => self.sprintf(&args),
+            "strlen" => Ok(Value::Int(self.str(&args, 0)?.chars().count() as i64)),
+            "find" => {
+                let haystack = self.str(&args, 0)?;
+                let needle = self.str(&args, 1)?;
+                let start = match args.get(2) {
+                    Some(value) => self.num(value)?.max(0.0) as usize,
+                    None => 0,
+                };
+                let from_byte = haystack
+                    .char_indices()
+                    .nth(start)
+                    .map(|(index, _)| index)
+                    .unwrap_or(haystack.len());
+                match haystack[from_byte..].find(needle) {
+                    Some(index) => Ok(Value::Int(
+                        haystack[..from_byte + index].chars().count() as i64
+                    )),
+                    None => Ok(Value::Int(-1)),
+                }
+            }
+            "substr" => {
+                let text = self.str(&args, 0)?;
+                let start =
+                    self.num(self.arg(&args, 1, "substr needs a string and start")?)? as usize;
+                let length = match args.get(2) {
+                    Some(value) => Some(self.num(value)?.max(0.0) as usize),
+                    None => None,
+                };
+                let result: String = text
+                    .chars()
+                    .skip(start)
+                    .take(length.unwrap_or(usize::MAX))
+                    .collect();
+                Ok(Value::Str(result))
+            }
+            "split" => {
+                let text = self.str(&args, 0)?;
+                let separator = self.str(&args, 1)?;
+                let parts: Vec<Value> = if separator.is_empty() {
+                    text.chars().map(|c| Value::Str(c.to_string())).collect()
+                } else {
+                    text.split(separator)
+                        .map(|part| Value::Str(part.to_string()))
+                        .collect()
+                };
+                Ok(Value::Array(parts))
+            }
+            "join" => {
+                let values = self.arg(&args, 0, "join needs an array and a separator")?;
+                let values = values.as_array().map_err(|m| self.rt(m))?;
+                let separator = self.str(&args, 1)?;
+                Ok(Value::Str(
+                    values
+                        .iter()
+                        .map(display_value)
+                        .collect::<Vec<_>>()
+                        .join(separator),
+                ))
+            }
+            "tostring" => Ok(Value::Str(display_value(self.arg(
+                &args,
+                0,
+                "tostring needs a value",
+            )?))),
+            "atof" => Ok(Value::Float(
+                self.str(&args, 0)?.trim().parse::<f64>().unwrap_or(0.0),
+            )),
+            "atoi" => Ok(Value::Int(
+                self.str(&args, 0)?.trim().parse::<i64>().unwrap_or(0),
+            )),
+            "point" => self.read_geometry_point(&args),
+            "prim" => self.read_geometry_prim(&args),
+            "vertex" => self.read_geometry_vertex(&args),
+            "npoints" => {
+                let input = self.input_index(&args)?;
+                let _ = input;
+                Ok(Value::Int(self.input.positions.len() as i64))
+            }
+            "nprims" => {
+                let input = self.input_index(&args)?;
+                let _ = input;
+                Ok(Value::Int(self.input.tri_count() as i64))
+            }
+            "setpointattrib" => self.set_point_attrib(&args),
+            "setprimattrib" => self.set_prim_attrib(&args),
+            "setvertexattrib" => self.set_vertex_attrib(&args),
+            "setdetailattrib" => self.set_detail_attrib(&args),
+            _ => Err(self.rt(format!("unknown function {name}"))),
+        }
+    }
+
+    fn arg<'b>(
+        &self,
+        args: &'b [Value],
+        index: usize,
+        message: &str,
+    ) -> Result<&'b Value, VexError> {
+        args.get(index).ok_or_else(|| self.rt(message))
+    }
+
+    fn num(&self, value: &Value) -> Result<f64, VexError> {
+        value.as_f64().map_err(|m| self.rt(m))
+    }
+
+    fn vec2(&self, value: &Value) -> Result<Vec2, VexError> {
+        value.as_vec2().map_err(|m| self.rt(m))
+    }
+
+    fn vec3(&self, value: &Value) -> Result<Vec3, VexError> {
+        value.as_vec3().map_err(|m| self.rt(m))
+    }
+
+    fn vec4(&self, value: &Value) -> Result<Vec4, VexError> {
+        value.as_vec4().map_err(|m| self.rt(m))
+    }
+
+    fn str<'b>(&self, args: &'b [Value], index: usize) -> Result<&'b str, VexError> {
+        args.get(index)
+            .ok_or_else(|| self.rt("missing string argument"))?
+            .as_str()
+            .map_err(|m| self.rt(m))
+    }
+
+    fn min_max(&self, args: &[Value], minimum: bool) -> Result<Value, VexError> {
+        let a = self.arg(args, 0, "min/max need two values")?;
+        let b = self.arg(args, 1, "min/max need two values")?;
+        if let (Value::Int(a), Value::Int(b)) = (a, b) {
+            return Ok(Value::Int(if minimum { *a.min(b) } else { *a.max(b) }));
+        }
+        Ok(map_value(a, |v| {
+            if minimum {
+                v.min(self.num(b).unwrap_or(v))
+            } else {
+                v.max(self.num(b).unwrap_or(v))
+            }
+        }))
+    }
+
+    fn channel(&self, name: &str) -> Option<f64> {
+        self.context
+            .channels
+            .iter()
+            .find(|(channel, _)| channel == name)
+            .map(|(_, value)| *value)
+    }
+
+    fn input_index(&self, args: &[Value]) -> Result<i64, VexError> {
+        let input = self.num(self.arg(args, 0, "the input index is missing")?)?;
+        if input != 0.0 {
+            return Err(self.rt(format!(
+                "input {input} does not exist; only input 0 is wired"
+            )));
+        }
+        Ok(0)
+    }
+
+    fn read_geometry_point(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "point() needs an index")?)? as usize;
+        let value = read_point_named(&self.input, &name, index).map_err(|m| self.rt(m))?;
+        match args.get(3) {
+            Some(component) => {
+                let component = self.num(component)? as usize;
+                component_of(&value, component).map_err(|m| self.rt(m))
+            }
+            None => Ok(value),
+        }
+    }
+
+    fn read_geometry_prim(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "prim() needs an index")?)? as usize;
+        if index >= self.input.tri_count() {
+            return Err(self.rt(format!("primitive {index} does not exist")));
+        }
+        let value =
+            match name.as_str() {
+                "P" => {
+                    let points = prim_point_indices(&self.input, index);
+                    let mut center = Vec3::ZERO;
+                    for point in points {
+                        center += self
+                            .input
+                            .positions
+                            .get(point)
+                            .copied()
+                            .ok_or_else(|| self.rt(format!("point {point} does not exist")))?;
+                    }
+                    Value::Vec3(center / 3.0)
+                }
+                "N" => {
+                    let points = prim_point_indices(&self.input, index);
+                    let a = self.input.positions[points[0]];
+                    let b = self.input.positions[points[1]];
+                    let c = self.input.positions[points[2]];
+                    Value::Vec3((b - a).cross(c - a).normalize_or_zero())
+                }
+                "Cd" => read_custom(&self.input.prim_attributes, &name, index)
+                    .map_err(|m| self.rt(m))?,
+                other => read_custom(&self.input.prim_attributes, other, index)
+                    .map_err(|m| self.rt(m))?,
+            };
+        match args.get(3) {
+            Some(component) => {
+                let component = self.num(component)? as usize;
+                component_of(&value, component).map_err(|m| self.rt(m))
+            }
+            None => Ok(value),
+        }
+    }
+
+    fn read_geometry_vertex(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "vertex() needs an index")?)? as usize;
+        if index >= self.input.indices.len() {
+            return Err(self.rt(format!("vertex {index} does not exist")));
+        }
+        let value = match name.as_str() {
+            "P" => {
+                let point = self.input.indices[index] as usize;
+                Value::Vec3(
+                    self.input
+                        .positions
+                        .get(point)
+                        .copied()
+                        .ok_or_else(|| self.rt(format!("point {point} does not exist")))?,
+                )
+            }
+            "Cd" | "N" | "uv" => read_custom(&self.input.vertex_attributes, &name, index)
+                .or_else(|_| {
+                    read_point_named(&self.input, &name, self.input.indices[index] as usize)
+                })
+                .map_err(|m| self.rt(m))?,
+            other => {
+                read_custom(&self.input.vertex_attributes, other, index).map_err(|m| self.rt(m))?
+            }
+        };
+        match args.get(3) {
+            Some(component) => {
+                let component = self.num(component)? as usize;
+                component_of(&value, component).map_err(|m| self.rt(m))
+            }
+            None => Ok(value),
+        }
+    }
+
+    fn set_point_attrib(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "setpointattrib needs an index")?)? as usize;
+        let value = self.arg(args, 3, "setpointattrib needs a value")?.clone();
+        let count = self.out.positions.len();
+        if index >= count {
+            return Err(self.rt(format!("point {index} does not exist")));
+        }
+        match name.as_str() {
+            "P" => {
+                let position = self.vec3(&value)?;
+                self.out.positions[index] = position;
+            }
+            "Cd" => {
+                let color = self.vec3(&value)?;
+                if self.out.colors.len() < count {
+                    self.out.colors.resize(count, Vec3::ONE);
+                }
+                self.out.colors[index] = color;
+            }
+            "N" => {
+                let normal = self.vec3(&value)?;
+                if self.out.normals.len() < count {
+                    self.out.normals.resize(count, Vec3::Y);
+                }
+                self.out.normals[index] = normal;
+            }
+            "pscale" => {
+                if self.out.pscale.len() < count {
+                    self.out.pscale.resize(count, 1.0);
+                }
+                self.out.pscale[index] = self.num(&value)? as f32;
+            }
+            other => write_custom_at(&mut self.out.attributes, other, index, count, &value)
+                .map_err(|m| self.rt(m))?,
+        }
+        Ok(Value::Int(1))
+    }
+
+    fn set_prim_attrib(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "setprimattrib needs an index")?)? as usize;
+        let value = self.arg(args, 3, "setprimattrib needs a value")?.clone();
+        let count = self.out.tri_count();
+        if index >= count {
+            return Err(self.rt(format!("primitive {index} does not exist")));
+        }
+        if name == "P" || name == "N" {
+            return Err(self.rt(format!("{name} is read-only on a primitive")));
+        }
+        write_custom_at(&mut self.out.prim_attributes, &name, index, count, &value)
+            .map_err(|m| self.rt(m))?;
+        Ok(Value::Int(1))
+    }
+
+    fn set_vertex_attrib(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "setvertexattrib needs an index")?)? as usize;
+        let value = self.arg(args, 3, "setvertexattrib needs a value")?.clone();
+        let count = self.out.indices.len();
+        if index >= count {
+            return Err(self.rt(format!("vertex {index} does not exist")));
+        }
+        if name == "P" {
+            return Err(self.rt("P is read-only on a vertex; set it on the point"));
+        }
+        write_custom_at(&mut self.out.vertex_attributes, &name, index, count, &value)
+            .map_err(|m| self.rt(m))?;
+        Ok(Value::Int(1))
+    }
+
+    fn set_detail_attrib(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let value = if args.len() >= 4 {
+            self.arg(args, 3, "setdetailattrib needs a value")?.clone()
+        } else {
+            self.arg(args, 2, "setdetailattrib needs a value")?.clone()
+        };
+        write_custom_at(&mut self.out.detail_attributes, &name, 0, 1, &value)
+            .map_err(|m| self.rt(m))?;
+        Ok(Value::Int(1))
+    }
+
+    fn sprintf(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        let format = self.str(args, 0)?.to_string();
+        let mut output = String::new();
+        let mut chars = format.chars().peekable();
+        let mut argument = 1;
+        while let Some(character) = chars.next() {
+            if character != '%' {
+                output.push(character);
+                continue;
+            }
+            if chars.peek() == Some(&'%') {
+                chars.next();
+                output.push('%');
+                continue;
+            }
+            let mut left = false;
+            let mut zero = false;
+            loop {
+                match chars.peek() {
+                    Some('-') => {
+                        left = true;
+                        chars.next();
+                    }
+                    Some('0') => {
+                        zero = true;
+                        chars.next();
+                    }
+                    Some('+') | Some(' ') => {
+                        chars.next();
+                    }
+                    _ => break,
+                }
+            }
+            let mut width = String::new();
+            while let Some(next) = chars.peek() {
+                if next.is_ascii_digit() {
+                    width.push(*next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let mut precision = None;
+            if chars.peek() == Some(&'.') {
+                chars.next();
+                let mut digits = String::new();
+                while let Some(next) = chars.peek() {
+                    if next.is_ascii_digit() {
+                        digits.push(*next);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                precision = Some(digits.parse::<usize>().unwrap_or(0));
+            }
+            let specifier = chars
+                .next()
+                .ok_or_else(|| self.rt("sprintf format ends with %"))?;
+            let value = args
+                .get(argument)
+                .ok_or_else(|| self.rt("sprintf has too few arguments"))?;
+            argument += 1;
+            let text = match specifier {
+                'd' | 'i' => format!("{}", self.num(value)? as i64),
+                'f' => format!("{:.*}", precision.unwrap_or(6), self.num(value)?),
+                'g' => {
+                    let number = self.num(value)?;
+                    let mut text = format!("{number}");
+                    if let Some(precision) = precision {
+                        text = format!("{number:.precision$}");
+                    }
+                    text
+                }
+                'x' => format!("{:x}", self.num(value)? as i64),
+                'X' => format!("{:X}", self.num(value)? as i64),
+                'c' => char::from_u32(self.num(value)? as u32)
+                    .unwrap_or('?')
+                    .to_string(),
+                's' => display_value(value),
+                other => {
+                    return Err(self.rt(format!("unsupported sprintf conversion %{other}")));
+                }
+            };
+            let width = width.parse::<usize>().unwrap_or(0);
+            if text.len() >= width {
+                output.push_str(&text);
+            } else {
+                let pad = width - text.len();
+                if left {
+                    output.push_str(&text);
+                    output.extend(std::iter::repeat(' ').take(pad));
+                } else {
+                    let fill = if zero && matches!(specifier, 'd' | 'i' | 'f' | 'g' | 'x' | 'X') {
+                        '0'
+                    } else {
+                        ' '
+                    };
+                    output.extend(std::iter::repeat(fill).take(pad));
+                    output.push_str(&text);
+                }
+            }
+        }
+        Ok(Value::Str(output))
+    }
+}
+
+fn map_value(value: &Value, function: impl Fn(f64) -> f64) -> Value {
+    match value {
+        Value::Int(value) => Value::Float(function(*value as f64)),
+        Value::Float(value) => Value::Float(function(*value)),
+        Value::Vec2(value) => Value::Vec2(Vec2::new(
+            function(value.x as f64) as f32,
+            function(value.y as f64) as f32,
+        )),
+        Value::Vec3(value) => Value::Vec3(Vec3::new(
+            function(value.x as f64) as f32,
+            function(value.y as f64) as f32,
+            function(value.z as f64) as f32,
+        )),
+        Value::Vec4(value) => Value::Vec4(Vec4::new(
+            function(value.x as f64) as f32,
+            function(value.y as f64) as f32,
+            function(value.z as f64) as f32,
+            function(value.w as f64) as f32,
+        )),
+        other => Value::Float(function(other.as_f64().unwrap_or(0.0))),
+    }
+}
+
+fn component_of(value: &Value, index: usize) -> Result<Value, String> {
+    match value {
+        Value::Vec2(value) => match index {
+            0 => Ok(Value::Float(value.x as f64)),
+            1 => Ok(Value::Float(value.y as f64)),
+            _ => Err(format!("vector2 has no component {index}")),
+        },
+        Value::Vec3(value) => match index {
+            0 => Ok(Value::Float(value.x as f64)),
+            1 => Ok(Value::Float(value.y as f64)),
+            2 => Ok(Value::Float(value.z as f64)),
+            _ => Err(format!("vector has no component {index}")),
+        },
+        Value::Vec4(value) => match index {
+            0 => Ok(Value::Float(value.x as f64)),
+            1 => Ok(Value::Float(value.y as f64)),
+            2 => Ok(Value::Float(value.z as f64)),
+            3 => Ok(Value::Float(value.w as f64)),
+            _ => Err(format!("vector4 has no component {index}")),
+        },
+        Value::Float(value) if index == 0 => Ok(Value::Float(*value)),
+        Value::Int(value) if index == 0 => Ok(Value::Int(*value)),
+        other => Err(format!("{} has no component {index}", other.type_name())),
+    }
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::Int(value) => value.to_string(),
+        Value::Float(value) => {
+            if value.fract() == 0.0 && value.abs() < 1e15 {
+                format!("{value:.1}")
+            } else {
+                format!("{value}")
+            }
+        }
+        Value::Vec2(value) => format!(
+            "{{{}, {}}}",
+            format_number(value.x as f64),
+            format_number(value.y as f64)
+        ),
+        Value::Vec3(value) => format!(
+            "{{{}, {}, {}}}",
+            format_number(value.x as f64),
+            format_number(value.y as f64),
+            format_number(value.z as f64)
+        ),
+        Value::Vec4(value) => format!(
+            "{{{}, {}, {}, {}}}",
+            format_number(value.x as f64),
+            format_number(value.y as f64),
+            format_number(value.z as f64),
+            format_number(value.w as f64)
+        ),
+        Value::Mat2(value) => format!("{:?}", value),
+        Value::Mat3(value) => format!("{:?}", value),
+        Value::Str(value) => value.clone(),
+        Value::Dict(entries) => {
+            let body = entries
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", display_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{body}}}")
+        }
+        Value::Array(items) => format!(
+            "{{{}}}",
+            items
+                .iter()
+                .map(display_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        format!("{value}")
+    }
+}
+
+fn seed_random(value: &Value) -> f64 {
+    let seed = match value {
+        Value::Int(value) => *value as u64,
+        Value::Float(value) => value.to_bits(),
+        Value::Vec3(value) => {
+            value.x.to_bits() as u64
+                ^ (value.y.to_bits() as u64) << 21
+                ^ (value.z.to_bits() as u64) << 42
+        }
+        other => other.as_f64().unwrap_or(0.0).to_bits(),
+    };
+    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    state = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    state = (state ^ (state >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (state ^ (state >> 31)) as f64 / u64::MAX as f64
+}
+
+fn curl_noise(point: Vec3) -> Vec3 {
+    fn potential(point: Vec3) -> Vec3 {
+        Vec3::new(
+            noise3(point + Vec3::new(11.3, 0.0, 0.0)) as f32,
+            noise3(point + Vec3::new(0.0, 17.1, 0.0)) as f32,
+            noise3(point + Vec3::new(0.0, 0.0, 23.7)) as f32,
+        )
+    }
+    let step = 0.01;
+    let dx = (potential(point + Vec3::X * step) - potential(point - Vec3::X * step)) / (2.0 * step);
+    let dy = (potential(point + Vec3::Y * step) - potential(point - Vec3::Y * step)) / (2.0 * step);
+    let dz = (potential(point + Vec3::Z * step) - potential(point - Vec3::Z * step)) / (2.0 * step);
+    let curl = Vec3::new(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+    curl.normalize_or_zero()
+}
+
+fn read_custom(attributes: &Attributes, name: &str, index: usize) -> Result<Value, String> {
+    if let Some(value) = attributes
+        .floats
+        .get(name)
+        .and_then(|column| column.get(index))
+    {
+        return Ok(Value::Float(*value as f64));
+    }
+    if let Some(value) = attributes
+        .vectors
+        .get(name)
+        .and_then(|column| column.get(index))
+    {
+        return Ok(Value::Vec3(*value));
+    }
+    if let Some(values) = attributes.array(name, index) {
+        return Ok(Value::Array(
+            values
+                .iter()
+                .map(|value| Value::Float(*value as f64))
+                .collect(),
+        ));
+    }
+    if let Some(values) = attributes.vector_array(name, index) {
+        return Ok(Value::Array(
+            values.iter().copied().map(Value::Vec3).collect(),
+        ));
+    }
+    Err(format!("no attribute {name}"))
+}
+
+fn read_point_named(geometry: &Geometry, name: &str, index: usize) -> Result<Value, String> {
+    if index >= geometry.positions.len() {
+        return Err(format!("point {index} does not exist"));
+    }
+    match name {
+        "P" => Ok(Value::Vec3(geometry.positions[index])),
+        "Cd" => Ok(Value::Vec3(
+            geometry.colors.get(index).copied().unwrap_or(Vec3::ONE),
+        )),
+        "N" => Ok(Value::Vec3(
+            geometry.normals.get(index).copied().unwrap_or(Vec3::Y),
+        )),
+        "pscale" => Ok(Value::Float(
+            geometry.pscale.get(index).copied().unwrap_or(1.0) as f64,
+        )),
+        "uv" | "v" => {
+            read_custom(&geometry.attributes, name, index).or_else(|_| Ok(Value::Vec3(Vec3::ZERO)))
+        }
+        "id" => Ok(Value::Int(
+            geometry
+                .attributes
+                .floats
+                .get("id")
+                .and_then(|column| column.get(index))
+                .copied()
+                .unwrap_or(0.0) as i64,
+        )),
+        other => read_custom(&geometry.attributes, other, index),
+    }
+}
+
+fn prim_point_indices(geometry: &Geometry, index: usize) -> [usize; 3] {
+    [
+        geometry.indices[index * 3] as usize,
+        geometry.indices[index * 3 + 1] as usize,
+        geometry.indices[index * 3 + 2] as usize,
+    ]
+}
+
+fn write_custom_at(
+    attributes: &mut Attributes,
+    name: &str,
+    index: usize,
+    count: usize,
+    value: &Value,
+) -> Result<(), String> {
+    if attributes.floats.contains_key(name) {
+        let value = value.as_f64()? as f32;
+        attributes
+            .floats
+            .entry(name.to_string())
+            .or_default()
+            .resize(count, 0.0);
+        attributes.floats.get_mut(name).unwrap()[index] = value;
+        return Ok(());
+    }
+    if attributes.vectors.contains_key(name) {
+        let value = value.as_vec3()?;
+        attributes
+            .vectors
+            .entry(name.to_string())
+            .or_insert_with(|| vec![Vec3::ZERO; count]);
+        attributes.vectors.get_mut(name).unwrap()[index] = value;
+        return Ok(());
+    }
+    if attributes.arrays.contains_key(name) {
+        let values = value.as_array()?;
+        let mut row = Vec::with_capacity(values.len());
+        for item in values {
+            row.push(item.as_f64()? as f32);
+        }
+        attributes.set_array(name, count, index, row);
+        return Ok(());
+    }
+    if attributes.vector_arrays.contains_key(name) {
+        let values = value.as_array()?;
+        let mut row = Vec::with_capacity(values.len());
+        for item in values {
+            row.push(item.as_vec3()?);
+        }
+        attributes.set_vector_array(name, count, index, row);
+        return Ok(());
+    }
+    match value {
+        Value::Array(items) if items.iter().any(|item| matches!(item, Value::Vec3(_))) => {
+            let mut row = Vec::with_capacity(items.len());
+            for item in items {
+                row.push(item.as_vec3()?);
+            }
+            attributes.set_vector_array(name, count, index, row);
+        }
+        Value::Array(items) => {
+            let mut row = Vec::with_capacity(items.len());
+            for item in items {
+                row.push(item.as_f64()? as f32);
+            }
+            attributes.set_array(name, count, index, row);
+        }
+        Value::Vec3(value) => {
+            let column = attributes
+                .vectors
+                .entry(name.to_string())
+                .or_insert_with(|| vec![Vec3::ZERO; count]);
+            column.resize(count, Vec3::ZERO);
+            column[index] = *value;
+        }
+        Value::Vec2(value) => {
+            let column = attributes
+                .vectors
+                .entry(name.to_string())
+                .or_insert_with(|| vec![Vec3::ZERO; count]);
+            column.resize(count, Vec3::ZERO);
+            column[index] = Vec3::new(value.x, value.y, 0.0);
+        }
+        other => {
+            let value = other.as_f64()? as f32;
+            let column = attributes.floats.entry(name.to_string()).or_default();
+            column.resize(count, 0.0);
+            column[index] = value;
+        }
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn unused_type(_: Type, _: BTreeMap<String, Value>) {}

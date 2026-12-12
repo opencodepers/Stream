@@ -1,0 +1,8 @@
+// @run points
+// @expect result@0 = 1
+float x = 2;
+x *= 3;
+x += 1;
+x -= 2;
+x /= 5;
+@result = x;

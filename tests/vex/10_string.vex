@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 9
+string s = "vex" + " rocks";
+@result = strlen(s);

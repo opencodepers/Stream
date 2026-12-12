@@ -1,0 +1,9 @@
+// @run points
+// @expect result@0 = 10
+int i = 0;
+int sum = 0;
+while (i < 5) {
+    sum += i;
+    i++;
+}
+@result = sum;

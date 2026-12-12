@@ -1,0 +1,7 @@
+// @run points
+// @expect result@0 = 38
+int a = 2 + 3 * 4;
+int b = (2 + 3) * 4;
+int c = 10 / 3;
+int d = 10 % 3;
+@result = a + b + c + d;

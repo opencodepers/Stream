@@ -1,0 +1,5 @@
+// @run detail
+// @expect result@0 = 3
+// @expect element@0 = 0
+@result = @numpt;
+@element = @elemnum;

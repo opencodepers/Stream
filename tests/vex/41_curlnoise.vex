@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 1
+vector c = curlnoise({1, 2, 3});
+@result = (length(normalize(c)) > 0.99) ? 1 : 0;

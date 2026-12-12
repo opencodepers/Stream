@@ -1,0 +1,10 @@
+// @run points
+// @expect result@0 = 2
+// @expect result@1 = 1
+float x = 0;
+if (@P.x > 0.5) {
+    x = 1;
+} else {
+    x = 2;
+}
+@result = x;

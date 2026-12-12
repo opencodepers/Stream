@@ -1,0 +1,7 @@
+// @run points
+// @expect deg@0 = 180
+// @expect atan@0 = 0.785398
+// @expect rad@0 = 3.141593
+@deg = degrees(PI);
+@atan = atan2(1, 1);
+@rad = radians(180);

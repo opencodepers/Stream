@@ -1,0 +1,8 @@
+// @run points
+// @expect result@0 = 12
+int a[] = {2, 4, 6};
+int sum = 0;
+foreach (int value; a) {
+    sum += value;
+}
+@result = sum;

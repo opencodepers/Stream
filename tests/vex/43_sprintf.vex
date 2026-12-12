@@ -1,0 +1,3 @@
+// @run points
+// @expect result@0 = 6
+@result = strlen(sprintf("%d-%.2f", 3, 1.5));

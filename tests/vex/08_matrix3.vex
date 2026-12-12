@@ -1,0 +1,5 @@
+// @run points
+// @expect result@0 = 1 2 3
+matrix3 m = matrix3(1, 0, 0, 0, 2, 0, 0, 0, 3);
+vector v = {1, 1, 1};
+@result = m * v;

@@ -1,0 +1,5 @@
+// @run points
+// @expect result@0 = 5 7 9
+vector a = {1, 2, 3};
+vector b = {4, 5, 6};
+@result = a + b;

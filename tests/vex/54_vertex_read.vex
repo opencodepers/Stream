@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 1 0 0
+vector p = vertex(0, "P", 1);
+@result = p;

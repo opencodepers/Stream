@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 5
+vector4 a = {1, 2, 3, 4};
+@result = a.w + a.x;

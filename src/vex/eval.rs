@@ -1,0 +1,1523 @@
+//! The interpreter. One `Interp` runs every element of a geometry stream and
+//! keeps the input immutable so `point()` still sees the original geometry.
+
+use std::collections::HashMap;
+
+use glam::{Vec2, Vec3, Vec4};
+
+use super::ast::{BinOp, Expr, Function, Program, Stmt, UnOp};
+use super::{RunContext, RunMode, Type, Value, VexError};
+use crate::attributes::Attributes;
+use crate::geometry::Geometry;
+
+const MAX_ITERATIONS: u64 = 20_000_000;
+const MAX_CALL_DEPTH: usize = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Class {
+    Point,
+    Vertex,
+    Prim,
+    Detail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AttrKind {
+    Float,
+    Vec,
+    Array,
+    VecArray,
+    Missing,
+}
+
+#[derive(Clone, Debug)]
+enum Binding {
+    P,
+    Cd,
+    N,
+    Pscale,
+    Uv,
+    Vel,
+    Id,
+    Ptnum,
+    Numpt,
+    Primnum,
+    Numprim,
+    Vtxnum,
+    Elemnum,
+    Frame,
+    Time,
+    PrimP,
+    PrimN,
+    Missing(String),
+    Custom(Class, String, AttrKind),
+}
+
+#[derive(Clone)]
+struct Var {
+    ty: Type,
+    value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Flow {
+    Normal,
+    Break,
+    Continue,
+    Return(Value),
+}
+
+pub(super) struct Interp<'a> {
+    pub(super) input: &'a Geometry,
+    pub(super) out: Geometry,
+    pub(super) mode: RunMode,
+    pub(super) elem: usize,
+    pub(super) context: RunContext,
+    pub(super) node: String,
+    bindings: Vec<Binding>,
+    functions: &'a HashMap<String, Function>,
+    scopes: Vec<HashMap<String, Var>>,
+    depth: usize,
+    iterations: u64,
+    rand_state: u64,
+}
+
+pub(super) fn run_program(
+    program: &Program,
+    geometry: &Geometry,
+    mode: RunMode,
+    context: &RunContext,
+    node: &str,
+) -> Result<Geometry, VexError> {
+    let mut out = geometry.clone();
+    let bindings = bind_names(&program.attrs, &out, mode);
+    let count = element_count(mode, &out);
+    let mut interp = Interp {
+        input: geometry,
+        out,
+        mode,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        scopes: Vec::new(),
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    for element in 0..count {
+        interp.elem = element;
+        interp.iterations = 0;
+        interp.scopes.clear();
+        interp.scopes.push(HashMap::new());
+        let flow = interp.exec_block(&program.statements)?;
+        match flow {
+            Flow::Normal | Flow::Return(_) => {}
+            Flow::Break | Flow::Continue => {
+                return Err(interp.rt("break or continue outside a loop"));
+            }
+        }
+    }
+    Ok(interp.out)
+}
+
+fn element_count(mode: RunMode, geometry: &Geometry) -> usize {
+    match mode {
+        RunMode::Points => geometry.positions.len(),
+        RunMode::Primitives => geometry.tri_count(),
+        RunMode::Vertices => geometry.indices.len(),
+        RunMode::Detail => {
+            usize::from(!geometry.positions.is_empty() || !geometry.indices.is_empty())
+        }
+    }
+}
+
+fn bind_names(names: &[String], out: &Geometry, mode: RunMode) -> Vec<Binding> {
+    names
+        .iter()
+        .map(|name| bind_name(name, out, mode))
+        .collect()
+}
+
+fn bind_name(name: &str, out: &Geometry, mode: RunMode) -> Binding {
+    match name {
+        "P" => match mode {
+            RunMode::Points | RunMode::Vertices => Binding::P,
+            RunMode::Primitives => Binding::PrimP,
+            RunMode::Detail => Binding::Missing("P is not available in a detail run".to_string()),
+        },
+        "N" => match mode {
+            RunMode::Points | RunMode::Vertices => Binding::N,
+            RunMode::Primitives => Binding::PrimN,
+            RunMode::Detail => Binding::Missing("N is not available in a detail run".to_string()),
+        },
+        "Cd" => {
+            if mode == RunMode::Points {
+                Binding::Cd
+            } else {
+                Binding::Custom(
+                    class_for(mode),
+                    "Cd".to_string(),
+                    typed_attr(out, class_for(mode), "Cd"),
+                )
+            }
+        }
+        "pscale" => {
+            if mode == RunMode::Points {
+                Binding::Pscale
+            } else {
+                Binding::Custom(
+                    class_for(mode),
+                    "pscale".to_string(),
+                    typed_attr(out, class_for(mode), "pscale"),
+                )
+            }
+        }
+        "uv" => {
+            if mode == RunMode::Points {
+                Binding::Uv
+            } else {
+                Binding::Custom(
+                    class_for(mode),
+                    "uv".to_string(),
+                    typed_attr(out, class_for(mode), "uv"),
+                )
+            }
+        }
+        "v" => {
+            if mode == RunMode::Points {
+                Binding::Vel
+            } else {
+                Binding::Custom(
+                    class_for(mode),
+                    "v".to_string(),
+                    typed_attr(out, class_for(mode), "v"),
+                )
+            }
+        }
+        "id" => Binding::Id,
+        "ptnum" => Binding::Ptnum,
+        "numpt" => Binding::Numpt,
+        "primnum" => Binding::Primnum,
+        "numprim" => Binding::Numprim,
+        "vtxnum" | "vtx" => Binding::Vtxnum,
+        "elemnum" => Binding::Elemnum,
+        "Frame" => Binding::Frame,
+        "Time" => Binding::Time,
+        other => Binding::Custom(
+            class_for(mode),
+            other.to_string(),
+            typed_attr(out, class_for(mode), other),
+        ),
+    }
+}
+
+fn class_for(mode: RunMode) -> Class {
+    match mode {
+        RunMode::Points => Class::Point,
+        RunMode::Primitives => Class::Prim,
+        RunMode::Vertices => Class::Vertex,
+        RunMode::Detail => Class::Detail,
+    }
+}
+
+fn typed_attr(out: &Geometry, class: Class, name: &str) -> AttrKind {
+    let attributes = attributes_for(out, class);
+    if attributes.floats.contains_key(name) {
+        AttrKind::Float
+    } else if attributes.vectors.contains_key(name) {
+        AttrKind::Vec
+    } else if attributes.arrays.contains_key(name) {
+        AttrKind::Array
+    } else if attributes.vector_arrays.contains_key(name) {
+        AttrKind::VecArray
+    } else {
+        AttrKind::Missing
+    }
+}
+
+pub(super) fn attributes_for(geometry: &Geometry, class: Class) -> &Attributes {
+    match class {
+        Class::Point => &geometry.attributes,
+        Class::Vertex => &geometry.vertex_attributes,
+        Class::Prim => &geometry.prim_attributes,
+        Class::Detail => &geometry.detail_attributes,
+    }
+}
+
+pub(super) fn attributes_for_mut(geometry: &mut Geometry, class: Class) -> &mut Attributes {
+    match class {
+        Class::Point => &mut geometry.attributes,
+        Class::Vertex => &mut geometry.vertex_attributes,
+        Class::Prim => &mut geometry.prim_attributes,
+        Class::Detail => &mut geometry.detail_attributes,
+    }
+}
+
+impl<'a> Interp<'a> {
+    pub(super) fn rt(&self, message: impl Into<String>) -> VexError {
+        VexError::Runtime {
+            message: message.into(),
+            node: self.node.clone(),
+            element: Some(self.elem),
+        }
+    }
+
+    fn error(&self, message: impl Into<String>) -> VexError {
+        self.rt(message)
+    }
+
+    fn exec_block(&mut self, statements: &[Stmt]) -> Result<Flow, VexError> {
+        for statement in statements {
+            let flow = self.exec_stmt(statement)?;
+            if flow != Flow::Normal {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn exec_scoped(&mut self, statements: &[Stmt]) -> Result<Flow, VexError> {
+        self.scopes.push(HashMap::new());
+        let flow = self.exec_block(statements);
+        self.scopes.pop();
+        flow
+    }
+
+    fn tick(&mut self) -> Result<(), VexError> {
+        self.iterations += 1;
+        if self.iterations > MAX_ITERATIONS {
+            return Err(self.rt("loop ran more than 20 million iterations"));
+        }
+        Ok(())
+    }
+
+    fn exec_stmt(&mut self, statement: &Stmt) -> Result<Flow, VexError> {
+        match statement {
+            Stmt::VarDecl { ty, name, init } => {
+                let value = match init {
+                    Some(expression) => self.eval_expr(expression)?,
+                    None => default_value(ty),
+                };
+                let value = value
+                    .coerce(ty)
+                    .map_err(|message| self.rt(format!("{name}: {message}")))?;
+                let ty = if *ty == Type::Auto {
+                    Type::from_value(&value)
+                } else {
+                    ty.clone()
+                };
+                self.declare(name, ty, value);
+                Ok(Flow::Normal)
+            }
+            Stmt::Assign { target, op, value } => {
+                let new_value = self.eval_expr(value)?;
+                let new_value = if let Some(op) = op {
+                    let old = self.eval_expr(target)?;
+                    self.apply_binary(*op, old, new_value)?
+                } else {
+                    new_value
+                };
+                self.assign_target(target, new_value)?;
+                Ok(Flow::Normal)
+            }
+            Stmt::Expr(expression) => {
+                self.eval_expr(expression)?;
+                Ok(Flow::Normal)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.eval_expr(cond)?.truthy() {
+                    self.exec_scoped(then_body)
+                } else if else_body.is_empty() {
+                    Ok(Flow::Normal)
+                } else {
+                    self.exec_scoped(else_body)
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                self.scopes.push(HashMap::new());
+                if let Some(init) = init {
+                    self.exec_stmt(init)?;
+                }
+                let mut flow = Flow::Normal;
+                loop {
+                    self.tick()?;
+                    if let Some(cond) = cond {
+                        if !self.eval_expr(cond)?.truthy() {
+                            break;
+                        }
+                    }
+                    flow = self.exec_scoped(body)?;
+                    if flow == Flow::Break {
+                        flow = Flow::Normal;
+                        break;
+                    }
+                    if matches!(flow, Flow::Return(_)) {
+                        break;
+                    }
+                    if let Some(step) = step {
+                        self.eval_expr(step)?;
+                    }
+                }
+                self.scopes.pop();
+                Ok(flow)
+            }
+            Stmt::Foreach {
+                ty,
+                name,
+                iter,
+                body,
+            } => {
+                let iterable = self.eval_expr(iter)?;
+                let items = match iterable {
+                    Value::Array(items) => items,
+                    Value::Str(text) => text
+                        .chars()
+                        .map(|character| Value::Str(character.to_string()))
+                        .collect(),
+                    Value::Dict(entries) => entries.keys().cloned().map(Value::Str).collect(),
+                    other => {
+                        return Err(self.rt(format!(
+                            "foreach needs an array, string or dict, found {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                let mut flow = Flow::Normal;
+                for item in items {
+                    self.tick()?;
+                    let value = match ty {
+                        Some(ty) => item
+                            .clone()
+                            .coerce(ty)
+                            .map_err(|message| self.rt(format!("{name}: {message}")))?,
+                        None => item.clone(),
+                    };
+                    self.scopes.push(HashMap::new());
+                    let inferred = ty.clone().unwrap_or_else(|| Type::from_value(&value));
+                    self.declare(name, inferred, value);
+                    flow = self.exec_block(body)?;
+                    self.scopes.pop();
+                    if flow == Flow::Break {
+                        flow = Flow::Normal;
+                        break;
+                    }
+                    if matches!(flow, Flow::Return(_)) {
+                        break;
+                    }
+                    if flow == Flow::Continue {
+                        flow = Flow::Normal;
+                    }
+                }
+                Ok(flow)
+            }
+            Stmt::While { cond, body } => {
+                let mut flow = Flow::Normal;
+                loop {
+                    self.tick()?;
+                    if !self.eval_expr(cond)?.truthy() {
+                        break;
+                    }
+                    flow = self.exec_scoped(body)?;
+                    if flow == Flow::Break {
+                        flow = Flow::Normal;
+                        break;
+                    }
+                    if matches!(flow, Flow::Return(_)) {
+                        break;
+                    }
+                    if flow == Flow::Continue {
+                        flow = Flow::Normal;
+                    }
+                }
+                Ok(flow)
+            }
+            Stmt::DoWhile { body, cond } => {
+                let mut flow = Flow::Normal;
+                loop {
+                    self.tick()?;
+                    flow = self.exec_scoped(body)?;
+                    if flow == Flow::Break {
+                        flow = Flow::Normal;
+                        break;
+                    }
+                    if matches!(flow, Flow::Return(_)) {
+                        break;
+                    }
+                    if flow == Flow::Continue {
+                        flow = Flow::Normal;
+                    }
+                    if !self.eval_expr(cond)?.truthy() {
+                        break;
+                    }
+                }
+                Ok(flow)
+            }
+            Stmt::Break => Ok(Flow::Break),
+            Stmt::Continue => Ok(Flow::Continue),
+            Stmt::Return(value) => {
+                let value = match value {
+                    Some(value) => self.eval_expr(value)?,
+                    None => Value::Int(0),
+                };
+                Ok(Flow::Return(value))
+            }
+        }
+    }
+
+    fn declare(&mut self, name: &str, ty: Type, value: Value) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), Var { ty, value });
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Var> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn set_var(&mut self, name: &str, value: Value) -> Result<(), VexError> {
+        let node = self.node.clone();
+        let element = self.elem;
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(var) = scope.get_mut(name) {
+                let value = value.coerce(&var.ty).map_err(|message| VexError::Runtime {
+                    message: format!("{name}: {message}"),
+                    node: node.clone(),
+                    element: Some(element),
+                })?;
+                var.value = value;
+                return Ok(());
+            }
+        }
+        Err(VexError::Runtime {
+            message: format!("undefined variable {name}"),
+            node,
+            element: Some(element),
+        })
+    }
+
+    fn eval_expr(&mut self, expression: &Expr) -> Result<Value, VexError> {
+        match expression {
+            Expr::Int(value) => Ok(Value::Int(*value)),
+            Expr::Float(value) => Ok(Value::Float(*value)),
+            Expr::Str(value) => Ok(Value::Str(value.clone())),
+            Expr::Attr(index) => self.read_attr(*index),
+            Expr::Var(name) => {
+                if let Some(var) = self.lookup(name) {
+                    return Ok(var.value.clone());
+                }
+                match name.as_str() {
+                    "PI" | "M_PI" => Ok(Value::Float(std::f64::consts::PI)),
+                    "E" => Ok(Value::Float(std::f64::consts::E)),
+                    "TAU" => Ok(Value::Float(std::f64::consts::TAU)),
+                    _ => Err(self.rt(format!("undefined variable {name}"))),
+                }
+            }
+            Expr::Array(items) => Ok(Value::Array(
+                items
+                    .iter()
+                    .map(|item| self.eval_expr(item))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
+            Expr::Dict(entries) => {
+                let mut values = std::collections::BTreeMap::new();
+                for (key, value) in entries {
+                    let key = self.eval_expr(key)?;
+                    let key = key
+                        .as_str()
+                        .map_err(|message| self.rt(message))?
+                        .to_string();
+                    values.insert(key, self.eval_expr(value)?);
+                }
+                Ok(Value::Dict(values))
+            }
+            Expr::Unary(op, value) => {
+                let value = self.eval_expr(value)?;
+                self.apply_unary(*op, value)
+            }
+            Expr::Binary(op, left, right) => match op {
+                BinOp::And => {
+                    if !self.eval_expr(left)?.truthy() {
+                        return Ok(Value::Int(0));
+                    }
+                    Ok(Value::Int(i64::from(self.eval_expr(right)?.truthy())))
+                }
+                BinOp::Or => {
+                    if self.eval_expr(left)?.truthy() {
+                        return Ok(Value::Int(1));
+                    }
+                    Ok(Value::Int(i64::from(self.eval_expr(right)?.truthy())))
+                }
+                _ => {
+                    let left = self.eval_expr(left)?;
+                    let right = self.eval_expr(right)?;
+                    self.apply_binary(*op, left, right)
+                }
+            },
+            Expr::Ternary(cond, then_value, else_value) => {
+                if self.eval_expr(cond)?.truthy() {
+                    self.eval_expr(then_value)
+                } else {
+                    self.eval_expr(else_value)
+                }
+            }
+            Expr::Index(base, index) => {
+                let base = self.eval_expr(base)?;
+                let index = self.eval_expr(index)?;
+                self.index_value(&base, &index)
+            }
+            Expr::Member(base, name) => {
+                let base = self.eval_expr(base)?;
+                self.component(&base, name)
+            }
+            Expr::Call(name, arguments) => {
+                let values = arguments
+                    .iter()
+                    .map(|argument| self.eval_expr(argument))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.call(name, values)
+            }
+            Expr::IncDec(target, inc, prefix) => {
+                let old = self.eval_expr(target)?;
+                let one = if *inc { 1.0 } else { -1.0 };
+                let new = self.add_scalar(old.clone(), one)?;
+                self.assign_target(target, new.clone())?;
+                Ok(if *prefix { new } else { old })
+            }
+        }
+    }
+
+    fn add_scalar(&self, value: Value, amount: f64) -> Result<Value, VexError> {
+        self.apply_binary(BinOp::Add, value, Value::Float(amount))
+    }
+
+    fn component(&self, value: &Value, name: &str) -> Result<Value, VexError> {
+        if let Some(rest) = name.strip_prefix('m') {
+            let bytes = rest.as_bytes();
+            if bytes.len() == 2 && bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() {
+                let row = (bytes[0] - b'0') as usize;
+                let column = (bytes[1] - b'0') as usize;
+                match value {
+                    Value::Mat2(matrix) if row < 2 && column < 2 => {
+                        return Ok(Value::Float(matrix[row * 2 + column]));
+                    }
+                    Value::Mat3(matrix) if row < 3 && column < 3 => {
+                        return Ok(Value::Float(matrix[row * 3 + column]));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let index = match name {
+            "x" | "r" | "u" => 0,
+            "y" | "g" | "v" => 1,
+            "z" | "b" => 2,
+            "w" | "a" => 3,
+            _ => return Err(self.rt(format!("unknown component .{name}"))),
+        };
+        match value {
+            Value::Vec2(vector) => Ok(Value::Float(match index {
+                0 => vector.x,
+                1 => vector.y,
+                _ => return Err(self.rt(format!("vector2 has no .{name}"))),
+            } as f64)),
+            Value::Vec3(vector) => Ok(Value::Float(match index {
+                0 => vector.x,
+                1 => vector.y,
+                2 => vector.z,
+                _ => return Err(self.rt(format!("vector has no .{name}"))),
+            } as f64)),
+            Value::Vec4(vector) => Ok(Value::Float(match index {
+                0 => vector.x,
+                1 => vector.y,
+                2 => vector.z,
+                _ => vector.w,
+            } as f64)),
+            other => Err(self.rt(format!("cannot read .{name} from {}", other.type_name()))),
+        }
+    }
+
+    fn index_value(&self, base: &Value, index: &Value) -> Result<Value, VexError> {
+        match base {
+            Value::Array(items) => {
+                let index = index.as_i64().map_err(|message| self.rt(message))?;
+                if index < 0 || index as usize >= items.len() {
+                    return Err(self.rt(format!(
+                        "array index {index} is out of range (length {})",
+                        items.len()
+                    )));
+                }
+                Ok(items[index as usize].clone())
+            }
+            Value::Str(text) => {
+                let index = index.as_i64().map_err(|message| self.rt(message))?;
+                if index < 0 {
+                    return Err(self.rt("string index cannot be negative"));
+                }
+                text.chars()
+                    .nth(index as usize)
+                    .map(|character| Value::Str(character.to_string()))
+                    .ok_or_else(|| self.rt(format!("string index {index} is out of range")))
+            }
+            Value::Dict(entries) => {
+                let key = index.as_str().map_err(|message| self.rt(message))?;
+                entries
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| self.rt(format!("dict has no key {key:?}")))
+            }
+            other => Err(self.rt(format!("cannot index {}", other.type_name()))),
+        }
+    }
+
+    fn assign_target(&mut self, target: &Expr, value: Value) -> Result<(), VexError> {
+        match target {
+            Expr::Var(name) => self.set_var(name, value),
+            Expr::Attr(index) => self.write_attr(*index, value),
+            Expr::Member(base, name) => {
+                let mut base_value = self.eval_expr(base)?;
+                set_component(&mut base_value, name, value).map_err(|message| self.rt(message))?;
+                self.assign_target(base, base_value)
+            }
+            Expr::Index(base, index) => {
+                let mut base_value = self.eval_expr(base)?;
+                let index = self.eval_expr(index)?;
+                match &mut base_value {
+                    Value::Array(items) => {
+                        let position = index.as_i64().map_err(|message| self.rt(message))?;
+                        if position < 0 || position as usize >= items.len() {
+                            return Err(self.rt(format!(
+                                "array index {position} is out of range (length {})",
+                                items.len()
+                            )));
+                        }
+                        items[position as usize] = value;
+                    }
+                    Value::Dict(entries) => {
+                        let key = index
+                            .as_str()
+                            .map_err(|message| self.rt(message))?
+                            .to_string();
+                        entries.insert(key, value);
+                    }
+                    other => return Err(self.rt(format!("cannot index {}", other.type_name()))),
+                }
+                self.assign_target(base, base_value)
+            }
+            _ => Err(self.rt("this expression cannot be assigned to")),
+        }
+    }
+
+    fn read_attr(&self, index: u32) -> Result<Value, VexError> {
+        let binding = self
+            .bindings
+            .get(index as usize)
+            .ok_or_else(|| self.rt("bad attribute reference"))?;
+        let element = self.elem;
+        match binding {
+            Binding::P => self.point_position(element).map(Value::Vec3),
+            Binding::Cd => self
+                .out
+                .colors
+                .get(element)
+                .copied()
+                .map(Value::Vec3)
+                .ok_or_else(|| self.rt("Cd is missing on this point")),
+            Binding::N => self
+                .out
+                .normals
+                .get(element)
+                .copied()
+                .map(Value::Vec3)
+                .ok_or_else(|| self.rt("N is missing on this point")),
+            Binding::Pscale => Ok(Value::Float(
+                self.out.pscale.get(element).copied().unwrap_or(0.0) as f64,
+            )),
+            Binding::Uv => self
+                .out
+                .attributes
+                .vectors
+                .get("uv")
+                .and_then(|column| column.get(element))
+                .copied()
+                .map(Value::Vec3)
+                .ok_or_else(|| self.rt("no uv point attribute")),
+            Binding::Vel => self
+                .out
+                .attributes
+                .vectors
+                .get("v")
+                .and_then(|column| column.get(element))
+                .copied()
+                .map(Value::Vec3)
+                .ok_or_else(|| self.rt("no v point attribute")),
+            Binding::Id => Ok(Value::Int(
+                self.out
+                    .attributes
+                    .floats
+                    .get("id")
+                    .and_then(|column| column.get(element))
+                    .copied()
+                    .unwrap_or(0.0) as i64,
+            )),
+            Binding::Ptnum => Ok(Value::Int(element as i64)),
+            Binding::Numpt => Ok(Value::Int(self.out.positions.len() as i64)),
+            Binding::Primnum => Ok(Value::Int(match self.mode {
+                RunMode::Primitives => element as i64,
+                _ => -1,
+            })),
+            Binding::Numprim => Ok(Value::Int(self.out.tri_count() as i64)),
+            Binding::Vtxnum => Ok(Value::Int(element as i64)),
+            Binding::Elemnum => Ok(Value::Int(element as i64)),
+            Binding::Frame => Ok(Value::Float(self.context.frame as f64)),
+            Binding::Time => Ok(Value::Float(self.context.time as f64)),
+            Binding::PrimP => self.prim_centroid(element).map(Value::Vec3),
+            Binding::PrimN => self.prim_normal(element).map(Value::Vec3),
+            Binding::Missing(message) => Err(self.rt(message.clone())),
+            Binding::Custom(class, name, kind) => self.read_custom(*class, name, *kind),
+        }
+    }
+
+    fn read_custom(&self, class: Class, name: &str, kind: AttrKind) -> Result<Value, VexError> {
+        let attributes = attributes_for(&self.out, class);
+        let element = self.elem;
+        let missing = || {
+            self.rt(format!(
+                "no {class_name} attribute {name}",
+                class_name = class_name(class)
+            ))
+        };
+        match kind {
+            AttrKind::Float => attributes
+                .floats
+                .get(name)
+                .and_then(|column| column.get(element))
+                .map(|value| Value::Float(*value as f64))
+                .ok_or_else(missing),
+            AttrKind::Vec => attributes
+                .vectors
+                .get(name)
+                .and_then(|column| column.get(element))
+                .map(|value| Value::Vec3(*value))
+                .ok_or_else(missing),
+            AttrKind::Array => attributes
+                .array(name, element)
+                .map(|values| {
+                    Value::Array(
+                        values
+                            .iter()
+                            .map(|value| Value::Float(*value as f64))
+                            .collect(),
+                    )
+                })
+                .ok_or_else(missing),
+            AttrKind::VecArray => attributes
+                .vector_array(name, element)
+                .map(|values| Value::Array(values.iter().copied().map(Value::Vec3).collect()))
+                .ok_or_else(missing),
+            AttrKind::Missing => Err(self.rt(format!(
+                "no {class_name} attribute {name}",
+                class_name = class_name(class)
+            ))),
+        }
+    }
+
+    fn write_attr(&mut self, index: u32, value: Value) -> Result<(), VexError> {
+        let binding = self
+            .bindings
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(|| self.rt("bad attribute reference"))?;
+        let element = self.elem;
+        match binding {
+            Binding::P => {
+                let position = value.as_vec3().map_err(|message| self.rt(message))?;
+                match self.mode {
+                    RunMode::Points => {
+                        if let Some(slot) = self.out.positions.get_mut(element) {
+                            *slot = position;
+                        }
+                    }
+                    RunMode::Vertices => {
+                        if let Some(point) = self.out.indices.get(element).copied() {
+                            if let Some(slot) = self.out.positions.get_mut(point as usize) {
+                                *slot = position;
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(self.rt("@P is read-only in this run mode"));
+                    }
+                }
+                Ok(())
+            }
+            Binding::Cd => {
+                let color = value.as_vec3().map_err(|message| self.rt(message))?;
+                match self.mode {
+                    RunMode::Points => {
+                        if let Some(slot) = self.out.colors.get_mut(element) {
+                            *slot = color;
+                        }
+                        Ok(())
+                    }
+                    mode => self.write_custom(
+                        class_for(mode),
+                        "Cd",
+                        AttrKind::Missing,
+                        Value::Vec3(color),
+                    ),
+                }
+            }
+            Binding::N => {
+                let normal = value.as_vec3().map_err(|message| self.rt(message))?;
+                if let Some(slot) = self.out.normals.get_mut(element) {
+                    *slot = normal;
+                }
+                Ok(())
+            }
+            Binding::Pscale => {
+                let scale = value.as_f64().map_err(|message| self.rt(message))? as f32;
+                if self.out.pscale.len() < self.out.positions.len() {
+                    self.out.pscale.resize(self.out.positions.len(), 1.0);
+                }
+                if let Some(slot) = self.out.pscale.get_mut(element) {
+                    *slot = scale;
+                }
+                Ok(())
+            }
+            Binding::Uv => {
+                let uv = value.as_vec3().map_err(|message| self.rt(message))?;
+                set_vector_column(
+                    &mut self.out.attributes.vectors,
+                    "uv",
+                    self.out.positions.len(),
+                    element,
+                    uv,
+                );
+                Ok(())
+            }
+            Binding::Vel => {
+                let velocity = value.as_vec3().map_err(|message| self.rt(message))?;
+                set_vector_column(
+                    &mut self.out.attributes.vectors,
+                    "v",
+                    self.out.positions.len(),
+                    element,
+                    velocity,
+                );
+                Ok(())
+            }
+            Binding::Id => {
+                let id = value.as_i64().map_err(|message| self.rt(message))? as f32;
+                set_float_column(
+                    &mut self.out.attributes.floats,
+                    "id",
+                    self.out.positions.len(),
+                    element,
+                    id,
+                );
+                Ok(())
+            }
+            Binding::PrimP
+            | Binding::PrimN
+            | Binding::Ptnum
+            | Binding::Numpt
+            | Binding::Primnum
+            | Binding::Numprim
+            | Binding::Vtxnum
+            | Binding::Elemnum
+            | Binding::Frame
+            | Binding::Time => Err(self.rt("this variable is read-only")),
+            Binding::Missing(message) => Err(self.rt(message)),
+            Binding::Custom(class, name, kind) => self.write_custom(class, &name, kind, value),
+        }
+    }
+
+    fn write_custom(
+        &mut self,
+        class: Class,
+        name: &str,
+        kind: AttrKind,
+        value: Value,
+    ) -> Result<(), VexError> {
+        let count = match class {
+            Class::Point => self.out.positions.len(),
+            Class::Vertex => self.out.indices.len(),
+            Class::Prim => self.out.tri_count(),
+            Class::Detail => 1,
+        };
+        let element = if class == Class::Detail { 0 } else { self.elem };
+        enum Prepared {
+            Float(f32),
+            Vec(Vec3),
+            Array(Vec<f32>),
+            VecArray(Vec<Vec3>),
+        }
+        let prepared = match kind {
+            AttrKind::Float => {
+                Prepared::Float(value.as_f64().map_err(|message| self.rt(message))? as f32)
+            }
+            AttrKind::Vec => Prepared::Vec(value.as_vec3().map_err(|message| self.rt(message))?),
+            AttrKind::Array => {
+                let values = value.as_array().map_err(|message| self.rt(message))?;
+                let mut row = Vec::with_capacity(values.len());
+                for item in values {
+                    row.push(item.as_f64().map_err(|message| self.rt(message))? as f32);
+                }
+                Prepared::Array(row)
+            }
+            AttrKind::VecArray => {
+                let values = value.as_array().map_err(|message| self.rt(message))?;
+                let mut row = Vec::with_capacity(values.len());
+                for item in values {
+                    row.push(item.as_vec3().map_err(|message| self.rt(message))?);
+                }
+                Prepared::VecArray(row)
+            }
+            AttrKind::Missing => match &value {
+                Value::Array(items) if items.iter().any(|item| matches!(item, Value::Vec3(_))) => {
+                    let mut row = Vec::with_capacity(items.len());
+                    for item in items {
+                        row.push(item.as_vec3().map_err(|message| self.rt(message))?);
+                    }
+                    Prepared::VecArray(row)
+                }
+                Value::Array(items) => {
+                    let mut row = Vec::with_capacity(items.len());
+                    for item in items {
+                        row.push(item.as_f64().map_err(|message| self.rt(message))? as f32);
+                    }
+                    Prepared::Array(row)
+                }
+                Value::Vec3(vector) => Prepared::Vec(*vector),
+                Value::Vec2(vector) => Prepared::Vec(Vec3::new(vector.x, vector.y, 0.0)),
+                other => {
+                    Prepared::Float(other.as_f64().map_err(|message| self.rt(message))? as f32)
+                }
+            },
+        };
+        let attributes = attributes_for_mut(&mut self.out, class);
+        match prepared {
+            Prepared::Float(value) => {
+                set_float_column(&mut attributes.floats, name, count, element, value)
+            }
+            Prepared::Vec(value) => {
+                set_vector_column(&mut attributes.vectors, name, count, element, value)
+            }
+            Prepared::Array(row) => attributes.set_array(name, count, element, row),
+            Prepared::VecArray(row) => attributes.set_vector_array(name, count, element, row),
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, name: &str, arguments: Vec<Value>) -> Result<Value, VexError> {
+        if let Some(function) = self.functions.get(name).cloned() {
+            return self.call_user(function, arguments);
+        }
+        self.builtin(name, arguments)
+    }
+
+    fn call_user(&mut self, function: Function, arguments: Vec<Value>) -> Result<Value, VexError> {
+        if arguments.len() > function.params.len() {
+            return Err(self.rt(format!(
+                "{} takes {} arguments, got {}",
+                function.name,
+                function.params.len(),
+                arguments.len()
+            )));
+        }
+        self.depth += 1;
+        if self.depth > MAX_CALL_DEPTH {
+            self.depth -= 1;
+            return Err(self.rt(format!("{} recursed too deeply", function.name)));
+        }
+        let mut scope = HashMap::new();
+        for (index, param) in function.params.iter().enumerate() {
+            let value = if let Some(value) = arguments.get(index) {
+                value.clone()
+            } else if let Some(default) = &param.default {
+                self.eval_expr(default)?
+            } else {
+                self.depth -= 1;
+                return Err(self.rt(format!(
+                    "{} is missing argument {}",
+                    function.name, param.name
+                )));
+            };
+            let value = value
+                .coerce(&param.ty)
+                .map_err(|message| self.rt(format!("{}: {message}", param.name)))?;
+            scope.insert(
+                param.name.clone(),
+                Var {
+                    ty: param.ty.clone(),
+                    value,
+                },
+            );
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![scope]);
+        let flow = self.exec_block(&function.body);
+        self.scopes = saved;
+        self.depth -= 1;
+        match flow? {
+            Flow::Return(value) => Ok(value),
+            _ => Ok(Value::Int(0)),
+        }
+    }
+
+    fn apply_unary(&self, op: UnOp, value: Value) -> Result<Value, VexError> {
+        match op {
+            UnOp::Neg => match value {
+                Value::Int(value) => Ok(Value::Int(-value)),
+                Value::Float(value) => Ok(Value::Float(-value)),
+                Value::Vec2(value) => Ok(Value::Vec2(-value)),
+                Value::Vec3(value) => Ok(Value::Vec3(-value)),
+                Value::Vec4(value) => Ok(Value::Vec4(-value)),
+                Value::Mat3(mut value) => {
+                    for item in value.iter_mut() {
+                        *item = -*item;
+                    }
+                    Ok(Value::Mat3(value))
+                }
+                other => Err(self.rt(format!("cannot negate {}", other.type_name()))),
+            },
+            UnOp::Not => Ok(Value::Int(i64::from(!value.truthy()))),
+            UnOp::BitNot => Ok(Value::Int(!value.as_i64().map_err(|m| self.rt(m))?)),
+        }
+    }
+
+    fn apply_binary(&self, op: BinOp, left: Value, mut right: Value) -> Result<Value, VexError> {
+        if let Value::Mat3(_) = left {
+            if matches!(right, Value::Array(_)) {
+                right = Value::Vec3(right.as_vec3().map_err(|m| self.rt(m))?);
+            }
+        }
+        match op {
+            BinOp::Eq | BinOp::Ne => {
+                let equal = values_equal(&left, &right);
+                Ok(Value::Int(i64::from(if op == BinOp::Eq {
+                    equal
+                } else {
+                    !equal
+                })))
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let left = left.as_f64().map_err(|message| self.rt(message))?;
+                let right = right.as_f64().map_err(|message| self.rt(message))?;
+                let result = match op {
+                    BinOp::Lt => left < right,
+                    BinOp::Le => left <= right,
+                    BinOp::Gt => left > right,
+                    _ => left >= right,
+                };
+                Ok(Value::Int(i64::from(result)))
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                let left = left.as_i64().map_err(|message| self.rt(message))?;
+                let right = right.as_i64().map_err(|message| self.rt(message))?;
+                let value = match op {
+                    BinOp::BitAnd => left & right,
+                    BinOp::BitOr => left | right,
+                    BinOp::BitXor => left ^ right,
+                    BinOp::Shl => left.checked_shl((right & 63) as u32).unwrap_or(0),
+                    _ => left.checked_shr((right & 63) as u32).unwrap_or(0),
+                };
+                Ok(Value::Int(value))
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                if let (Value::Mat3(a), Value::Mat3(b)) = (&left, &right) {
+                    return Ok(Value::Mat3(match op {
+                        BinOp::Add => add_matrices(a, b),
+                        BinOp::Sub => sub_matrices(a, b),
+                        BinOp::Mul => mul_matrices(a, b),
+                        _ => return Err(self.rt("matrices only support +, - and *")),
+                    }));
+                }
+                if let (Value::Mat2(a), Value::Mat2(b)) = (&left, &right) {
+                    return Ok(Value::Mat2(match op {
+                        BinOp::Add => [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+                        BinOp::Sub => [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]],
+                        BinOp::Mul => [
+                            a[0] * b[0] + a[1] * b[2],
+                            a[0] * b[1] + a[1] * b[3],
+                            a[2] * b[0] + a[3] * b[2],
+                            a[2] * b[1] + a[3] * b[3],
+                        ],
+                        _ => return Err(self.rt("matrices only support +, - and *")),
+                    }));
+                }
+                if op == BinOp::Mul {
+                    if let (Value::Mat3(matrix), Value::Vec3(vector)) = (&left, &right) {
+                        return Ok(Value::Vec3(mat3_mul_vec3(matrix, *vector)));
+                    }
+                    if let (Value::Vec3(vector), Value::Mat3(matrix)) = (&left, &right) {
+                        return Ok(Value::Vec3(vec3_mul_mat3(*vector, matrix)));
+                    }
+                    if let (Value::Mat3(matrix), Value::Float(scale)) = (&left, &right) {
+                        let mut out = *matrix;
+                        for item in out.iter_mut() {
+                            *item *= scale;
+                        }
+                        return Ok(Value::Mat3(out));
+                    }
+                    if let (Value::Float(scale), Value::Mat3(matrix)) = (&left, &right) {
+                        let mut out = *matrix;
+                        for item in out.iter_mut() {
+                            *item *= scale;
+                        }
+                        return Ok(Value::Mat3(out));
+                    }
+                }
+                if let Some(result) = vector_math(op, &left, &right) {
+                    return Ok(result);
+                }
+                match (&left, &right) {
+                    (Value::Str(a), Value::Str(b)) if op == BinOp::Add => {
+                        return Ok(Value::Str(format!("{a}{b}")));
+                    }
+                    _ => {}
+                }
+                let a = left.as_f64().map_err(|message| self.rt(message))?;
+                let b = right.as_f64().map_err(|message| self.rt(message))?;
+                if matches!(op, BinOp::Div | BinOp::Mod) && b == 0.0 {
+                    return Err(self.rt("division by zero"));
+                }
+                let both_int = matches!(left, Value::Int(_)) && matches!(right, Value::Int(_));
+                if both_int {
+                    let a = a as i64;
+                    let b = b as i64;
+                    return Ok(Value::Int(match op {
+                        BinOp::Add => a + b,
+                        BinOp::Sub => a - b,
+                        BinOp::Mul => a * b,
+                        BinOp::Div => a / b,
+                        _ => a % b,
+                    }));
+                }
+                Ok(Value::Float(match op {
+                    BinOp::Add => a + b,
+                    BinOp::Sub => a - b,
+                    BinOp::Mul => a * b,
+                    BinOp::Div => a / b,
+                    _ => a % b,
+                }))
+            }
+            BinOp::Pow => unreachable!("exponentiation uses pow()"),
+            BinOp::And | BinOp::Or => unreachable!("short circuited earlier"),
+        }
+    }
+
+    pub(super) fn point_position(&self, point: usize) -> Result<Vec3, VexError> {
+        self.out
+            .positions
+            .get(point)
+            .copied()
+            .ok_or_else(|| self.rt(format!("point {point} does not exist")))
+    }
+
+    pub(super) fn prim_points(&self, prim: usize) -> Result<[usize; 3], VexError> {
+        let base = prim * 3;
+        if base + 2 >= self.out.indices.len() {
+            return Err(self.rt(format!("primitive {prim} does not exist")));
+        }
+        Ok([
+            self.out.indices[base] as usize,
+            self.out.indices[base + 1] as usize,
+            self.out.indices[base + 2] as usize,
+        ])
+    }
+
+    pub(super) fn prim_centroid(&self, prim: usize) -> Result<Vec3, VexError> {
+        let points = self.prim_points(prim)?;
+        let mut center = Vec3::ZERO;
+        for point in points {
+            center += self.point_position(point)?;
+        }
+        Ok(center / 3.0)
+    }
+
+    pub(super) fn prim_normal(&self, prim: usize) -> Result<Vec3, VexError> {
+        let points = self.prim_points(prim)?;
+        let a = self.point_position(points[0])?;
+        let b = self.point_position(points[1])?;
+        let c = self.point_position(points[2])?;
+        Ok((b - a).cross(c - a).normalize_or_zero())
+    }
+
+    pub(super) fn vertex_point(&self, vertex: usize) -> Result<usize, VexError> {
+        self.out
+            .indices
+            .get(vertex)
+            .map(|point| *point as usize)
+            .ok_or_else(|| self.rt(format!("vertex {vertex} does not exist")))
+    }
+
+    pub(super) fn random(&mut self) -> f64 {
+        self.rand_state = splitmix64(self.rand_state);
+        (self.rand_state >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::Point => "point",
+        Class::Vertex => "vertex",
+        Class::Prim => "primitive",
+        Class::Detail => "detail",
+    }
+}
+
+fn set_float_column(
+    columns: &mut std::collections::BTreeMap<String, Vec<f32>>,
+    name: &str,
+    count: usize,
+    index: usize,
+    value: f32,
+) {
+    if index >= count {
+        return;
+    }
+    let column = columns.entry(name.to_string()).or_default();
+    column.resize(count, 0.0);
+    column[index] = value;
+}
+
+fn set_vector_column(
+    columns: &mut std::collections::BTreeMap<String, Vec<Vec3>>,
+    name: &str,
+    count: usize,
+    index: usize,
+    value: Vec3,
+) {
+    if index >= count {
+        return;
+    }
+    let column = columns
+        .entry(name.to_string())
+        .or_insert_with(|| vec![Vec3::ZERO; count]);
+    column.resize(count, Vec3::ZERO);
+    column[index] = value;
+}
+
+fn default_value(ty: &Type) -> Value {
+    match ty {
+        Type::Int => Value::Int(0),
+        Type::Float => Value::Float(0.0),
+        Type::Vec2 => Value::Vec2(Vec2::ZERO),
+        Type::Vec3 => Value::Vec3(Vec3::ZERO),
+        Type::Vec4 => Value::Vec4(Vec4::ZERO),
+        Type::Mat2 => Value::Mat2([0.0; 4]),
+        Type::Mat3 => Value::Mat3([0.0; 9]),
+        Type::Str => Value::Str(String::new()),
+        Type::Dict => Value::Dict(std::collections::BTreeMap::new()),
+        Type::Array(_) => Value::Array(Vec::new()),
+        Type::Auto => Value::Int(0),
+        Type::Void => Value::Int(0),
+    }
+}
+
+impl Type {
+    fn from_value(value: &Value) -> Type {
+        match value {
+            Value::Int(_) => Type::Int,
+            Value::Float(_) => Type::Float,
+            Value::Vec2(_) => Type::Vec2,
+            Value::Vec3(_) => Type::Vec3,
+            Value::Vec4(_) => Type::Vec4,
+            Value::Mat2(_) => Type::Mat2,
+            Value::Mat3(_) => Type::Mat3,
+            Value::Str(_) => Type::Str,
+            Value::Dict(_) => Type::Dict,
+            Value::Array(items) => Type::Array(Box::new(
+                items.first().map(Type::from_value).unwrap_or(Type::Auto),
+            )),
+        }
+    }
+}
+
+fn values_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
+        (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Vec2(a), Value::Vec2(b)) => a == b,
+        (Value::Vec3(a), Value::Vec3(b)) => a == b,
+        (Value::Vec4(a), Value::Vec4(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_equal(a, b))
+        }
+        _ => false,
+    }
+}
+
+fn vector_components(value: &Value) -> Option<(Vec<f64>, usize)> {
+    match value {
+        Value::Vec2(value) => Some((vec![value.x as f64, value.y as f64], 2)),
+        Value::Vec3(value) => Some((vec![value.x as f64, value.y as f64, value.z as f64], 3)),
+        Value::Vec4(value) => Some((
+            vec![
+                value.x as f64,
+                value.y as f64,
+                value.z as f64,
+                value.w as f64,
+            ],
+            4,
+        )),
+        Value::Array(items) => {
+            let vector = value.as_vec3().ok()?;
+            let _ = items;
+            Some((vec![vector.x as f64, vector.y as f64, vector.z as f64], 3))
+        }
+        _ => None,
+    }
+}
+
+fn vector_math(op: BinOp, left: &Value, right: &Value) -> Option<Value> {
+    let (left_values, left_dim) = vector_components(left)?;
+    let (right_values, right_dim) = match vector_components(right) {
+        Some(value) => value,
+        None => {
+            let scalar = right.as_f64().ok()?;
+            (vec![scalar], 1)
+        }
+    };
+    let dimension = left_dim.max(right_dim);
+    let mut out = Vec::with_capacity(dimension);
+    for index in 0..dimension {
+        let a = left_values[index.min(left_values.len() - 1)];
+        let b = right_values[index.min(right_values.len() - 1)];
+        let value = match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => {
+                if b == 0.0 {
+                    return None;
+                }
+                a / b
+            }
+            BinOp::Mod => {
+                if b == 0.0 {
+                    return None;
+                }
+                a % b
+            }
+            _ => return None,
+        };
+        out.push(value);
+    }
+    Some(match left_dim {
+        2 => Value::Vec2(Vec2::new(out[0] as f32, out[1] as f32)),
+        3 => Value::Vec3(Vec3::new(out[0] as f32, out[1] as f32, out[2] as f32)),
+        _ => Value::Vec4(Vec4::new(
+            out[0] as f32,
+            out[1] as f32,
+            out[2] as f32,
+            out.get(3).copied().unwrap_or(0.0) as f32,
+        )),
+    })
+}
+
+fn mat3_mul_vec3(matrix: &[f64; 9], vector: Vec3) -> Vec3 {
+    Vec3::new(
+        (matrix[0] * vector.x as f64 + matrix[1] * vector.y as f64 + matrix[2] * vector.z as f64)
+            as f32,
+        (matrix[3] * vector.x as f64 + matrix[4] * vector.y as f64 + matrix[5] * vector.z as f64)
+            as f32,
+        (matrix[6] * vector.x as f64 + matrix[7] * vector.y as f64 + matrix[8] * vector.z as f64)
+            as f32,
+    )
+}
+
+fn vec3_mul_mat3(vector: Vec3, matrix: &[f64; 9]) -> Vec3 {
+    Vec3::new(
+        (vector.x as f64 * matrix[0] + vector.y as f64 * matrix[3] + vector.z as f64 * matrix[6])
+            as f32,
+        (vector.x as f64 * matrix[1] + vector.y as f64 * matrix[4] + vector.z as f64 * matrix[7])
+            as f32,
+        (vector.x as f64 * matrix[2] + vector.y as f64 * matrix[5] + vector.z as f64 * matrix[8])
+            as f32,
+    )
+}
+
+fn add_matrices(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+    let mut out = [0.0; 9];
+    for index in 0..9 {
+        out[index] = a[index] + b[index];
+    }
+    out
+}
+
+fn sub_matrices(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+    let mut out = [0.0; 9];
+    for index in 0..9 {
+        out[index] = a[index] - b[index];
+    }
+    out
+}
+
+fn mul_matrices(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+    let mut out = [0.0; 9];
+    for row in 0..3 {
+        for column in 0..3 {
+            let mut value = 0.0;
+            for index in 0..3 {
+                value += a[row * 3 + index] * b[index * 3 + column];
+            }
+            out[row * 3 + column] = value;
+        }
+    }
+    out
+}
+
+fn set_component(value: &mut Value, name: &str, new_value: Value) -> Result<(), String> {
+    let index = match name {
+        "x" | "r" | "u" => 0,
+        "y" | "g" | "v" => 1,
+        "z" | "b" => 2,
+        "w" | "a" => 3,
+        _ => return Err(format!("unknown component .{name}")),
+    };
+    let scalar = new_value.as_f64()? as f32;
+    match value {
+        Value::Vec2(vector) => match index {
+            0 => vector.x = scalar,
+            1 => vector.y = scalar,
+            _ => return Err(format!("vector2 has no .{name}")),
+        },
+        Value::Vec3(vector) => match index {
+            0 => vector.x = scalar,
+            1 => vector.y = scalar,
+            2 => vector.z = scalar,
+            _ => return Err(format!("vector has no .{name}")),
+        },
+        Value::Vec4(vector) => match index {
+            0 => vector.x = scalar,
+            1 => vector.y = scalar,
+            2 => vector.z = scalar,
+            _ => vector.w = scalar,
+        },
+        other => return Err(format!("cannot write .{name} on {}", other.type_name())),
+    }
+    Ok(())
+}
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = value;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}

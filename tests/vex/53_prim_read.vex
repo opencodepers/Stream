@@ -1,0 +1,5 @@
+// @run points
+// @expect center@0 = 0.333333 0.333333 0
+// @expect count@0 = 1
+@center = prim(0, "P", 0);
+@count = nprims(0);

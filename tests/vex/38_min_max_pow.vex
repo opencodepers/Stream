@@ -1,0 +1,3 @@
+// @run points
+// @expect result@0 = 22
+@result = min(3, 7) + max(3.0, 7.0) + pow(2, 3) + sqrt(16);

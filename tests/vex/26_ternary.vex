@@ -1,0 +1,4 @@
+// @run points
+// @expect result@0 = 20
+// @expect result@1 = 10
+@result = @P.x > 0.5 ? 10 : 20;

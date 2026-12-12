@@ -1,0 +1,3 @@
+// @run points
+// @expect result@0 = 11.25
+@result = abs(-3) + floor(2.9) + ceil(2.1) + round(2.6) + frac(2.25);

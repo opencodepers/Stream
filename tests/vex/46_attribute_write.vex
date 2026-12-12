@@ -1,0 +1,4 @@
+// @run points
+// @expect P@0 = 0 1 0
+// @expect P@1 = 1 1 0
+@P = @P + {0, 1, 0};
