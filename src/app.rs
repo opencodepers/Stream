@@ -35,10 +35,12 @@ pub enum Pane {
     Network,
     TreeView,
     MaterialPalette,
+    DopeSheet,
+    UvView,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 9] = [
+    pub const ALL: [Pane; 11] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -48,6 +50,8 @@ impl Pane {
         Pane::Network,
         Pane::TreeView,
         Pane::MaterialPalette,
+        Pane::DopeSheet,
+        Pane::UvView,
     ];
 
     pub fn title(self) -> &'static str {
@@ -61,6 +65,8 @@ impl Pane {
             Pane::Network => "/obj",
             Pane::TreeView => "Tree View",
             Pane::MaterialPalette => "Material Palette",
+            Pane::DopeSheet => "Dope Sheet",
+            Pane::UvView => "UV View",
         }
     }
 }
@@ -153,6 +159,8 @@ impl ViewportTool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpreadsheetMode {
     Points,
+    Vertices,
+    Edges,
     Primitives,
     Detail,
 }
@@ -216,7 +224,7 @@ impl PromptMode {
             PromptMode::Load => "Open scene",
             PromptMode::Import => "Import model",
             PromptMode::Export => "Export OBJ",
-            PromptMode::ExportUsd => "Export USD",
+            PromptMode::ExportUsd => "Export USD stage",
             PromptMode::SaveAsset => "Save HDA asset",
             PromptMode::LoadAsset => "Load HDA asset",
             PromptMode::Render => "Render still",
@@ -238,11 +246,15 @@ impl PromptMode {
         match self {
             PromptMode::Import => crate::import::FORMAT_HINT,
             PromptMode::Export => "export.obj",
-            PromptMode::ExportUsd => "export.usda · ASCII mesh with normals and a preview material",
+            PromptMode::ExportUsd => {
+                "export.usda · stage with a mesh or instancer, camera, lights and a preview material"
+            }
             PromptMode::SaveAsset | PromptMode::LoadAsset => {
                 "asset.streamhda · Subnet plus promoted parameter interface"
             }
-            PromptMode::Render => "render.png · 800×450 PNG with AOVs and an optional _texture.png",
+            PromptMode::Render => {
+                "render.png · 800×450 PNG with AOVs, path tracing and an optional _texture.png"
+            }
             _ => "scene.json",
         }
     }
@@ -271,6 +283,8 @@ struct Prompt {
     render_samples: u32,
     render_denoise: bool,
     render_aovs: bool,
+    render_path_trace: bool,
+    render_bounces: u32,
     texture: String,
 }
 
@@ -286,6 +300,8 @@ impl Default for Prompt {
             render_samples: 2,
             render_denoise: true,
             render_aovs: true,
+            render_path_trace: false,
+            render_bounces: 3,
             texture: String::new(),
         }
     }
@@ -524,7 +540,11 @@ impl App {
         Self::base()
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<ShotRequest>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        shot: Option<ShotRequest>,
+        scene_path: Option<std::path::PathBuf>,
+    ) -> Self {
         theme::apply(&cc.egui_ctx);
 
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
@@ -538,6 +558,26 @@ impl App {
         }
 
         let mut app = Self::base();
+        let capture = shot.is_some();
+
+        if let Some(path) = scene_path {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match Graph::from_scene_json(&text) {
+                    Ok((graph, playback)) => {
+                        app.selected = graph.display;
+                        app.timeline = playback;
+                        app.graph = graph;
+                        app.hint = if capture {
+                            String::new()
+                        } else {
+                            format!("Opened scene from {}", path.display())
+                        };
+                    }
+                    Err(error) => eprintln!("could not open {}: {error}", path.display()),
+                },
+                Err(error) => eprintln!("could not read {}: {error}", path.display()),
+            }
+        }
 
         if let Some(request) = shot {
             app.timeline.frame = request.frame;
@@ -1701,7 +1741,7 @@ impl App {
                     action = Some(Action::Export);
                     ui.close();
                 }
-                if theme::menu_item_shortcut(ui, "Export USD…", "") {
+                if theme::menu_item_shortcut(ui, "Export USD Stage…", "") {
                     action = Some(Action::ExportUsd);
                     ui.close();
                 }
@@ -1804,7 +1844,7 @@ impl App {
                     action = Some(Action::Export);
                     ui.close();
                 }
-                if theme::menu_item_shortcut(ui, "Export USD…", "") {
+                if theme::menu_item_shortcut(ui, "Export USD Stage…", "") {
                     action = Some(Action::ExportUsd);
                     ui.close();
                 }
@@ -2230,6 +2270,13 @@ impl App {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
+                ui.label(
+                    RichText::new(crate::python::short_status())
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                )
+                .on_hover_text(crate::python::status_text());
+                ui.add_space(8.0);
                 if let Some((count, noun)) = self.viewport.selection_summary() {
                     ui.label(
                         RichText::new(format!(
@@ -2316,12 +2363,30 @@ impl App {
                     ui.add(
                         egui::DragValue::new(&mut self.prompt.render_samples)
                             .speed(1.0)
-                            .range(1..=16),
+                            .range(1..=64),
                     );
                 });
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.prompt.render_denoise, "Denoise");
                     ui.checkbox(&mut self.prompt.render_aovs, "Write AOVs");
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.prompt.render_path_trace, "Path trace");
+                    ui.add_enabled_ui(self.prompt.render_path_trace, |ui| {
+                        ui.label("Bounces");
+                        ui.add(
+                            egui::DragValue::new(&mut self.prompt.render_bounces)
+                                .speed(1.0)
+                                .range(1..=16),
+                        );
+                    });
+                    if self.prompt.render_path_trace {
+                        ui.label(
+                            RichText::new("more samples give a cleaner still")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Texture");
@@ -2475,7 +2540,39 @@ impl App {
                         .and_then(|extension| extension.to_str())
                         .is_some_and(|extension| extension.eq_ignore_ascii_case("usda"));
                 let text = if usd {
-                    nodes::to_usda(&geometry, &name)
+                    let aspect = self.prompt.render_width.max(1) as f32
+                        / self.prompt.render_height.max(1) as f32;
+                    let stage_camera = if let Some(pose) = self.viewport.camera_override {
+                        crate::stage::StageCamera {
+                            eye: pose.eye,
+                            target: pose.target,
+                            up: pose.up,
+                            fov_y: 2.0 * ((pose.fov_x * 0.5).tan() / aspect).atan(),
+                            aspect,
+                        }
+                    } else {
+                        let camera = &self.viewport.camera;
+                        let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
+                        let (sin_pitch, cos_pitch) = camera.pitch.sin_cos();
+                        crate::stage::StageCamera {
+                            eye: camera.target
+                                + glam::Vec3::new(
+                                    cos_pitch * sin_yaw,
+                                    sin_pitch,
+                                    cos_pitch * cos_yaw,
+                                ) * camera.distance,
+                            target: camera.target,
+                            up: glam::Vec3::Y,
+                            fov_y: camera.fov_y,
+                            aspect,
+                        }
+                    };
+                    crate::stage::export(
+                        &geometry,
+                        &name,
+                        Some(&stage_camera),
+                        &self.viewport.lights,
+                    )
                 } else {
                     nodes::to_obj(&geometry, &name)
                 };
@@ -2564,9 +2661,11 @@ impl App {
                 let mut settings = crate::render::RenderSettings {
                     width: self.prompt.render_width.clamp(64, 4096),
                     height: self.prompt.render_height.clamp(64, 4096),
-                    samples: self.prompt.render_samples.clamp(1, 16),
+                    samples: self.prompt.render_samples.clamp(1, 64),
                     denoise: self.prompt.render_denoise,
                     texture: None,
+                    path_trace: self.prompt.render_path_trace,
+                    bounces: self.prompt.render_bounces.clamp(1, 16),
                 };
                 let output_path = std::path::Path::new(&path);
                 if !self.prompt.texture.trim().is_empty() {
@@ -3493,7 +3592,13 @@ fn build_dock() -> DockState<Pane> {
     let [_, lower] = surface.split_below(
         right,
         0.60,
-        vec![Pane::Network, Pane::TreeView, Pane::MaterialPalette],
+        vec![
+            Pane::Network,
+            Pane::TreeView,
+            Pane::MaterialPalette,
+            Pane::DopeSheet,
+            Pane::UvView,
+        ],
     );
     let _ = surface.set_active_tab(lower, 0);
     state
@@ -3505,7 +3610,11 @@ fn build_main_dock() -> DockState<Pane> {
     let mut state = DockState::new(vec![Pane::SceneView]);
     let surface = state.main_surface_mut();
     let [_, right] = surface.split_right(NodeIndex::root(), 0.72, vec![Pane::Parameters]);
-    let [_, lower] = surface.split_below(right, 0.60, vec![Pane::Network, Pane::TreeView]);
+    let [_, lower] = surface.split_below(
+        right,
+        0.60,
+        vec![Pane::Network, Pane::TreeView, Pane::DopeSheet, Pane::UvView],
+    );
     let _ = surface.set_active_tab(lower, 0);
     state
 }
@@ -3579,6 +3688,7 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.graph.set_playback(self.timeline);
         let rect = ui.available_rect_before_wrap();
         ui.scope_builder(
             egui::UiBuilder::new()

@@ -395,6 +395,8 @@ impl TabViewer for PaneViewer<'_> {
             Pane::Network => self.network_pane(ui),
             Pane::TreeView => self.tree_view(ui),
             Pane::MaterialPalette => self.material_palette(ui),
+            Pane::DopeSheet => self.dope_sheet(ui),
+            Pane::UvView => self.uv_view(ui),
         }
     }
 
@@ -1838,6 +1840,8 @@ impl PaneViewer<'_> {
         let mut anim = node.anim.clone();
         let mut hda = node.hda.clone();
         let mut hda_values = node.hda_values.clone();
+        let mut spare = node.spare.clone();
+        let mut expr = node.expr.clone();
         let mut displayed = self.graph.display == Some(id);
         let frame = self.frame();
         let path = format!("/obj/{}", title.to_lowercase().replace(' ', "_"));
@@ -1850,6 +1854,7 @@ impl PaneViewer<'_> {
         let mut changed = false;
         let mut hda_changed = false;
         let mut display_change = false;
+        let mut extra_changed = false;
         let mut reset = false;
 
         let available = (ui.clip_rect().bottom() - ui.cursor().top()).max(120.0);
@@ -1899,6 +1904,138 @@ impl PaneViewer<'_> {
                         });
                         ui.style_mut().override_font_id = Some(theme::mono(10.5));
                         changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
+
+                        theme::divider(ui);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Spare Parameters");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::text_button(ui, "+ Add") {
+                                    let number = spare.len() + 1;
+                                    spare.push(crate::graph::SpareParam::new(
+                                        format!("spare{number}"),
+                                        0.0,
+                                    ));
+                                    extra_changed = true;
+                                }
+                            });
+                        });
+                        let mut remove_spare = None;
+                        for (index, param) in spare.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut param.name)
+                                            .desired_width(96.0),
+                                    )
+                                    .changed()
+                                {
+                                    extra_changed = true;
+                                }
+                                if ui
+                                    .add(egui::DragValue::new(&mut param.value).speed(0.01))
+                                    .changed()
+                                {
+                                    extra_changed = true;
+                                }
+                                if theme::text_button(ui, "x") {
+                                    remove_spare = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove_spare {
+                            spare.remove(index);
+                            extra_changed = true;
+                        }
+                        if spare.is_empty() {
+                            ui.label(
+                                RichText::new("Add a named scalar that expressions can read.")
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+
+                        theme::divider(ui);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Parameter Expressions");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::text_button(ui, "+ Add") {
+                                    let id = egui::Id::unique("expr-add-channel");
+                                    let chosen = ui
+                                        .data(|data| data.get_temp::<usize>(id))
+                                        .unwrap_or(0)
+                                        .min(nodes::def(kind).params.len().saturating_sub(1));
+                                    if let Some(entry) =
+                                        expr.iter_mut().find(|(index, _)| *index as usize == chosen)
+                                    {
+                                        entry.1 = "1".to_string();
+                                    } else {
+                                        expr.push((chosen as u32, "1".to_string()));
+                                    }
+                                    extra_changed = true;
+                                }
+                                let id = egui::Id::unique("expr-add-channel");
+                                let mut chosen = ui
+                                    .data(|data| data.get_temp::<usize>(id))
+                                    .unwrap_or(0)
+                                    .min(nodes::def(kind).params.len().saturating_sub(1));
+                                let label = param_label(kind, chosen as u32);
+                                egui::ComboBox::from_id_salt("expr-add-combo")
+                                    .selected_text(label)
+                                    .width(130.0)
+                                    .show_ui(ui, |ui| {
+                                        for (index, param) in
+                                            nodes::def(kind).params.iter().enumerate()
+                                        {
+                                            ui.selectable_value(&mut chosen, index, param.label);
+                                        }
+                                    });
+                                ui.data_mut(|data| data.insert_temp(id, chosen));
+                            });
+                        });
+                        let spare_values: Vec<(String, f32)> = spare
+                            .iter()
+                            .map(|param| (param.name.clone(), param.value))
+                            .collect();
+                        let mut remove_expr = None;
+                        for (index, (channel, source)) in expr.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(param_label(kind, *channel))
+                                        .font(theme::body_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                if ui
+                                    .add(egui::TextEdit::singleline(source).desired_width(150.0))
+                                    .changed()
+                                {
+                                    extra_changed = true;
+                                }
+                                if theme::text_button(ui, "x") {
+                                    remove_expr = Some(index);
+                                }
+                            });
+                            if let Err(error) = crate::expr::evaluate(source, frame, &spare_values)
+                            {
+                                ui.label(
+                                    RichText::new(error)
+                                        .font(theme::micro())
+                                        .color(theme::ERROR),
+                                );
+                            }
+                        }
+                        if let Some(index) = remove_expr {
+                            expr.remove(index);
+                            extra_changed = true;
+                        }
+                        if expr.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "Use $F, $T and spare names, e.g. sin($F * 0.1) * 2.",
+                                )
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
 
                         if kind == NodeKind::Subnet {
                             theme::divider(ui);
@@ -1956,11 +2093,272 @@ impl PaneViewer<'_> {
             self.graph.touch(id);
             self.mutated = true;
         }
+        if extra_changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.spare = spare;
+                node.expr = expr;
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
         if display_change {
             self.graph
                 .set_display(if displayed { Some(id) } else { None });
             self.mutated = true;
         }
+    }
+
+    // ---- dope sheet --------------------------------------------------------
+
+    fn dope_sheet(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 180.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Frame {:.0}  ·  {:.0}–{:.0}",
+                        self.timeline.frame, self.timeline.start, self.timeline.end
+                    ))
+                    .font(theme::mono(10.0))
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let Some(id) = *self.selected else {
+            empty_state(
+                ui,
+                "No Operator Selected",
+                "Select an operator to see its keyed channels",
+            );
+            return;
+        };
+        let Some(node) = self.graph.node(id) else {
+            empty_state(ui, "No Operator Selected", "");
+            return;
+        };
+        let mut rows: Vec<(u32, Channel)> = node
+            .anim
+            .iter()
+            .filter(|(_, curve)| !curve.is_empty())
+            .map(|(channel, curve)| (*channel, curve.clone()))
+            .collect();
+        rows.sort_by_key(|(channel, _)| *channel);
+        if rows.is_empty() {
+            empty_state(
+                ui,
+                "No Animated Channels",
+                "Key a parameter to see its keys here",
+            );
+            return;
+        }
+
+        let kind = node.kind;
+        let range = *self.timeline;
+        let frame = self.timeline.frame;
+        let bounds = ui.max_rect().intersect(ui.clip_rect());
+        let available = ui.available_rect_before_wrap().intersect(bounds);
+        let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+
+        let label_w = 150.0_f32.min(rect.width() * 0.4);
+        let header_h = 22.0;
+        let row_h = 22.0;
+        let chart = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + label_w, rect.top() + header_h),
+            egui::pos2(rect.right() - 12.0, rect.bottom() - 8.0),
+        );
+        if chart.width() < 40.0 || chart.height() < row_h {
+            return;
+        }
+
+        let span = (range.end - range.start).max(1.0);
+        let x_of =
+            |f: f32| chart.left() + chart.width() * ((f - range.start) / span).clamp(0.0, 1.0);
+        let mut step = 24.0;
+        while span / step > (chart.width() / 60.0).max(2.0) {
+            step *= 2.0;
+        }
+        let mut tick = (range.start / step).ceil() * step;
+        while tick <= range.end + 0.01 {
+            let x = x_of(tick);
+            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.text(
+                egui::pos2(x, rect.top() + 4.0),
+                Align2::CENTER_TOP,
+                format!("{tick:.0}"),
+                theme::micro(),
+                theme::ON_SURFACE_VARIANT,
+            );
+            tick += step;
+        }
+
+        for (index, (channel, curve)) in rows.iter().enumerate() {
+            let y = chart.top() + row_h * index as f32 + row_h * 0.5;
+            if y > chart.bottom() {
+                break;
+            }
+            painter.text(
+                egui::pos2(rect.left() + 8.0, y),
+                Align2::LEFT_CENTER,
+                channel_label(kind, *channel),
+                theme::micro(),
+                theme::ON_SURFACE,
+            );
+            painter.hline(chart.x_range(), y, Stroke::new(1.0, theme::BORDER_SUBTLE));
+            for key in &curve.keys {
+                let center = egui::pos2(x_of(key.frame), y);
+                let radius = 4.0;
+                let points = vec![
+                    center + Vec2::new(0.0, -radius),
+                    center + Vec2::new(radius, 0.0),
+                    center + Vec2::new(0.0, radius),
+                    center + Vec2::new(-radius, 0.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    points,
+                    theme::PRIMARY,
+                    Stroke::NONE,
+                ));
+            }
+        }
+
+        let playhead = x_of(frame);
+        painter.vline(playhead, chart.y_range(), Stroke::new(1.5, theme::ERROR));
+
+        let pointer = response.interact_pointer_pos();
+        if (response.clicked() || response.dragged())
+            && let Some(pos) = pointer
+        {
+            if chart.contains(pos) {
+                let t = ((pos.x - chart.left()) / chart.width()).clamp(0.0, 1.0);
+                self.timeline.frame = range.start + span * t;
+            }
+        }
+
+        // Double-clicking a key removes it.
+        let mut remove: Option<(u32, f32)> = None;
+        if response.double_clicked()
+            && let Some(pos) = pointer
+            && chart.contains(pos)
+        {
+            let row = ((pos.y - chart.top()) / row_h).floor();
+            if row >= 0.0
+                && let Some((channel, curve)) = rows.get(row as usize)
+                && let Some(key) = curve.keys.iter().min_by(|a, b| {
+                    (x_of(a.frame) - pos.x)
+                        .abs()
+                        .total_cmp(&(x_of(b.frame) - pos.x).abs())
+                })
+                && (x_of(key.frame) - pos.x).abs() <= 8.0
+            {
+                remove = Some((*channel, key.frame));
+            }
+        }
+        if let Some((channel, at)) = remove {
+            if let Some(node) = self.graph.node_mut(id)
+                && let Some(curve) = node.anim.get_mut(&channel)
+            {
+                curve.remove(at);
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
+    }
+
+    // ---- uv view -----------------------------------------------------------
+
+    fn uv_view(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            disabled_icon(ui, Icon::ChevronLeft, "Back");
+            disabled_icon(ui, Icon::ChevronRight, "Forward");
+            path_pill(ui, self.graph, self.selected, 190.0, "obj");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("uv attribute")
+                        .font(theme::mono(10.0))
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            });
+        });
+
+        let geometry = self.geometry.clone().or_else(|| {
+            let display = self.graph.display;
+            display.and_then(|id| self.graph.evaluate_node(id))
+        });
+        let Some(geometry) = geometry else {
+            empty_state(ui, "No Geometry", "Set a display flag to see its UV layout");
+            return;
+        };
+        let Some(uvs) = geometry.attributes.vectors.get("uv").cloned() else {
+            empty_state(ui, "No UV Attribute", "Add UVs with a UV or Texture node");
+            return;
+        };
+
+        let bounds = ui.max_rect().intersect(ui.clip_rect());
+        let available = ui.available_rect_before_wrap().intersect(bounds);
+        let (rect, _response) = ui.allocate_exact_size(available.size(), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+
+        let side = (rect.width().min(rect.height()) - 48.0).max(24.0);
+        let square = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));
+        painter.rect_filled(square, CornerRadius::same(2), theme::SURFACE_CONTAINER);
+        painter.rect_stroke(
+            square,
+            CornerRadius::same(2),
+            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            egui::StrokeKind::Inside,
+        );
+        for index in 1..4 {
+            let t = index as f32 / 4.0;
+            let x = square.left() + square.width() * t;
+            let y = square.top() + square.height() * t;
+            painter.vline(x, square.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.hline(square.x_range(), y, Stroke::new(1.0, theme::BORDER_SUBTLE));
+        }
+
+        let to_screen = |uv: Vec2| {
+            egui::pos2(
+                square.left() + uv.x.clamp(-0.1, 1.1) * square.width(),
+                square.bottom() - uv.y.clamp(-0.1, 1.1) * square.height(),
+            )
+        };
+        let plotted: Vec<egui::Pos2> = uvs
+            .iter()
+            .map(|uv| to_screen(Vec2::new(uv.x, uv.y)))
+            .collect();
+        for triangle in geometry.indices.chunks_exact(3).take(60_000) {
+            let (a, b, c) = (
+                triangle[0] as usize,
+                triangle[1] as usize,
+                triangle[2] as usize,
+            );
+            if let (Some(&pa), Some(&pb), Some(&pc)) =
+                (plotted.get(a), plotted.get(b), plotted.get(c))
+            {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pa, pb, pc],
+                    Color32::from_rgba_unmultiplied(90, 130, 255, 10),
+                    Stroke::new(0.5, theme::PRIMARY.gamma_multiply(0.35)),
+                ));
+            }
+        }
+        if plotted.len() <= 5000 {
+            for point in &plotted {
+                painter.circle_filled(*point, 1.2, theme::PRIMARY);
+            }
+        }
+        painter.text(
+            square.left_top() + Vec2::new(6.0, 6.0),
+            Align2::LEFT_TOP,
+            format!("{} UVs", uvs.len()),
+            theme::micro(),
+            theme::ON_SURFACE_VARIANT,
+        );
     }
 
     // ---- digital assets ----------------------------------------------------
@@ -2015,6 +2413,47 @@ impl PaneViewer<'_> {
                     if theme::menu_item(ui, "Box selected node") {
                         self.network.box_requested = true;
                         ui.close();
+                    }
+                    if theme::menu_item(ui, "Bookmark this view") {
+                        let name = format!("View {}", self.graph.bookmarks.len() + 1);
+                        self.graph.bookmarks.push(crate::graph::NetworkBookmark {
+                            name,
+                            pan: [self.network.pan.x, self.network.pan.y],
+                            zoom: self.network.zoom,
+                        });
+                        self.mutated = true;
+                        ui.close();
+                    }
+                    if !self.graph.bookmarks.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Bookmarks")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                    let mut recall = None;
+                    let mut remove = None;
+                    for (index, bookmark) in self.graph.bookmarks.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if theme::menu_item(ui, &bookmark.name) {
+                                recall = Some(index);
+                            }
+                            if theme::text_button(ui, "x") {
+                                remove = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = recall {
+                        if let Some(bookmark) = self.graph.bookmarks.get(index) {
+                            self.network.pan = Vec2::new(bookmark.pan[0], bookmark.pan[1]);
+                            self.network.zoom = bookmark.zoom;
+                        }
+                        ui.close();
+                    }
+                    if let Some(index) = remove {
+                        self.graph.bookmarks.remove(index);
+                        self.mutated = true;
                     }
                 });
             });
@@ -2312,6 +2751,8 @@ impl PaneViewer<'_> {
             |ui| {
                 for (mode, label) in [
                     (SpreadsheetMode::Points, "Points"),
+                    (SpreadsheetMode::Vertices, "Vertices"),
+                    (SpreadsheetMode::Edges, "Edges"),
                     (SpreadsheetMode::Primitives, "Primitives"),
                     (SpreadsheetMode::Detail, "Detail"),
                 ] {
@@ -2357,6 +2798,8 @@ impl PaneViewer<'_> {
 
         match *self.spreadsheet_mode {
             SpreadsheetMode::Points => points_table(ui, &geometry),
+            SpreadsheetMode::Vertices => vertices_table(ui, &geometry),
+            SpreadsheetMode::Edges => edges_table(ui, &geometry),
             SpreadsheetMode::Primitives => primitives_table(ui, &geometry),
             SpreadsheetMode::Detail => detail_view(ui, &geometry),
         }
@@ -3301,6 +3744,142 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
         });
 }
 
+fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
+    let corner_count = geometry.indices.len();
+    let shown = corner_count.min(400);
+    let floats: Vec<String> = geometry.vertex_attributes.floats.keys().cloned().collect();
+    let vectors: Vec<String> = geometry.vertex_attributes.vectors.keys().cloned().collect();
+    let groups: Vec<String> = geometry.vertex_groups.corners.keys().cloned().collect();
+    egui::ScrollArea::both()
+        .id_salt("vertices-spreadsheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    egui::Grid::new("vertices-grid")
+                        .striped(true)
+                        .min_col_width(66.0)
+                        .spacing(Vec2::new(16.0, 3.0))
+                        .show(ui, |ui| {
+                            for title in ["Vertex", "Primitive", "Corner", "Point"] {
+                                spreadsheet_header(ui, title);
+                            }
+                            for name in &floats {
+                                spreadsheet_header(ui, name);
+                            }
+                            for name in &vectors {
+                                spreadsheet_header(ui, &format!("{name}.x"));
+                                spreadsheet_header(ui, &format!("{name}.y"));
+                                spreadsheet_header(ui, &format!("{name}.z"));
+                            }
+                            for name in &groups {
+                                spreadsheet_header(ui, name);
+                            }
+                            ui.end_row();
+                            for index in 0..shown {
+                                let point = geometry.indices[index];
+                                for value in [
+                                    format!("{index}"),
+                                    format!("{}", index / 3),
+                                    format!("{}", index % 3),
+                                    format!("{point}"),
+                                ] {
+                                    spreadsheet_value(ui, &value);
+                                }
+                                for name in &floats {
+                                    let value = geometry
+                                        .vertex_attributes
+                                        .float(name, index)
+                                        .unwrap_or(0.0);
+                                    spreadsheet_value(ui, &format!("{value:.3}"));
+                                }
+                                for name in &vectors {
+                                    let value = geometry
+                                        .vertex_attributes
+                                        .vector(name, index)
+                                        .unwrap_or(glam::Vec3::ZERO);
+                                    spreadsheet_value(ui, &format!("{:.3}", value.x));
+                                    spreadsheet_value(ui, &format!("{:.3}", value.y));
+                                    spreadsheet_value(ui, &format!("{:.3}", value.z));
+                                }
+                                for name in &groups {
+                                    let value = if geometry.vertex_groups.is_member(name, index) {
+                                        "•"
+                                    } else {
+                                        ""
+                                    };
+                                    spreadsheet_value(ui, value);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if shown < corner_count {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Showing {shown} of {corner_count} vertices",))
+                                .font(theme::micro())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+        });
+}
+
+fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
+    let edges = geometry.unique_edges();
+    let shown = edges.len().min(400);
+    let groups: Vec<String> = geometry.edge_groups.edges.keys().cloned().collect();
+    egui::ScrollArea::both()
+        .id_salt("edges-spreadsheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    egui::Grid::new("edges-grid")
+                        .striped(true)
+                        .min_col_width(66.0)
+                        .spacing(Vec2::new(16.0, 3.0))
+                        .show(ui, |ui| {
+                            for title in ["Edge", "Point A", "Point B"] {
+                                spreadsheet_header(ui, title);
+                            }
+                            for name in &groups {
+                                spreadsheet_header(ui, name);
+                            }
+                            ui.end_row();
+                            for (index, edge) in edges.iter().take(shown).enumerate() {
+                                for value in [
+                                    format!("{index}"),
+                                    format!("{}", edge[0]),
+                                    format!("{}", edge[1]),
+                                ] {
+                                    spreadsheet_value(ui, &value);
+                                }
+                                for name in &groups {
+                                    let value = if geometry.edge_groups.is_member(name, *edge) {
+                                        "•"
+                                    } else {
+                                        ""
+                                    };
+                                    spreadsheet_value(ui, value);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if shown < edges.len() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Showing {shown} of {} edges", edges.len()))
+                                .font(theme::micro())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+        });
+}
+
 fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let rows = geometry.tri_count().min(400);
     egui::ScrollArea::both()
@@ -3379,6 +3958,34 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
             for (name, members) in &geometry.groups.points {
                 ui.label(
                     RichText::new(format!("Group  {name}  ·  {} points", members.len()))
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            let vertex_attributes = geometry.vertex_attributes.names();
+            if !vertex_attributes.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Vertex attributes  {}",
+                        vertex_attributes.join(", ")
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            for (name, members) in &geometry.vertex_groups.corners {
+                ui.label(
+                    RichText::new(format!(
+                        "Vertex group  {name}  ·  {} corners",
+                        members.len()
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            for (name, members) in &geometry.edge_groups.edges {
+                ui.label(
+                    RichText::new(format!("Edge group  {name}  ·  {} edges", members.len()))
                         .font(theme::body_small())
                         .color(theme::ON_SURFACE_VARIANT),
                 );
@@ -3464,6 +4071,14 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                 ui.add_space(4.0);
             }
         });
+}
+
+fn param_label(kind: NodeKind, index: u32) -> String {
+    nodes::def(kind)
+        .params
+        .get(index as usize)
+        .map(|param| param.label.to_string())
+        .unwrap_or_else(|| format!("Parameter {index}"))
 }
 
 fn channel_label(kind: NodeKind, channel: u32) -> String {

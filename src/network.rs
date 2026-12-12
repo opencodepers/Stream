@@ -7,7 +7,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 
-use crate::graph::{Graph, NetworkBox, NetworkNote, NodeId};
+use crate::graph::{Graph, NetworkBox, NetworkNote, Node, NodeId};
 use crate::nodes::{Category, NodeKind};
 use crate::shelf::ShelfTool;
 use crate::theme;
@@ -303,7 +303,10 @@ impl NetworkEditor {
             if node_response.hovered() {
                 hovered_node = Some(*id);
                 if let Some(node) = graph.node(*id) {
-                    node_response.clone().on_hover_text(&node.title);
+                    let display = graph.display == Some(*id);
+                    node_response
+                        .clone()
+                        .on_hover_ui(|ui| node_info(ui, *id, node, display));
                 }
             }
             if node_response.clicked() {
@@ -1295,6 +1298,68 @@ impl NetworkEditor {
         }
         mutated
     }
+}
+
+/// Rich hover card for a node: its kind, inputs, flags, animation and a short
+/// usage hint. This replaces the bare title tooltip.
+fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
+    ui.set_max_width(280.0);
+    ui.label(
+        RichText::new(format!("{}  ·  {}", node.title, node.kind.label()))
+            .font(theme::semibold(12.5))
+            .color(theme::ON_SURFACE),
+    );
+    ui.label(
+        RichText::new(format!(
+            "{} · {} inputs",
+            node.kind.category().label(),
+            node.max_inputs()
+        ))
+        .font(theme::body_small())
+        .color(theme::ON_SURFACE_VARIANT),
+    );
+
+    let keys: usize = node.anim.values().map(|curve| curve.keys.len()).sum();
+    let mut flags: Vec<&str> = Vec::new();
+    flags.push(if display { "display" } else { "no display" });
+    if node.bypass {
+        flags.push("bypass");
+    }
+    if node.hda.is_some() {
+        flags.push("digital asset");
+    }
+    if keys > 0 {
+        flags.push("animated");
+    }
+    ui.label(
+        RichText::new(flags.join(" · "))
+            .font(theme::micro())
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+    let mut line = String::new();
+    line.push_str(&format!("Channels: {}", node.anim.len()));
+    if keys > 0 {
+        line.push_str(&format!(" · {keys} keys"));
+    }
+    if !node.expr.is_empty() {
+        line.push_str(&format!(" · {} expr", node.expr.len()));
+    }
+    if !node.spare.is_empty() {
+        line.push_str(&format!(" · {} spare", node.spare.len()));
+    }
+    ui.label(
+        RichText::new(line)
+            .font(theme::mono(10.0))
+            .color(theme::ON_SURFACE_VARIANT),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(
+            "Double-click to set the display flag (or enter a Subnet). Right-click for the node menu.",
+        )
+        .font(theme::micro())
+        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.8)),
+    );
 }
 
 #[cfg(test)]

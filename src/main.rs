@@ -14,9 +14,12 @@
 mod anim;
 mod app;
 mod attributes;
+mod cache;
+mod expr;
 mod geometry;
 mod graph;
 mod hda;
+mod headless;
 mod icons;
 mod import;
 mod logo;
@@ -25,15 +28,21 @@ mod network;
 mod nodes;
 mod panes;
 mod png;
+mod python;
 mod render;
 mod shelf;
 mod sim;
+#[cfg(test)]
+mod sim_scenarios;
 mod sop_attrs2;
 mod sop_curves2;
 mod sop_deform2;
 mod sop_extra;
+mod sop_fx;
+mod sop_labs;
 mod sop_ops;
 mod sop_presets;
+mod stage;
 #[cfg(test)]
 mod test_harness;
 mod text;
@@ -42,11 +51,20 @@ mod vex;
 mod viewport;
 
 fn main() -> eframe::Result<()> {
+    python::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut shot_path = None;
     let mut shot_frame = 1.0f32;
+    let mut scene_path = None;
     let mut index = 0;
     let mut export_icons = false;
+    let mut still = headless::StillRequest::default();
+    let mut render = false;
+    let mut vex_bench = false;
+    let mut python_bench = false;
+    let mut sim_bench = false;
+    let mut python_script: Option<std::path::PathBuf> = None;
+    let mut export_usd = None;
     while index < args.len() {
         match args[index].as_str() {
             "--export-icons" => {
@@ -54,6 +72,65 @@ fn main() -> eframe::Result<()> {
                 // the app paints, so the taskbar can never drift from the UI.
                 export_icons = true;
                 index += 1;
+            }
+            "--render" => {
+                if let Some(path) = args.get(index + 1) {
+                    still.path = std::path::PathBuf::from(path);
+                    render = true;
+                }
+                index += 2;
+            }
+            "--vex-bench" => {
+                vex_bench = true;
+                index += 1;
+            }
+            "--python-bench" => {
+                python_bench = true;
+                index += 1;
+            }
+            "--sim-bench" => {
+                sim_bench = true;
+                index += 1;
+            }
+            "--python-script" => {
+                if let Some(path) = args.get(index + 1) {
+                    python_script = Some(std::path::PathBuf::from(path));
+                }
+                index += 2;
+            }
+            "--path-trace" => {
+                still.path_trace = true;
+                index += 1;
+            }
+            "--width" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    still.width = value;
+                }
+                index += 2;
+            }
+            "--height" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    still.height = value;
+                }
+                index += 2;
+            }
+            "--samples" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    still.samples = value;
+                }
+                index += 2;
+            }
+            "--bounces" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    still.bounces = value;
+                }
+                index += 2;
+            }
+            "--export-usd" => {
+                if let Some(path) = args.get(index + 1) {
+                    export_usd = Some(std::path::PathBuf::from(path));
+                }
+                index += 2;
             }
             "--shot" => {
                 if let Some(path) = args.get(index + 1) {
@@ -70,11 +147,31 @@ fn main() -> eframe::Result<()> {
                 }
                 index += 2;
             }
+            "--scene" => {
+                if let Some(path) = args.get(index + 1) {
+                    scene_path = Some(std::path::PathBuf::from(path));
+                }
+                index += 2;
+            }
             "-h" | "--help" => {
                 println!("Stream");
                 println!("  --shot <path>   capture the window to a PNG and exit");
-                println!("  --frame <n>     frame used by --shot (default 1)");
+                println!("  --render <path> render a still with no window and exit");
+                println!("  --width <n>     still width in pixels (default 960)");
+                println!("  --height <n>    still height in pixels (default 540)");
+                println!("  --samples <n>   rays per pixel for --render (default 8)");
+                println!("  --path-trace    trace secondary bounces in --render");
+                println!("  --bounces <n>   path length when --path-trace is on (default 4)");
+                println!("  --export-usd <path>  write the scene as an ASCII USD stage");
+                println!("  --frame <n>     frame used by --shot and --render (default 1)");
+                println!("  --scene <path>  open a scene JSON at launch");
                 println!("  --export-icons  rewrite assets/stream.ico from the Stream mark");
+                println!("  --vex-bench     run a VEX snippet over 1,000,000 points and time it");
+                println!("  --python-bench  run a Python and a VEX point loop over 100,000 points");
+                println!(
+                    "  --sim-bench     time a 256x256 ripple cook and a frame cache round trip"
+                );
+                println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
             _ => index += 1,
@@ -96,6 +193,56 @@ fn main() -> eframe::Result<()> {
         .ok();
         return Ok(());
     }
+    if vex_bench {
+        vex_benchmark();
+        return Ok(());
+    }
+    if python_bench {
+        python_benchmark();
+        return Ok(());
+    }
+    if sim_bench {
+        sim_benchmark();
+        return Ok(());
+    }
+    if let Some(script_path) = python_script {
+        if let Err(error) = run_python_script(&script_path, scene_path.as_deref()) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some(path) = &scene_path {
+        let loaded = std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                graph::Graph::from_scene_json(&text)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = loaded {
+            eprintln!("could not open scene {}: {error}", path.display());
+            std::process::exit(1);
+        }
+    }
+    still.frame = shot_frame;
+    if render || export_usd.is_some() {
+        let Some(scene) = scene_path.as_deref() else {
+            eprintln!("--render and --export-usd need --scene <path>");
+            std::process::exit(1);
+        };
+        if let Some(output) = &export_usd
+            && let Err(error) = headless::export_usd(scene, output, still.frame)
+        {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        if render && let Err(error) = headless::render_scene(scene, &still) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let shot = shot_path.map(|path| app::ShotRequest {
         path,
         frame: shot_frame,
@@ -115,6 +262,187 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Stream",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, shot)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, shot, scene_path)))),
     )
+}
+
+fn run_python_script(
+    script_path: &std::path::Path,
+    scene_path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let source = std::fs::read_to_string(script_path)
+        .map_err(|error| format!("could not read {}: {error}", script_path.display()))?;
+    let (geometry, context) = if let Some(scene_path) = scene_path {
+        let text = std::fs::read_to_string(scene_path)
+            .map_err(|error| format!("could not read {}: {error}", scene_path.display()))?;
+        let (mut graph, playback) = graph::Graph::from_scene_json(&text)?;
+        graph.set_playback(playback);
+        graph.set_frame(playback.frame);
+        let display = graph
+            .display
+            .ok_or_else(|| "the scene has no display node".to_string())?;
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "the display node produced no geometry".to_string())?;
+        ((*geometry).clone(), graph.python_context(display))
+    } else {
+        (
+            geometry::grid_mesh(glam::Vec2::new(10.0, 10.0), 20),
+            python::Context::empty(),
+        )
+    };
+    python::set_context(context);
+    let out = python::run_sop(&source, &geometry)?;
+    println!(
+        "Python script ok: {} points, {} prims",
+        out.point_count(),
+        out.tri_count()
+    );
+    Ok(())
+}
+
+/// A ripple cook, cache write and cache read, and a VEX point pass over the
+/// same grid. The VEX pass is a speed reference, not the same algorithm.
+fn sim_benchmark() {
+    use crate::nodes::{Value, Values};
+    let params = Values(vec![
+        Value::Float(2.0),
+        Value::Int(256),
+        Value::Float(4.0),
+        Value::Float(4.0),
+        Value::Float(0.985),
+        Value::Float(0.25),
+        Value::Float(1.0),
+        Value::Bool(false),
+    ]);
+    let start = std::time::Instant::now();
+    let geometry = sim::ripple(None, &params);
+    let ripple_time = start.elapsed();
+    println!(
+        "Ripple 256x256: {} points, {} ms",
+        geometry.point_count(),
+        ripple_time.as_millis()
+    );
+
+    let directory = std::env::temp_dir().join("stream-sim-bench");
+    let _ = std::fs::remove_dir_all(&directory);
+    let start = std::time::Instant::now();
+    cache::file_cache(&geometry, directory.to_str().unwrap(), 1, 0, true).expect("cache write");
+    let write_time = start.elapsed();
+    let start = std::time::Instant::now();
+    cache::file_cache(&geometry, directory.to_str().unwrap(), 1, 0, false).expect("cache read");
+    let read_time = start.elapsed();
+    let bytes = std::fs::metadata(directory.join("sim.0001.sim"))
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    println!(
+        "Cache write: {:.1} MB in {} ms; read: {} ms",
+        bytes as f64 / 1e6,
+        write_time.as_millis(),
+        read_time.as_millis()
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let start = std::time::Instant::now();
+    let _ = vex::run_mode(
+        "@P.y += sin(@P.x * 8.0) * 0.01;",
+        &geometry,
+        vex::RunMode::Points,
+    )
+    .expect("VEX point pass");
+    println!(
+        "VEX point pass over the same {} points: {} ms (reference only)",
+        geometry.point_count(),
+        start.elapsed().as_millis()
+    );
+}
+
+/// The hundred-thousand-point Python and VEX comparison.
+fn python_benchmark() {
+    use glam::Vec3;
+    const COUNT: usize = 100_000;
+    let mut geometry = geometry::Geometry::with_capacity(COUNT, 0);
+    for index in 0..COUNT {
+        let x = index as f32 * 0.001;
+        geometry.positions.push(Vec3::new(x, 0.0, 0.0));
+        geometry.colors.push(Vec3::ONE);
+        geometry.normals.push(Vec3::Y);
+    }
+    let python_source = "geo = hou.pwd().geometry()
+for point in geo.points():
+    p = point.position()
+    point.setPosition((p[0], p[1] + 0.25, p[2]))
+";
+    let start = std::time::Instant::now();
+    match python::run_sop(python_source, &geometry) {
+        Ok(out) => {
+            let elapsed = start.elapsed();
+            println!(
+                "Python benchmark: {} points, {} ms ({:.1} ns/point)",
+                out.point_count(),
+                elapsed.as_millis(),
+                elapsed.as_secs_f64() * 1e9 / COUNT as f64
+            );
+        }
+        Err(error) => {
+            eprintln!("Python benchmark failed: {error}");
+            std::process::exit(1);
+        }
+    }
+    let start = std::time::Instant::now();
+    match vex::run_mode("@P.y += 0.25;", &geometry, vex::RunMode::Points) {
+        Ok(out) => {
+            let elapsed = start.elapsed();
+            println!(
+                "VEX benchmark: {} points, {} ms ({:.1} ns/point)",
+                out.point_count(),
+                elapsed.as_millis(),
+                elapsed.as_secs_f64() * 1e9 / COUNT as f64
+            );
+        }
+        Err(error) => {
+            eprintln!("VEX benchmark failed: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// A reproducible micro-benchmark for the VEX interpreter: one million points,
+/// a noise displacement and a colour write. Run with `--vex-bench` in release.
+fn vex_benchmark() {
+    use glam::Vec3;
+    const SIDE: usize = 1000;
+    const COUNT: usize = SIDE * SIDE;
+    let mut geometry = geometry::Geometry::with_capacity(COUNT, 0);
+    geometry.positions.reserve(COUNT);
+    geometry.colors.reserve(COUNT);
+    geometry.normals.reserve(COUNT);
+    for z in 0..SIDE {
+        for x in 0..SIDE {
+            let position = Vec3::new(x as f32 / SIDE as f32, 0.0, z as f32 / SIDE as f32);
+            geometry.positions.push(position);
+            geometry.colors.push(Vec3::ONE);
+            geometry.normals.push(Vec3::Y);
+        }
+    }
+    let source = "float n = noise(@P * 0.25);
+@P.y += n * 0.5;
+@Cd = {n, @P.y * 0.1 + 0.5, 1.0 - n};
+";
+    let start = std::time::Instant::now();
+    match vex::run_mode(source, &geometry, vex::RunMode::Points) {
+        Ok(out) => {
+            let elapsed = start.elapsed();
+            println!(
+                "VEX benchmark: {} points, {} ms ({:.1} ns/point)",
+                out.positions.len(),
+                elapsed.as_millis(),
+                elapsed.as_secs_f64() * 1e9 / COUNT as f64
+            );
+        }
+        Err(error) => {
+            eprintln!("VEX benchmark failed: {error}");
+            std::process::exit(1);
+        }
+    }
 }
