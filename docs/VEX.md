@@ -230,17 +230,17 @@ float n = noise(@P * 0.25);
 ```
 
 Measured on an 11th Gen Intel Core i5-1135G7 at 2.40 GHz, Windows 11, release
-build, three runs:
+build, four runs:
 
 ```
-VEX compile: 185 us, 115 us, 111 us for the snippet
-VEX benchmark: 1000000 points, 1221 ms, 1151 ms, 1165 ms (1222-1151 ns/point)
+VEX compile: 185, 115, 111, 182 us for the snippet
+VEX benchmark: 1000000 points, 1221, 1151, 1165, 1113 ms (1113-1222 ns/point)
 ```
 
-The laptop clock varies, so the range is 1.15-1.22 s. The same three-run
-measurement earlier in this project reported 1.99 s; no change in this pass
-alters the per-point loop, so treat both figures as clock-dependent and rerun
-the command on the machine in question.
+The laptop clock varies, so the range is 1.11-1.22 s. The same measurement
+earlier in this project reported 1.99 s; no change in this pass alters the
+per-point loop, so treat both figures as clock-dependent and rerun the command
+on the machine in question.
 
 That is about 1.2 seconds for one million points, including two attribute
 reads, one attribute write and a Perlin noise call per point. The main cost

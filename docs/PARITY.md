@@ -182,7 +182,7 @@ tests in `src/vex/tests.rs`.
 | CVEX context | Snippet and fur CVEX | None | Missing | L |
 | VOP networks | Visual VEX networks compiled to VEX | None | Missing | XL |
 | VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
-| Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
+| Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
 | Error reporting | Line/column compile errors, element runtime errors | Compile errors name line and column; runtime errors name the node and element and leave the input unchanged (`src/vex/mod.rs`, `src/vex/tests.rs`) | Done | - |
 | Structs | User-defined structs | Declared structs with typed fields, a constructor in field order, and field read and write; no methods, inheritance, field defaults or struct attributes (`src/vex/ast.rs`, `tests/vex/66_struct.vex`) | Done | - |
