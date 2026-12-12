@@ -1,0 +1,101 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "soft_slab",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [2.0, 0.6, 1.4]},
+        {"Int": 5}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "fem_slab",
+      "kind": "Fem",
+      "params": [
+        {"Float": 1.2},
+        {"Int": 5},
+        {"Float": -9.8},
+        {"Float": 3.0},
+        {"Float": 0.1},
+        {"Float": 0.0},
+        {"Float": 1.2},
+        {"Bool": true}
+      ],
+      "pos": [220.0, 0.0]
+    },
+    {
+      "title": "place_slab",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [-1.5, 0.45, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [400.0, 0.0]
+    },
+    {
+      "title": "rig_tower",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [0.9, 2.4, 0.9]},
+        {"Int": 8}
+      ],
+      "pos": [40.0, 150.0]
+    },
+    {
+      "title": "bend_tower",
+      "kind": "Rig",
+      "params": [
+        {"Int": 9},
+        {"Float": 70.0},
+        {"Float": 35.0},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 3.0}
+      ],
+      "pos": [220.0, 150.0]
+    },
+    {
+      "title": "place_tower",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [1.5, 1.2, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [400.0, 150.0]
+    },
+    {
+      "title": "compose",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [580.0, 80.0]
+    },
+    {
+      "title": "studio_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.86, 0.77, 0.64]},
+        {"Color": [0.98, 0.86, 0.7]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [760.0, 80.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 3, "to": 4, "slot": 0},
+    {"from": 4, "to": 5, "slot": 0},
+    {"from": 2, "to": 6, "slot": 0},
+    {"from": 5, "to": 6, "slot": 1},
+    {"from": 6, "to": 7, "slot": 0}
+  ],
+  "display": 7,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 24.0}
+}

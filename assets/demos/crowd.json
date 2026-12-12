@@ -1,0 +1,48 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "crowd_agents",
+      "kind": "Crowd",
+      "params": [
+        {"Float": 2.0},
+        {"Int": 50},
+        {"Float": 4.5},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 1.4},
+        {"Float": 0.75},
+        {"Int": 3},
+        {"Bool": true}
+      ],
+      "pos": [40.0, 120.0]
+    },
+    {
+      "title": "body_proxy",
+      "kind": "Tube",
+      "params": [
+        {"Float": 0.32},
+        {"Float": 1.5},
+        {"Int": 12},
+        {"Bool": true}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "crowd_bodies",
+      "kind": "CopyToPoints",
+      "params": [
+        {"Bool": true},
+        {"Bool": true},
+        {"Float": 2.2}
+      ],
+      "pos": [260.0, 40.0]
+    }
+  ],
+  "edges": [
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 0, "to": 2, "slot": 1}
+  ],
+  "display": 2,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 24.0}
+}

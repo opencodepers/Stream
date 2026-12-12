@@ -98,6 +98,10 @@ pub struct RenderSettings {
     pub denoise: bool,
     /// Optional image texture, sampled through `uv`.
     pub texture: Option<Texture>,
+    /// Trace secondary bounces instead of shading a single camera hit.
+    pub path_trace: bool,
+    /// Maximum path length when `path_trace` is on.
+    pub bounces: u32,
 }
 
 impl Default for RenderSettings {
@@ -108,6 +112,8 @@ impl Default for RenderSettings {
             samples: 2,
             denoise: true,
             texture: None,
+            path_trace: false,
+            bounces: 3,
         }
     }
 }
@@ -186,7 +192,7 @@ pub fn render_outputs(
 ) -> RenderOutput {
     let width = settings.width.max(1) as usize;
     let height = settings.height.max(1) as usize;
-    let samples = settings.samples.clamp(1, 32);
+    let samples = settings.samples.clamp(1, 64);
     let forward = (camera.target - camera.eye)
         .try_normalize()
         .unwrap_or(Vec3::NEG_Z);
@@ -226,15 +232,27 @@ pub fn render_outputs(
                     )
                 };
                 let seed = pixel_seed(x as u32, y as u32, sample);
-                let shaded = shade(
-                    origin,
-                    direction,
-                    bvh.as_ref(),
-                    &triangles,
-                    lights,
-                    settings,
-                    seed,
-                );
+                let shaded = if settings.path_trace {
+                    trace_path(
+                        origin,
+                        direction,
+                        bvh.as_ref(),
+                        &triangles,
+                        lights,
+                        settings,
+                        seed,
+                    )
+                } else {
+                    shade(
+                        origin,
+                        direction,
+                        bvh.as_ref(),
+                        &triangles,
+                        lights,
+                        settings,
+                        seed,
+                    )
+                };
                 color[pixel] += shaded.color;
                 normals[pixel] += shaded.normal;
                 albedo[pixel] += shaded.albedo;
@@ -551,7 +569,7 @@ fn shade(
     for (light_index, light) in lights.iter().take(4).enumerate() {
         // LIGHT_TYPES: 0 Point, 1 Spot, 2 Distant, 3 Area, 4 Ambient,
         // 5 Environment. Ambient and environment light every surface.
-        let light_seed = seed.wrapping_add(light_index as u32 * 0x9e37_79b9);
+        let light_seed = seed.wrapping_add((light_index as u32).wrapping_mul(0x9e37_79b9));
         match light.kind {
             0 | 1 => {
                 let offset = light.position - point;
@@ -644,6 +662,208 @@ fn shade(
         depth: hit.t,
         hit: true,
     }
+}
+
+/// A CPU path tracer: camera ray, next-event estimation at each hit, cosine
+/// diffuse bounces with a small specular lobe, Russian roulette after two
+/// bounces, and the sky gradient when a ray escapes. It writes the same AOVs
+/// from the first hit as the direct renderer.
+fn trace_path(
+    origin: Vec3,
+    direction: Vec3,
+    bvh: Option<&Bvh>,
+    triangles: &[Triangle],
+    lights: &[LightData],
+    settings: &RenderSettings,
+    seed: u32,
+) -> Shaded {
+    let max_bounces = settings.bounces.clamp(1, 16);
+    let mut radiance = Vec3::ZERO;
+    let mut throughput = Vec3::ONE;
+    let mut ray_origin = origin;
+    let mut ray_direction = direction;
+    let mut primary: Option<Shaded> = None;
+    for bounce in 0..max_bounces {
+        let Some(hit) =
+            bvh.and_then(|bvh| trace(bvh, triangles, ray_origin, ray_direction, 0.0005, f32::MAX))
+        else {
+            radiance += throughput * sky(ray_direction);
+            break;
+        };
+        let mut normal = hit.normal;
+        if normal.dot(ray_direction) > 0.0 {
+            normal = -normal;
+        }
+        let point = ray_origin + ray_direction * hit.t;
+        let uv = if hit.has_uv {
+            hit.uv
+        } else {
+            planar_uv(point, normal)
+        };
+        let base = if let Some(texture) = &settings.texture {
+            hit.color * texture.sample(uv)
+        } else {
+            hit.color
+        };
+        if primary.is_none() {
+            primary = Some(Shaded {
+                color: Vec3::ZERO,
+                normal,
+                albedo: base,
+                uv,
+                depth: hit.t,
+                hit: true,
+            });
+        }
+        radiance += direct_light(
+            point,
+            normal,
+            base,
+            bvh,
+            triangles,
+            lights,
+            seed.wrapping_add(bounce * 0x9e37_79b9),
+        ) * throughput;
+        // Russian roulette keeps long paths unbiased and bounded.
+        if bounce >= 2 {
+            let survive = throughput.max(Vec3::ZERO).max_element().clamp(0.0, 0.95);
+            let roll = hash01(seed, bounce * 2 + 1, 71);
+            if roll > survive {
+                break;
+            }
+            if survive > 0.001 {
+                throughput /= survive;
+            }
+        }
+        // A small mirror lobe plus a cosine diffuse lobe. The fixed 8%
+        // specular share gives highlights without a material system.
+        let specular = hash01(seed, bounce * 2 + 1, 13) < 0.08;
+        if specular {
+            let roughness = 0.08 + hash01(seed, bounce, 37) * 0.18;
+            let reflected = ray_direction - normal * (2.0 * ray_direction.dot(normal));
+            let jitter = Vec3::new(
+                hash01(seed, bounce, 41) * 2.0 - 1.0,
+                hash01(seed, bounce, 43) * 2.0 - 1.0,
+                hash01(seed, bounce, 47) * 2.0 - 1.0,
+            ) * roughness;
+            ray_direction = (reflected + jitter).normalize_or(normal);
+            // Divide by the 8% lobe probability so the estimator stays
+            // unbiased; without this the mirror lobe is far too dark.
+            throughput *= (base * 0.55 + Vec3::splat(0.04)) / 0.08;
+        } else {
+            ray_direction =
+                cosine_hemisphere(normal, hash01(seed, bounce, 53), hash01(seed, bounce, 59));
+            throughput *= base / 0.92;
+        }
+        ray_origin = point + normal * 0.001;
+        throughput = throughput.clamp(Vec3::ZERO, Vec3::splat(4.0));
+        if !radiance.is_finite() || !throughput.is_finite() {
+            break;
+        }
+    }
+    match primary {
+        Some(mut shaded) => {
+            shaded.color = radiance.max(Vec3::ZERO);
+            shaded
+        }
+        None => Shaded {
+            color: radiance,
+            normal: Vec3::ZERO,
+            albedo: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            depth: 0.0,
+            hit: false,
+        },
+    }
+}
+
+/// Direct light at one path vertex, including a shadow ray. Ambient and
+/// environment lights are not added here because the escaped rays already
+/// carry the sky.
+fn direct_light(
+    point: Vec3,
+    normal: Vec3,
+    base: Vec3,
+    bvh: Option<&Bvh>,
+    triangles: &[Triangle],
+    lights: &[LightData],
+    seed: u32,
+) -> Vec3 {
+    let mut direct = Vec3::ZERO;
+    for (index, light) in lights.iter().take(4).enumerate() {
+        let light_seed = seed.wrapping_add((index as u32).wrapping_mul(0x85eb_ca6b));
+        match light.kind {
+            0 | 1 => {
+                let offset = light.position - point;
+                let distance = offset.length().max(0.001);
+                let to_light = offset / distance;
+                let spot = if light.kind == 1 {
+                    smoothstep(
+                        light.cone,
+                        light.cone + 0.12,
+                        (-to_light).dot(light.direction),
+                    )
+                } else {
+                    1.0
+                };
+                let cosine = normal.dot(to_light).max(0.0);
+                if spot <= 0.0
+                    || cosine <= 0.0
+                    || !visible(bvh, triangles, point, normal, light.position, distance)
+                {
+                    continue;
+                }
+                direct +=
+                    light.color * light.intensity * attenuation(distance) * cosine * spot * 0.35;
+            }
+            2 => {
+                let to_light = (-light.direction).normalize_or(Vec3::NEG_Y);
+                let cosine = normal.dot(to_light).max(0.0);
+                if cosine > 0.0 && unblocked(bvh, triangles, point, normal, to_light) {
+                    direct += light.color * light.intensity * cosine * 0.35;
+                }
+            }
+            3 => {
+                let travel = light.direction.normalize_or(Vec3::NEG_Y);
+                let mut right = travel.cross(Vec3::Y);
+                if right.length() < 0.001 {
+                    right = Vec3::X;
+                }
+                let right = right.normalize();
+                let up = right.cross(travel).normalize_or(Vec3::Y);
+                let sx = hash01(light_seed, 1, 11) * 2.0 - 1.0;
+                let sy = hash01(light_seed, 2, 29) * 2.0 - 1.0;
+                let source =
+                    light.position + right * sx * light.width * 0.5 + up * sy * light.height * 0.5;
+                let offset = source - point;
+                let distance = offset.length().max(0.001);
+                let to_light = offset / distance;
+                let cosine = normal.dot(to_light).max(0.0);
+                if cosine > 0.0 && visible(bvh, triangles, point, normal, source, distance) {
+                    direct += light.color * light.intensity * attenuation(distance) * cosine * 0.35;
+                }
+            }
+            4 => direct += light.color * light.intensity * 0.05,
+            _ => {}
+        }
+    }
+    base * direct
+}
+
+fn cosine_hemisphere(normal: Vec3, u1: f32, u2: f32) -> Vec3 {
+    let helper = if normal.y.abs() < 0.99 {
+        Vec3::Y
+    } else {
+        Vec3::X
+    };
+    let tangent = normal.cross(helper).normalize_or(Vec3::X);
+    let bitangent = normal.cross(tangent);
+    let radius = u1.clamp(0.0, 1.0).sqrt();
+    let angle = u2 * std::f32::consts::TAU;
+    (tangent * (radius * angle.cos())
+        + bitangent * (radius * angle.sin())
+        + normal * (1.0 - u1).max(0.0).sqrt())
+    .normalize_or(normal)
 }
 
 fn attenuation(distance: f32) -> f32 {
@@ -1087,6 +1307,8 @@ mod tests {
             samples: 1,
             denoise: false,
             texture: None,
+            path_trace: false,
+            bounces: 3,
         }
     }
 
@@ -1128,6 +1350,46 @@ mod tests {
         );
         let png = crate::png::encode(48, 32, &rgba);
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn three_lights_render_without_a_seed_overflow() {
+        let geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [
+            LightData {
+                kind: 2,
+                direction: Vec3::new(-0.4, 0.8, 0.6).normalize(),
+                color: Vec3::ONE,
+                intensity: 2.0,
+                ..LightData::default()
+            },
+            LightData {
+                kind: 0,
+                position: Vec3::new(2.0, 3.0, 3.0),
+                color: Vec3::new(0.6, 0.7, 1.0),
+                intensity: 8.0,
+                ..LightData::default()
+            },
+            LightData {
+                kind: 4,
+                color: Vec3::new(0.4, 0.5, 0.7),
+                intensity: 0.5,
+                ..LightData::default()
+            },
+        ];
+        for path_trace in [false, true] {
+            let mut settings = base_settings(32, 24);
+            settings.path_trace = path_trace;
+            let rgba = render(&geo, &camera, &lights, &settings);
+            assert_eq!(rgba.len(), 32 * 24 * 4);
+        }
     }
 
     #[test]
@@ -1465,5 +1727,69 @@ mod tests {
         let settings = RenderSettings::default();
         assert!(settings.denoise);
         assert!(settings.texture.is_none());
+        assert!(!settings.path_trace);
+        assert!(settings.bounces >= 2);
+    }
+
+    #[test]
+    fn the_path_tracer_is_lit_deterministic_and_writes_aovs() {
+        let mut geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        for color in &mut geo.colors {
+            *color = Vec3::new(0.9, 0.6, 0.3);
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(1.5, 1.5, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [LightData {
+            kind: 2,
+            direction: Vec3::new(-0.4, 0.8, 0.6).normalize(),
+            color: Vec3::ONE,
+            intensity: 2.0,
+            ..LightData::default()
+        }];
+        let mut settings = base_settings(32, 24);
+        settings.samples = 2;
+        settings.path_trace = true;
+        settings.bounces = 3;
+        let first = render_outputs(&geo, &camera, &lights, &settings);
+        let second = render_outputs(&geo, &camera, &lights, &settings);
+        assert_eq!(first.beauty, second.beauty, "path tracing is deterministic");
+        assert_eq!(first.beauty.len(), 32 * 24 * 4);
+        assert!(
+            first
+                .beauty
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 20 && pixel[3] == 255),
+            "the lit box reaches the path-traced image"
+        );
+        assert_eq!(first.normal.len(), first.beauty.len());
+        assert_eq!(first.depth.len(), first.beauty.len());
+    }
+
+    #[test]
+    fn path_traced_sky_pixels_carry_the_environment() {
+        let geo = crate::geometry::box_mesh(Vec3::ONE, 1);
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::new(0.0, 0.0, 4.1),
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let mut settings = base_settings(16, 16);
+        settings.path_trace = true;
+        settings.bounces = 2;
+        let output = render_outputs(&geo, &camera, &[], &settings);
+        assert!(
+            output
+                .beauty
+                .chunks_exact(4)
+                .all(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0),
+            "the sky gradient fills an empty view"
+        );
     }
 }

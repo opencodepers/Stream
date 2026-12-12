@@ -1,0 +1,47 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "soft_box",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [1.0, 2.8, 1.0]},
+        {"Int": 6}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "fem_soft_body",
+      "kind": "Fem",
+      "params": [
+        {"Float": 2.0},
+        {"Int": 6},
+        {"Float": -9.8},
+        {"Float": 2.0},
+        {"Float": 0.12},
+        {"Float": 0.0},
+        {"Float": 1.2},
+        {"Bool": true}
+      ],
+      "pos": [220.0, 0.0]
+    },
+    {
+      "title": "warm_clay",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.88, 0.52, 0.32]},
+        {"Color": [0.98, 0.78, 0.52]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [400.0, 0.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0}
+  ],
+  "display": 2,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 24.0}
+}

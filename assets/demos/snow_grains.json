@@ -1,0 +1,101 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "mpm_snow",
+      "kind": "Mpm",
+      "params": [
+        {"Float": 0.62},
+        {"Int": 32},
+        {"Int": 2400},
+        {"Float": -9.8},
+        {"Enum": 0},
+        {"Float": 0.35},
+        {"Float": 1.5},
+        {"Bool": true},
+        {"Int": 2}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "snow_grain",
+      "kind": "Sphere",
+      "params": [
+        {"Float": 0.9},
+        {"Int": 3}
+      ],
+      "pos": [40.0, 160.0]
+    },
+    {
+      "title": "snow_pile",
+      "kind": "CopyToPoints",
+      "params": [
+        {"Bool": false},
+        {"Bool": true},
+        {"Float": 1.0}
+      ],
+      "pos": [240.0, 60.0]
+    },
+    {
+      "title": "snow_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.72, 0.84, 0.98]},
+        {"Color": [0.96, 0.98, 1.0]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [440.0, 60.0]
+    },
+    {
+      "title": "snow_floor",
+      "kind": "Grid",
+      "params": [
+        {"Vec3": [6.0, 0.0, 6.0]},
+        {"Int": 48}
+      ],
+      "pos": [240.0, 220.0]
+    },
+    {
+      "title": "floor_slate",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.16, 0.2, 0.26]},
+        {"Color": [0.24, 0.29, 0.36]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [440.0, 220.0]
+    },
+    {
+      "title": "compose",
+      "kind": "Merge",
+      "params": [{"Int": 3}],
+      "pos": [640.0, 120.0]
+    },
+    {
+      "title": "snow_camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [1.05, 0.72, 1.45]},
+        {"Vec3": [0.0, 0.26, 0.0]},
+        {"Float": 42.0},
+        {"Float": 36.0},
+        {"Bool": false}
+      ],
+      "pos": [820.0, 120.0]
+    }
+  ],
+  "edges": [
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 0, "to": 2, "slot": 1},
+    {"from": 2, "to": 3, "slot": 0},
+    {"from": 4, "to": 5, "slot": 0},
+    {"from": 5, "to": 6, "slot": 0},
+    {"from": 3, "to": 6, "slot": 1}
+  ],
+  "display": 6,
+  "active_camera": 7,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 46.0}
+}

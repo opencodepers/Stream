@@ -144,6 +144,23 @@ fn attribute_sort(source: &Geometry, name: &str, descending: bool) -> Geometry {
         mapped.sort_unstable();
         out.groups.points.insert(name.clone(), mapped);
     }
+    // The triangle order is unchanged, so vertex columns and vertex groups
+    // keep their corner indices. Edge groups follow the point remap.
+    out.vertex_attributes = source.vertex_attributes.clone();
+    out.vertex_groups = source.vertex_groups.clone();
+    for (name, members) in &source.edge_groups.edges {
+        let mut mapped: Vec<[u32; 2]> = members
+            .iter()
+            .filter_map(|edge| {
+                let a = remap.get(edge[0] as usize).copied()?;
+                let b = remap.get(edge[1] as usize).copied()?;
+                Some(if a < b { [a, b] } else { [b, a] })
+            })
+            .collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        out.edge_groups.edges.insert(name.clone(), mapped);
+    }
     out
 }
 

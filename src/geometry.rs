@@ -5,13 +5,13 @@
 //! (parallel `Vec`s plus a triangle index list) so that upload to the vertex /
 //! index buffers in `viewport` is a straight `bytemuck::cast_slice`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use noise::NoiseFn;
 use serde::{Deserialize, Serialize};
 
-use crate::attributes::{Attributes, Groups};
+use crate::attributes::{Attributes, EdgeGroups, Groups, VertexGroups};
 
 /// Hard ceiling for point generation, so a pathological network cannot
 /// exhaust memory while the UI thread is inside an evaluation.
@@ -62,6 +62,16 @@ pub struct Geometry {
     /// Named point groups. Defaulted for the same reason.
     #[serde(default)]
     pub groups: Groups,
+    /// Named vertex attributes. One value per triangle corner, so the column
+    /// length is `indices.len()`. Defaulted so older scenes open without them.
+    #[serde(default)]
+    pub vertex_attributes: Attributes,
+    /// Named vertex groups, keyed by triangle-corner index.
+    #[serde(default)]
+    pub vertex_groups: VertexGroups,
+    /// Named edge groups, keyed by sorted point-index pairs.
+    #[serde(default)]
+    pub edge_groups: EdgeGroups,
     /// Named primitive attributes. One value per triangle. Defaulted so older
     /// scenes open without them.
     #[serde(default)]
@@ -88,6 +98,9 @@ impl Geometry {
             pscale: Vec::with_capacity(points),
             attributes: Attributes::default(),
             groups: Groups::default(),
+            vertex_attributes: Attributes::default(),
+            vertex_groups: VertexGroups::default(),
+            edge_groups: EdgeGroups::default(),
             prim_attributes: Attributes::default(),
             detail_attributes: Attributes::default(),
             prim_groups: std::collections::BTreeMap::new(),
@@ -165,8 +178,27 @@ impl Geometry {
         }
     }
 
-    /// Unique edges of every triangle, as a line list for the wireframe
-    /// overlay.
+    /// Unique undirected edges as sorted point-index pairs. Edge groups use
+    /// this order, so an edge group is stable across triangle order.
+    pub fn unique_edges(&self) -> Vec<[u32; 2]> {
+        let mut edges = BTreeSet::new();
+        for tri in self.indices.chunks_exact(3) {
+            if tri
+                .iter()
+                .any(|index| *index as usize >= self.point_count())
+            {
+                continue;
+            }
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                if a == b {
+                    continue;
+                }
+                edges.insert(if a < b { [a, b] } else { [b, a] });
+            }
+        }
+        edges.into_iter().collect()
+    }
+
     pub fn wireframe_indices(&self) -> Vec<u32> {
         if self.indices.is_empty() {
             return Vec::new();
@@ -215,14 +247,62 @@ impl Geometry {
         }
         out.attributes = self.attributes.clone();
         out.groups = self.groups.clone();
+        out.vertex_attributes = self.vertex_attributes.clone();
+        out.vertex_groups = self.vertex_groups.clone();
+        out.edge_groups = self.edge_groups.clone();
         out.prim_attributes = self.prim_attributes.clone();
         out.detail_attributes = self.detail_attributes.clone();
         out.prim_groups = self.prim_groups.clone();
+        if flip_winding {
+            out.reverse_vertex_corners();
+        }
         out
     }
 
+    /// Swap the second and third vertex of every triangle in vertex columns and
+    /// vertex groups, keeping them attached to the same geometric corner when
+    /// the winding is reversed.
+    fn reverse_vertex_corners(&mut self) {
+        let mut remap: Vec<u32> = (0..self.indices.len() as u32).collect();
+        for tri in 0..self.tri_count() {
+            remap.swap(tri * 3 + 1, tri * 3 + 2);
+        }
+        for column in self.vertex_attributes.floats.values_mut() {
+            let old = column.clone();
+            for (corner, target) in column.iter_mut().enumerate() {
+                *target = old.get(remap[corner] as usize).copied().unwrap_or(0.0);
+            }
+        }
+        for column in self.vertex_attributes.vectors.values_mut() {
+            let old = column.clone();
+            for (corner, target) in column.iter_mut().enumerate() {
+                *target = old
+                    .get(remap[corner] as usize)
+                    .copied()
+                    .unwrap_or(Vec3::ZERO);
+            }
+        }
+        for members in self.vertex_groups.corners.values_mut() {
+            for member in members.iter_mut() {
+                if let Some(new) = remap.get(*member as usize) {
+                    *member = *new;
+                }
+            }
+            members.sort_unstable();
+        }
+    }
+
+    /// Reverse every triangle's winding, including the vertex columns and
+    /// vertex groups that follow each corner.
+    pub fn reverse_winding(&mut self) {
+        for tri in self.indices.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        self.reverse_vertex_corners();
+    }
+
     /// Append another stream, offsetting its indices and carrying every point,
-    /// primitive and detail column so attributes survive Merge and Join.
+    /// vertex, primitive and detail column so attributes survive Merge and Join.
     pub fn append(&mut self, other: &Geometry) {
         let point_offset = self.positions.len() as u32;
         let tri_offset = self.tri_count() as u32;
@@ -234,6 +314,8 @@ impl Geometry {
             .extend(other.indices.iter().map(|i| i + point_offset));
         let total_points = self.positions.len();
         let total_tris = self.tri_count();
+        let corner_offset = self.indices.len() - other.indices.len();
+        let total_corners = self.indices.len();
 
         for (name, column) in &other.attributes.floats {
             self.attributes
@@ -265,6 +347,53 @@ impl Geometry {
                 .entry(name.clone())
                 .or_default()
                 .extend(members.iter().map(|index| index + point_offset));
+        }
+
+        for (name, column) in &other.vertex_attributes.floats {
+            self.vertex_attributes
+                .floats
+                .entry(name.clone())
+                .or_insert_with(|| vec![0.0; corner_offset])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.vertex_attributes.floats {
+            if !other.vertex_attributes.floats.contains_key(name) {
+                column.resize(total_corners, 0.0);
+            }
+        }
+        for (name, column) in &other.vertex_attributes.vectors {
+            self.vertex_attributes
+                .vectors
+                .entry(name.clone())
+                .or_insert_with(|| vec![Vec3::ZERO; corner_offset])
+                .extend_from_slice(column);
+        }
+        for (name, column) in &mut self.vertex_attributes.vectors {
+            if !other.vertex_attributes.vectors.contains_key(name) {
+                column.resize(total_corners, Vec3::ZERO);
+            }
+        }
+        for (name, members) in &other.vertex_groups.corners {
+            let target = self.vertex_groups.corners.entry(name.clone()).or_default();
+            target.extend(
+                members
+                    .iter()
+                    .map(|corner| corner.saturating_add(corner_offset as u32)),
+            );
+            target.sort_unstable();
+            target.dedup();
+        }
+        for (name, members) in &other.edge_groups.edges {
+            let target = self.edge_groups.edges.entry(name.clone()).or_default();
+            target.extend(members.iter().map(|edge| {
+                let mut edge = [edge[0] + point_offset, edge[1] + point_offset];
+                if edge[0] > edge[1] {
+                    edge.swap(0, 1);
+                }
+                edge
+            }));
+            target.sort_unstable();
+            target.dedup();
         }
 
         for (name, column) in &other.prim_attributes.floats {
@@ -344,6 +473,43 @@ impl Geometry {
 
     /// A reflected copy across the `axis` plane at `offset`. Winding and
     /// normals are flipped so the mirrored surface still faces outward.
+    /// Rename a group on every class that holds the name.
+    pub fn rename_group_everywhere(&mut self, from: &str, to: &str) {
+        self.groups.rename_group(from, to);
+        self.vertex_groups.rename_group(from, to);
+        self.edge_groups.rename_group(from, to);
+    }
+
+    /// Remove a group from every class that holds the name.
+    pub fn delete_group_everywhere(&mut self, name: &str) {
+        self.groups.delete_group(name);
+        self.vertex_groups.delete_group(name);
+        self.edge_groups.delete_group(name);
+    }
+
+    /// Copy a group on every class that holds the name.
+    pub fn copy_group_everywhere(&mut self, from: &str, to: &str) {
+        self.groups.copy_group(from, to);
+        self.vertex_groups.copy_group(from, to);
+        self.edge_groups.copy_group(from, to);
+    }
+
+    /// Remove a named attribute from every class.
+    pub fn remove_attribute_everywhere(&mut self, name: &str) {
+        self.attributes.remove(name);
+        self.vertex_attributes.remove(name);
+        self.prim_attributes.remove(name);
+        self.detail_attributes.remove(name);
+    }
+
+    /// Rename a named attribute on every class.
+    pub fn rename_attribute_everywhere(&mut self, from: &str, to: &str) {
+        self.attributes.rename(from, to);
+        self.vertex_attributes.rename(from, to);
+        self.prim_attributes.rename(from, to);
+        self.detail_attributes.rename(from, to);
+    }
+
     pub fn reflected(&self, axis: usize, offset: f32) -> Geometry {
         let mut out = self.clone();
         if out.normals.len() != out.positions.len() {
@@ -367,6 +533,7 @@ impl Geometry {
         for tri in out.indices.chunks_exact_mut(3) {
             tri.swap(1, 2);
         }
+        out.reverse_vertex_corners();
         out
     }
 }
@@ -3046,6 +3213,8 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
     }
     let count = source.point_count();
     let offset = count as u32;
+    let old_corners = source.indices.len();
+    let old_tris = source.tri_count();
     let sign = if distance >= 0.0 { 1.0 } else { -1.0 };
 
     // Closed shell: the authored surface becomes the back face (facing
@@ -3057,7 +3226,7 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
         *normal *= -sign;
     }
     if sign > 0.0 {
-        reverse_triangles(&mut out.indices);
+        out.reverse_winding();
     }
     for i in 0..count {
         out.add_point(
@@ -3074,6 +3243,81 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
         } else {
             out.add_tri(a, c, b);
         }
+    }
+
+    // The offset surface copies the source corner data. A positive distance
+    // keeps the source corner order; a negative one swaps the last two
+    // corners to match the reversed winding.
+    let corner_order = if sign > 0.0 { [0, 1, 2] } else { [0, 2, 1] };
+    for (name, column) in &source.vertex_attributes.floats {
+        if let Some(target) = out.vertex_attributes.floats.get_mut(name) {
+            for (tri, _) in source.indices.chunks_exact(3).enumerate() {
+                for corner in corner_order {
+                    target.push(column.get(tri * 3 + corner).copied().unwrap_or(0.0));
+                }
+            }
+        }
+    }
+    for (name, column) in &source.vertex_attributes.vectors {
+        if let Some(target) = out.vertex_attributes.vectors.get_mut(name) {
+            for (tri, _) in source.indices.chunks_exact(3).enumerate() {
+                for corner in corner_order {
+                    target.push(column.get(tri * 3 + corner).copied().unwrap_or(Vec3::ZERO));
+                }
+            }
+        }
+    }
+    for (name, members) in &source.vertex_groups.corners {
+        let target = out.vertex_groups.corners.entry(name.clone()).or_default();
+        for (tri, _) in source.indices.chunks_exact(3).enumerate() {
+            for (new_corner, old_corner) in corner_order.iter().enumerate() {
+                if members
+                    .binary_search(&((tri * 3 + old_corner) as u32))
+                    .is_ok()
+                {
+                    target.push((old_corners + tri * 3 + new_corner) as u32);
+                }
+            }
+        }
+        target.sort_unstable();
+        target.dedup();
+    }
+    for (name, members) in &source.edge_groups.edges {
+        let target = out.edge_groups.edges.entry(name.clone()).or_default();
+        target.extend(members.iter().map(|edge| {
+            let mut edge = [edge[0] + offset, edge[1] + offset];
+            if edge[0] > edge[1] {
+                edge.swap(0, 1);
+            }
+            edge
+        }));
+        target.sort_unstable();
+        target.dedup();
+    }
+    for (name, column) in &source.prim_attributes.floats {
+        if let Some(target) = out.prim_attributes.floats.get_mut(name) {
+            for value in column.iter().take(old_tris) {
+                target.push(*value);
+            }
+        }
+    }
+    for (name, column) in &source.prim_attributes.vectors {
+        if let Some(target) = out.prim_attributes.vectors.get_mut(name) {
+            for value in column.iter().take(old_tris) {
+                target.push(*value);
+            }
+        }
+    }
+    for (name, members) in &source.prim_groups {
+        let target = out.prim_groups.entry(name.clone()).or_default();
+        target.extend(
+            members
+                .iter()
+                .filter(|index| (**index as usize) < old_tris)
+                .map(|index| index + old_tris as u32),
+        );
+        target.sort_unstable();
+        target.dedup();
     }
 
     // Directed edges that appear exactly once are the boundary of the surface.
@@ -3115,6 +3359,24 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
                 out.add_tri(base, base + 3, base + 2);
             }
         }
+    }
+
+    // Side-wall corners are new geometry, so they get zero values and stay out
+    // of every authored vertex group. Padding keeps every column exactly as
+    // long as the corner list.
+    let corners = out.indices.len();
+    for column in out.vertex_attributes.floats.values_mut() {
+        column.resize(corners, 0.0);
+    }
+    for column in out.vertex_attributes.vectors.values_mut() {
+        column.resize(corners, Vec3::ZERO);
+    }
+    let prims = out.tri_count();
+    for column in out.prim_attributes.floats.values_mut() {
+        column.resize(prims, 0.0);
+    }
+    for column in out.prim_attributes.vectors.values_mut() {
+        column.resize(prims, Vec3::ZERO);
     }
     out
 }
@@ -4165,5 +4427,134 @@ mod tests {
         assert_eq!(geo.point_count(), 8);
         assert_eq!(geo.tri_count(), 8);
         assert!(geo.bounds().is_valid());
+    }
+
+    fn assert_class_integrity(geo: &Geometry) {
+        for (name, column) in &geo.vertex_attributes.floats {
+            assert_eq!(column.len(), geo.indices.len(), "vertex float {name}");
+        }
+        for (name, column) in &geo.vertex_attributes.vectors {
+            assert_eq!(column.len(), geo.indices.len(), "vertex vector {name}");
+        }
+        for (name, members) in &geo.vertex_groups.corners {
+            assert!(
+                members
+                    .iter()
+                    .all(|corner| (*corner as usize) < geo.indices.len()),
+                "vertex group {name} points at a real corner"
+            );
+        }
+        let edges = geo.unique_edges();
+        for (name, members) in &geo.edge_groups.edges {
+            assert!(
+                members.iter().all(|edge| edges.binary_search(edge).is_ok()),
+                "edge group {name} points at a real edge"
+            );
+        }
+        for (name, column) in &geo.prim_attributes.floats {
+            assert_eq!(column.len(), geo.tri_count(), "primitive float {name}");
+        }
+        for (name, column) in &geo.prim_attributes.vectors {
+            assert_eq!(column.len(), geo.tri_count(), "primitive vector {name}");
+        }
+        for (name, members) in &geo.prim_groups {
+            assert!(
+                members
+                    .iter()
+                    .all(|index| (*index as usize) < geo.tri_count()),
+                "primitive group {name} points at a real triangle"
+            );
+        }
+    }
+
+    #[test]
+    fn extrusion_keeps_vertex_and_edge_classes_valid() {
+        let mut cube = box_mesh(Vec3::ONE, 1);
+        cube.vertex_attributes.floats.insert(
+            "corner".to_string(),
+            (0..cube.indices.len()).map(|index| index as f32).collect(),
+        );
+        cube.vertex_groups
+            .corners
+            .insert("corners".to_string(), vec![0, 2, 5]);
+        cube.edge_groups
+            .edges
+            .insert("edges".to_string(), vec![[0, 1]]);
+        cube.prim_attributes
+            .floats
+            .insert("prim".to_string(), vec![0.5; cube.tri_count()]);
+        cube.prim_groups.insert("prims".to_string(), vec![0, 2]);
+        let shell = extrude(&cube, 0.2);
+        assert!(shell.tri_count() > cube.tri_count());
+        assert_class_integrity(&shell);
+        assert_eq!(
+            shell.vertex_attributes.floats["corner"].len(),
+            shell.indices.len()
+        );
+        assert_eq!(
+            shell.prim_attributes.floats["prim"].len(),
+            shell.tri_count()
+        );
+    }
+
+    #[test]
+    fn reverse_winding_keeps_vertex_data_on_the_same_corner() {
+        let mut mesh = box_mesh(Vec3::ONE, 1);
+        mesh.vertex_attributes.floats.insert(
+            "tag".to_string(),
+            (0..mesh.indices.len()).map(|index| index as f32).collect(),
+        );
+        mesh.vertex_groups
+            .corners
+            .insert("corner".to_string(), vec![1]);
+        let old_value = mesh.vertex_attributes.floats["tag"][1];
+        mesh.reverse_winding();
+        let new_corner = mesh.vertex_groups.corners["corner"][0] as usize;
+        assert_eq!(mesh.vertex_attributes.floats["tag"][new_corner], old_value);
+        assert_eq!(new_corner, 2);
+    }
+
+    #[test]
+    fn old_geometry_json_gets_empty_new_classes() {
+        let json = r#"{"positions":[],"normals":[],"colors":[],"indices":[],"pscale":[]}"#;
+        let geo: Geometry = serde_json::from_str(json).expect("old geometry");
+        assert!(geo.vertex_attributes.floats.is_empty());
+        assert!(geo.vertex_attributes.vectors.is_empty());
+        assert!(geo.vertex_groups.corners.is_empty());
+        assert!(geo.edge_groups.edges.is_empty());
+    }
+
+    #[test]
+    fn vertex_and_edge_data_survive_a_merge() {
+        let mut first = box_mesh(Vec3::ONE, 1);
+        first.vertex_attributes.floats.insert(
+            "corner".to_string(),
+            (0..first.indices.len()).map(|i| i as f32).collect(),
+        );
+        first
+            .vertex_groups
+            .corners
+            .insert("corners".to_string(), vec![0, 2]);
+        first
+            .edge_groups
+            .edges
+            .insert("edges".to_string(), vec![[0, 1]]);
+        let second = first.transformed(Mat4::IDENTITY, Vec3::ONE);
+        let merged = Geometry::merged(&[&first, &second]);
+        let corner_offset = first.indices.len() as u32;
+        assert_eq!(
+            merged.vertex_attributes.floats["corner"].len(),
+            merged.indices.len()
+        );
+        assert_eq!(
+            merged.vertex_groups.corners["corners"],
+            vec![0, 2, corner_offset, corner_offset + 2]
+        );
+        let point_offset = first.point_count() as u32;
+        assert_eq!(
+            merged.edge_groups.edges["edges"],
+            vec![[0, 1], [point_offset, point_offset + 1]]
+        );
+        assert_eq!(merged.unique_edges().len(), 60, "two boxes of 30 edges");
     }
 }

@@ -66,6 +66,10 @@ pub enum NodeKind {
     AttributeRename,
     AttributeNoise,
     AttributeWrangle,
+    /// A Python SOP: the script runs once and edits the geometry itself.
+    PythonSop,
+    /// A per-frame file cache for solver output.
+    FileCache,
     AttributeCopy,
     Measure,
     Sort,
@@ -89,6 +93,7 @@ pub enum NodeKind {
     Flip,
     /// A Eulerian grid smoke solver.
     Pyro,
+    Ripple,
     Clean,
     AttributeBlur,
     GroupRename,
@@ -253,6 +258,27 @@ pub enum NodeKind {
     ObjectMerge,
     UnpackPoints,
     EdgeTransport,
+    // ---- third batch: topology, subdivision, UVs and terrain ----------------
+    Topology,
+    Repair,
+    CatmullClark,
+    UvPack,
+    Heightfield,
+    Erode,
+    Ocean,
+    Hair,
+    Wire,
+    BezierSurface,
+    AttributeConvert,
+    Volume,
+    /// A material point method snow and sand solver.
+    Mpm,
+    /// A tetrahedral finite element soft body.
+    Fem,
+    /// Steering crowd agents on an optional terrain.
+    Crowd,
+    /// An automatic bone chain with linear blend skinning.
+    Rig,
     /// A breadth operator from `sop_presets::EXTRA`.
     Extra(u16),
 }
@@ -275,7 +301,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 207] = [
+    pub const PRIMARY: [NodeKind; 223] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -483,6 +509,22 @@ impl NodeKind {
         NodeKind::ObjectMerge,
         NodeKind::UnpackPoints,
         NodeKind::EdgeTransport,
+        NodeKind::Topology,
+        NodeKind::Repair,
+        NodeKind::CatmullClark,
+        NodeKind::UvPack,
+        NodeKind::Heightfield,
+        NodeKind::Erode,
+        NodeKind::Ocean,
+        NodeKind::Hair,
+        NodeKind::Wire,
+        NodeKind::BezierSurface,
+        NodeKind::AttributeConvert,
+        NodeKind::Volume,
+        NodeKind::Mpm,
+        NodeKind::Fem,
+        NodeKind::Crowd,
+        NodeKind::Rig,
     ];
 
     /// Every node kind: the 207 primary kinds and the breadth batch.
@@ -537,6 +579,7 @@ impl NodeKind {
             NodeKind::AttributeRename => "Attribute Rename",
             NodeKind::AttributeNoise => "Attribute Noise",
             NodeKind::AttributeWrangle => "Attribute Wrangle",
+            NodeKind::PythonSop => "Python",
             NodeKind::AttributeCopy => "Attribute Copy",
             NodeKind::Measure => "Measure",
             NodeKind::Sort => "Sort",
@@ -553,6 +596,8 @@ impl NodeKind {
             NodeKind::ParticleSim => "Particle Sim",
             NodeKind::Vellum => "Vellum",
             NodeKind::Rbd => "RBD",
+            NodeKind::Ripple => "Ripple",
+            NodeKind::FileCache => "File Cache",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -705,6 +750,22 @@ impl NodeKind {
             NodeKind::ObjectMerge => "Object Merge",
             NodeKind::UnpackPoints => "Unpack Points",
             NodeKind::EdgeTransport => "Edge Transport",
+            NodeKind::Topology => "Topology",
+            NodeKind::Repair => "Repair",
+            NodeKind::CatmullClark => "Catmull-Clark",
+            NodeKind::UvPack => "UV Pack",
+            NodeKind::Heightfield => "Heightfield",
+            NodeKind::Erode => "Erode",
+            NodeKind::Ocean => "Ocean",
+            NodeKind::Hair => "Hair Guides",
+            NodeKind::Wire => "Wire",
+            NodeKind::BezierSurface => "Bezier Surface",
+            NodeKind::AttributeConvert => "Attribute Convert",
+            NodeKind::Volume => "Volume",
+            NodeKind::Mpm => "MPM",
+            NodeKind::Fem => "FEM",
+            NodeKind::Crowd => "Crowd",
+            NodeKind::Rig => "Rig",
             NodeKind::Extra(id) => sop_presets::EXTRA
                 .get(id as usize)
                 .map_or("Unknown", |spec| spec.label),
@@ -740,7 +801,8 @@ impl NodeKind {
             | NodeKind::Vellum
             | NodeKind::Rbd
             | NodeKind::Flip
-            | NodeKind::Pyro => Category::Generator,
+            | NodeKind::Pyro
+            | NodeKind::Ripple => Category::Generator,
             NodeKind::Camera | NodeKind::Light => Category::Generator,
             NodeKind::Transform
             | NodeKind::Mountain
@@ -768,6 +830,7 @@ impl NodeKind {
             | NodeKind::AttributeRename
             | NodeKind::AttributeNoise
             | NodeKind::AttributeWrangle
+            | NodeKind::PythonSop
             | NodeKind::AttributeCopy
             | NodeKind::Measure
             | NodeKind::Sort
@@ -799,8 +862,24 @@ impl NodeKind {
             | NodeKind::ForEach
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
-            NodeKind::SubnetInput => Category::Generator,
+            NodeKind::SubnetInput
+            | NodeKind::Heightfield
+            | NodeKind::Ocean
+            | NodeKind::BezierSurface
+            | NodeKind::Mpm
+            | NodeKind::Crowd => Category::Generator,
             NodeKind::Curve => Category::Generator,
+            NodeKind::Topology
+            | NodeKind::Repair
+            | NodeKind::CatmullClark
+            | NodeKind::UvPack
+            | NodeKind::Erode
+            | NodeKind::Hair
+            | NodeKind::Wire
+            | NodeKind::AttributeConvert
+            | NodeKind::Volume
+            | NodeKind::Fem
+            | NodeKind::Rig => Category::Modifier,
             NodeKind::Loft | NodeKind::Skin | NodeKind::Join => Category::Combiner,
             NodeKind::GroupTransfer | NodeKind::AttributeInterpolate => Category::Combiner,
             NodeKind::Revolve
@@ -1121,7 +1200,15 @@ fn eval_extra_unused(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
 pub fn follows_frame(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd | NodeKind::Flip | NodeKind::Pyro
+        NodeKind::ParticleSim
+            | NodeKind::Vellum
+            | NodeKind::Rbd
+            | NodeKind::Flip
+            | NodeKind::Pyro
+            | NodeKind::Wire
+            | NodeKind::Mpm
+            | NodeKind::Fem
+            | NodeKind::Crowd
     )
 }
 
@@ -1212,6 +1299,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
     match kind {
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
+        NodeKind::Crowd => 1,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
@@ -1547,7 +1635,7 @@ fn eval_group_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     let mut out = geometry.clone();
-    out.groups.rename_group(p.string(0), p.string(1));
+    out.rename_group_everywhere(p.string(0), p.string(1));
     out
 }
 
@@ -1568,7 +1656,7 @@ fn eval_group_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     let mut out = geometry.clone();
-    out.groups.copy_group(p.string(0), p.string(1));
+    out.copy_group_everywhere(p.string(0), p.string(1));
     out
 }
 
@@ -1596,7 +1684,7 @@ fn eval_group_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     let mut out = geometry.clone();
-    out.groups.delete_group(p.string(0));
+    out.delete_group_everywhere(p.string(0));
     out
 }
 
@@ -1647,6 +1735,10 @@ fn eval_group_combine(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let mut out = geometry.clone();
     out.groups
         .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
+    out.vertex_groups
+        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
+    out.edge_groups
+        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
     out
 }
 
@@ -1655,8 +1747,29 @@ fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry 
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    let (out, _error) = crate::vex::run(p.string(0), geometry);
-    out
+    let mode = crate::vex::RunMode::from_index(p.iv(1).max(0) as usize);
+    match crate::vex::run_mode(p.string(0), geometry, mode) {
+        Ok(out) => out,
+        // A runtime error stops this node cleanly and leaves its input alone.
+        Err(_) => geometry.clone(),
+    }
+}
+
+fn eval_python_sop(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let script = p.string(0);
+    match crate::python::run_sop(script, geometry) {
+        Ok(out) => {
+            crate::python::clear_last_error();
+            out
+        }
+        Err(error) => {
+            crate::python::record_last_error(&error);
+            geometry.clone()
+        }
+    }
 }
 
 fn eval_attribute_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1665,7 +1778,7 @@ fn eval_attribute_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     let mut out = geometry.clone();
-    out.attributes.remove(p.string(0).trim());
+    out.remove_attribute_everywhere(p.string(0).trim());
     out
 }
 
@@ -1675,7 +1788,7 @@ fn eval_attribute_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     let mut out = geometry.clone();
-    out.attributes.rename(p.string(0), p.string(1));
+    out.rename_attribute_everywhere(p.string(0), p.string(1));
     out
 }
 
@@ -1727,7 +1840,7 @@ fn eval_reverse(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
 }
 
 fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 group name, 1 member list, 2 class (point or primitive)
+    // 0 group name, 1 member list, 2 class (0 point, 1 primitive, 2 vertex, 3 edge)
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
@@ -1737,16 +1850,24 @@ fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return out;
     }
     let class = p.ev(2);
-    let count = if class == 1 {
-        out.prim_count()
-    } else {
-        out.point_count()
-    };
-    let indices = attributes::parse_group(p.string(1), count);
-    if class == 1 {
-        out.prim_groups.insert(name.to_string(), indices);
-    } else {
-        out.groups.points.insert(name.to_string(), indices);
+    match class {
+        1 => {
+            let indices = attributes::parse_group(p.string(1), out.prim_count());
+            out.prim_groups.insert(name.to_string(), indices);
+        }
+        2 => {
+            let indices = attributes::parse_group(p.string(1), out.indices.len());
+            out.vertex_groups.corners.insert(name.to_string(), indices);
+        }
+        3 => {
+            let edges = out.unique_edges();
+            let members = attributes::parse_edge_group(p.string(1), &edges, out.point_count());
+            out.edge_groups.edges.insert(name.to_string(), members);
+        }
+        _ => {
+            let indices = attributes::parse_group(p.string(1), out.point_count());
+            out.groups.points.insert(name.to_string(), indices);
+        }
     }
     out
 }
@@ -2419,6 +2540,231 @@ fn eval_attribute_interpolate(inputs: &[Option<&Geometry>], p: &Values) -> Geome
     sop_ops::attribute_interpolate(target, source, p.string(0), p.f(1))
 }
 
+fn eval_topology(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::topology(geometry, p.string(0), p.string(1))
+}
+
+fn eval_repair(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::repair(geometry, p.f(0), p.bv(1), p.bv(2))
+}
+
+fn eval_catmull_clark(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::catmull_clark(geometry, p.iv(0).max(1) as u32, p.string(1))
+}
+
+fn eval_uv_pack(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::uv_pack(
+        geometry,
+        p.string(0),
+        p.f(1),
+        p.iv(2).max(0) as u32,
+        p.iv(3).max(0) as u32,
+    )
+}
+
+fn eval_heightfield(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_labs::heightfield(
+        p.f(0),
+        p.iv(1).max(1) as u32,
+        p.f(2),
+        p.f(3),
+        p.iv(4).max(1) as u32,
+        p.iv(5).max(0) as u32,
+        p.bv(6),
+    )
+}
+
+fn eval_erode(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::erode(geometry, p.iv(0).max(1) as u32, p.f(1), p.f(2))
+}
+
+fn eval_ocean(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_labs::ocean(
+        p.f(0),
+        p.iv(1).max(1) as u32,
+        p.f(2),
+        p.f(3),
+        p.f(4),
+        p.f(5),
+        p.iv(6).max(0) as u32,
+    )
+}
+
+fn eval_hair(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::hair(
+        geometry,
+        p.iv(0).max(1) as u32,
+        p.iv(1).max(2) as u32,
+        p.f(2),
+        p.f(3),
+        p.f(4),
+        p.f(5),
+        p.iv(6).max(0) as u32,
+    )
+}
+
+fn eval_ripple(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sim::ripple(primary(inputs), p)
+}
+
+fn eval_file_cache(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    match crate::cache::file_cache(geometry, p.string(0), p.iv(1), p.iv(2), p.bv(3)) {
+        Ok(out) => {
+            crate::cache::clear_last_error();
+            out
+        }
+        Err(error) => {
+            crate::cache::record_last_error(&error);
+            geometry.clone()
+        }
+    }
+}
+
+fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let colliders: Vec<(Vec3, f32)> = inputs
+        .get(1)
+        .and_then(|input| *input)
+        .map(|geometry| {
+            geometry
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(index, position)| {
+                    let radius = geometry
+                        .attributes
+                        .floats
+                        .get("radius")
+                        .and_then(|values| values.get(index))
+                        .copied()
+                        .or_else(|| geometry.pscale.get(index).copied())
+                        .unwrap_or(0.1);
+                    (*position, radius)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::sop_labs::wire(
+        geometry,
+        p.f(0),
+        p.iv(1).max(2) as u32,
+        p.f(2),
+        p.f(3),
+        p.iv(4).max(1) as u32,
+        p.bv(5),
+        p.bv(6),
+        p.f(8),
+        p.f(9),
+        p.f(10),
+        p.v(11),
+        &colliders,
+    )
+}
+
+fn eval_bezier_surface(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_labs::bezier_surface(
+        p.f(0),
+        p.iv(1).max(1) as u32,
+        p.iv(2).max(1) as u32,
+        p.f(3),
+        p.f(4),
+    )
+}
+
+fn eval_attribute_convert(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::attribute_convert(
+        geometry,
+        p.string(0),
+        p.ev(1),
+        p.ev(2),
+        p.string(3),
+        p.bv(4),
+    )
+}
+
+fn eval_volume(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_labs::volume(geometry, p.iv(0).max(4) as u32, p.f(1), p.f(2))
+}
+
+fn eval_mpm(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_fx::mpm(
+        p.f(0),
+        p.iv(1).max(8) as u32,
+        p.iv(2).max(16) as u32,
+        p.f(3),
+        p.ev(4),
+        p.f(5),
+        p.f(6),
+        p.iv(8).max(0) as u32,
+    )
+}
+
+fn eval_fem(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_fx::fem(
+        primary(inputs),
+        p.f(0),
+        p.iv(1).max(2) as u32,
+        p.f(2),
+        p.f(3),
+        p.f(4),
+        p.f(5),
+        p.f(6),
+    )
+}
+
+fn eval_crowd(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_fx::crowd(
+        primary(inputs),
+        p.f(0),
+        p.iv(1).max(1) as u32,
+        p.f(2),
+        p.v(3),
+        p.f(4),
+        p.f(5),
+        p.iv(6).max(0) as u32,
+    )
+}
+
+fn eval_rig(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_fx::rig(
+        primary(inputs),
+        p.iv(0).max(1) as u32,
+        p.f(1),
+        p.f(2),
+        p.v(3),
+        p.f(4),
+    )
+}
+
 macro_rules! extra_def {
     ($kind:ident, $label:literal, $category:ident, $params:expr) => {{
         fn eval(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2553,7 +2899,7 @@ fn build_defs() -> Vec<NodeDef> {
             params: vec![
                 text("Group", "group1"),
                 text("Members", "0-24"),
-                choice("Class", 0, &["Point", "Primitive"]),
+                choice("Class", 0, &["Point", "Primitive", "Vertex", "Edge"]),
             ],
             eval: eval_group_create,
         },
@@ -2622,8 +2968,41 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::AttributeWrangle,
             label: "Attribute Wrangle",
             category: Category::Modifier,
-            params: vec![text("VEXpression", "@height = @P.y + 1;")],
+            params: vec![
+                text("VEXpression", "@height = @P.y + 1;"),
+                choice(
+                    "Run Over",
+                    0,
+                    &["Points", "Primitives", "Vertices", "Detail"],
+                ),
+            ],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::PythonSop,
+            label: "Python",
+            category: Category::Modifier,
+            params: vec![text(
+                "Python",
+                "geo = hou.pwd().geometry()
+for point in geo.points():
+    p = point.position()
+    point.setPosition((p[0], p[1] + 1.0, p[2]))
+",
+            )],
+            eval: eval_python_sop,
+        },
+        NodeDef {
+            kind: NodeKind::FileCache,
+            label: "File Cache",
+            category: Category::Modifier,
+            params: vec![
+                text("Cache path", "stream_cache"),
+                int("Frame", 1, 0, 10000),
+                int("Retime", 0, -1000, 1000),
+                boolean("Write", true),
+            ],
+            eval: eval_file_cache,
         },
         NodeDef {
             kind: NodeKind::Capsule,
@@ -2725,6 +3104,22 @@ fn build_defs() -> Vec<NodeDef> {
                 boolean("Manual Time", false),
             ],
             eval: eval_pyro,
+        },
+        NodeDef {
+            kind: NodeKind::Ripple,
+            label: "Ripple",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.8, 0.0, 20.0),
+                int("Resolution", 64, 16, 256),
+                float("Size", 4.0, 0.5, 20.0),
+                float("Wave speed", 4.0, 0.1, 30.0),
+                float("Damping", 0.985, 0.8, 1.0),
+                float("Source radius", 0.25, 0.05, 2.0),
+                float("Amplitude", 1.0, 0.0, 10.0),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_ripple,
         },
         NodeDef {
             kind: NodeKind::Clean,
@@ -3391,7 +3786,7 @@ fn build_defs() -> Vec<NodeDef> {
                 choice("Type", 0, &["Float", "Vector"]),
                 float("Value", 1.0, -1000.0, 1000.0),
                 vector("Vector value", Vec3::ONE),
-                choice("Class", 0, &["Point", "Primitive", "Detail"]),
+                choice("Class", 0, &["Point", "Primitive", "Detail", "Vertex"]),
             ],
             eval: eval_attribute_create,
         },
@@ -4074,6 +4469,219 @@ fn build_defs() -> Vec<NodeDef> {
             Modifier,
             vec![text("Attribute", "height")]
         ),
+        // ---- third batch: topology, subdivision, UVs and terrain ----------------
+        NodeDef {
+            kind: NodeKind::Topology,
+            label: "Topology",
+            category: Category::Modifier,
+            params: vec![text("Group prefix", "topo"), text("Seed edge", "0-1")],
+            eval: eval_topology,
+        },
+        NodeDef {
+            kind: NodeKind::Repair,
+            label: "Repair",
+            category: Category::Modifier,
+            params: vec![
+                float("Weld distance", 0.001, 0.0, 1.0),
+                boolean("Weld points", true),
+                boolean("Fix winding", true),
+            ],
+            eval: eval_repair,
+        },
+        NodeDef {
+            kind: NodeKind::CatmullClark,
+            label: "Catmull-Clark",
+            category: Category::Modifier,
+            params: vec![int("Iterations", 1, 1, 2), text("Crease edge group", "")],
+            eval: eval_catmull_clark,
+        },
+        NodeDef {
+            kind: NodeKind::UvPack,
+            label: "UV Pack",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "uv"),
+                float("Margin", 0.02, 0.0, 0.45),
+                int("UDIM U", 0, 0, 9),
+                int("UDIM V", 0, 0, 9),
+            ],
+            eval: eval_uv_pack,
+        },
+        NodeDef {
+            kind: NodeKind::Heightfield,
+            label: "Heightfield",
+            category: Category::Generator,
+            params: vec![
+                float("Size", 10.0, 0.1, 100.0),
+                int("Resolution", 64, 1, 256),
+                float("Height", 1.5, 0.0, 100.0),
+                float("Frequency", 1.0, 0.01, 20.0),
+                int("Octaves", 4, 1, 8),
+                int("Seed", 1, 0, 9999),
+                boolean("Ridged", false),
+            ],
+            eval: eval_heightfield,
+        },
+        NodeDef {
+            kind: NodeKind::Erode,
+            label: "Erode",
+            category: Category::Modifier,
+            params: vec![
+                int("Iterations", 8, 1, 128),
+                float("Strength", 0.5, 0.0, 1.0),
+                float("Talus", 0.01, 0.0, 10.0),
+            ],
+            eval: eval_erode,
+        },
+        NodeDef {
+            kind: NodeKind::Ocean,
+            label: "Ocean",
+            category: Category::Generator,
+            params: vec![
+                float("Size", 20.0, 0.1, 200.0),
+                int("Resolution", 64, 1, 256),
+                float("Amplitude", 0.5, 0.0, 10.0),
+                float("Choppiness", 0.6, 0.0, 1.0),
+                float("Speed", 1.0, 0.0, 10.0),
+                float("Time", 0.0, 0.0, 1000.0),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_ocean,
+        },
+        NodeDef {
+            kind: NodeKind::Hair,
+            label: "Hair Generate",
+            category: Category::Modifier,
+            params: vec![
+                int("Guides", 200, 1, 2000),
+                int("Segments", 8, 2, 64),
+                float("Length", 0.4, 0.001, 10.0),
+                float("Clump", 0.2, 0.0, 1.0),
+                float("Frizz", 0.05, 0.0, 1.0),
+                float("Thickness", 0.005, 0.0001, 0.2),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_hair,
+        },
+        NodeDef {
+            kind: NodeKind::Wire,
+            label: "Wire",
+            category: Category::Modifier,
+            params: vec![
+                float("Time", 0.0, 0.0, 1000.0),
+                int("Segments", 16, 2, 256),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Stiffness", 0.8, 0.0, 1.0),
+                int("Iterations", 8, 1, 32),
+                boolean("Pin start", true),
+                boolean("Pin end", true),
+                boolean("Manual Time", false),
+                float("Elasticity", 0.8, 0.0, 1.0),
+                float("Plasticity", 0.0, 0.0, 1.0),
+                float("Collider radius", 0.0, 0.0, 20.0),
+                vector("Collider center", Vec3::new(0.0, 1.0, 0.0)),
+            ],
+            eval: eval_wire,
+        },
+        NodeDef {
+            kind: NodeKind::BezierSurface,
+            label: "Bezier Surface",
+            category: Category::Generator,
+            params: vec![
+                float("Size", 4.0, 0.01, 100.0),
+                int("Rows", 16, 1, 128),
+                int("Columns", 16, 1, 128),
+                float("Curvature", 0.25, -10.0, 10.0),
+                float("Twist", 0.0, -10.0, 10.0),
+            ],
+            eval: eval_bezier_surface,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeConvert,
+            label: "Attribute Convert",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "mask"),
+                choice("From", 0, &["Point", "Vertex", "Primitive", "Detail"]),
+                choice("To", 2, &["Point", "Vertex", "Primitive", "Detail"]),
+                text("To name", "mask"),
+                boolean("Keep original", true),
+            ],
+            eval: eval_attribute_convert,
+        },
+        NodeDef {
+            kind: NodeKind::Volume,
+            label: "Volume",
+            category: Category::Modifier,
+            params: vec![
+                int("Resolution", 16, 4, 48),
+                float("Blob radius", 0.6, 0.001, 100.0),
+                float("Threshold", 0.2, 0.001, 10.0),
+            ],
+            eval: eval_volume,
+        },
+        NodeDef {
+            kind: NodeKind::Mpm,
+            label: "MPM",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.0, 0.0, 1000.0),
+                int("Resolution", 24, 8, 48),
+                int("Particles", 1200, 16, 20000),
+                float("Gravity", -9.8, -100.0, 100.0),
+                choice("Material", 0, &["Snow", "Sand"]),
+                float("Strength", 0.6, 0.0, 2.0),
+                float("Size", 1.6, 0.2, 20.0),
+                boolean("Manual Time", false),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_mpm,
+        },
+        NodeDef {
+            kind: NodeKind::Fem,
+            label: "FEM",
+            category: Category::Modifier,
+            params: vec![
+                float("Time", 0.0, 0.0, 1000.0),
+                int("Resolution", 4, 2, 12),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Stiffness", 20.0, 0.0, 100.0),
+                float("Damping", 0.1, 0.0, 1.0),
+                float("Floor", 0.0, -100.0, 100.0),
+                float("Size", 1.2, 0.2, 20.0),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_fem,
+        },
+        NodeDef {
+            kind: NodeKind::Crowd,
+            label: "Crowd",
+            category: Category::Generator,
+            params: vec![
+                float("Time", 0.0, 0.0, 1000.0),
+                int("Agents", 40, 1, 2000),
+                float("Ring radius", 6.0, 0.1, 100.0),
+                vector("Goal", Vec3::ZERO),
+                float("Speed", 1.6, 0.0, 20.0),
+                float("Separation", 0.8, 0.0, 10.0),
+                int("Seed", 1, 0, 9999),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_crowd,
+        },
+        NodeDef {
+            kind: NodeKind::Rig,
+            label: "Rig",
+            category: Category::Modifier,
+            params: vec![
+                int("Bones", 6, 1, 32),
+                float("Bend", 0.0, -180.0, 180.0),
+                float("Twist", 0.0, -180.0, 180.0),
+                vector("Offset", Vec3::ZERO),
+                float("Falloff", 3.0, 1.0, 12.0),
+            ],
+            eval: eval_rig,
+        },
     ]
 }
 
@@ -4202,8 +4810,45 @@ pub fn params_ui(
                         );
                     }
                 }
+                if kind == NodeKind::PythonSop {
+                    ui.label(
+                        egui::RichText::new(crate::python::status_text())
+                            .font(theme::body_small())
+                            .color(if crate::python::available() {
+                                theme::ON_SURFACE_VARIANT
+                            } else {
+                                theme::ERROR
+                            }),
+                    );
+                    if let Some(error) = crate::python::last_error() {
+                        ui.label(
+                            egui::RichText::new(error)
+                                .font(theme::body_small())
+                                .color(theme::ERROR),
+                        );
+                    }
+                }
+                if kind == NodeKind::FileCache {
+                    if let Some(error) = crate::cache::last_error() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{error} · this node returns its input unchanged"
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                        );
+                    }
+                }
                 if kind == NodeKind::AttributeWrangle && !value.trim().is_empty() {
                     if let Err(error) = crate::vex::compile(value) {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{error} · this node returns its input unchanged"
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                        );
+                    } else if let Some(error) = crate::vex::last_error() {
                         ui.label(
                             egui::RichText::new(format!(
                                 "{error} · this node returns its input unchanged"
@@ -4564,107 +5209,10 @@ pub fn to_obj(geo: &Geometry, name: &str) -> String {
 }
 
 /// Serialise the detail as ASCII USD (`.usda`) with one static mesh prim,
-/// vertex normals and a preview material.
-/// Quads and n-gons arrive as triangle Fans in `faceVertexCounts`, matching the
-/// triangle-only SOP model.
+/// vertex normals and a preview material. The stage writer owns the format;
+/// this wrapper keeps the mesh-only path for callers without a camera or lights.
 pub fn to_usda(geo: &Geometry, name: &str) -> String {
-    use std::fmt::Write as _;
-    let ident: String = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let ident = if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("Mesh_{ident}")
-    } else {
-        ident
-    };
-    let color = if geo.colors.is_empty() {
-        Vec3::new(0.8, 0.8, 0.8)
-    } else {
-        geo.colors.iter().copied().sum::<Vec3>() / geo.colors.len() as f32
-    };
-    let mut out = String::with_capacity(geo.point_count() * 40);
-    let _ = writeln!(out, "#usda 1.0");
-    let _ = writeln!(out, "(");
-    let _ = writeln!(out, "    defaultPrim = \"Root\"");
-    let _ = writeln!(out, ")");
-    let _ = writeln!(out);
-    let _ = writeln!(out, "def Xform \"Root\"");
-    let _ = writeln!(out, "{{");
-    let _ = writeln!(out, "    def Material \"StreamPreview\"");
-    let _ = writeln!(out, "    {{");
-    let _ = writeln!(
-        out,
-        "        token outputs:surface.connect = </Root/StreamPreview/PreviewSurface.outputs:surface>"
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(out, "        def Shader \"PreviewSurface\"");
-    let _ = writeln!(out, "        {{");
-    let _ = writeln!(
-        out,
-        "            uniform token info:id = \"UsdPreviewSurface\""
-    );
-    let _ = writeln!(
-        out,
-        "            color3f inputs:diffuseColor = ({:.6}, {:.6}, {:.6})",
-        color.x, color.y, color.z
-    );
-    let _ = writeln!(out, "            float inputs:metallic = 0.0");
-    let _ = writeln!(out, "            float inputs:roughness = 0.55");
-    let _ = writeln!(out, "            token outputs:surface");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out);
-    let _ = writeln!(out, "    def Mesh \"{ident}\"");
-    let _ = writeln!(out, "    {{");
-    let _ = write!(out, "        int[] faceVertexCounts = [");
-    for tri in 0..geo.tri_count() {
-        let _ = write!(out, "{}{}", if tri == 0 { "" } else { ", " }, 3);
-    }
-    let _ = writeln!(out, "]");
-    let _ = write!(out, "        int[] faceVertexIndices = [");
-    for (index, point) in geo.indices.iter().enumerate() {
-        let _ = write!(out, "{}{}", if index == 0 { "" } else { ", " }, point);
-    }
-    let _ = writeln!(out, "]");
-    let _ = write!(out, "        point3f[] points = [");
-    for (index, position) in geo.positions.iter().enumerate() {
-        let _ = write!(
-            out,
-            "{}({:.6}, {:.6}, {:.6})",
-            if index == 0 { "" } else { ", " },
-            position.x,
-            position.y,
-            position.z
-        );
-    }
-    let _ = writeln!(out, "]");
-    let _ = write!(out, "        normal3f[] primvars:normals = [");
-    for index in 0..geo.positions.len() {
-        let normal = geo.normals.get(index).copied().unwrap_or(Vec3::Y);
-        let _ = write!(
-            out,
-            "{}({:.6}, {:.6}, {:.6})",
-            if index == 0 { "" } else { ", " },
-            normal.x,
-            normal.y,
-            normal.z
-        );
-    }
-    let _ = writeln!(out, "] (");
-    let _ = writeln!(out, "            interpolation = \"vertex\"");
-    let _ = writeln!(out, "        )");
-    let _ = writeln!(out, "        uniform token subdivisionScheme = \"none\"");
-    let _ = writeln!(out, "        rel material:binding = </Root/StreamPreview>");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "}}");
-    out
+    crate::stage::export(geo, name, None, &[])
 }
 
 #[cfg(test)]
@@ -4996,25 +5544,40 @@ mod tests {
             .floats
             .insert("total".to_string(), vec![1.0]);
         geo.prim_groups.insert("prims".to_string(), vec![0]);
+        geo.vertex_attributes
+            .floats
+            .insert("corner".to_string(), vec![0.25; geo.indices.len()]);
+        geo.vertex_groups
+            .corners
+            .insert("corners".to_string(), vec![0, 1]);
+        geo.edge_groups
+            .edges
+            .insert("edges".to_string(), vec![[0, 1]]);
         let json = serde_json::to_string(&geo).unwrap();
         let back: Geometry = serde_json::from_str(&json).unwrap();
         assert_eq!(back.prim_attributes.floats["mask"].len(), back.tri_count());
         assert_eq!(back.detail_attributes.floats["total"], vec![1.0]);
         assert_eq!(back.prim_groups["prims"], vec![0]);
+        assert_eq!(
+            back.vertex_attributes.floats["corner"].len(),
+            back.indices.len()
+        );
+        assert_eq!(back.vertex_groups.corners["corners"], vec![0, 1]);
+        assert_eq!(back.edge_groups.edges["edges"], vec![[0, 1]]);
     }
 
     #[test]
-    fn the_library_has_507_kinds_and_505_geometry_sops() {
+    fn the_library_has_523_kinds_and_521_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 507);
-        assert_eq!(NodeKind::PRIMARY.len(), 207);
+        assert_eq!(all.len(), 523);
+        assert_eq!(NodeKind::PRIMARY.len(), 223);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            505
+            521
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 507, "node labels must be unique");
+        assert_eq!(labels.len(), 523, "node labels must be unique");
     }
 
     #[test]
@@ -5047,6 +5610,71 @@ mod tests {
             ]),
         );
         assert_eq!(group.prim_groups["prims"], vec![0, 1, 2]);
+
+        let mut values = defaults(NodeKind::AttributeCreate);
+        values.0[0] = Value::Text("corner_mask".to_string());
+        values.0[4] = Value::Enum(3);
+        let vertex = evaluate(NodeKind::AttributeCreate, &[Some(&grid)], &values);
+        assert_eq!(
+            vertex.vertex_attributes.floats["corner_mask"].len(),
+            vertex.indices.len()
+        );
+        assert!(vertex.attributes.floats.is_empty());
+
+        let corners = evaluate(
+            NodeKind::GroupCreate,
+            &[Some(&grid)],
+            &Values(vec![
+                Value::Text("corners".to_string()),
+                Value::Text("0-2".to_string()),
+                Value::Enum(2),
+            ]),
+        );
+        assert_eq!(corners.vertex_groups.corners["corners"], vec![0, 1, 2]);
+        assert!(corners.vertex_groups.is_member("corners", 2));
+
+        let edges = evaluate(
+            NodeKind::GroupCreate,
+            &[Some(&grid)],
+            &Values(vec![
+                Value::Text("edges".to_string()),
+                Value::Text("0-1".to_string()),
+                Value::Enum(3),
+            ]),
+        );
+        let members = &edges.edge_groups.edges["edges"];
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0], [0, 1]);
+        assert!(edges.edge_groups.is_member("edges", [1, 0]));
+
+        let renamed = evaluate(
+            NodeKind::GroupRename,
+            &[Some(&edges)],
+            &Values(vec![
+                Value::Text("edges".to_string()),
+                Value::Text("renamed".to_string()),
+            ]),
+        );
+        assert!(renamed.edge_groups.edges.contains_key("renamed"));
+        assert!(!renamed.edge_groups.edges.contains_key("edges"));
+        let copied = evaluate(
+            NodeKind::GroupCopy,
+            &[Some(&renamed)],
+            &Values(vec![
+                Value::Text("renamed".to_string()),
+                Value::Text("copy".to_string()),
+            ]),
+        );
+        assert_eq!(
+            copied.edge_groups.edges["copy"],
+            copied.edge_groups.edges["renamed"]
+        );
+        let deleted = evaluate(
+            NodeKind::GroupDelete,
+            &[Some(&copied)],
+            &Values(vec![Value::Text("copy".to_string())]),
+        );
+        assert!(!deleted.edge_groups.edges.contains_key("copy"));
     }
 
     #[test]

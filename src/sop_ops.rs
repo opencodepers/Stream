@@ -1123,13 +1123,18 @@ pub fn attribute_create(
     let count = match class {
         1 => out.prim_count(),
         2 => out.detail_count(),
+        3 => out.indices.len(),
         _ => out.point_count(),
     };
     let target = match class {
         1 => &mut out.prim_attributes,
         2 => &mut out.detail_attributes,
+        3 => &mut out.vertex_attributes,
         _ => &mut out.attributes,
     };
+    if class == 3 && count == 0 {
+        return out;
+    }
     if vector {
         target.floats.remove(name);
         target

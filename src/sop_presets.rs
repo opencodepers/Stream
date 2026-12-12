@@ -2717,6 +2717,54 @@ fn poly(mode: u8, inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
                     .flat_map(|index| [index * 2, index * 2 + 1])
                     .collect();
             }
+            let old_corners = source.indices.len();
+            for (name, column) in &source.vertex_attributes.floats {
+                if let Some(target) = out.vertex_attributes.floats.get_mut(name) {
+                    for tri in 0..old_tris {
+                        let base = tri * 3;
+                        let v = |corner: usize| column.get(base + corner).copied().unwrap_or(0.0);
+                        target.extend([v(0), v(1), v(2)]);
+                        target.extend([v(0), v(2), v(1)]);
+                    }
+                }
+            }
+            for (name, column) in &source.vertex_attributes.vectors {
+                if let Some(target) = out.vertex_attributes.vectors.get_mut(name) {
+                    for tri in 0..old_tris {
+                        let base = tri * 3;
+                        let v = |corner: usize| {
+                            column.get(base + corner).copied().unwrap_or(Vec3::ZERO)
+                        };
+                        target.extend([v(0), v(1), v(2)]);
+                        target.extend([v(0), v(2), v(1)]);
+                    }
+                }
+            }
+            for (name, members) in &source.vertex_groups.corners {
+                let target = out.vertex_groups.corners.entry(name.clone()).or_default();
+                for tri in 0..old_tris {
+                    for corner in 0..3 {
+                        if members.binary_search(&((tri * 3 + corner) as u32)).is_ok() {
+                            target.push((old_corners + tri * 3 + corner) as u32);
+                            target.push((old_corners + tri * 3 + 3 + (corner * 2) % 3) as u32);
+                        }
+                    }
+                }
+                target.sort_unstable();
+                target.dedup();
+            }
+            for (name, members) in &source.edge_groups.edges {
+                let target = out.edge_groups.edges.entry(name.clone()).or_default();
+                target.extend(members.iter().map(|edge| {
+                    let mut edge = [edge[0] + count, edge[1] + count];
+                    if edge[0] > edge[1] {
+                        edge.swap(0, 1);
+                    }
+                    edge
+                }));
+                target.sort_unstable();
+                target.dedup();
+            }
             out.compute_normals();
         }
         3 => {
@@ -2881,7 +2929,7 @@ fn flip_edges(out: &mut Geometry) {
     out.compute_normals();
 }
 
-/// Keep a subset of triangles and carry their primitive rows and groups.
+/// Keep a subset of triangles and carry every primitive, vertex and group row.
 fn retain_triangles(out: &mut Geometry, keep: &[u32]) {
     let old: Vec<[u32; 3]> = out
         .indices
@@ -2892,6 +2940,50 @@ fn retain_triangles(out: &mut Geometry, keep: &[u32]) {
         .iter()
         .flat_map(|index| old.get(*index as usize).copied().unwrap_or_default())
         .collect();
+    let old_corners: Vec<usize> = keep
+        .iter()
+        .flat_map(|index| {
+            let base = *index as usize * 3;
+            [base, base + 1, base + 2]
+        })
+        .collect();
+    let mut vertex_floats = Vec::new();
+    for (name, column) in &out.vertex_attributes.floats {
+        vertex_floats.push((
+            name.clone(),
+            old_corners
+                .iter()
+                .map(|corner| column.get(*corner).copied().unwrap_or(0.0))
+                .collect(),
+        ));
+    }
+    for (name, column) in vertex_floats {
+        out.vertex_attributes.floats.insert(name, column);
+    }
+    let mut vertex_vectors = Vec::new();
+    for (name, column) in &out.vertex_attributes.vectors {
+        vertex_vectors.push((
+            name.clone(),
+            old_corners
+                .iter()
+                .map(|corner| column.get(*corner).copied().unwrap_or(Vec3::ZERO))
+                .collect(),
+        ));
+    }
+    for (name, column) in vertex_vectors {
+        out.vertex_attributes.vectors.insert(name, column);
+    }
+    let mut vertex_groups = Vec::new();
+    for (name, members) in &out.vertex_groups.corners {
+        let mut remapped = Vec::new();
+        for (new, corner) in old_corners.iter().enumerate() {
+            if members.binary_search(&(*corner as u32)).is_ok() {
+                remapped.push(new as u32);
+            }
+        }
+        vertex_groups.push((name.clone(), remapped));
+    }
+    out.vertex_groups.corners = vertex_groups.into_iter().collect();
     let mut floats = Vec::new();
     for (name, column) in &out.prim_attributes.floats {
         floats.push((
@@ -2930,6 +3022,10 @@ fn retain_triangles(out: &mut Geometry, keep: &[u32]) {
             .collect();
     }
     out.indices = indices;
+    let remaining = out.unique_edges();
+    for members in out.edge_groups.edges.values_mut() {
+        members.retain(|edge| remaining.binary_search(edge).is_ok());
+    }
 }
 
 // ---- attributes ---------------------------------------------------------------
@@ -3587,5 +3683,37 @@ mod tests {
                 "edge flip crossed a cube corner: {normal:?}"
             );
         }
+    }
+
+    #[test]
+    fn retaining_triangles_keeps_vertex_and_edge_classes_valid() {
+        let mut mesh = geometry::box_mesh(Vec3::ONE, 1);
+        mesh.vertex_attributes.floats.insert(
+            "corner".to_string(),
+            (0..mesh.indices.len()).map(|index| index as f32).collect(),
+        );
+        mesh.vertex_groups
+            .corners
+            .insert("corners".to_string(), vec![0, 4]);
+        mesh.edge_groups
+            .edges
+            .insert("edges".to_string(), vec![[0, 1]]);
+        mesh.prim_attributes
+            .floats
+            .insert("prim".to_string(), vec![0.5; mesh.tri_count()]);
+        retain_triangles(&mut mesh, &[0, 1]);
+        assert_eq!(mesh.indices.len(), 6);
+        assert_eq!(mesh.vertex_attributes.floats["corner"].len(), 6);
+        assert!(
+            mesh.vertex_groups.corners["corners"]
+                .iter()
+                .all(|corner| (*corner as usize) < 6)
+        );
+        assert!(
+            mesh.edge_groups.edges["edges"]
+                .iter()
+                .all(|edge| { mesh.unique_edges().binary_search(edge).is_ok() })
+        );
+        assert_eq!(mesh.prim_attributes.floats["prim"].len(), 2);
     }
 }

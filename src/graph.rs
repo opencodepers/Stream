@@ -23,6 +23,32 @@ use crate::nodes::{self, NodeKind, Value, Values};
 
 pub type NodeId = NodeIndex;
 
+/// A user-defined scalar parameter. Spare parameters behave like ordinary
+/// parameters, and expressions can read them by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpareParam {
+    pub name: String,
+    pub value: f32,
+}
+
+impl SpareParam {
+    pub fn new(name: impl Into<String>, value: f32) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
+}
+
+/// A saved view of the network editor: where the canvas was panned and how far
+/// it was zoomed. Bookmarks save with the scene.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkBookmark {
+    pub name: String,
+    pub pan: [f32; 2],
+    pub zoom: f32,
+}
+
 /// A single SOP in the network.
 #[derive(Clone)]
 pub struct Node {
@@ -30,6 +56,12 @@ pub struct Node {
     pub kind: NodeKind,
     pub params: Values,
     pub anim: Anim,
+    /// User-defined scalar parameters, available to expressions by name.
+    pub spare: Vec<SpareParam>,
+    /// Parameter expressions keyed by parameter index, for example
+    /// `(2, "$F * 0.5".to_string())`. An expression replaces the keyframed
+    /// value for that parameter at every frame.
+    pub expr: Vec<(u32, String)>,
     /// Node position in graph space.
     pub pos: [f32; 2],
     /// A bypassed node passes its first input through, Houdini's yellow flag.
@@ -51,6 +83,8 @@ impl Node {
             kind,
             params: nodes::defaults(kind),
             anim: Anim::new(),
+            spare: Vec::new(),
+            expr: Vec::new(),
             pos,
             bypass: false,
             subnet: None,
@@ -78,7 +112,44 @@ impl Node {
         if nodes::follows_frame(self.kind) && !self.params.bv(7) && !keyed {
             values.0[0] = Value::Float(frame);
         }
+        self.apply_expressions(&mut values, frame);
         values
+    }
+
+    /// Replace parameter values that carry an expression. A broken expression
+    /// leaves the ordinary value in place; the parameter pane reports it.
+    fn apply_expressions(&self, values: &mut Values, frame: f32) {
+        if self.expr.is_empty() {
+            return;
+        }
+        let spare: Vec<(String, f32)> = self
+            .spare
+            .iter()
+            .map(|param| (param.name.clone(), param.value))
+            .collect();
+        for (index, source) in &self.expr {
+            let Ok(value) = crate::expr::evaluate(source, frame, &spare) else {
+                continue;
+            };
+            let Some(slot) = values.0.get_mut(*index as usize) else {
+                continue;
+            };
+            *slot = match &*slot {
+                Value::Int(_) => Value::Int(value.round() as i32),
+                Value::Bool(_) => Value::Bool(value != 0.0),
+                // A single scalar expression fills every component of a vector.
+                Value::Vec3(_) | Value::Color(_) => {
+                    let component = glam::Vec3::splat(value);
+                    if matches!(slot, Value::Color(_)) {
+                        Value::Color(component)
+                    } else {
+                        Value::Vec3(component)
+                    }
+                }
+                Value::Text(_) | Value::Enum(_) => continue,
+                Value::Float(_) => Value::Float(value),
+            };
+        }
     }
 
     pub fn max_inputs(&self) -> usize {
@@ -136,6 +207,10 @@ struct SceneNode {
     hda: Option<crate::hda::HdaInterface>,
     #[serde(default, skip_serializing_if = "Values::is_empty")]
     hda_values: Values,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spare: Vec<SpareParam>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expr: Vec<(u32, String)>,
 }
 
 /// A saved digital asset: a child network plus the promoted interface and the
@@ -173,6 +248,8 @@ struct SceneSubnet {
     notes: Vec<NetworkNote>,
     #[serde(default)]
     boxes: Vec<SceneBox>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bookmarks: Vec<NetworkBookmark>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +276,8 @@ struct Scene {
     notes: Vec<NetworkNote>,
     #[serde(default)]
     boxes: Vec<SceneBox>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bookmarks: Vec<NetworkBookmark>,
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -210,8 +289,11 @@ pub struct Graph {
     pub active_camera: Option<NodeId>,
     pub notes: Vec<NetworkNote>,
     pub boxes: Vec<NetworkBox>,
+    pub bookmarks: Vec<NetworkBookmark>,
     cache: HashMap<NodeId, CacheEntry>,
     frame: f32,
+    /// The playbar range used by Python's `hou.playbar()`.
+    pub playback: Playback,
 }
 
 impl Default for Graph {
@@ -228,8 +310,10 @@ impl Graph {
             active_camera: None,
             notes: Vec::new(),
             boxes: Vec::new(),
+            bookmarks: Vec::new(),
             cache: HashMap::new(),
             frame: 1.0,
+            playback: Playback::default(),
         }
     }
 
@@ -306,6 +390,21 @@ impl Graph {
 
     pub fn nodes(&self) -> Vec<NodeId> {
         self.g.node_indices().collect()
+    }
+
+    /// Keep the playbar range in step with the application timeline.
+    pub fn set_playback(&mut self, playback: Playback) {
+        self.playback = playback;
+        let indices: Vec<NodeIndex> = self.g.node_indices().collect();
+        for index in indices {
+            if let Some(child) = self
+                .g
+                .node_weight_mut(index)
+                .and_then(|node| node.subnet.as_deref_mut())
+            {
+                child.set_playback(playback);
+            }
+        }
     }
 
     pub fn set_frame(&mut self, frame: f32) {
@@ -596,7 +695,7 @@ impl Graph {
             // to every downstream node, so static branches stay cached while
             // scrubbing the timeline.
             let follows_frame = nodes::follows_frame(node.kind) && !node.params.bv(7);
-            if !node.anim.is_empty() || follows_frame {
+            if !node.anim.is_empty() || !node.expr.is_empty() || follows_frame {
                 self.frame.to_bits().hash(&mut hasher);
             }
             // A Subnet or For-Each can hold animated nodes and simulations,
@@ -790,10 +889,109 @@ impl Graph {
         evaluated.get(&root).cloned()
     }
 
+    /// A snapshot of the graph for HOM calls made by a Python SOP.
+    pub fn python_context(&self, id: NodeId) -> crate::python::Context {
+        use crate::python::ParamValue;
+        let mut nodes = Vec::new();
+        let root = crate::python::NodeSnapshot {
+            name: "/".to_string(),
+            path: "/".to_string(),
+            kind: "root".to_string(),
+            params: Vec::new(),
+            inputs: Vec::new(),
+            outputs: vec!["/obj".to_string()],
+            errors: Vec::new(),
+        };
+        let obj = crate::python::NodeSnapshot {
+            name: "obj".to_string(),
+            path: "/obj".to_string(),
+            kind: "obj".to_string(),
+            params: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            errors: Vec::new(),
+        };
+        nodes.push(root);
+        nodes.push(obj);
+        let path_for = |index: NodeIndex| -> String {
+            self.g
+                .node_weight(index)
+                .map(|node| format!("/obj/{}", node.title))
+                .unwrap_or_else(|| "/obj".to_string())
+        };
+        for index in self.g.node_indices() {
+            let Some(node) = self.g.node_weight(index) else {
+                continue;
+            };
+            let values = node.resolved(self.frame);
+            let schema = nodes::def(node.kind);
+            let params = schema
+                .params
+                .iter()
+                .zip(values.0.iter())
+                .map(|(param, value)| {
+                    let value = match value {
+                        nodes::Value::Float(value) => ParamValue::Float(*value as f64),
+                        nodes::Value::Int(value) => ParamValue::Int(*value as i64),
+                        nodes::Value::Bool(value) => ParamValue::Bool(*value),
+                        nodes::Value::Text(value) => ParamValue::Text(value.clone()),
+                        nodes::Value::Vec3(value) | nodes::Value::Color(value) => {
+                            ParamValue::Vec3([value.x, value.y, value.z])
+                        }
+                        nodes::Value::Enum(value) => ParamValue::Int(*value as i64),
+                    };
+                    (param.label.to_string(), value)
+                })
+                .collect();
+            let inputs = self
+                .g
+                .neighbors_directed(index, Direction::Incoming)
+                .map(path_for)
+                .collect();
+            let outputs = self
+                .g
+                .neighbors_directed(index, Direction::Outgoing)
+                .map(path_for)
+                .collect();
+            nodes.push(crate::python::NodeSnapshot {
+                name: node.title.clone(),
+                path: path_for(index),
+                kind: schema.label.to_string(),
+                params,
+                inputs,
+                outputs,
+                errors: Vec::new(),
+            });
+        }
+        crate::python::Context {
+            pwd: path_for(id),
+            nodes,
+            frame: self.frame,
+            start: self.playback.start,
+            end: self.playback.end,
+        }
+    }
+
     /// The pure, per-node geometry operation at the current frame.
     fn compute(&self, id: NodeId, inputs: &[Option<Arc<Geometry>>]) -> Option<Arc<Geometry>> {
         let node = self.g.node_weight(id)?;
         let values = node.resolved(self.frame);
+
+        if node.kind == NodeKind::PythonSop {
+            crate::python::set_context(self.python_context(id));
+        }
+
+        // VEX reads the playhead and the node's spare channels.
+        if node.kind == NodeKind::AttributeWrangle {
+            crate::vex::set_frame(self.frame);
+            crate::vex::set_node_name(&node.title);
+            let channels: Vec<(String, f32)> = node
+                .spare
+                .iter()
+                .map(|param| (param.name.clone(), param.value))
+                .collect();
+            crate::vex::set_channels(&channels);
+        }
 
         // A bypassed node hands its first input on untouched.
         if node.bypass {
@@ -828,6 +1026,7 @@ impl Graph {
             playback: *playback,
             notes: body.notes,
             boxes: body.boxes,
+            bookmarks: body.bookmarks,
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
     }
@@ -856,6 +1055,8 @@ impl Graph {
                         .map(|child| Box::new(child.scene_body())),
                     hda: node.hda.clone(),
                     hda_values: node.hda_values.clone(),
+                    spare: node.spare.clone(),
+                    expr: node.expr.clone(),
                 })
             })
             .collect();
@@ -892,6 +1093,7 @@ impl Graph {
                 })
                 .filter(|group| !group.nodes.is_empty())
                 .collect(),
+            bookmarks: self.bookmarks.clone(),
         }
     }
 
@@ -903,6 +1105,7 @@ impl Graph {
             active_camera,
             notes,
             boxes,
+            bookmarks,
         } = body;
         let mut graph = Graph::new();
         let mut ids = Vec::with_capacity(nodes.len());
@@ -914,6 +1117,8 @@ impl Graph {
             created.bypass = node.bypass;
             created.hda = node.hda;
             created.hda_values = node.hda_values;
+            created.spare = node.spare;
+            created.expr = node.expr;
             if let Some(child) = node.subnet {
                 created.subnet = Some(Box::new(Graph::from_body(*child)));
             }
@@ -961,6 +1166,7 @@ impl Graph {
                 })
             })
             .collect();
+        graph.bookmarks = bookmarks;
         graph
     }
 
@@ -983,8 +1189,10 @@ impl Graph {
             active_camera: scene.active_camera,
             notes: scene.notes,
             boxes: scene.boxes,
+            bookmarks: scene.bookmarks,
         });
         playback.clamp();
+        graph.playback = playback;
         graph.set_frame(playback.frame);
         Ok((graph, playback))
     }
@@ -1128,10 +1336,25 @@ fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometr
             .pscale
             .push(input.pscale.get(old).copied().unwrap_or(1.0));
     }
+    let mut triangle_lookup: std::collections::HashMap<[u32; 3], usize> =
+        std::collections::HashMap::new();
+    for (index, tri) in input.indices.chunks_exact(3).enumerate() {
+        triangle_lookup
+            .entry([tri[0], tri[1], tri[2]])
+            .or_insert(index);
+    }
+    let mut source_corners = Vec::with_capacity(tris.len() * 3);
     for tri in tris {
         piece
             .indices
             .extend_from_slice(&[map[&tri[0]], map[&tri[1]], map[&tri[2]]]);
+        match triangle_lookup.get(tri) {
+            Some(index) => {
+                let base = *index as u32 * 3;
+                source_corners.extend([base, base + 1, base + 2]);
+            }
+            None => source_corners.extend([u32::MAX; 3]),
+        }
     }
     for (name, column) in &input.attributes.floats {
         piece.attributes.floats.insert(
@@ -1162,57 +1385,204 @@ fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometr
             piece.groups.points.insert(name.clone(), remapped);
         }
     }
+    for (name, column) in &input.vertex_attributes.floats {
+        piece.vertex_attributes.floats.insert(
+            name.clone(),
+            source_corners
+                .iter()
+                .map(|corner| {
+                    if *corner == u32::MAX {
+                        0.0
+                    } else {
+                        column.get(*corner as usize).copied().unwrap_or(0.0)
+                    }
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &input.vertex_attributes.vectors {
+        piece.vertex_attributes.vectors.insert(
+            name.clone(),
+            source_corners
+                .iter()
+                .map(|corner| {
+                    if *corner == u32::MAX {
+                        glam::Vec3::ZERO
+                    } else {
+                        column
+                            .get(*corner as usize)
+                            .copied()
+                            .unwrap_or(glam::Vec3::ZERO)
+                    }
+                })
+                .collect(),
+        );
+    }
+    for (name, members) in &input.vertex_groups.corners {
+        let mut remapped = Vec::new();
+        for (new, corner) in source_corners.iter().enumerate() {
+            if *corner != u32::MAX && members.binary_search(corner).is_ok() {
+                remapped.push(new as u32);
+            }
+        }
+        if !remapped.is_empty() {
+            piece.vertex_groups.corners.insert(name.clone(), remapped);
+        }
+    }
+    for (name, members) in &input.edge_groups.edges {
+        let mut remapped = Vec::new();
+        for edge in members {
+            let (Some(a), Some(b)) = (map.get(&edge[0]), map.get(&edge[1])) else {
+                continue;
+            };
+            remapped.push(if a < b { [*a, *b] } else { [*b, *a] });
+        }
+        remapped.sort_unstable();
+        remapped.dedup();
+        if !remapped.is_empty() {
+            piece.edge_groups.edges.insert(name.clone(), remapped);
+        }
+    }
+    for (name, column) in &input.prim_attributes.floats {
+        piece.prim_attributes.floats.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .copied()
+                        .unwrap_or(0.0)
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &input.prim_attributes.vectors {
+        piece.prim_attributes.vectors.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .copied()
+                        .unwrap_or(glam::Vec3::ZERO)
+                })
+                .collect(),
+        );
+    }
+    let mut primitive_map = vec![u32::MAX; input.tri_count()];
+    for (new, tri) in tris.iter().enumerate() {
+        if let Some(old) = triangle_lookup.get(tri) {
+            primitive_map[*old] = new as u32;
+        }
+    }
+    for (name, members) in &input.prim_groups {
+        let mut remapped: Vec<u32> = members
+            .iter()
+            .filter_map(|index| primitive_map.get(*index as usize).copied())
+            .filter(|index| *index != u32::MAX)
+            .collect();
+        remapped.sort_unstable();
+        remapped.dedup();
+        if !remapped.is_empty() {
+            piece.prim_groups.insert(name.clone(), remapped);
+        }
+    }
+    piece.detail_attributes = input.detail_attributes.clone();
     piece
 }
 
-/// Concatenate `source` onto `target`, remapping indices and padding any
-/// attribute or group columns either side is missing.
+/// Concatenate `source` onto `target`. `Geometry::append` owns the offset and
+/// padding rules for every attribute and group class, so this wrapper keeps
+/// ForEach and Merge on the same implementation.
 fn append_geometry(target: &mut Geometry, source: &Geometry) {
-    let base = target.point_count();
-    target.positions.extend_from_slice(&source.positions);
-    target.normals.extend_from_slice(&source.normals);
-    target.colors.extend_from_slice(&source.colors);
-    target.pscale.extend_from_slice(&source.pscale);
-    target
-        .indices
-        .extend(source.indices.iter().map(|index| index + base as u32));
-    let total = target.point_count();
-    for column in target.attributes.floats.values_mut() {
-        column.resize(total, 0.0);
-    }
-    for (name, column) in &source.attributes.floats {
-        let column_target = target
-            .attributes
-            .floats
-            .entry(name.clone())
-            .or_insert_with(|| vec![0.0; base]);
-        column_target.resize(base, 0.0);
-        column_target.extend_from_slice(column);
-        column_target.resize(total, 0.0);
-    }
-    for column in target.attributes.vectors.values_mut() {
-        column.resize(total, glam::Vec3::ZERO);
-    }
-    for (name, column) in &source.attributes.vectors {
-        let column_target = target
-            .attributes
-            .vectors
-            .entry(name.clone())
-            .or_insert_with(|| vec![glam::Vec3::ZERO; base]);
-        column_target.resize(base, glam::Vec3::ZERO);
-        column_target.extend_from_slice(column);
-        column_target.resize(total, glam::Vec3::ZERO);
-    }
-    for (name, members) in &source.groups.points {
-        let members_target = target.groups.points.entry(name.clone()).or_default();
-        members_target.extend(members.iter().map(|index| index + base as u32));
-        members_target.sort_unstable();
-    }
+    target.append(source);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn for_each_pieces_keep_every_attribute_and_group_class() {
+        let mut cube = crate::geometry::box_mesh(glam::Vec3::ONE, 1);
+        cube.vertex_attributes
+            .floats
+            .insert("corner".to_string(), vec![0.5; cube.indices.len()]);
+        cube.vertex_groups
+            .corners
+            .insert("corners".to_string(), vec![0, 2]);
+        cube.edge_groups
+            .edges
+            .insert("edges".to_string(), vec![[0, 1]]);
+        cube.prim_attributes
+            .floats
+            .insert("prim".to_string(), vec![0.25; cube.tri_count()]);
+        cube.prim_groups.insert("prims".to_string(), vec![0]);
+        cube.detail_attributes
+            .floats
+            .insert("total".to_string(), vec![1.0]);
+
+        let tris = [
+            [cube.indices[0], cube.indices[1], cube.indices[2]],
+            [cube.indices[3], cube.indices[4], cube.indices[5]],
+        ];
+        let mut points: Vec<u32> = tris.iter().flatten().copied().collect();
+        points.sort_unstable();
+        points.dedup();
+        let piece = extract_piece(&cube, &points, &tris);
+        assert_eq!(piece.vertex_attributes.floats["corner"].len(), 6);
+        assert!(!piece.prim_attributes.floats["prim"].is_empty());
+        assert_eq!(piece.detail_attributes.floats["total"], vec![1.0]);
+        assert!(
+            piece
+                .vertex_groups
+                .corners
+                .get("corners")
+                .is_some_and(|members| members.iter().all(|corner| (*corner as usize) < 6))
+        );
+        let mut merged = Geometry::new();
+        append_geometry(&mut merged, &piece);
+        assert_eq!(
+            merged.vertex_attributes.floats["corner"].len(),
+            merged.indices.len()
+        );
+        assert_eq!(
+            merged.prim_attributes.floats["prim"].len(),
+            merged.tri_count()
+        );
+    }
+
+    #[test]
+    fn python_sop_builds_and_moves_a_grid() {
+        crate::python::init();
+        let mut graph = Graph::new();
+        let grid = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        let python = graph.add_node(NodeKind::PythonSop, [180.0, 0.0]);
+        graph.connect(grid, python, 0);
+        graph.display = Some(python);
+        let script = "geo = hou.pwd().geometry()
+geo.addAttrib(hou.attribType.Point, \"height\", 0.0)
+for index, point in enumerate(geo.points()):
+    p = point.position()
+    point.setPosition((p[0], p[1] + 2.0, p[2]))
+    point.setAttribValue(\"height\", float(index))
+";
+        if let Some(node) = graph.node_mut(python) {
+            node.params.0[0] = nodes::Value::Text(script.to_string());
+        }
+        let out = graph.evaluate().expect("Python SOP output");
+        assert!(!out.positions.is_empty());
+        assert!((out.positions[0].y - 2.0).abs() < 1e-5);
+        let heights = out
+            .attributes
+            .floats
+            .get("height")
+            .expect("height attribute");
+        assert_eq!(heights.len(), out.positions.len());
+        assert!((heights[1] - 1.0).abs() < 1e-5);
+    }
 
     #[test]
     fn empty_scene_round_trips() {
@@ -1226,6 +1596,45 @@ mod tests {
         assert_eq!(restored_playback.start, playback.start);
         assert_eq!(restored_playback.end, playback.end);
         assert_eq!(restored_playback.fps, playback.fps);
+    }
+
+    #[test]
+    fn spare_parameters_expressions_and_bookmarks_round_trip() {
+        let mut graph = Graph::new();
+        let id = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        {
+            let node = graph.node_mut(id).expect("box node");
+            node.spare.push(SpareParam::new("amp", 3.0));
+            node.expr.push((1, "$F * amp".to_string()));
+        }
+        graph.bookmarks.push(NetworkBookmark {
+            name: "Top".to_string(),
+            pan: [120.0, -8.0],
+            zoom: 1.4,
+        });
+
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (restored, _) = Graph::from_scene_json(&text).expect("deserialize scene");
+        let node = restored.node(NodeId::new(0)).expect("box node");
+        assert_eq!(node.spare, vec![SpareParam::new("amp", 3.0)]);
+        assert_eq!(node.expr, vec![(1, "$F * amp".to_string())]);
+        assert_eq!(restored.bookmarks.len(), 1);
+        assert_eq!(restored.bookmarks[0].name, "Top");
+        assert!((restored.bookmarks[0].zoom - 1.4).abs() < 1e-5);
+
+        // The expression drives the integer Divisions parameter at every frame.
+        let at_five = restored
+            .node(NodeId::new(0))
+            .expect("box node")
+            .resolved(5.0);
+        assert_eq!(at_five.iv(1), 15);
+        let at_two = restored
+            .node(NodeId::new(0))
+            .expect("box node")
+            .resolved(2.0);
+        assert_eq!(at_two.iv(1), 6);
     }
 
     #[test]

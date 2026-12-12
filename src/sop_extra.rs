@@ -133,9 +133,17 @@ impl<'a> Builder<'a> {
             self.out.groups.points.insert(name.clone(), mapped);
         }
         self.out.detail_attributes = self.src.detail_attributes.clone();
+        // Primitive data is safe when the triangle count is unchanged. Vertex
+        // data needs the exact same corner order, so it is only carried over
+        // when the rebuilt index list is identical to the source.
         if self.out.tri_count() == self.src.tri_count() {
             self.out.prim_attributes = self.src.prim_attributes.clone();
             self.out.prim_groups = self.src.prim_groups.clone();
+        }
+        if self.out.indices == self.src.indices {
+            self.out.vertex_attributes = self.src.vertex_attributes.clone();
+            self.out.vertex_groups = self.src.vertex_groups.clone();
+            self.out.edge_groups = self.src.edge_groups.clone();
         }
         self.out
     }

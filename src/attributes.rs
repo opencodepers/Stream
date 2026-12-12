@@ -1,11 +1,13 @@
-//! Named point attributes and point groups, the data layer behind the
-//! attribute and group operators.
+//! Named attributes and groups for every geometry class, the data layer behind
+//! the attribute and group operators.
 //!
 //! `Geometry` keeps `colors` and `pscale` in their own columns because the
 //! renderer and Copy to Points read them directly. Everything else — `height`,
 //! `rest`, `mask`, and every name a user invents — lives in `Attributes`.
-//! Groups are index lists per name, so a member test is a sorted lookup and a
-//! group travels with the geometry through `Arc` sharing.
+//! Point, vertex, primitive and detail attributes use the same column type;
+//! only the row count differs. Groups are index lists per name, so a member
+//! test is a sorted lookup and a group travels with the geometry through `Arc`
+//! sharing.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +20,13 @@ use serde::{Deserialize, Serialize};
 pub struct Attributes {
     pub floats: BTreeMap<String, Vec<f32>>,
     pub vectors: BTreeMap<String, Vec<Vec3>>,
+    /// Array attributes: one `Vec<f32>` per point or primitive. VEX can read
+    /// and write these; the rest of the SOP library treats them as opaque.
+    #[serde(default)]
+    pub arrays: BTreeMap<String, Vec<Vec<f32>>>,
+    /// Vector array attributes.
+    #[serde(default)]
+    pub vector_arrays: BTreeMap<String, Vec<Vec<Vec3>>>,
 }
 
 impl Attributes {
@@ -49,10 +58,42 @@ impl Attributes {
         }
     }
 
-    /// Drop a named float or vector attribute.
+    /// Drop a named float, vector or array attribute.
     pub fn remove(&mut self, name: &str) {
         self.floats.remove(name);
         self.vectors.remove(name);
+        self.arrays.remove(name);
+        self.vector_arrays.remove(name);
+    }
+
+    /// Read one array attribute row.
+    pub fn array(&self, name: &str, index: usize) -> Option<&[f32]> {
+        self.arrays.get(name)?.get(index).map(Vec::as_slice)
+    }
+
+    /// Read one vector array attribute row.
+    pub fn vector_array(&self, name: &str, index: usize) -> Option<&[Vec3]> {
+        self.vector_arrays.get(name)?.get(index).map(Vec::as_slice)
+    }
+
+    /// Write one array attribute row, growing the column to `count` rows.
+    pub fn set_array(&mut self, name: &str, count: usize, index: usize, value: Vec<f32>) {
+        if name.trim().is_empty() || index >= count {
+            return;
+        }
+        let column = self.arrays.entry(name.to_string()).or_default();
+        column.resize_with(count, Vec::new);
+        column[index] = value;
+    }
+
+    /// Write one vector array attribute row.
+    pub fn set_vector_array(&mut self, name: &str, count: usize, index: usize, value: Vec<Vec3>) {
+        if name.trim().is_empty() || index >= count {
+            return;
+        }
+        let column = self.vector_arrays.entry(name.to_string()).or_default();
+        column.resize_with(count, Vec::new);
+        column[index] = value;
     }
 
     /// Copy one attribute column to another name, the Attribute Copy SOP.
@@ -91,6 +132,8 @@ impl Attributes {
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.floats.keys().cloned().collect();
         names.extend(self.vectors.keys().cloned());
+        names.extend(self.arrays.keys().cloned());
+        names.extend(self.vector_arrays.keys().cloned());
         names
     }
 }
@@ -168,6 +211,194 @@ impl Groups {
             .get(name)
             .is_some_and(|members| members.binary_search(&(point as u32)).is_ok())
     }
+}
+
+/// Named vertex groups, each a sorted list of triangle-corner indices. A
+/// vertex is one corner of one primitive, so its index is the position in
+/// `Geometry::indices` (`primitive * 3 + corner`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VertexGroups {
+    pub corners: BTreeMap<String, Vec<u32>>,
+}
+
+impl VertexGroups {
+    pub fn is_member(&self, name: &str, corner: usize) -> bool {
+        self.corners
+            .get(name)
+            .is_some_and(|members| members.binary_search(&(corner as u32)).is_ok())
+    }
+
+    pub fn rename_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.corners.remove(from) {
+            self.corners.insert(to.to_string(), members);
+        }
+    }
+
+    pub fn delete_group(&mut self, name: &str) {
+        self.corners.remove(name.trim());
+    }
+
+    pub fn copy_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.corners.get(from) {
+            self.corners.insert(to.to_string(), members.clone());
+        }
+    }
+
+    /// Union, intersection or difference of two vertex groups.
+    pub fn combine(&mut self, first: &str, second: &str, target: &str, mode: usize) {
+        let target = target.trim();
+        if target.is_empty() {
+            return;
+        }
+        let left = self.corners.get(first).cloned().unwrap_or_default();
+        let right = self.corners.get(second).cloned().unwrap_or_default();
+        let members = match mode {
+            1 => left
+                .iter()
+                .copied()
+                .filter(|index| right.binary_search(index).is_ok())
+                .collect(),
+            2 => left
+                .iter()
+                .copied()
+                .filter(|index| right.binary_search(index).is_err())
+                .collect(),
+            _ => {
+                let mut members = left.clone();
+                members.extend(right);
+                members.sort_unstable();
+                members.dedup();
+                members
+            }
+        };
+        self.corners.insert(target.to_string(), members);
+    }
+}
+
+/// Named edge groups, each a sorted list of point-index pairs. A pair is
+/// stored small index first, so two edges test equal regardless of winding.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EdgeGroups {
+    pub edges: BTreeMap<String, Vec<[u32; 2]>>,
+}
+
+impl EdgeGroups {
+    pub fn is_member(&self, name: &str, edge: [u32; 2]) -> bool {
+        let edge = if edge[0] <= edge[1] {
+            edge
+        } else {
+            [edge[1], edge[0]]
+        };
+        self.edges
+            .get(name)
+            .is_some_and(|members| members.binary_search(&edge).is_ok())
+    }
+
+    pub fn rename_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.edges.remove(from) {
+            self.edges.insert(to.to_string(), members);
+        }
+    }
+
+    pub fn delete_group(&mut self, name: &str) {
+        self.edges.remove(name.trim());
+    }
+
+    pub fn copy_group(&mut self, from: &str, to: &str) {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        if let Some(members) = self.edges.get(from) {
+            self.edges.insert(to.to_string(), members.clone());
+        }
+    }
+
+    /// Union, intersection or difference of two edge groups.
+    pub fn combine(&mut self, first: &str, second: &str, target: &str, mode: usize) {
+        let target = target.trim();
+        if target.is_empty() {
+            return;
+        }
+        let left = self.edges.get(first).cloned().unwrap_or_default();
+        let right = self.edges.get(second).cloned().unwrap_or_default();
+        let members = match mode {
+            1 => left
+                .iter()
+                .copied()
+                .filter(|edge| right.binary_search(edge).is_ok())
+                .collect(),
+            2 => left
+                .iter()
+                .copied()
+                .filter(|edge| right.binary_search(edge).is_err())
+                .collect(),
+            _ => {
+                let mut members = left.clone();
+                members.extend(right);
+                members.sort_unstable();
+                members.dedup();
+                members
+            }
+        };
+        self.edges.insert(target.to_string(), members);
+    }
+}
+
+/// Parse a Houdini edge group: `""` and `"*"` mean every edge, and each
+/// token is a point pair such as `0-1` or `5-12`. A range of edge numbers is
+/// not an edge group; Houdini selects the edge between two points. Pairs that
+/// are not in `edges` are ignored, so a pasted group stays valid.
+pub fn parse_edge_group(spec: &str, edges: &[[u32; 2]], point_count: usize) -> Vec<[u32; 2]> {
+    if point_count == 0 || edges.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return edges.to_vec();
+    }
+    let mut selected = Vec::new();
+    for token in trimmed.split([' ', ',', '\t', '\n']) {
+        let token = token.trim();
+        let Some((first, second)) = token.split_once('-') else {
+            continue;
+        };
+        let (Ok(first), Ok(second)) = (first.trim().parse::<i64>(), second.trim().parse::<i64>())
+        else {
+            continue;
+        };
+        if first < 0 || second < 0 || first >= point_count as i64 || second >= point_count as i64 {
+            continue;
+        }
+        let a = first as u32;
+        let b = second as u32;
+        if a == b {
+            continue;
+        }
+        let pair = if a < b { [a, b] } else { [b, a] };
+        if edges.binary_search(&pair).is_ok() {
+            selected.push(pair);
+        }
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    selected
 }
 
 /// Parse a Houdini-style group specification against `count` points: `""` and
@@ -258,6 +489,16 @@ mod tests {
         assert_eq!(attributes.vector("rest", 1), Some(Vec3::ZERO));
         assert_eq!(attributes.vector("rest", 2), None);
         assert_eq!(attributes.names(), vec!["rest".to_string()]);
+    }
+
+    #[test]
+    fn edge_groups_select_point_pairs_not_edge_numbers() {
+        let edges = vec![[0, 1], [1, 2], [2, 3]];
+        assert_eq!(parse_edge_group("0-1", &edges, 4), vec![[0, 1]]);
+        assert_eq!(parse_edge_group("1-0 2-3", &edges, 4), vec![[0, 1], [2, 3]]);
+        assert_eq!(parse_edge_group("*", &edges, 4), edges);
+        assert_eq!(parse_edge_group("0-9", &edges, 4), Vec::<[u32; 2]>::new());
+        assert!(parse_edge_group("0-1", &edges, 0).is_empty());
     }
 
     #[test]

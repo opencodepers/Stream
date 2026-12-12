@@ -1,0 +1,49 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "mpm_snow",
+      "kind": "Mpm",
+      "params": [
+        {"Float": 1.5},
+        {"Int": 32},
+        {"Int": 2400},
+        {"Float": -9.8},
+        {"Enum": 0},
+        {"Float": 0.4},
+        {"Float": 2.4},
+        {"Bool": true},
+        {"Int": 2}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "snow_surface",
+      "kind": "Volume",
+      "params": [
+        {"Int": 44},
+        {"Float": 0.28},
+        {"Float": 0.07}
+      ],
+      "pos": [220.0, 0.0]
+    },
+    {
+      "title": "snow_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.76, 0.86, 1.0]},
+        {"Color": [0.95, 0.98, 1.0]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [400.0, 0.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0}
+  ],
+  "display": 2,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 24.0}
+}

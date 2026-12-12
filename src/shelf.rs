@@ -90,7 +90,7 @@ pub fn context_shelf(index: usize) -> ShelfTab {
         10 => ShelfTab::Model,      // SOP
         11 => ShelfTab::Create,     // SOP
         12 => ShelfTab::Modify,     // DOP: modifier tools
-        13 => ShelfTab::Polygons,   // FEM: topology tools
+        13 => ShelfTab::Deform,     // FEM: soft body tools
         14 => ShelfTab::Hair,       // Wires
         15 => ShelfTab::Character,  // Crowd
         _ => ShelfTab::Constraints, // Driven
@@ -110,20 +110,20 @@ pub fn context_header(index: usize) -> String {
 /// a working solver of that kind.
 pub fn context_notice(index: usize) -> &'static str {
     match index {
-        0 => "no USD stage",
+        0 => "stage export only",
         1 => "no collision solver",
         2 | 7 => "no particle solver",
         3 => "no grain solver",
         4 => "Vellum solver included",
-        5 => "no MPM solver",
-        6 => "no rig data model",
+        5 => "MPM solver included",
+        6 => "auto-rig and skin included",
         8 => "no viscous solver",
-        9 => "no ocean solver",
+        9 => "ocean SOP included",
         10 | 11 => "native SOP tools",
         12 => "no dynamics solver",
-        13 => "no FEM solver",
-        14 => "no hair guide model",
-        15 => "no crowd solver",
+        13 => "FEM solver included",
+        14 => "hair guide SOP included",
+        15 => "crowd solver included",
         16 => "no constraint solver",
         _ => "native SOP tools",
     }
@@ -131,21 +131,21 @@ pub fn context_notice(index: usize) -> &'static str {
 
 pub fn context_hint(index: usize) -> &'static str {
     match index {
-        0 => "LOP context · material and lookdev SOPs (USD authoring is not included)",
+        0 => "LOP context · USD stage export and lookdev SOPs (no LOP network)",
         1 => "Collisions context · polygon and topology SOPs (collision solver is not included)",
         2 => "Particles context · point and merge SOPs (particle solver is not included)",
         3 => "Grains context · scatter and copy SOPs (grain solver is not included)",
         4 => "Vellum context · Vellum cloth solver plus deformation SOPs",
-        5 => "MPM context · volume SOPs (MPM solver is not included)",
-        6 => "Rigging context · SOP rigging controls (rig data model is not included)",
+        5 => "MPM context · MPM snow and sand solver plus volume SOPs",
+        6 => "Rigging context · automatic rig and skin SOP",
         7 => "Particles context · point SOPs (particle solver is not included)",
         8 => "Viscous context · deformation SOPs (viscous solver is not included)",
-        9 => "Ocean context · terrain SOPs (ocean solver is not included)",
+        9 => "Ocean context · Ocean and terrain SOPs",
         10 | 11 => "SOP context · the native operator shelf",
         12 => "DOP context · modifier SOPs (dynamics solver is not included)",
-        13 => "FEM context · topology SOPs (FEM solver is not included)",
-        14 => "Wires context · hair and curve SOPs (hair guide data model is not included)",
-        15 => "Crowd context · character SOPs (crowd solver is not included)",
+        13 => "FEM context · tetrahedral soft body solver",
+        14 => "Hair context · Hair Guides and curve SOPs",
+        15 => "Crowd context · steering crowd solver",
         16 => "Driven context · constraint-style SOPs (constraint solver is not included)",
         _ => "SOP context · the native operator shelf",
     }
@@ -328,7 +328,7 @@ const CREATE: [ShelfTool; 27] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 32] = [
+const MODIFY: [ShelfTool; 40] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -369,9 +369,17 @@ const MODIFY: [ShelfTool; 32] = [
     ),
     tool("Clip", Icon::Box, NodeKind::Clip),
     tool("Group Expand", Icon::Group, NodeKind::GroupExpand),
+    tool("Topology", Icon::Group, NodeKind::Topology),
+    tool("Repair", Icon::Polyhedron, NodeKind::Repair),
+    tool("Catmull-Clark", Icon::Grid, NodeKind::CatmullClark),
+    tool("UV Pack", Icon::Grid, NodeKind::UvPack),
+    tool("Attribute Convert", Icon::Tree, NodeKind::AttributeConvert),
+    tool("Python", Icon::Line, NodeKind::PythonSop),
+    tool("Ripple", Icon::Line, NodeKind::Ripple),
+    tool("File Cache", Icon::Line, NodeKind::FileCache),
 ];
 
-const MODEL: [ShelfTool; 13] = [
+const MODEL: [ShelfTool; 14] = [
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
     tool("Tube", Icon::Tube, NodeKind::Tube),
@@ -385,6 +393,7 @@ const MODEL: [ShelfTool; 13] = [
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
     tool("Sweep", Icon::Curve, NodeKind::Sweep),
     tool("Extrude", Icon::Box, NodeKind::Extrude),
+    tool("Bezier Surface", Icon::Grid, NodeKind::BezierSurface),
 ];
 
 const POLYGONS: [ShelfTool; 12] = [
@@ -402,14 +411,16 @@ const POLYGONS: [ShelfTool; 12] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const DEFORM: [ShelfTool; 7] = [
+const DEFORM: [ShelfTool; 9] = [
     tool("Vellum", Icon::Shaded, NodeKind::Vellum),
+    tool("FEM", Icon::Shaded, NodeKind::Fem),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Taper", Icon::Scale, NodeKind::Taper),
     tool("Mountain", Icon::Polyhedron, NodeKind::Mountain),
     tool("Noise", Icon::Spray, NodeKind::Noise),
     tool("Transform", Icon::Move, NodeKind::Transform),
+    tool("Wire", Icon::Line, NodeKind::Wire),
 ];
 
 const TEXTURE: [ShelfTool; 3] = [
@@ -418,14 +429,16 @@ const TEXTURE: [ShelfTool; 3] = [
     tool("Normal", Icon::Line, NodeKind::Normal),
 ];
 
-const RIGGING: [ShelfTool; 4] = [
+const RIGGING: [ShelfTool; 5] = [
+    tool("Rig", Icon::Magnet, NodeKind::Rig),
     tool("Null", Icon::Null, NodeKind::Null),
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Attribute", Icon::Tree, NodeKind::Attribute),
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const CHARACTER: [ShelfTool; 4] = [
+const CHARACTER: [ShelfTool; 5] = [
+    tool("Crowd", Icon::Group, NodeKind::Crowd),
     tool("Null", Icon::Null, NodeKind::Null),
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Merge", Icon::Group, NodeKind::Merge),
@@ -439,11 +452,12 @@ const CONSTRAINTS: [ShelfTool; 4] = [
     tool("Blast", Icon::Close, NodeKind::Blast),
 ];
 
-const HAIR: [ShelfTool; 4] = [
+const HAIR: [ShelfTool; 5] = [
     tool("Line", Icon::Line, NodeKind::Line),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Sweep", Icon::Curve, NodeKind::Sweep),
+    tool("Hair Guides", Icon::Curve, NodeKind::Hair),
 ];
 
 const GUIDES: [ShelfTool; 4] = [
@@ -453,11 +467,14 @@ const GUIDES: [ShelfTool; 4] = [
     tool("Null", Icon::Null, NodeKind::Null),
 ];
 
-const TERRAIN: [ShelfTool; 4] = [
+const TERRAIN: [ShelfTool; 7] = [
+    tool("Heightfield", Icon::Polyhedron, NodeKind::Heightfield),
+    tool("Erode", Icon::Spray, NodeKind::Erode),
     tool("Mountain", Icon::Polyhedron, NodeKind::Mountain),
     tool("Noise", Icon::Spray, NodeKind::Noise),
     tool("Grid", Icon::Grid, NodeKind::Grid),
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
+    tool("Ocean", Icon::Scale, NodeKind::Ocean),
 ];
 
 const SIMPLIFY: [ShelfTool; 5] = [
@@ -468,14 +485,16 @@ const SIMPLIFY: [ShelfTool; 5] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const VOLUME: [ShelfTool; 4] = [
+const VOLUME: [ShelfTool; 6] = [
+    tool("MPM", Icon::Spray, NodeKind::Mpm),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
     tool("Mountain", Icon::Polyhedron, NodeKind::Mountain),
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
+    tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 207] = [
+const NEW: [ShelfTool; 223] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -747,6 +766,22 @@ const NEW: [ShelfTool; 207] = [
     tool("Object Merge", Icon::Group, NodeKind::ObjectMerge),
     tool("Unpack Points", Icon::Polyhedron, NodeKind::UnpackPoints),
     tool("Edge Transport", Icon::Tree, NodeKind::EdgeTransport),
+    tool("Topology", Icon::Group, NodeKind::Topology),
+    tool("Repair", Icon::Polyhedron, NodeKind::Repair),
+    tool("Catmull-Clark", Icon::Grid, NodeKind::CatmullClark),
+    tool("UV Pack", Icon::Grid, NodeKind::UvPack),
+    tool("Heightfield", Icon::Polyhedron, NodeKind::Heightfield),
+    tool("Erode", Icon::Spray, NodeKind::Erode),
+    tool("Ocean", Icon::Scale, NodeKind::Ocean),
+    tool("Hair Guides", Icon::Curve, NodeKind::Hair),
+    tool("Wire", Icon::Line, NodeKind::Wire),
+    tool("Bezier Surface", Icon::Grid, NodeKind::BezierSurface),
+    tool("Attribute Convert", Icon::Tree, NodeKind::AttributeConvert),
+    tool("Volume", Icon::Sphere, NodeKind::Volume),
+    tool("MPM", Icon::Spray, NodeKind::Mpm),
+    tool("FEM", Icon::Shaded, NodeKind::Fem),
+    tool("Crowd", Icon::Group, NodeKind::Crowd),
+    tool("Rig", Icon::Magnet, NodeKind::Rig),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -824,6 +859,9 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::CopyAndTransform => Icon::CopyToPoints,
         NodeKind::UvProject => Icon::Grid,
         NodeKind::AttributeWrangle => Icon::Line,
+        NodeKind::PythonSop => Icon::Line,
+        NodeKind::Ripple => Icon::Line,
+        NodeKind::FileCache => Icon::Line,
         NodeKind::AttributeCopy => Icon::Tree,
         NodeKind::Measure => Icon::Grid,
         NodeKind::Sort => Icon::Snap,
@@ -992,6 +1030,22 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::ObjectMerge => Icon::Group,
         NodeKind::UnpackPoints => Icon::Polyhedron,
         NodeKind::EdgeTransport => Icon::Tree,
+        NodeKind::Topology => Icon::Group,
+        NodeKind::Repair => Icon::Polyhedron,
+        NodeKind::CatmullClark => Icon::Grid,
+        NodeKind::UvPack => Icon::Grid,
+        NodeKind::Heightfield => Icon::Polyhedron,
+        NodeKind::Erode => Icon::Spray,
+        NodeKind::Ocean => Icon::Scale,
+        NodeKind::Hair => Icon::Curve,
+        NodeKind::Wire => Icon::Line,
+        NodeKind::BezierSurface => Icon::Grid,
+        NodeKind::AttributeConvert => Icon::Tree,
+        NodeKind::Volume => Icon::Sphere,
+        NodeKind::Mpm => Icon::Spray,
+        NodeKind::Fem => Icon::Shaded,
+        NodeKind::Crowd => Icon::Group,
+        NodeKind::Rig => Icon::Magnet,
         NodeKind::Extra(id) => sop_presets::EXTRA[id as usize].icon,
     }
 }
@@ -1039,22 +1093,22 @@ mod tests {
     #[test]
     fn every_context_maps_to_a_real_shelf_and_names_the_gap() {
         const NOTICES: [&str; 17] = [
-            "no USD stage",
+            "stage export only",
             "no collision solver",
             "no particle solver",
             "no grain solver",
             "Vellum solver included",
-            "no MPM solver",
-            "no rig data model",
+            "MPM solver included",
+            "auto-rig and skin included",
             "no particle solver",
             "no viscous solver",
-            "no ocean solver",
+            "ocean SOP included",
             "native SOP tools",
             "native SOP tools",
             "no dynamics solver",
-            "no FEM solver",
-            "no hair guide model",
-            "no crowd solver",
+            "FEM solver included",
+            "hair guide SOP included",
+            "crowd solver included",
             "no constraint solver",
         ];
         assert_eq!(NOTICES.len(), CONTEXTS.len());
@@ -1076,6 +1130,16 @@ mod tests {
                 assert!(
                     hint.contains("Vellum cloth solver"),
                     "context 4 must name the included solver: {hint}"
+                );
+            } else if matches!(index, 9 | 14) {
+                assert!(
+                    hint.contains("SOPs"),
+                    "context {index} must name its included SOPs: {hint}"
+                );
+            } else if matches!(index, 0 | 5 | 6 | 13 | 15) {
+                assert!(
+                    hint.contains("solver") || hint.contains("rig") || hint.contains("stage"),
+                    "context {index} must name the included system: {hint}"
                 );
             } else {
                 assert!(

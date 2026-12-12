@@ -1,0 +1,148 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "studio_floor",
+      "kind": "Grid",
+      "params": [
+        {"Vec3": [18.0, 0.0, 18.0]},
+        {"Int": 64}
+      ],
+      "pos": [40.0, 0.0]
+    },
+    {
+      "title": "floor_slate",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.14, 0.17, 0.22]},
+        {"Color": [0.2, 0.24, 0.31]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [220.0, 0.0]
+    },
+    {
+      "title": "soft_ball",
+      "kind": "Sphere",
+      "params": [
+        {"Float": 1.05},
+        {"Int": 36}
+      ],
+      "pos": [40.0, 160.0]
+    },
+    {
+      "title": "fem_squash",
+      "kind": "Fem",
+      "params": [
+        {"Float": 0.0},
+        {"Int": 7},
+        {"Float": -8.0},
+        {"Float": 4.0},
+        {"Float": 0.12},
+        {"Float": 0.0},
+        {"Float": 1.2},
+        {"Bool": false}
+      ],
+      "pos": [220.0, 160.0]
+    },
+    {
+      "title": "place_ball",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [-1.35, 0.62, 0.15]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [400.0, 160.0]
+    },
+    {
+      "title": "ball_clay",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.78, 0.36, 0.22]},
+        {"Color": [0.96, 0.62, 0.38]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [580.0, 160.0]
+    },
+    {
+      "title": "soft_tower",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [0.72, 2.5, 0.72]},
+        {"Int": 8}
+      ],
+      "pos": [40.0, 320.0]
+    },
+    {
+      "title": "rig_bend",
+      "kind": "Rig",
+      "params": [
+        {"Int": 9},
+        {"Float": 62.0},
+        {"Float": 28.0},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 3.0}
+      ],
+      "pos": [220.0, 320.0]
+    },
+    {
+      "title": "place_tower",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [1.35, 1.22, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [400.0, 320.0]
+    },
+    {
+      "title": "tower_clay",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.22, 0.38, 0.34]},
+        {"Color": [0.46, 0.62, 0.5]},
+        {"Enum": 1},
+        {"Enum": 1}
+      ],
+      "pos": [580.0, 320.0]
+    },
+    {
+      "title": "compose",
+      "kind": "Merge",
+      "params": [{"Int": 3}],
+      "pos": [760.0, 120.0]
+    },
+    {
+      "title": "studio_camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [5.2, 3.4, 8.6]},
+        {"Vec3": [0.0, 1.15, 0.0]},
+        {"Float": 50.0},
+        {"Float": 36.0},
+        {"Bool": false}
+      ],
+      "pos": [940.0, 120.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 2, "to": 3, "slot": 0},
+    {"from": 3, "to": 4, "slot": 0},
+    {"from": 4, "to": 5, "slot": 0},
+    {"from": 6, "to": 7, "slot": 0},
+    {"from": 7, "to": 8, "slot": 0},
+    {"from": 8, "to": 9, "slot": 0},
+    {"from": 1, "to": 10, "slot": 0},
+    {"from": 5, "to": 10, "slot": 1},
+    {"from": 9, "to": 10, "slot": 2}
+  ],
+  "display": 10,
+  "active_camera": 11,
+  "playback": {"start": 1.0, "end": 120.0, "fps": 24.0, "frame": 24.0}
+}
