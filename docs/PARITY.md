@@ -70,8 +70,8 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**13 UI panes**; **1 node context** (SOP, with DOP and POP network nodes that
-hold solver objects and particles); **238 tests**.
+**14 UI panes**; **1 node context** (SOP, with DOP, POP and FEM network nodes
+that hold solver objects, particles and tetrahedral bodies); **251 tests**.
 
 ---
 
@@ -145,7 +145,10 @@ POP node library beyond those six nodes yet.
 | MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
 | MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
 | FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |
-| FEM constraints and collisions | Attach, fuse, target, self-collision | None | Missing | M |
+| FEM network context | Tetrahedral bodies, an ordered FEM chain and cached state | One FEM Network SOP node with two inputs: a body with rest and current node positions, velocities, lumped masses and a tetrahedron index list, the fixed chain Tetrahedralize, Pin, Gravity, Elastic, Integrate, Collide, and `fem.NNNN.fem` state that resumes (`src/fem.rs`, `tests/fem/resume_20.json`, `docs/FEM.md`) | Done | - |
+| FEM tet meshing | Turn a closed surface or a box into tetrahedra | Grid fill of a closed surface with a resolution control, barycentric embedding of every surface point, mass lumping (`src/fem.rs`, `tests/fem/box_build.json`, `tests/fem/sphere_build.json`) | Done | - |
+| FEM pin constraints | Pin a group of points | Nodes within Pin radius of a point group in Pin group stay at their rest position with zero velocity (`src/fem.rs`, `tests/fem/pin_group.json`) | Done | - |
+| FEM extras | Attach, fuse, target, self-collision | None | Missing | M |
 | Crowd solver | Steering agents with seek and separation | Seek, arrive, separation, terrain (`sop_fx.rs`) | Done | - |
 | Crowd extras | Agent clips, layers, fuzzy logic, ragdoll | None | Missing | L |
 | Rig and skinning | Automatic bone chain and skin weights | Bone chain and LBS (`sop_fx.rs`) | Done | - |
@@ -519,7 +522,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Area | Done | Missing |
 | --- | --- | --- |
 | SOPs | 15 | 14 |
-| DOPs and simulation | 14 | 16 |
+| DOPs and simulation | 17 | 16 |
 | VEX | 15 | 8 |
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 6 | 13 |
@@ -532,9 +535,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 19 | 22 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **101** | **182** |
+| **Total** | **104** | **182** |
 
-Total rows: **283**. Done: **101**. Missing: **182**.
+Total rows: **286**. Done: **104**. Missing: **182**.
 
 The five largest gaps in plain terms:
 

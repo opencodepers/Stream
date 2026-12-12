@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 283 capabilities: **101 done** and **182 missing**, each with the Stream file or the
+lists 286 capabilities: **104 done** and **182 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -276,6 +276,16 @@ Velocity, Force, Collision, Age, Group) with a group filter, and one JSON state 
 frame that resumes bit for bit. The output is SOP geometry with `age`, `life`, `id`, `v`,
 `group` and `Cd`, and its own pane shows the particle table and the chain. See
 [docs/POP.md](docs/POP.md). It has six POP nodes, no VEX node and no particle collision.
+
+The **FEM Network** node is a real tetrahedral network: a body with rest and current node
+positions, velocities, lumped masses and a tetrahedron list, filled from a closed surface
+or a box at a chosen resolution, a fixed chain of six nodes (Tetrahedralize, Pin, Gravity,
+Elastic, Integrate, Collide), linear elasticity with a stable time step from the shortest
+edge, pin constraints by point group, a floor and box or sphere colliders, and one JSON
+state file per frame that resumes bit for bit. The output is the deformed surface as SOP
+geometry with a normal per vertex, so it caches and renders, and its own pane shows the
+tet count, the pin count, the body table and the chain. See [docs/FEM.md](docs/FEM.md). It
+has no attach, fuse, target or self-collision, and its tet mesh follows a grid.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no

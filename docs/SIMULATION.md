@@ -5,12 +5,16 @@ wire with plasticity and collider objects, and a per-frame file cache that
 resumes and retimes. Phase 3b adds the DOP network itself: solver objects, an
 ordered microsolver chain and resumable per-frame state, in `docs/DOP.md`. A
 POP network sits on the same base: a particle stream, six POP nodes and
-resumable per-frame state, in `docs/POP.md`. The rest of the POP node library,
-Pyro extras and GPU solvers are still missing; see the end of this page.
+resumable per-frame state, in `docs/POP.md`. A FEM network completes the set: a
+tetrahedral body, six FEM nodes and resumable per-frame state, in
+`docs/FEM.md`. The rest of the POP node library, the FEM attach and
+self-collision, Pyro extras and GPU solvers are still missing; see the end of
+this page.
 
 Source: `src/sim.rs` (ripple), `src/sop_labs.rs` (wire), `src/cache.rs` (file
-cache), `src/dop.rs` (DOP network), `src/pop.rs` (POP network). Cases:
-`tests/sim/*.json`, `tests/dop/*.json`, `tests/pop/*.json`.
+cache), `src/dop.rs` (DOP network), `src/pop.rs` (POP network), `src/fem.rs`
+(FEM network). Cases: `tests/sim/*.json`, `tests/dop/*.json`,
+`tests/pop/*.json`, `tests/fem/*.json`.
 
 ## Ripple solver
 
@@ -133,7 +137,10 @@ with 120 steps and several sub-steps each.
   the existing particle-grid solver.
 - No RBD pin, spring, glue, angular or hard constraints.
 - No Vellum stitch, plastic, attach or self-collision.
-- No FEM attach, fuse, target or self-collision.
+- No FEM attach, fuse, target or self-collision. The FEM pin constraint is a
+  point group held at rest, not a weld, a fuse or a target shape.
+- The FEM tet mesh follows a grid, so a curved surface gets a shell of about
+  one cell; raise the resolution to tighten it.
 - No MPM multiple materials, colliders or GPU path.
 - No ocean spectrum, flat tank or FLIP coupling; no hair dynamics.
 - No filament, SDF fluid, gas microsolver or GPU/OpenCL solver.

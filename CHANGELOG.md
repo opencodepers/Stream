@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The FEM network. A FEM Network SOP node fills a closed surface, or a box, with
+  tetrahedra at a chosen resolution and simulates them as one body: rest and
+  current node positions, velocities, lumped masses and a tetrahedron index
+  list, with every surface point embedded barycentrically so the body deforms
+  the original surface. The fixed chain Tetrahedralize, Pin, Gravity, Elastic,
+  Integrate and Collide runs in order every frame. Elasticity is linear (small
+  strain) and the substep count comes from the shortest rest edge and the wave
+  speed, so a stiffer body takes more substeps instead of exploding. Pin holds
+  the nodes within a radius of a point group at rest, and Collide keeps the
+  nodes above a floor and outside sphere and box colliders. The whole state of
+  a frame is one JSON `fem.NNNN.fem` file, and a cook that resumes from frame
+  20 matches a fresh 1-40 cook byte for byte. The output is the deformed surface
+  as SOP geometry with a normal per vertex and `fem_id`, `fem_pin`, `fem_speed`
+  and `v`, so a FEM result caches and renders. A FEM Network pane lists the tet,
+  node and pin counts, the body table, the chain with each node's own
+  parameters, and play, pause and step. Twelve unit tests in `src/fem.rs`, eight
+  scenario files in `tests/fem/`, a `--fem-bench` run and `docs/FEM.md` cover
+  it. The box collider now also pushes out a point with no radius of its own.
+  `docs/PARITY.md` is now 104 done and 182 missing.
 - The POP network. A POP Network SOP node holds a particle stream beside the DOP
   objects: every particle has an id, position, velocity, age, life, group, mass,
   radius, colour, birth normal and source velocity. The fixed chain Birth (from
