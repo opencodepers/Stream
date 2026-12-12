@@ -7,7 +7,6 @@
 //! expression reports the reason instead of panicking.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -164,11 +163,6 @@ fn module(py: Python<'_>) -> Result<Bound<'_, PyModule>, String> {
     load_hou(py).map_err(|error| format!("the hou module did not load: {error}"))
 }
 
-/// The Python version string, when the interpreter is available.
-pub fn version() -> Option<String> {
-    STATUS.get().and_then(|status| status.version.clone())
-}
-
 pub fn available() -> bool {
     STATUS.get().is_some_and(|status| status.error.is_none())
 }
@@ -219,6 +213,7 @@ pub fn set_context(context: Context) {
     CONTEXT.with(|slot| *slot.borrow_mut() = Some(context));
 }
 
+#[cfg(test)]
 pub fn clear_context() {
     CONTEXT.with(|slot| *slot.borrow_mut() = None);
 }
@@ -777,6 +772,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn two_threads_keep_their_own_geometry() {
+        init();
+        let handles: Vec<_> = (0..2u32)
+            .map(|index| {
+                std::thread::spawn(move || {
+                    let mut geometry = Geometry::new();
+                    geometry.add_point(
+                        Vec3::new(index as f32, 0.0, 0.0),
+                        Vec3::Y,
+                        Vec3::ONE,
+                        1.0,
+                    );
+                    set_context(Context::empty());
+                    let script = "geo = hou.pwd().geometry()\nfor point in geo.points():\n    p = point.position()\n    point.setPosition((p[0] + 1.0, p[1], p[2]))\n";
+                    let out = run_sop(script, &geometry).expect("python run");
+                    out.positions[0].x
+                })
+            })
+            .collect();
+        let mut results: Vec<f32> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread result"))
+            .collect();
+        results.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+        assert_eq!(
+            results,
+            vec![1.0, 2.0],
+            "each cook must read the geometry it was given"
+        );
     }
 
     #[test]
