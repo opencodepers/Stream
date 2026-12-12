@@ -11,6 +11,7 @@ use egui_dock::{NodePath, TabViewer};
 use crate::anim::Channel;
 use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
 use crate::chop;
+use crate::cop;
 use crate::dop;
 use crate::fem;
 use crate::geometry::Geometry;
@@ -402,6 +403,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::VopNetwork => self.vop_network(ui),
             Pane::ChopNetwork => self.chop_network(ui),
             Pane::LopNetwork => self.lop_network(ui),
+            Pane::CopNetwork => self.cop_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -4533,6 +4535,519 @@ impl PaneViewer<'_> {
 }
 
 impl PaneViewer<'_> {
+    /// The COP pane: the picture from the last cook with its resolution and
+    /// planes, the value under the cursor, the node list and the selected
+    /// node's parameters.
+    fn cop_network(&mut self, ui: &mut egui::Ui) {
+        let selected = *self.selected;
+        let is_cop = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::CopNetwork);
+        let mut graph = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::CopNetwork)
+            .map(|node| cop::graph_from_values(&node.params))
+            .unwrap_or_default();
+        let title = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::CopNetwork)
+            .map(|node| node.title.clone());
+        let report = cop::last_report();
+        let error = cop::last_error();
+        let image = cop::last_image();
+        if self.cop_selected == 0 {
+            self.cop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+        }
+        let mut changed = false;
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("COP network")
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(6.0);
+            let summary = match &report {
+                Some(report) => format!(
+                    "{}x{} · {} · {} nodes · {} planes · {:.2} ms",
+                    report.width,
+                    report.height,
+                    report.depth.name(),
+                    report.nodes,
+                    report.planes.len(),
+                    report.milliseconds
+                ),
+                None => "not cooked yet".to_string(),
+            };
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(title) = &title {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Preview");
+                    if let Some(report) = &report {
+                        let planes = image
+                            .as_ref()
+                            .map(|image| image.plane_names().join(" "))
+                            .unwrap_or_default();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} x {} · {} · {}",
+                                report.width,
+                                report.height,
+                                report.depth.name(),
+                                planes
+                            ))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &image {
+                    Some(image) => {
+                        // Fit the picture into a square box, keeping its shape.
+                        let aspect = image.width as f32 / image.height.max(1) as f32;
+                        let side = 220.0;
+                        let size = if aspect >= 1.0 {
+                            Vec2::new(side, side / aspect)
+                        } else {
+                            Vec2::new(side * aspect, side)
+                        };
+                        let colors = egui::ColorImage::from_rgba_unmultiplied(
+                            [image.width as usize, image.height as usize],
+                            &image.to_rgba8(),
+                        );
+                        let handle = match &mut self.cop_texture {
+                            Some(handle) => {
+                                handle.set(colors, egui::TextureOptions::NEAREST);
+                                handle
+                            }
+                            None => self.cop_texture.insert(ui.ctx().load_texture(
+                                "cop-preview",
+                                colors,
+                                egui::TextureOptions::NEAREST,
+                            )),
+                        };
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                        ui.painter().image(
+                            handle.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        if let Some(position) = response.hover_pos().filter(|p| rect.contains(*p)) {
+                            let u = (position.x - rect.min.x) / rect.width();
+                            let v = (position.y - rect.min.y) / rect.height();
+                            let x = ((u * image.width as f32) as u32).min(image.width - 1);
+                            let y = ((v * image.height as f32) as u32).min(image.height - 1);
+                            let color = image.color(x, y);
+                            let extra: Vec<String> = image
+                                .planes
+                                .iter()
+                                .filter(|plane| !matches!(plane.name, "R" | "G" | "B" | "A"))
+                                .filter_map(|plane| {
+                                    image
+                                        .at(plane.name, x, y)
+                                        .map(|value| format!("{} {value:.3}", plane.name))
+                                })
+                                .collect();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{x},{y}  R {:.3}  G {:.3}  B {:.3}  A {:.3}{}",
+                                    color[0],
+                                    color[1],
+                                    color[2],
+                                    color[3],
+                                    if extra.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("  {}", extra.join("  "))
+                                    }
+                                ))
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("hover the picture to read a pixel")
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                    }
+                    None => empty_state(
+                        ui,
+                        "COP Network",
+                        "Cook a COP Network operator to show its picture.",
+                    ),
+                }
+
+                if let Some(report) = &report {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        theme::overline(ui, "Planes");
+                        ui.label(
+                            RichText::new("min, max and mean of every plane")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                    for plane in &report.planes {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {:.3} - {:.3}  mean {:.3}",
+                                plane.name, plane.min, plane.max, plane.mean
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE),
+                        );
+                    }
+                    for write in &report.writes {
+                        ui.label(
+                            RichText::new(format!("wrote {write}"))
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Graph");
+                    let output = graph.output_node().unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_cop {
+                    ui.label(
+                        RichText::new("Select a COP Network operator to edit its graph.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for node in &graph.nodes {
+                    let wires = if node.inputs.is_empty() {
+                        "no input".to_string()
+                    } else {
+                        node.inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, source)| match source {
+                                Some(source) => format!("in{slot} ← {source}"),
+                                None => format!("in{slot} ← –"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.cop_selected == node.id,
+                                format!("{}  {}", node.id, node.kind),
+                            )
+                            .clicked()
+                        {
+                            self.cop_selected = node.id;
+                        }
+                        ui.label(
+                            RichText::new(format!("{} · {}", wires, node.label()))
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Selected node");
+                    ui.label(
+                        RichText::new("type, name, path and values")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let selected_id = self.cop_selected;
+                let mut remove: Option<u32> = None;
+                let mut wires: Vec<(usize, Option<u32>)> = Vec::new();
+                let mut values: Vec<(usize, f32)> = Vec::new();
+                let mut rename: Option<String> = None;
+                let mut text: Option<String> = None;
+                if let Some(node) = graph.node(selected_id).cloned() {
+                    ui.label(
+                        RichText::new(format!("{}  ·  {}", node.kind, node.label()))
+                            .font(theme::medium(12.0))
+                            .color(theme::ON_SURFACE),
+                    );
+                    if let Some(kind) = node.kind_of() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Name")
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                            let mut name = node.name.clone();
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut name)
+                                        .desired_width(120.0)
+                                        .font(theme::body_small()),
+                                )
+                                .changed()
+                            {
+                                rename = Some(name);
+                            }
+                        });
+                        if let Some(label) = kind.text_label() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                let mut current = node.text.clone();
+                                let hint = if kind == cop::CopKind::Subnet {
+                                    "a nested COP graph in JSON"
+                                } else {
+                                    "a .png path"
+                                };
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut current)
+                                            .desired_width(200.0)
+                                            .hint_text(hint)
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    text = Some(current);
+                                }
+                            });
+                        }
+                        let names = kind.input_names();
+                        for slot in 0..names.len() {
+                            let candidates: Vec<(u32, String)> = graph
+                                .candidates(selected_id, slot)
+                                .into_iter()
+                                .map(|id| {
+                                    let label = graph
+                                        .node(id)
+                                        .map(|candidate| candidate.kind.clone())
+                                        .unwrap_or_default();
+                                    (id, label)
+                                })
+                                .collect();
+                            let current = node.input(slot);
+                            let mut picked = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(names[slot])
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                egui::ComboBox::from_id_salt(("cop-in", selected_id, slot))
+                                    .selected_text(match current {
+                                        Some(source) => format!("{source}"),
+                                        None => "—".to_string(),
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(current.is_none(), "—").clicked() {
+                                            picked = None;
+                                        }
+                                        for (id, label) in &candidates {
+                                            if ui
+                                                .selectable_label(
+                                                    current == Some(*id),
+                                                    format!("{id} {label}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                picked = Some(*id);
+                                            }
+                                        }
+                                    });
+                            });
+                            if picked != current {
+                                wires.push((slot, picked));
+                            }
+                        }
+                        for (index, label) in kind.value_labels().iter().enumerate() {
+                            let current = node.values.get(index).copied().unwrap_or(0.0);
+                            let mut value = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                match kind.value_choice(index) {
+                                    Some(options) => {
+                                        let picked = options
+                                            .get(current as usize)
+                                            .copied()
+                                            .unwrap_or(options[0]);
+                                        egui::ComboBox::from_id_salt((
+                                            "cop-value",
+                                            selected_id,
+                                            index,
+                                        ))
+                                        .selected_text(picked)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for (choice, option) in options.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            current as usize == choice,
+                                                            *option,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        value = choice as f32;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    None => {
+                                        theme::number_field(ui, &mut value, 0.01);
+                                    }
+                                }
+                            });
+                            if (value - current).abs() > f32::EPSILON {
+                                values.push((index, value));
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} is not a COP node kind", node.kind))
+                                .font(theme::body_small())
+                                .color(theme::ERROR),
+                        );
+                    }
+                    if ui.button("Delete node").clicked() {
+                        remove = Some(selected_id);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("The graph is empty. Add a node below.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+                for (slot, source) in wires {
+                    graph.connect(selected_id, slot, source);
+                    changed = true;
+                }
+                if let Some(node) = graph.node_mut(selected_id) {
+                    if let Some(name) = rename {
+                        node.name = name;
+                        changed = true;
+                    }
+                    if let Some(current) = text {
+                        node.text = current;
+                        changed = true;
+                    }
+                    for (index, value) in values {
+                        if node.values.len() <= index {
+                            node.values.resize(index + 1, 0.0);
+                        }
+                        node.values[index] = value;
+                        changed = true;
+                    }
+                }
+                if let Some(id) = remove {
+                    graph.remove(id);
+                    self.cop_selected = graph.output_node().unwrap_or(0);
+                    changed = true;
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Add node");
+                    let mut add: Option<cop::CopKind> = None;
+                    egui::ComboBox::from_id_salt("cop-add")
+                        .selected_text("choose a node")
+                        .show_ui(ui, |ui| {
+                            for kind in cop::CopKind::ALL {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    add = Some(kind);
+                                }
+                            }
+                        });
+                    if let Some(kind) = add {
+                        let id = graph.add(kind);
+                        self.cop_selected = id;
+                        changed = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Output");
+                    ui.label(
+                        RichText::new("the node whose picture leaves the network")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                let current = graph.output_node().unwrap_or(0);
+                let mut picked = current;
+                egui::ComboBox::from_id_salt("cop-output")
+                    .selected_text(format!("{current}"))
+                    .show_ui(ui, |ui| {
+                        for node in &graph.nodes {
+                            if ui
+                                .selectable_label(
+                                    current == node.id,
+                                    format!("{} {}", node.id, node.kind),
+                                )
+                                .clicked()
+                            {
+                                picked = node.id;
+                            }
+                        }
+                    });
+                if picked != current {
+                    graph.output = Some(picked);
+                    changed = true;
+                }
+            });
+
+        if changed {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                cop::store_graph(&mut node.params, &graph);
+            }
+            self.mutated = true;
+        }
+    }
+
     /// The LOP pane: the flattened prim list of the last cook, the layer list,
     /// the graph's nodes and the selected node's parameters. A stage description
     /// is play-free, so there is no transport bar.

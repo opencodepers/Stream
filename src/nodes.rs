@@ -80,6 +80,8 @@ pub enum NodeKind {
     VopNetwork,
     ChopNetwork,
     LopNetwork,
+    /// A COP network: an ordered graph of image operators that cooks a picture.
+    CopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -614,6 +616,7 @@ impl NodeKind {
             NodeKind::VopNetwork => "VOP Network",
             NodeKind::ChopNetwork => "CHOP Network",
             NodeKind::LopNetwork => "LOP Network",
+            NodeKind::CopNetwork => "COP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2694,6 +2697,16 @@ fn eval_lop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     }
 }
 
+/// A COP network makes a picture, not geometry: it passes its input straight
+/// on. The cook runs here so the pane always has a fresh image.
+fn eval_cop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let _ = crate::cop::cook(p);
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => Geometry::new(),
+    }
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3212,6 +3225,18 @@ for point in geo.points():
             category: Category::Modifier,
             params: vec![text("Name", "lop"), text("LOP graph", "")],
             eval: eval_lop_network,
+        },
+        NodeDef {
+            kind: NodeKind::CopNetwork,
+            label: "COP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "cop"),
+                int("Width", 512, 1, 8192),
+                int("Height", 512, 1, 8192),
+                text("COP graph", ""),
+            ],
+            eval: eval_cop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,

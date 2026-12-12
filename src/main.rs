@@ -18,6 +18,9 @@ mod cache;
 mod chop;
 #[cfg(test)]
 mod chop_scenarios;
+mod cop;
+#[cfg(test)]
+mod cop_scenarios;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;
@@ -86,6 +89,7 @@ fn main() -> eframe::Result<()> {
     let mut fem_bench = false;
     let mut vop_bench = false;
     let mut chop_bench = false;
+    let mut cop_bench = false;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -135,6 +139,10 @@ fn main() -> eframe::Result<()> {
             }
             "--chop-bench" => {
                 chop_bench = true;
+                index += 1;
+            }
+            "--cop-bench" => {
+                cop_bench = true;
                 index += 1;
             }
             "--lop-bench" => {
@@ -237,6 +245,9 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --chop-bench    time a 10 node CHOP graph at 240 samples over 100 frames"
                 );
+                println!(
+                    "  --cop-bench     time a 10 node COP graph at 1024x1024 and a radius 20 blur"
+                );
                 println!("  --lop-bench     time a 10 node LOP graph and a flatten of 100 prims");
                 println!(
                     "  --lop-flatten <graph.json> <out.usda>  cook a LOP graph, flatten it and write the file"
@@ -293,6 +304,10 @@ fn main() -> eframe::Result<()> {
     }
     if chop_bench {
         chop_benchmark();
+        return Ok(());
+    }
+    if cop_bench {
+        cop_benchmark();
         return Ok(());
     }
     if lop_bench {
@@ -740,6 +755,126 @@ fn lop_benchmark() {
         read,
         parsed.prims.len()
     );
+}
+
+/// A ten node COP graph at 1024x1024, then a radius 20 blur at the same size.
+/// Three runs of each, so the numbers are not one lucky pass.
+fn cop_benchmark() {
+    use crate::cop::{self, CopKind, CopNode, Graph, Settings};
+    let node =
+        |id: u32, name: &str, kind: CopKind, inputs: Vec<Option<u32>>, values: Vec<f32>| CopNode {
+            id,
+            kind: kind.name().to_string(),
+            name: name.to_string(),
+            inputs,
+            values: if values.is_empty() {
+                kind.defaults()
+            } else {
+                values
+            },
+            text: String::new(),
+        };
+    let graph = Graph {
+        nodes: vec![
+            node(
+                1,
+                "ramp",
+                CopKind::Ramp,
+                vec![],
+                vec![0.0, 1.0, 0.0, 0.0, 0.2, 1.0, 0.6, 0.1],
+            ),
+            node(2, "noise", CopKind::Noise, vec![], vec![0.6, 8.0, 7.0, 1.0]),
+            node(
+                3,
+                "correct",
+                CopKind::ColorCorrect,
+                vec![Some(2)],
+                vec![1.2, 1.1, 1.0, 0.8],
+            ),
+            node(4, "", CopKind::Blur, vec![Some(1)], vec![2.0]),
+            node(
+                5,
+                "comp",
+                CopKind::Composite,
+                vec![Some(4), Some(3)],
+                vec![0.0, 0.5],
+            ),
+            node(
+                6,
+                "",
+                CopKind::Transform2D,
+                vec![Some(5)],
+                vec![12.0, 8.0, 15.0, 0.9, 0.0],
+            ),
+            node(
+                7,
+                "",
+                CopKind::ColorCorrect,
+                vec![Some(6)],
+                vec![1.0, 1.0, 1.0, 0.5],
+            ),
+            node(8, "", CopKind::Blur, vec![Some(7)], vec![3.0]),
+            node(
+                9,
+                "",
+                CopKind::Crop,
+                vec![Some(8)],
+                vec![0.0, 0.0, 0.0, 0.0],
+            ),
+            node(10, "", CopKind::Switch, vec![Some(9), Some(5)], vec![0.0]),
+        ],
+        output: Some(10),
+    };
+    let settings = Settings {
+        name: "bench".to_string(),
+        width: 1024,
+        height: 1024,
+    };
+    for run in 1..=3 {
+        let started = std::time::Instant::now();
+        let (image, report) = cop::run(&graph, &settings).expect("cop cook");
+        let elapsed = started.elapsed().as_secs_f32() * 1000.0;
+        println!(
+            "COP run {run}: {} nodes, {} steps, {}x{} at {}x{}: {:.1} ms (cook {:.1} ms), {} planes, {} MB",
+            report.nodes,
+            report.steps,
+            image.width,
+            image.height,
+            settings.width,
+            settings.height,
+            elapsed,
+            report.milliseconds,
+            report.planes.len(),
+            image
+                .planes
+                .iter()
+                .map(|plane| plane.samples.len() * 4)
+                .sum::<usize>()
+                / (1024 * 1024)
+        );
+    }
+
+    // A radius 20 blur at the same size.
+    let blur_graph = Graph {
+        nodes: vec![
+            node(1, "ramp", CopKind::Ramp, vec![], CopKind::Ramp.defaults()),
+            node(2, "", CopKind::Blur, vec![Some(1)], vec![20.0]),
+        ],
+        output: Some(2),
+    };
+    for run in 1..=3 {
+        let started = std::time::Instant::now();
+        let (image, report) = cop::run(&blur_graph, &settings).expect("cop blur");
+        let elapsed = started.elapsed().as_secs_f32() * 1000.0;
+        println!(
+            "COP blur radius 20 run {run}: {}x{}, 4 planes: {:.1} ms (cook {:.1} ms), centre {:.4}",
+            image.width,
+            image.height,
+            elapsed,
+            report.milliseconds,
+            image.at("R", 512, 512).unwrap_or(0.0)
+        );
+    }
 }
 
 /// A ten node CHOP graph with four channels at 240 samples, cooked at 100

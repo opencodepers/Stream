@@ -1,0 +1,17 @@
+{
+  "name": "switch",
+  "op": "pixels",
+  "size": [2, 2],
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "values": [1.0, 0.0, 0.0, 1.0, 0.0, 1] },
+      { "id": 2, "kind": "Constant", "values": [0.0, 0.0, 1.0, 1.0, 0.0, 1] },
+      { "id": 3, "kind": "Switch", "inputs": [1, 2], "values": [1] }
+    ],
+    "output": 3
+  },
+  "at": {
+    "R": { "0,0": 0.0 },
+    "B": { "0,0": 1.0 }
+  }
+}

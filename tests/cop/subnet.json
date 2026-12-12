@@ -1,0 +1,16 @@
+{
+  "name": "subnet",
+  "op": "pixels",
+  "size": [3, 2],
+  "planes": ["R", "G", "B", "A"],
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Subnet", "text": "{\"nodes\":[{\"id\":1,\"kind\":\"Constant\",\"values\":[0.0,1.0,0.0,1.0,0.0,1]}],\"output\":1}" }
+    ],
+    "output": 1
+  },
+  "at": {
+    "G": { "0,0": 1.0, "2,1": 1.0 },
+    "R": { "1,1": 0.0 }
+  }
+}

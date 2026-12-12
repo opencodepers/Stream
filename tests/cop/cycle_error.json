@@ -1,0 +1,12 @@
+{
+  "name": "cycle_error",
+  "op": "cycle",
+  "size": [4, 4],
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Blur", "inputs": [2], "values": [1.0] },
+      { "id": 2, "kind": "Blur", "inputs": [1], "values": [1.0] }
+    ],
+    "output": 2
+  }
+}

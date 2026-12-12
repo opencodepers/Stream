@@ -1,0 +1,19 @@
+{
+  "name": "color_correct",
+  "op": "pixels",
+  "size": [2, 1],
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "values": [0.25, 0.5, 1.0, 1.0, 0.0, 1] },
+      { "id": 2, "kind": "Color Correct", "inputs": [1], "values": [2.0, 1.0, 2.0, 1.0] }
+    ],
+    "output": 2
+  },
+  "at": {
+    "R": { "0,0": 0.707107, "1,0": 0.707107 },
+    "G": { "0,0": 1.0 },
+    "B": { "0,0": 1.414214 },
+    "A": { "0,0": 1.0 }
+  },
+  "tolerance": 0.0001
+}

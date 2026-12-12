@@ -1,0 +1,13 @@
+{
+  "name": "noise",
+  "op": "noise",
+  "size": [16, 16],
+  "amplitude": 0.5,
+  "seed_other": 43,
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Noise", "values": [0.5, 6.0, 42.0, 0] }
+    ],
+    "output": 1
+  }
+}
