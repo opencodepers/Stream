@@ -85,6 +85,8 @@ pub enum NodeKind {
     /// A material network: a shading graph that answers the quantities a
     /// surface needs.
     MatNetwork,
+    /// A TOP network: an ordered graph that cooks to a list of work items.
+    TopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -621,6 +623,7 @@ impl NodeKind {
             NodeKind::LopNetwork => "LOP Network",
             NodeKind::CopNetwork => "COP Network",
             NodeKind::MatNetwork => "Material Network",
+            NodeKind::TopNetwork => "TOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -2721,6 +2724,16 @@ fn eval_mat_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     }
 }
 
+/// A TOP network schedules work, not geometry: it passes its input straight on
+/// and reads its graph so a broken graph says so at cook time.
+fn eval_top_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let _ = crate::top::Graph::parse(p.string(crate::top::P_GRAPH));
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => Geometry::new(),
+    }
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3246,6 +3259,17 @@ for point in geo.points():
             category: Category::Modifier,
             params: vec![text("Name", "mat"), text("Material graph", "")],
             eval: eval_mat_network,
+        },
+        NodeDef {
+            kind: NodeKind::TopNetwork,
+            label: "TOP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "top"),
+                text("TOP graph", ""),
+                text("Cache directory", "cache/top"),
+            ],
+            eval: eval_top_network,
         },
         NodeDef {
             kind: NodeKind::CopNetwork,

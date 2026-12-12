@@ -20,3 +20,6 @@ Thumbs.db
 
 # Python cache from tools/parity.py
 __pycache__/
+
+# TOP caches on disk
+/cache/

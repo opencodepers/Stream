@@ -69,6 +69,7 @@ mod stage;
 mod test_harness;
 mod text;
 mod theme;
+mod top;
 mod vex;
 mod viewport;
 mod vop;
@@ -97,6 +98,8 @@ fn main() -> eframe::Result<()> {
     let mut mat_bench = false;
     let mut mat_render: Option<String> = None;
     let mut mat_stage: Option<String> = None;
+    let mut top_bench = false;
+    let mut top_cook: Option<String> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -151,6 +154,16 @@ fn main() -> eframe::Result<()> {
             "--cop-bench" => {
                 cop_bench = true;
                 index += 1;
+            }
+            "--top-bench" => {
+                top_bench = true;
+                index += 1;
+            }
+            "--top-cook" => {
+                if let Some(path) = args.get(index + 1) {
+                    top_cook = Some(path.clone());
+                }
+                index += 2;
             }
             "--mat-bench" => {
                 mat_bench = true;
@@ -272,6 +285,8 @@ fn main() -> eframe::Result<()> {
                     "  --cop-bench     time a 10 node COP graph at 1024x1024 and a radius 20 blur"
                 );
                 println!("  --mat-bench     time a 512x512 quad and a 50,000 triangle shade");
+                println!("  --top-bench     time a 1,000 item TOP cook and a dependency sort");
+                println!("  --top-cook <graph.json>  cook a TOP graph and report every item");
                 println!(
                     "  --mat-render <out.png>  shade SOP geometry with a material and write it"
                 );
@@ -336,6 +351,16 @@ fn main() -> eframe::Result<()> {
     }
     if cop_bench {
         cop_benchmark();
+        return Ok(());
+    }
+    if top_bench {
+        top_benchmark();
+        return Ok(());
+    }
+    if let Some(path) = top_cook {
+        if let Err(error) = top_cook_file(&path) {
+            eprintln!("TOP cook failed: {error}");
+        }
         return Ok(());
     }
     if mat_bench {
@@ -815,6 +840,90 @@ fn demo_lights() -> [crate::shader::Light; 2] {
             0.4,
         ),
     ]
+}
+
+/// Time a 1,000 item TOP cook with ten nodes, and a dependency sort over the
+/// same items, three runs each.
+fn top_benchmark() {
+    let cache = std::path::PathBuf::from("target/tmp/top_bench");
+    let graph = crate::top::bench_graph();
+    for run in 1..=3 {
+        match crate::top::cook(&graph, &crate::top::Options::plan(&cache)) {
+            Ok(cook) => println!(
+                "TOP cook run {run}: {} output items ({} in the list) from {} nodes, {:.2} ms (order {:.2} ms)",
+                cook.output_items().len(),
+                cook.items.len(),
+                cook.nodes,
+                cook.cook_ms,
+                cook.order_ms
+            ),
+            Err(error) => println!("TOP cook run {run} failed: {error}"),
+        }
+    }
+    let (items, _) = crate::top::plan(&graph, &cache).expect("the bench graph plans");
+    let map: std::collections::BTreeMap<u32, crate::top::WorkItem> =
+        items.iter().cloned().map(|item| (item.id, item)).collect();
+    let wanted: Vec<u32> = items.iter().map(|item| item.id).collect();
+    for run in 1..=3 {
+        let started = std::time::Instant::now();
+        match crate::top::order_items(&map, &wanted) {
+            Ok(order) => println!(
+                "TOP order run {run}: {} items, {:.3} ms",
+                order.len(),
+                started.elapsed().as_secs_f32() * 1000.0
+            ),
+            Err(error) => println!("TOP order run {run} failed: {error}"),
+        }
+    }
+}
+
+/// Cook a TOP graph from a file, run every item and report the list.
+fn top_cook_file(path: &str) -> Result<(), String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))?;
+    let cook = crate::top::cook_text(&text, "cache/top")?;
+    let counts = cook.counts();
+    println!(
+        "TOP cook: {} items, {} output items, {} nodes in {:.1} ms (order {:.1} ms), {} ran",
+        cook.items.len(),
+        cook.output_items().len(),
+        cook.nodes,
+        cook.cook_ms,
+        cook.order_ms,
+        cook.ran
+    );
+    println!(
+        "TOP failed items: {}",
+        cook.count_of(crate::top::State::Failed)
+    );
+    println!(
+        "TOP states: waiting {} running {} done {} failed {} cached {} skipped {}",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
+    );
+    println!("TOP order: {}", cook.order_text());
+    for item in &cook.items {
+        let files = item
+            .files
+            .iter()
+            .map(|file| {
+                std::path::Path::new(file)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| file.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "TOP item {:3} frame {:>4} partition {} index {} {:9} {}",
+            item.id,
+            item.frame,
+            item.partition,
+            item.index,
+            item.state.name(),
+            files
+        );
+    }
+    Ok(())
 }
 
 /// Shade the SOP geometry Stream already makes: a grid, a box and a sphere,

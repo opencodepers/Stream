@@ -25,6 +25,7 @@ use crate::pop;
 use crate::shader;
 use crate::shelf;
 use crate::theme;
+use crate::top;
 use crate::viewport::View;
 use crate::vop;
 
@@ -407,6 +408,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::LopNetwork => self.lop_network(ui),
             Pane::CopNetwork => self.cop_network(ui),
             Pane::MatNetwork => self.mat_network(ui),
+            Pane::TopNetwork => self.top_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -4984,6 +4986,464 @@ impl PaneViewer<'_> {
                 shader::store_graph(&mut node.params, &graph);
             }
             self.mutated = true;
+        }
+    }
+
+    fn top_network(&mut self, ui: &mut egui::Ui) {
+        let selected = *self.selected;
+        let node = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::TopNetwork);
+        let is_top = node.is_some();
+        let mut graph = node
+            .map(|node| top::graph_from_values(&node.params))
+            .unwrap_or_default();
+        let cache = node
+            .map(|node| node.params.string(top::P_CACHE).to_string())
+            .filter(|cache| !cache.trim().is_empty())
+            .unwrap_or_else(|| "cache/top".to_string());
+        let title = node.map(|node| node.title.clone());
+        if self.top_selected == 0 {
+            self.top_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+        }
+        let mut changed = false;
+        let cook = self.top_cook.clone();
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("TOP network")
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.add_space(6.0);
+            let summary = match &cook {
+                Some(cook) => format!(
+                    "{} work items · {} output · {} nodes · cook {:.1} ms · order {:.1} ms · {} failed",
+                    cook.items.len(),
+                    cook.output_items().len(),
+                    cook.nodes,
+                    cook.cook_ms,
+                    cook.order_ms,
+                    cook.count_of(top::State::Failed)
+                ),
+                None => "not cooked yet".to_string(),
+            };
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::label_small())
+                    .color(theme::ON_SURFACE_VARIANT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(title) = &title {
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                if !is_top {
+                    ui.label(
+                        RichText::new("Select a TOP Network operator to see its work items.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Work items");
+                    if let Some(cook) = &cook {
+                        let counts = cook.counts();
+                        for (index, state) in top::State::ALL.iter().enumerate() {
+                            let color = match state {
+                                top::State::Failed => theme::ERROR,
+                                _ => theme::ON_SURFACE_VARIANT,
+                            };
+                            ui.label(
+                                RichText::new(format!("{} {}", state.name(), counts[index]))
+                                    .font(theme::label_small())
+                                    .color(color),
+                            );
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("cache {cache}"))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    if ui.button("Cook").clicked() && is_top {
+                        match top::cook(&graph, &top::Options::run(&cache)) {
+                            Ok(cooked) => {
+                                self.top_message =
+                                    format!("{} items, {} ran", cooked.items.len(), cooked.ran);
+                                self.top_selected =
+                                    cooked.items.first().map(|item| item.id).unwrap_or(0);
+                                self.top_cook = Some(cooked);
+                            }
+                            Err(error) => {
+                                self.top_message = error;
+                                self.top_cook = None;
+                            }
+                        }
+                    }
+                    if ui.button("Plan").clicked() && is_top {
+                        match top::cook(&graph, &top::Options::plan(&cache)) {
+                            Ok(cooked) => {
+                                self.top_message = format!("{} items planned", cooked.items.len());
+                                self.top_cook = Some(cooked);
+                            }
+                            Err(error) => {
+                                self.top_message = error;
+                                self.top_cook = None;
+                            }
+                        }
+                    }
+                    if !self.top_message.is_empty() {
+                        ui.label(
+                            RichText::new(&self.top_message)
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                });
+
+                if let Some(cook) = &cook {
+                    ui.add_space(6.0);
+                    for item in &cook.items {
+                        let label = format!(
+                            "{:3}  {:9}  frame {:>4}  partition {}  index {}",
+                            item.id,
+                            item.state.name(),
+                            item.frame,
+                            item.partition,
+                            item.index
+                        );
+                        let color = match item.state {
+                            top::State::Failed => theme::ERROR,
+                            top::State::Cached => theme::ON_SURFACE_VARIANT,
+                            _ => theme::ON_SURFACE,
+                        };
+                        if ui
+                            .selectable_label(
+                                self.top_selected == item.id,
+                                RichText::new(label).color(color),
+                            )
+                            .clicked()
+                        {
+                            self.top_selected = item.id;
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        theme::overline(ui, "Selected item");
+                        ui.label(
+                            RichText::new("state, frame, attributes and files")
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                    if let Some(item) = cook.item(self.top_selected) {
+                        ui.label(
+                            RichText::new(format!(
+                                "{:3}  {}  frame {} to {}  partition {}  index {}",
+                                item.id,
+                                item.state.name(),
+                                item.frame,
+                                item.frame_end,
+                                item.partition,
+                                item.index
+                            ))
+                            .font(theme::medium(12.0))
+                            .color(theme::ON_SURFACE),
+                        );
+                        if let Some(exit) = item.exit {
+                            ui.label(
+                                RichText::new(format!("exit code {exit}"))
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        if !item.log.is_empty() {
+                            ui.label(
+                                RichText::new(&item.log)
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "inputs: {}",
+                                item.inputs
+                                    .iter()
+                                    .map(|id| id.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            ))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                        );
+                        for (name, value) in &item.attributes {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                ui.label(
+                                    RichText::new(value.as_text())
+                                        .font(theme::body_small())
+                                        .color(theme::ON_SURFACE),
+                                );
+                            });
+                        }
+                        for file in &item.files {
+                            ui.label(
+                                RichText::new(file)
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("no item selected")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Nodes");
+                    let output = graph.output_node().unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{} nodes · output {output}", graph.nodes.len()))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                for node in &graph.nodes {
+                    let wires = if node.inputs.is_empty() {
+                        "no input".to_string()
+                    } else {
+                        node.inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, source)| match source {
+                                Some(source) => format!("in{slot} ← {source}"),
+                                None => format!("in{slot} ← –"),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    };
+                    let tag = if graph.output == Some(node.id) {
+                        "  ·  output"
+                    } else {
+                        ""
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.top_node == node.id,
+                                RichText::new(format!("{}  {}", node.id, node.label()))
+                                    .font(theme::body_small())
+                                    .color(theme::ON_SURFACE),
+                            )
+                            .clicked()
+                        {
+                            self.top_node = node.id;
+                        }
+                        ui.label(
+                            RichText::new(format!("{wires}{tag}"))
+                                .font(theme::label_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    });
+                }
+
+                // The selected node: its type, name, text and values, the same
+                // way the other network panes show a node.
+                let mut remove: Option<u32> = None;
+                let mut edit: Option<top::TopNode> = None;
+                if let Some(node) = graph.node(self.top_node).cloned() {
+                    if let Some(kind) = node.kind_of() {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Selected node");
+                            ui.label(
+                                RichText::new(kind.name())
+                                    .font(theme::medium(12.0))
+                                    .color(theme::ON_SURFACE),
+                            );
+                        });
+                        let mut working = node.clone();
+                        let mut touched = false;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Name")
+                                    .font(theme::label_small())
+                                    .color(theme::ON_SURFACE_VARIANT),
+                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut working.name)
+                                        .desired_width(120.0)
+                                        .font(theme::body_small()),
+                                )
+                                .changed()
+                            {
+                                touched = true;
+                            }
+                        });
+                        let mut texts: Vec<(top::TextRole, String)> = Vec::new();
+                        for role in [
+                            top::TextRole::Pattern,
+                            top::TextRole::Attribute,
+                            top::TextRole::Variable,
+                        ] {
+                            let label = kind.text_label(role);
+                            if label.is_empty() {
+                                continue;
+                            }
+                            let mut text = match role {
+                                top::TextRole::Pattern => working.pattern.clone(),
+                                top::TextRole::Attribute => working.attribute.clone(),
+                                top::TextRole::Variable => working.variable.clone(),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .desired_width(200.0)
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    texts.push((role, text.clone()));
+                                }
+                            });
+                        }
+                        let mut values: Vec<(usize, f32)> = Vec::new();
+                        for (index, label) in kind.value_labels().iter().enumerate() {
+                            let current = working.values.get(index).copied().unwrap_or(0.0);
+                            let mut value = current;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::label_small())
+                                        .color(theme::ON_SURFACE_VARIANT),
+                                );
+                                match kind.value_choice(index) {
+                                    Some(options) => {
+                                        let picked = options
+                                            .get(current as usize)
+                                            .copied()
+                                            .unwrap_or(options[0]);
+                                        egui::ComboBox::from_id_salt((
+                                            "top-value",
+                                            self.top_node,
+                                            index,
+                                        ))
+                                        .selected_text(picked)
+                                        .show_ui(
+                                            ui,
+                                            |ui| {
+                                                for (choice, option) in options.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            current as usize == choice,
+                                                            *option,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        value = choice as f32;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                    None => {
+                                        theme::number_field(ui, &mut value, 0.01);
+                                    }
+                                }
+                            });
+                            if (value - current).abs() > f32::EPSILON {
+                                values.push((index, value));
+                            }
+                        }
+                        if !texts.is_empty() || !values.is_empty() || touched {
+                            for (role, text) in texts {
+                                match role {
+                                    top::TextRole::Pattern => working.pattern = text,
+                                    top::TextRole::Attribute => working.attribute = text,
+                                    top::TextRole::Variable => working.variable = text,
+                                }
+                            }
+                            for (index, value) in values {
+                                while working.values.len() <= index {
+                                    working.values.push(0.0);
+                                }
+                                working.values[index] = value;
+                            }
+                            edit = Some(working);
+                        }
+                        if ui.button("Remove node").clicked() {
+                            remove = Some(node.id);
+                        }
+                    }
+                }
+                if let Some(removed) = remove {
+                    graph.remove(removed);
+                    self.top_node = 0;
+                    changed = true;
+                }
+                if let Some(working) = edit {
+                    if let Some(node) = graph.nodes.iter_mut().find(|node| node.id == working.id) {
+                        *node = working;
+                        changed = true;
+                    }
+                }
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("top-add-node")
+                        .selected_text("Add node")
+                        .show_ui(ui, |ui| {
+                            for kind in top::TopKind::ALL {
+                                if ui.selectable_label(false, kind.name()).clicked() {
+                                    let id = graph.add_node(kind, [0.0, 0.0]);
+                                    if let Some(output) = graph.output {
+                                        let _ = graph.connect(output, id, 0);
+                                    }
+                                    graph.output = Some(id);
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            });
+
+        if changed {
+            if let Some(id) = selected {
+                if let Some(node) = self.graph.node_mut(id) {
+                    if let Some(slot) = node.params.0.get_mut(top::P_GRAPH) {
+                        *slot = Value::Text(graph.to_text());
+                    }
+                }
+                self.graph.touch(id);
+                self.mutated = true;
+            }
         }
     }
 

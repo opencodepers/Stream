@@ -38,6 +38,7 @@ pub enum Pane {
     LopNetwork,
     CopNetwork,
     MatNetwork,
+    TopNetwork,
     GeometrySpreadsheet,
     Parameters,
     Network,
@@ -48,7 +49,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 19] = [
+    pub const ALL: [Pane; 20] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -61,6 +62,7 @@ impl Pane {
         Pane::LopNetwork,
         Pane::CopNetwork,
         Pane::MatNetwork,
+        Pane::TopNetwork,
         Pane::GeometrySpreadsheet,
         Pane::Parameters,
         Pane::Network,
@@ -84,6 +86,7 @@ impl Pane {
             Pane::LopNetwork => "LOP Network",
             Pane::CopNetwork => "COP Network",
             Pane::MatNetwork => "Material Network",
+            Pane::TopNetwork => "TOP Network",
             Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
             Pane::Parameters => "Parameters",
             Pane::Network => "/obj",
@@ -3628,6 +3631,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::LopNetwork,
             Pane::CopNetwork,
             Pane::MatNetwork,
+            Pane::TopNetwork,
             Pane::DopeSheet,
             Pane::UvView,
         ],
@@ -3872,6 +3876,10 @@ impl App {
                 mat_selected: 0,
                 mat_texture: None,
                 mat_preview_key: 0,
+                top_selected: 0,
+                top_node: 0,
+                top_cook: None,
+                top_message: String::new(),
             };
             egui::CentralPanel::default()
                 .frame(
@@ -3987,6 +3995,14 @@ pub(crate) struct PaneViewer<'a> {
     /// The graph the preview texture was made from, so it is only rebuilt when
     /// the graph changes.
     pub(crate) mat_preview_key: u64,
+    /// The work item the TOP pane has selected.
+    pub(crate) top_selected: u32,
+    /// The TOP graph node the pane shows the items of.
+    pub(crate) top_node: u32,
+    /// The last TOP cook, kept between frames so the list does not recook.
+    pub(crate) top_cook: Option<crate::top::Cook>,
+    /// What the last TOP cook said.
+    pub(crate) top_message: String,
 }
 
 #[cfg(test)]

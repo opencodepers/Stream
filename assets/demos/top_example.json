@@ -1,0 +1,42 @@
+{
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "Range",
+      "name": "frames",
+      "values": [1.0, 10.0, 1.0]
+    },
+    {
+      "id": 2,
+      "kind": "Command",
+      "name": "write",
+      "pattern": "echo frame $F > out_$F4.txt",
+      "attribute": "out_$F4.txt",
+      "inputs": [1]
+    },
+    {
+      "id": 3,
+      "kind": "Wedge",
+      "name": "wedge",
+      "variable": "amount",
+      "values": [1.0, 2.0],
+      "inputs": [2]
+    },
+    {
+      "id": 4,
+      "kind": "Command",
+      "name": "twice",
+      "pattern": "echo amount @amount of frame $F > amount_@amount_$F4.txt",
+      "attribute": "amount_@amount_$F4.txt",
+      "inputs": [3]
+    },
+    {
+      "id": 5,
+      "kind": "Filter By Expression",
+      "name": "keep",
+      "pattern": "@amount == 2",
+      "inputs": [4]
+    }
+  ],
+  "output": 5
+}
