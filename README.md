@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 288 capabilities: **111 done** and **177 missing**, each with the Stream file or the
+lists 290 capabilities: **115 done** and **175 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -309,11 +309,20 @@ node's name, inputs and values, picks the output node and shows the published na
 [docs/CHOP.md](docs/CHOP.md). It has no audio, device, layer, VEX or count operator, and
 no channel editor.
 
+The **LOP Network** node describes a USD stage with a node graph: a stage holds layers,
+a layer holds prims by path with a type, attributes and a transform, and the graph
+composes them. It ships 11 nodes (Stage, Sublayer, Reference, Xform, Transform, Modify,
+Merge, Group, Assign Material, Switch and Subnet), so a reference lands on its target and
+a sublayer stays weaker than the root layer. The pane lists the flattened prims with their
+attributes and shows the `.usda` text, and `--lop-flatten <graph.json> <out.usda>` cooks a
+graph, flattens it and writes the file, which reads back identical. See
+[docs/LOP.md](docs/LOP.md). It reads and writes ASCII `.usda` only: no `.usdc`, no
+payloads, variants, instancing or time samples.
+
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
-with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no
-LOP context; its shelf entry opens a SOP shelf. File → Export USD Stage writes a real
-stage with a mesh or point instancer, camera, lights and a preview material, but the stage
-is not editable. Viscous, DOP and Driven still name the solver or data model they lack.
+with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. File → Export
+USD Stage writes the display geometry as a stage with a camera, lights and a preview
+material. Viscous, DOP and Driven still name the solver or data model they lack.
 The reference-only shelf entries state what they need and never create a fake node: Curve
 Bezier needs an editable Bezier-curve SOP, Draw Curve needs an interactive viewport curve
 tool, Geometry Light needs mesh-area light sampling, Volume Light needs a

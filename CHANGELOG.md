@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- The LOP network and a USD stage model of our own. A LOP Network SOP node holds
+  an ordered graph of stage operators in a text parameter. A stage holds layers,
+  a layer holds prims keyed by path, and a prim has a type, attributes and a
+  transform stored as `xformOp:transform`, so it composes like any attribute.
+  Composition follows a written rule: the root layer is strongest, then its
+  sublayers in order; a prim exists when any layer has a spec for it and the
+  strongest layer with a type sets it; an attribute takes the strongest opinion;
+  an `over` carries no type; a reference maps the referenced default prim onto
+  its target and is weaker than every layer beside it; a merge keeps its first
+  input stronger. Eleven nodes ship: Stage, Sublayer, Reference, Xform,
+  Transform, Modify, Merge, Group (a USD collection), Assign Material, Switch
+  and Subnet. Flatten composes the stage into one layer, `--lop-flatten`
+  `<graph.json> <out.usda>` writes it, and the reader reads our own output back
+  identical, including the row-major matrix order USD uses. A LOP Network pane
+  lists the flattened prims with their attributes and shows the `.usda` text.
+  Eleven unit tests in `src/lop.rs`, eleven scenario files in `tests/lop/`, a
+  `--lop-bench` run and `docs/LOP.md` cover it: a ten node graph cooks in 0.20 ms
+  and flattens in 0.11 ms, and a hundred prims flatten in 0.09 ms. Only ASCII
+  `.usda` is read or written; there are no payloads, variants, instancing or
+  time samples. `docs/PARITY.md` is now 115 done and 175 missing.
 - The CHOP network. A CHOP Network SOP node holds an ordered graph of channel
   operators, and every channel has a name, a sample rate and a sample array, so
   a channel is a signal over time and not one number. The graph is compiled once

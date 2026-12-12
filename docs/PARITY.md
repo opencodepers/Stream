@@ -70,9 +70,9 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**16 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP and CHOP
+**17 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP and LOP
 network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs and channel graphs); **275 tests**.
+graphs, channel graphs and USD stages); **288 tests**.
 
 ---
 
@@ -234,12 +234,13 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 ## 5. LOPs and USD (Solaris)
 
 Houdini: Solaris LOP networks on USD 24.03, with stage editing, composition,
-instancing, render settings and Hydra delegates. Stream: a stage exporter
+instancing, render settings and Hydra delegates. Stream: a LOP Network SOP node
+with its own layer and prim model (`src/lop.rs`), a stage exporter
 (`src/stage.rs`) and an ASCII USD mesh importer (`src/import.rs`).
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| LOP network context | Editable USD stage as a node graph | None | Missing | XL |
+| LOP network context | Editable USD stage as a node graph | One LOP Network SOP node holding an ordered graph of eleven nodes: a stage holds layers, a layer holds prims by path with a type, attributes and a transform, and the graph cooks into a composed stage (`src/lop.rs`, `tests/lop/*.json`, `docs/LOP.md`) | Done | - |
 | Stage export from SOPs | Export the display geometry to a stage | Whole display detail exported | Done | - |
 | ASCII USD mesh import | Read an ASCII USD mesh | `.usda` meshes only (`src/import.rs`) | Done | - |
 | Mesh prim authoring | Full Mesh schema | Mesh prim | Done | - |
@@ -248,7 +249,9 @@ instancing, render settings and Hydra delegates. Stream: a stage exporter
 | Light authoring | All USD light types | Sphere, Distant and Dome only | Missing | M |
 | Material authoring | One UsdPreviewSurface material | `src/stage.rs` | Done | - |
 | Material networks | MaterialX and UsdShade graphs | None | Missing | XL |
-| Layer composition | Sublayers, references, payloads, variants | Single flat layer | Missing | XL |
+| Layer composition: sublayers and references | Sublayers and references, with a written rule for which layer wins | The root layer is strongest, then its sublayers in order; a reference maps the referenced default prim onto its target and is weaker than every layer beside it; an over carries no type (`src/lop.rs`, `tests/lop/reference.json`, `sublayer.json`, `merge.json`) | Done | - |
+| Flatten and `.usda` round trip | Flatten a stage and write USD text | Flatten composes the stage into one layer, `--lop-flatten <graph.json> <out.usda>` writes it, and the reader reads our own output back identical (`src/lop.rs`, `tests/lop/reference.json`, `sublayer.json`, `docs/LOP.md`) | Done | - |
+| Payloads, variants and inheritance arcs | Payloads, variants, inherits, specializes | None: only a sublayer and a reference compose | Missing | L |
 | Stage manager | Prim tree editing, activation, visibility | None | Missing | L |
 | Instancing controls | Prototypes, native instances, clones | PointInstancer only | Missing | L |
 | Render settings LOPs | RenderSettings, RenderProduct, RenderVar | None | Missing | L |
@@ -432,7 +435,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
-| LOP context | USD stage network | None | Missing | XL |
+| LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
 | COP context | Image network | None | Missing | XL |
@@ -529,26 +532,26 @@ The order is chosen by daily use and by what unblocks the most later work.
 | DOPs and simulation | 17 | 16 |
 | VEX | 16 | 8 |
 | Python and expressions | 5 | 15 |
-| LOPs and USD | 6 | 13 |
+| LOPs and USD | 9 | 12 |
 | COPs | 0 | 10 |
 | CHOPs | 3 | 8 |
 | TOPs and the farm | 0 | 12 |
 | Materials and shaders | 3 | 14 |
 | Render output | 5 | 16 |
 | Animation | 6 | 10 |
-| UI | 21 | 20 |
+| UI | 22 | 19 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **111** | **177** |
+| **Total** | **115** | **175** |
 
-Total rows: **288**. Done: **111**. Missing: **177**.
+Total rows: **290**. Done: **115**. Missing: **175**.
 
 The five largest gaps in plain terms:
 
-1. Five of Houdini's nine node contexts do not exist here: LOP, COP, TOP, OBJ
-   and APEX. DOP, POP, FEM, VOP and CHOP exist as one SOP node each, with their
-   own objects, particles, bodies, node graphs or channel graphs, not as
-   separate graph contexts.
+1. Four of Houdini's nine node contexts do not exist here: COP, TOP, OBJ and
+   APEX. DOP, POP, FEM, VOP, CHOP and LOP exist as one SOP node each, with their
+   own objects, particles, bodies, node graphs, channel graphs or USD stages,
+   not as separate graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks
