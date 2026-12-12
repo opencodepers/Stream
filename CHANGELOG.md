@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The DOP network. A DOP Network SOP node holds solver objects with their own
+  transform, mass, velocity and lifetime, and runs the fixed chain Spawn,
+  Gravity, Wind, Ripple, Wire, Rigid Body and Lifetime on them in order. The
+  whole state of a frame is one JSON `dop.NNNN.dop` file, and a cook that
+  resumes from the saved frame 20 matches a fresh 1-40 cook byte for byte.
+  Input 0 becomes the objects, input 1 the static colliders, and the output is
+  SOP geometry in world space with `dop_id`, `dop_mass`, `dop_lifetime` and
+  `dop_speed` beside the object's own attributes. Rigid objects fall under
+  gravity, collide with the floor, sphere and box colliders and each other,
+  and settle; ripple and wire are the same solvers the SOPs use, stepped one
+  frame per cook. A DOP Network pane lists the objects, the chain with each
+  solver's own parameters, and play, pause and step. Ten unit tests in
+  `src/dop.rs`, ten scenario files in `tests/dop/` and `docs/DOP.md` cover it.
+  `docs/PARITY.md` is now 99 done and 182 missing.
 - VEX depth: geometry queries, geometry creation, structs and a parse cache.
   `neighbours`, `primuv`, `intersect` and `xyzdist` read the input geometry,
   and `intersect` and `xyzdist` fill reference arguments as Houdini does.

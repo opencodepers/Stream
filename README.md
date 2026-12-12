@@ -259,9 +259,17 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 281 capabilities: **96 done** and **185 missing**, each with the Stream file or the
+lists 281 capabilities: **99 done** and **182 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
+
+The **DOP Network** node is a real simulation network: solver objects with their own
+transform, mass, velocity and lifetime, a fixed chain of microsolvers (Spawn, Gravity,
+Wind, Ripple, Wire, Rigid Body, Lifetime), one JSON state file per frame, and a resume
+that matches a fresh cook bit for bit. It writes and reads SOP geometry in both
+directions, and it has its own pane with the object list, the chain and play, pause and
+step. See [docs/DOP.md](docs/DOP.md). It has no constraints, no gas fields and no POP
+nodes yet.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no

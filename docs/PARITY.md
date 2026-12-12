@@ -70,7 +70,8 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**11 UI panes**; **1 node context** (SOP); **216 tests**.
+**12 UI panes**; **1 node context** (SOP, with a DOP network node that holds
+solver objects); **226 tests**.
 
 ---
 
@@ -115,16 +116,18 @@ triangle meshes.
 ## 2. DOPs and simulation
 
 Houdini: DOP networks with solver objects, constraints, microsolvers, cached
-state and GPU/OpenCL paths. Stream: ten standalone solver SOPs plus Wire,
-Ocean, Hair and the terrain pair, a per-frame file cache, wire colliders and
-plasticity. Solver SOPs still rebuild from t = 0; the File Cache stores each
-frame for resume and retime.
+state and GPU/OpenCL paths. Stream: a DOP Network node (`src/dop.rs`) that
+holds solver objects with their own transform, mass, velocity and lifetime,
+runs an ordered chain of seven microsolvers on them, writes one JSON state file
+per frame and resumes from it bit for bit; beside it the standalone solver
+SOPs, the per-frame File Cache, wire colliders and plasticity. There is no
+separate DOP graph context, no constraints, no gas fields and no POP nodes yet.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| DOP network context | Separate DOP graph with objects and data | None | Missing | XL |
-| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`) | Done | - |
-| RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere and floor collisions (`src/sim.rs`) | Done | - |
+| DOP network context | Separate DOP graph with objects and data | One DOP Network SOP node with two inputs: objects keep a transform, mass, velocity and lifetime, the fixed chain Spawn, Gravity, Wind, Ripple, Wire, Rigid Body, Lifetime runs in order, and the whole state of a frame is saved and resumed (`src/dop.rs`, `tests/dop/*.json`, `docs/DOP.md`) | Done | - |
+| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`) | Done | - |
+| RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`) | Done | - |
 | RBD constraints | Pin, spring, glue, angular, hard | None | Missing | L |
 | Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`) | Done | - |
 | Vellum constraints | Stitch, plastic, attach, collide | Pins only | Missing | L |
@@ -134,7 +137,7 @@ frame for resume and retime.
 | FLIP extras | Whitewater, foam, spray, surface tension, viscosity | None | Missing | L |
 | Pyro solver | Grid smoke with buoyancy and pressure | Density, buoyancy, dissipation, Jacobi pressure (`src/sim.rs`) | Done | - |
 | Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | None | Missing | XL |
-| Particle system and POPs | POP network with about 70 POP nodes | One Particle SOP (`src/sim.rs`) | Missing | XL |
+| Particle system and POPs | POP network with about 70 POP nodes | One Particle SOP (`src/sim.rs`); the DOP network supplies objects and an ordered chain, but there are no POP nodes, streams or birth/event operators (`src/dop.rs`) | Missing | XL |
 | MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
 | MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
 | FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |
@@ -149,7 +152,7 @@ frame for resume and retime.
 | SDF fluid solver | Fluid Solver and Particle Fluid | None | Missing | L |
 | Smoke solver | Smoke Solver and sparse smoke | None | Missing | L |
 | Gas microsolvers | Dozens of gas nodes | None | Missing | XL |
-| Force and field objects | Gravity, wind, buoyancy, impulse DOPs | Forces are constants inside solvers | Missing | M |
+| Force and field objects | Gravity, wind, buoyancy, impulse DOPs | Gravity and wind are microsolvers in the DOP chain, with a drag term and per-network forces; no buoyancy, impulse or field objects (`src/dop.rs`) | Missing | M |
 | GPU and OpenCL solvers | OpenCL MPM, XPU-adjacent paths | CPU only | Missing | XL |
 
 ## 3. VEX
@@ -176,7 +179,7 @@ tests in `src/vex/tests.rs`.
 | String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
 | Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
 | VEX in POPs | POP Wrangle and VOP | None | Missing | L |
-| VEX in DOPs | Geometry and gas field wrangles | None | Missing | L |
+| VEX in DOPs | Geometry and gas field wrangles | None; the DOP chain has no wrangle microsolver | Missing | L |
 | VEX in CHOPs | VEX CHOP | None | Missing | L |
 | VEX in COPs | VEX generator and filter | None | Missing | L |
 | CVEX context | Snippet and fur CVEX | None | Missing | L |
@@ -415,7 +418,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | Radial menu | Yes | Yes | Done | - |
 | Tool palette and shelf | Yes | Shelf tabs | Done | - |
 | OBJ context | Object network | None | Missing | XL |
-| DOP context | Simulation network | None | Missing | XL |
+| DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | None | Missing | XL |
 | LOP context | USD stage network | None | Missing | XL |
 | ROP context | Output network | None | Missing | L |
@@ -481,7 +484,7 @@ simulation caches. Stream: six import paths and two geometry export paths.
 | VDB | `.vdb` | None | Missing | XL |
 | EXR and HDR images | Yes | None | Missing | M |
 | JPEG, TIFF, RAT and PIC | Yes | None | Missing | M |
-| DOP simulation cache | `.sim` | None | Missing | L |
+| DOP simulation cache | `.sim` | JSON `dop.NNNN.dop` state files, one per frame, written and read by the DOP Network node; not Houdini's binary format (`src/dop.rs`, `tests/dop/resume.json`) | Done | - |
 | FBX export | Yes | None | Missing | L |
 | glTF export | Yes | None | Missing | L |
 | DXF and RIB export | Yes | None | Missing | M |
@@ -497,7 +500,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- | --- |
 | 1 | Complete VEX: control flow, arrays, types, geometry queries, POP/DOP/CHOP/COP/CVEX contexts, then VOPs | VEX is used in every context and is the cheapest way to make the existing SOPs much deeper | 4-6 turns |
 | 2 | Python 3.11 with HOM, Python SOP, Python parameter expressions, hython | Python is the second most used tool and unlocks scripting, pipelines and custom tools | 5-7 turns |
-| 3 | Simulation depth: DOP network, caching, constraints, POPs, full RBD/Vellum/FLIP/Pyro/MPM | The current solvers are single SOPs without state or constraints, so they cannot make production shots | 8-12 turns |
+| 3 | Simulation depth: constraints, POP network, full RBD/Vellum/FLIP/Pyro/MPM | The DOP network now holds objects, a chain and resumable state, but it has no constraints, no POP nodes and one solver per object kind | 8-12 turns |
 | 4 | USD: LOP network, layers, composition, stage manager, USD animation, render settings | The stage export is a dead end today; an editable stage is the pipeline backbone | 6-8 turns |
 | 5 | Materials and render output: VOP/MaterialX shaders, more render AOVs, EXR, motion blur, DOF | Rendering quality is limited by fixed shading and PNG-only output | 5-7 turns |
 | 6 | COPs: compositing network and layer compositing | Needed for slap comps and texture work; not required before shading and render are real | 4-6 turns |
@@ -511,7 +514,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Area | Done | Missing |
 | --- | --- | --- |
 | SOPs | 15 | 14 |
-| DOPs and simulation | 12 | 17 |
+| DOPs and simulation | 13 | 16 |
 | VEX | 15 | 8 |
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 6 | 13 |
@@ -521,23 +524,25 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Materials and shaders | 3 | 14 |
 | Render output | 5 | 16 |
 | Animation | 5 | 11 |
-| UI | 17 | 23 |
+| UI | 18 | 22 |
 | HDA and SDK | 3 | 10 |
-| File formats | 10 | 12 |
-| **Total** | **96** | **185** |
+| File formats | 11 | 11 |
+| **Total** | **99** | **182** |
 
-Total rows: **281**. Done: **96**. Missing: **185**.
+Total rows: **281**. Done: **99**. Missing: **182**.
 
 The five largest gaps in plain terms:
 
-1. Eight of Houdini's nine node contexts do not exist here: DOP, LOP, VOP,
-   CHOP, COP, TOP, OBJ and APEX. Stream has only the SOP graph.
+1. Seven of Houdini's nine node contexts do not exist here: LOP, VOP, CHOP,
+   COP, TOP, OBJ and APEX. A DOP network exists as one SOP node with its own
+   objects and microsolver chain, not as a separate graph context.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts, and no VOPs or shaders.
 3. There is no Python and no HOM. Houdini's main scripting and pipeline layer
    is absent.
-4. The nine solvers are single SOPs. They have no DOP graph, no constraints,
-   no cached state and no production depth.
+4. The standalone solvers are single SOPs with no constraints, and the new DOP
+   network has no constraints, no gas fields, no POPs, one solver per object
+   kind and no VEX microsolver.
 5. Shading and output are fixed: a hemisphere/key shader, one texture, PNG
    only, no shader graph and no Karma-class renderer.
