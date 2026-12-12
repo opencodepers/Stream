@@ -56,10 +56,10 @@ cp "$repo_root/README.md" "$repo_root/LICENSE" "$repo_root/THIRD_PARTY.md" \
   "$repo_root/CHANGELOG.md" "$repo_root/CONTRIBUTING.md" "$repo_root/SECURITY.md" \
   "$staging/$name/"
 cp "$repo_root/docs/RELEASING.md" "$staging/$name/docs/"
-# The README shows the logo and the hero image; keep them resolvable in the
-# extracted archive.
+# The README shows the logo and screenshots; keep every referenced image
+# resolvable in the extracted archive.
 cp "$repo_root/assets/stream-icon.png" "$staging/$name/assets/"
-cp "$repo_root/site/assets/img/hero.png" "$staging/$name/site/assets/img/"
+cp "$repo_root/site/assets/img/"*.png "$staging/$name/site/assets/img/"
 # The app embeds Pretendard, so the OFL text must travel with the binary.
 cp "$repo_root/assets/Pretendard-OFL.txt" "$staging/$name/assets/"
 

@@ -157,10 +157,9 @@ def main() -> None:
 
     # One geometry detail in Houdini can carry point, vertex, primitive and
     # detail attributes and point, vertex, primitive and edge groups. Stream
-    # stores point, primitive and detail attributes plus point and primitive
-    # groups, so it covers 5 of 8 classes.
+    # stores all eight classes, so data depth is complete.
     attribute_classes = 8
-    stream_classes = 5
+    stream_classes = 8
     depth = stream_classes / attribute_classes
 
     # Camera and Light are scene objects, not geometry SOPs.
@@ -189,9 +188,9 @@ def main() -> None:
 
     sop = len(sop_labels) / len(sops) * depth
 
-    # One offline still renderer with textures, AOVs and a denoiser, plus five
-    # deterministic solvers (particles, Vellum, RBD, FLIP, Pyro), against
-    # Houdini's many engines and solver families.
+    # One offline renderer with textures, AOVs, a denoiser and a path tracer,
+    # plus deterministic MPM, FEM, crowd, particle, Vellum, RBD, FLIP, Pyro,
+    # wire and rig systems, against Houdini's many engines and solvers.
     render_sim = 0.25
 
     weights = [
@@ -214,7 +213,7 @@ def main() -> None:
     print(f"| Other contexts | 30% | {context_count} contexts | 1 (SOP) | {pct(contexts)} |")
     print(
         f"| Rendering and simulation | 15% | engines and solvers | "
-        f"one still renderer with textures, AOVs and a denoiser; five solvers | {pct(render_sim)} |"
+        f"one still renderer with textures, AOVs, a denoiser and a path tracer; ten solvers | {pct(render_sim)} |"
     )
     print(
         f"| UI shell | 12% | {len(keys)} hotkeys, {checklist_total} features | "

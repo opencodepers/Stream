@@ -1,9 +1,92 @@
 # Changelog
 
+## Unreleased
+
+- Simulation depth. A new Ripple SOP solves a damped 2D wave equation with
+  input sources, fixed edges and stable sub-stepping. Wire gains elasticity,
+  plasticity with permanent rest lengths, a sphere collider and collider
+  objects from a second input. A File Cache SOP writes one JSON `.sim` file per
+  frame, resumes from it and retimes with a frame offset, with clear errors for
+  missing or damaged files. Seven cases in `tests/sim/`, a `--sim-bench`
+  benchmark, and `docs/SIMULATION.md`. `docs/PARITY.md` is now 93 done and 188
+  missing.
+- Python and HOM. The app embeds CPython 3.12 through pyo3 (stable ABI,
+  auto-initialised), logs the version, and keeps running with a clear reason if
+  the interpreter cannot start. A 64-call `hou` module covers node lookup,
+  parameters, geometry points and prims, attributes, frame, time and playbar.
+  A Python SOP runs once over the input geometry and shows line and traceback
+  on error. Parameter fields accept `hou.`, `ch()`, `chs()`, `$F` and `$T`
+  beside the old expressions. 40 script tests in `tests/python/`, a
+  100,000-point Python/VEX benchmark (`--python-bench`), headless
+  `--python-script`, and `docs/PYTHON.md`. `docs/PARITY.md` is now 93 done and
+  188 missing.
+- VEX is now a real language. `src/vex/` has a lexer, parser and interpreter
+  with int, float, vector2/3/4, matrix2/3, string, dict and arrays, implicit
+  casts, the full control flow (if/else, for, foreach, while, do, break,
+  continue, return), user functions with defaults and recursion, all operators,
+  64 built-in functions, custom and array attributes, and point/prim/vertex
+  runs. Attribute Wrangle gains a Run Over parameter (points, primitives,
+  vertices, detail). Compile errors name the line and column; runtime errors
+  name the node and element and leave the input unchanged. 61 snippet tests in
+  `tests/vex/`, a 1,000,000-point benchmark (`--vex-bench`, 1.99 s on an
+  i5-1135G7), and a documented noise-displacement example in `docs/VEX.md`.
+- Parity audit. `docs/PARITY.md` now lists 281 Houdini 20.5 capabilities item
+  by item: 93 done and 188 missing, each with the Stream file or the missing
+  system and a size. It removes the old percentage score and the unverifiable
+  "1,197 SOPs" denominator. The README no longer claims 523 full operators or
+  37% coverage.
+- Six network and animation features: a rich node info popup on hover, saved
+  network view bookmarks in the network options menu, spare parameters on every
+  node, parameter expressions (`$F`, `$T`, spare names, arithmetic and maths
+  functions) with inline errors, a Dope Sheet pane with key diamonds, scrubbing
+  and double-click key delete, and a UV View pane that draws the `uv` layout.
+  Spare parameters, expressions and bookmarks save in the scene JSON, and the
+  UI feature checklist rises to 38 full of 48.
+- Six foundation systems: a half-edge topology layer with boundary and
+  non-manifold groups, a mesh Repair SOP, Catmull-Clark subdivision with
+  crease groups, UV island packing with UDIM tiles, a noise Heightfield
+  generator and thermal terrain Erosion.
+- Six more working systems: a Gerstner Ocean surface, ribbon Hair Generate,
+  a Verlet Wire solver, a bicubic Bezier Surface, class-to-class Attribute
+  Convert and a marching-tetrahedra Volume isosurface. Hair Guides grow
+  ribbon guides from the input surface.
+- Six effects and pipeline systems: an MPM snow/sand solver on a staggered
+  grid, a tetrahedral FEM soft body with the input surface embedded in its
+  lattice, a steering Crowd solver on an optional terrain, an automatic Rig
+  with linear blend skin weights, a CPU path tracer with next-event estimation and up to
+  16 bounces in the render dialog, and an ASCII USD stage export with a mesh
+  or point instancer, camera, lights and a preview material. The library now
+  has 523 node kinds (521 geometry SOPs). `--scene <path>` opens a scene JSON at
+  launch, so `--shot` can capture a demo scene; example scenes live in
+  `assets/demos/`.
+
 All notable changes to Stream are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Stream uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Stream is pre-1.0:
 minor releases may change the scene JSON schema or keyboard behaviour.
+
+## [Unreleased]
+
+### Added
+
+- Vertex attributes, vertex groups and edge groups. All eight Houdini attribute
+  and group classes are now stored: point, vertex, primitive and detail
+  attributes, plus point, vertex, primitive and edge groups. Vertex attributes
+  use one row per triangle corner; edge groups use sorted point-index pairs.
+- Attribute Create writes a vertex-class attribute. Group Create supports vertex
+  and edge classes, and Group Rename, Group Copy and Group Delete act on every
+  class. Attribute Rename and Attribute Delete also act on every class.
+- The Geometry Spreadsheet has Vertices and Edges tabs. Vertices lists each
+  triangle corner with its primitive and point index, vertex attributes and
+  vertex groups. Edges lists unique point pairs and edge-group membership. The
+  Detail tab lists vertex attributes, vertex groups and edge groups.
+- Merge, Append, Extrude, ForEach, triangle retention and the shared topology
+  rebuild keep vertex and edge data where the corner mapping is known. Mirrored
+  geometry reverses vertex corners so the data stays on the same geometric
+  corner. Older SOPs that rebuild topology without a corner mapping can still
+  drop vertex or edge rows; `docs/PARITY.md` states that limit.
+- Measured parity is 36.7% (about 37%), up from 28.2%, because the data model
+  now covers all eight attribute and group classes.
 
 ## [0.2.0] - 2026-12-09
 

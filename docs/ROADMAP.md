@@ -5,10 +5,11 @@ something once it is measured against a defined feature matrix rather than a
 line count. This file is that matrix: what exists, what each milestone adds, and
 the cumulative percentage each milestone is expected to reach.
 
-**Measured 2026-12-09: 28.2%, rounded to 28%.** The counted table, the raw
-numbers and the reproduction commands are in [PARITY.md](PARITY.md). The
-percentages in the milestone table below are the original plan targets, not
-measurements; the measured score is already above the M2 target.
+[PARITY.md](PARITY.md) is now an item-by-item audit against Houdini 20.5: 277
+capabilities, 80 done and 197 missing, each with a file name or the missing
+system. There is no percentage score. The coverage values and milestone targets
+below are planning estimates from 2026-12-08 and are kept only to show the
+original order.
 
 Percentages are counted against Houdini 22's documented surfaces, by context
 (SOP, POP/DOP, LOP, COP, TOP, CHOP, VOP/VEX, ROP, SHOP) plus the cross-cutting layers
@@ -20,19 +21,19 @@ percentage is re-measured when it lands, not promised in advance.
 
 | Area | State | Coverage |
 | --- | --- | --- |
-| SOP context | 507 node kinds (505 geometry SOPs): primitives, curves, deformers, combiners, attribute/group tools, UVs, remeshing, Subnet and For-Each | 42.2% of 1,197 documented SOP names (479 exact), 59.8% of core names, 5 of 8 data classes |
-| Attributes and groups | point, primitive and detail attributes; point and primitive groups; group specs | 5 of 8 classes |
-| POP/DOP simulations | Particle, Vellum, RBD, FLIP and Pyro SOPs: particles, cloth, rigid bodies, a particle fluid and grid smoke; no MPM, FEM, ocean, crowd or wire solver | ~40% |
-| LOP/USD | ASCII `.usda` mesh import and export with normals and a `UsdPreviewSurface` material; no LOP stage | ~5% |
+| SOP context | 523 node kinds (521 geometry SOPs): primitives, curves, deformers, combiners, attribute/group tools, UVs, remeshing, topology, subdivision, terrain, MPM, FEM, Crowd, Rig, Subnet and For-Each | 42.2% measured before the labs and effects systems; 8 of 8 data classes |
+| Attributes and groups | point, vertex, primitive and detail attributes; point, vertex, primitive and edge groups; group specs | 8 of 8 classes |
+| POP/DOP simulations | Particle, Vellum, RBD, FLIP, Pyro, Wire, Ocean, Hair Guides, MPM, FEM, Crowd and Rig SOPs: particles, cloth, rigid bodies, a particle fluid, grid smoke, a cable solver, wave surfaces, snow/sand, a soft body, steering agents and a skinned skeleton; no production ocean or DOP network | ~45% |
+| LOP/USD | ASCII `.usda` mesh import; stage export with a mesh or point instancer, camera, lights and a `UsdPreviewSurface` material; no LOP network or stage editing | ~20% |
 | COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
 | VEX/VOPs/Python/hscript | VEX-style wrangle expressions; no VOP networks, Python or hscript | ~8% |
 | Shading, materials, textures | per-vertex `Cd` and `pscale`, one image texture in the still renderer; no shader graph | ~15% |
-| Rendering | offline CPU still renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser and PNG output; no path tracer, shader graph or render farm | ~35% |
+| Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG output and an optional path tracer with next-event estimation and 16 bounces; no shader graph or render farm | ~45% |
 | File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD meshes in; OBJ and ASCII USD out; scene JSON | ~7% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
 | HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; no asset manager or Houdini Engine | ~45% |
-| **Overall** | | **28.2% measured (~28%)** |
+| **Overall** | | **Audited in [PARITY.md](PARITY.md); no score** |
 
 ## Milestones
 
@@ -55,9 +56,8 @@ every later operator reads them, and USD, simulations and the renderer each need
 the attribute layer to be meaningful.
 
 M1 and M2 are done. The target column is the original estimate and is not
-re-based; the measured 28.2% is above the M2 target of 8% because the rubric
-gives the UI shell and the data layer their own counted rows, not only SOP
-names. The order of the remaining milestones is still the useful part.
+re-based. The order of the remaining milestones is still the useful part; the
+concrete build order is at the end of [PARITY.md](PARITY.md).
 
 ## Houdini UI and keyboard parity
 
@@ -72,11 +72,9 @@ Move, Rotate and Scale tools, `Esc` for the view tool, `W` for wireframe,
 Houdini's exact chord yet, the divergence is listed here instead of being left
 implicit.
 
-Counted on 2026-12-08: of the 68 rows in Houdini's hotkey reference, 25 match
-exactly and 9 more have the capability with a different chord or scope. That is
-43.4% of the reference. A separate 48-item feature checklist scores 69.8% (32
-full, 3 partial); the UI row is the mean, 56.6%. [PARITY.md](PARITY.md) lists
-the method and the feature table.
+The README table lists the shortcuts Stream supports and the Houdini chords it
+does not match. [PARITY.md](PARITY.md) counts each missing UI capability as a
+separate item instead of a percentage.
 
 | Houdini | Stream today | Gap |
 | --- | --- | --- |

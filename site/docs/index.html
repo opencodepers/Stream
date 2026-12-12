@@ -62,7 +62,7 @@
         <p>
           Stream is a procedural SOP workspace: a node network evaluates geometry,
           a live viewport shows the display flag, and a keyframe timeline plays the result.
-          This reference covers the controls, the 207 primary operators, the 300-operator breadth batch, the still renderer with a texture picker, five simulation solvers, HDA assets and the file formats.
+          This reference covers the controls, the 223 primary operators, the 300-operator breadth batch, the still renderer and path tracer, ten solver and deformation systems, USD stage export, HDA assets and the file formats.
         </p>
       </div>
     </header>
@@ -105,12 +105,12 @@
             window is 1580 × 950 and the minimum is 1280 × 680.
           </p>
           <figure>
-            <img src="../assets/img/hero.png" width="1580" height="950" alt="Stream's Build workspace with a shaded torus, a Torus node in the network, parameter sliders and the timeline.">
+            <img src="../assets/img/hero.png" width="1580" height="950" alt="Stream's Build workspace with a rigged box bent through the Rig SOP, the node network and parameter sliders.">
             <figcaption>The Build workspace: shelf, Scene View, Parameters, Network and the 108 px timeline.</figcaption>
           </figure>
           <div class="callout">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.1"/></svg>
-            <div><strong>Pre-release.</strong> Stream is an SOP graph with real Font, Platonic Solid, Camera and Light objects, Particle, Vellum, RBD, FLIP and Pyro SOPs, an offline still renderer with textures, AOVs and a denoiser, and HDA assets with promoted parameters. Non-SOP contexts (including LOP/USD, MPM, FEM, collision, grain, rigging, viscous, ocean, Wires, crowd and Driven) open the nearest SOP toolshelf and name the missing solver or data model; they do not run one.</div>
+            <div><strong>Pre-release.</strong> Stream is an SOP graph with real Font, Platonic Solid, Camera and Light objects, Particle, Vellum, RBD, FLIP, Pyro and Wire SOPs, Ocean and Hair Guides, an offline still renderer with textures, AOVs and a denoiser, and HDA assets with promoted parameters. Non-SOP contexts (including LOP/USD, collision, grain, viscous and Driven) open the nearest SOP toolshelf and name the missing solver or data model; they do not run one. MPM, FEM, Crowd and Rig are real SOPs, and File → Export USD Stage writes a USD stage without a LOP network.</div>
           </div>
         </section>
 
@@ -192,15 +192,15 @@ cargo build <span class="p">--release</span></code></pre>
 
           <div class="node-groups">
             <div class="node-group">
-              <h4>Generators · 25</h4>
+              <h4>Generators · 31</h4>
               <ul>
-                <li>File</li><li>Box</li><li>Sphere</li><li>Grid</li><li>Torus</li><li>Tube</li><li>Cone</li><li>Circle</li><li>Line</li><li>Path</li><li>Font</li><li>Platonic Solid</li><li>Camera</li><li>Light</li><li>Curve</li><li>Sprite</li><li>Point Generate</li><li>Spiral</li><li>Super Quad</li><li>Starburst</li><li>Draw Curve</li><li>L-System</li><li>Circle Spline</li><li>Tri Bezier</li> <li>Particle Sim</li><li>Vellum</li><li>RBD</li><li>FLIP</li><li>Pyro</li>
+                <li>File</li><li>Box</li><li>Sphere</li><li>Grid</li><li>Torus</li><li>Tube</li><li>Cone</li><li>Circle</li><li>Line</li><li>Path</li><li>Font</li><li>Platonic Solid</li><li>Camera</li><li>Light</li><li>Curve</li><li>Sprite</li><li>Point Generate</li><li>Spiral</li><li>Super Quad</li><li>Starburst</li><li>Draw Curve</li><li>L-System</li><li>Circle Spline</li><li>Tri Bezier</li> <li>Particle Sim</li><li>Vellum</li><li>RBD</li><li>FLIP</li><li>Pyro</li><li>MPM</li><li>Crowd</li>
               </ul>
             </div>
             <div class="node-group">
-              <h4>Modifiers · 147</h4>
+              <h4>Modifiers · 149</h4>
               <ul>
-                <li>Transform</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li><li>Delete</li><li>Fuse</li><li>Peak</li><li>Copy and Transform</li><li>UV Project</li><li>Attribute Delete</li><li>Attribute Rename</li><li>Attribute Noise</li><li>Attribute Wrangle</li><li>Attribute Copy</li><li>Measure</li><li>Sort</li><li>Group Combine</li><li>Attribute Transfer</li><li>Clip</li><li>Group Expand</li><li>Divide</li><li>PolyReduce</li><li>PolyCap</li><li>PolyExtrude</li><li>Capsule</li><li>Add</li><li>Clean</li><li>Attribute Blur</li><li>Group Rename</li><li>Group Delete</li><li>Group Copy</li><li>Enumerate</li><li>Boolean</li><li>Remesh</li><li>PolyBevel</li><li>Dissolve</li><li>UV Unwrap</li><li>Revolve</li><li>Ends</li><li>Bbox</li><li>Bound</li><li>Align</li><li>Facet</li><li>Edge Cusp</li><li>Refine</li><li>Debride</li><li>PolyFill</li><li>PolyWire</li><li>Hole</li><li>Wave</li><li>Magnet</li><li>Edge Collapse</li><li>UV Transform</li><li>UV Flatten</li><li>Attribute Create</li><li>Attribute Randomize</li><li>Connectivity</li><li>Group</li><li>PolyFrame</li><li>PolyPath</li><li>PolySpline</li><li>Circle from Edges</li><li>Stitch</li><li>PolySplit</li><li>PolyCut</li><li>PolyDoctor</li><li>Triangulate 2D</li><li>TriDivide</li><li>PolySoup</li><li>Poly Expand 2D</li><li>PolyHinge</li><li>PolyPatch</li><li>Unsubdivide</li><li>Edge Divide</li><li>Point Weld</li><li>Chain</li><li>Edge Fracture</li><li>Separate Pieces</li><li>Linear Reduce</li><li>Extract Contours</li><li>Extract Centroid</li><li>Enumerate Pairs</li><li>Attribute Promote</li><li>Attribute Sort</li><li>Attribute Fade</li><li>Attribute Mirror</li><li>Attribute Cast</li><li>Attribute Composite</li><li>Attribute Swap</li><li>Attribute Expression</li><li>Attribute Fill</li><li>Attribute Remap</li><li>Attribute Reorient</li><li>Attribute Adjust Color</li><li>Distance along Geometry</li><li>Transform By Attribute</li><li>Rest Position</li><li>Blast by Attribute</li><li>Extract Transform</li><li>Group Find Path</li><li>Group Range</li><li>Group Expression</li><li>Group Invert</li><li>Group Promote</li><li>Group from Attribute Boundary</li><li>Groups from Name</li><li>Inflate</li><li>Deflate</li><li>Bulge</li><li>Soft Peak</li><li>Soft Transform</li><li>DeltaMush</li><li>Edge Relax</li><li>Edge Straighten</li><li>Laplacian</li><li>Comb</li><li>Winding Number</li><li>Flatten</li><li>Fractal</li><li>Sculpt</li><li>Trail</li><li>Attribute from Parameters</li><li>Spline Cap</li><li>Edge Equalize</li><li>Visibility</li><li>UV Layout</li><li>UV Texture</li><li>UV Fuse</li><li>UV Relax</li><li>UV Pelt</li><li>UV Auto Seam</li><li>Curve Intersect</li><li>Unpack Points</li><li>Edge Transport</li>
+                <li>Transform</li><li>FEM</li><li>Rig</li><li>Mountain</li><li>Noise</li><li>Twist</li><li>Bend</li><li>Taper</li><li>Color</li><li>Normal</li><li>Subdivide</li><li>Smooth</li><li>Mirror</li><li>Attribute</li><li>Attribute Adjust</li><li>Group Create</li><li>Resample</li><li>Carve</li><li>Reverse</li><li>Delete</li><li>Fuse</li><li>Peak</li><li>Copy and Transform</li><li>UV Project</li><li>Attribute Delete</li><li>Attribute Rename</li><li>Attribute Noise</li><li>Attribute Wrangle</li><li>Attribute Copy</li><li>Measure</li><li>Sort</li><li>Group Combine</li><li>Attribute Transfer</li><li>Clip</li><li>Group Expand</li><li>Divide</li><li>PolyReduce</li><li>PolyCap</li><li>PolyExtrude</li><li>Capsule</li><li>Add</li><li>Clean</li><li>Attribute Blur</li><li>Group Rename</li><li>Group Delete</li><li>Group Copy</li><li>Enumerate</li><li>Boolean</li><li>Remesh</li><li>PolyBevel</li><li>Dissolve</li><li>UV Unwrap</li><li>Revolve</li><li>Ends</li><li>Bbox</li><li>Bound</li><li>Align</li><li>Facet</li><li>Edge Cusp</li><li>Refine</li><li>Debride</li><li>PolyFill</li><li>PolyWire</li><li>Hole</li><li>Wave</li><li>Magnet</li><li>Edge Collapse</li><li>UV Transform</li><li>UV Flatten</li><li>Attribute Create</li><li>Attribute Randomize</li><li>Connectivity</li><li>Group</li><li>PolyFrame</li><li>PolyPath</li><li>PolySpline</li><li>Circle from Edges</li><li>Stitch</li><li>PolySplit</li><li>PolyCut</li><li>PolyDoctor</li><li>Triangulate 2D</li><li>TriDivide</li><li>PolySoup</li><li>Poly Expand 2D</li><li>PolyHinge</li><li>PolyPatch</li><li>Unsubdivide</li><li>Edge Divide</li><li>Point Weld</li><li>Chain</li><li>Edge Fracture</li><li>Separate Pieces</li><li>Linear Reduce</li><li>Extract Contours</li><li>Extract Centroid</li><li>Enumerate Pairs</li><li>Attribute Promote</li><li>Attribute Sort</li><li>Attribute Fade</li><li>Attribute Mirror</li><li>Attribute Cast</li><li>Attribute Composite</li><li>Attribute Swap</li><li>Attribute Expression</li><li>Attribute Fill</li><li>Attribute Remap</li><li>Attribute Reorient</li><li>Attribute Adjust Color</li><li>Distance along Geometry</li><li>Transform By Attribute</li><li>Rest Position</li><li>Blast by Attribute</li><li>Extract Transform</li><li>Group Find Path</li><li>Group Range</li><li>Group Expression</li><li>Group Invert</li><li>Group Promote</li><li>Group from Attribute Boundary</li><li>Groups from Name</li><li>Inflate</li><li>Deflate</li><li>Bulge</li><li>Soft Peak</li><li>Soft Transform</li><li>DeltaMush</li><li>Edge Relax</li><li>Edge Straighten</li><li>Laplacian</li><li>Comb</li><li>Winding Number</li><li>Flatten</li><li>Fractal</li><li>Sculpt</li><li>Trail</li><li>Attribute from Parameters</li><li>Spline Cap</li><li>Edge Equalize</li><li>Visibility</li><li>UV Layout</li><li>UV Texture</li><li>UV Fuse</li><li>UV Relax</li><li>UV Pelt</li><li>UV Auto Seam</li><li>Curve Intersect</li><li>Unpack Points</li><li>Edge Transport</li>
               </ul>
             </div>
             <div class="node-group">
@@ -215,8 +215,8 @@ cargo build <span class="p">--release</span></code></pre>
             A 300-operator breadth batch sits behind these lists: 48 more generators and 252
             more modifiers, all with Houdini SOP names. They appear in the New shelf and use
             the shared table in <code>src/sop_presets.rs</code>. Some are simplified,
-            parameterised versions; <code>docs/PARITY.md</code> records the names, the new
-            primitive and detail attribute classes, and the limits.
+            parameterised versions; <code>docs/PARITY.md</code> records the names, all
+            eight attribute and group classes, and the limits.
           </p>
 
           <h3>What each one does</h3>
@@ -242,6 +242,10 @@ cargo build <span class="p">--release</span></code></pre>
               <tr><td>RBD</td><td>Rigid bodies from connected input pieces, or generated boxes: quaternion rotation, gravity, restitution, floor contact and body-body sphere impulses.</td></tr>
               <tr><td>FLIP</td><td>A particle-grid fluid in a closed box: a spatial hash, density relaxation, viscosity, wall collisions and a particle-to-grid pressure projection. It writes a <code>density</code> attribute.</td></tr>
               <tr><td>Pyro</td><td>A 3D Eulerian smoke grid: source injection, semi-Lagrangian advection, buoyancy, wind, dissipation and Jacobi pressure projection. Visible density becomes warm points with a <code>density</code> attribute.</td></tr>
+              <tr><td>MPM</td><td>A material point method snow/sand solver on a staggered grid: quadratic particle-to-grid weights, elastic stress, gravity, floor friction and plastic volume. It writes point positions, <code>v</code>, <code>density</code> and <code>material</code>.</td></tr>
+              <tr><td>FEM</td><td>A tetrahedral St. Venant-Kirchhoff soft body with lumped mass and explicit central differences. It embeds the input surface in its lattice and writes <code>fem_stress</code>; with no input it generates a soft box.</td></tr>
+              <tr><td>Crowd</td><td>Agents seek, arrive and separate on an optional terrain height field. It writes one point per agent with <code>v</code>, <code>heading</code>, <code>agent_id</code>, arrival <code>state</code> and a <code>pscale</code> for Copy to Points.</td></tr>
+              <tr><td>Rig</td><td>An automatic bone chain with inverse-distance weights and linear blend skinning. Bend, twist and root offset deform the bound input, and <code>rig_weight</code> / <code>rig_bone</code> record the bind.</td></tr>
               <tr><td>Clean</td><td>Drops degenerate and duplicate triangles, and with Delete unused points on, the points no triangle uses.</td></tr>
               <tr><td>PolyExtrude</td><td>Extrudes the faces whose three points are all in the group along their normals, replacing them with a lifted cap and side walls; a shared interior edge gets no wall, and a negative distance extrudes inward.</td></tr>
               <tr><td>Attribute Blur</td><td>Averages a float attribute across triangle edges for N iterations, the Attribute Blur SOP.</td></tr>
@@ -450,10 +454,11 @@ cargo build <span class="p">--release</span></code></pre>
           <p>
             <strong>File → Export OBJ…</strong> evaluates the display node and writes positions,
             vertex colors, normals and triangle faces. Point-only results export as vertices
-            without faces. <strong>File → Export USD…</strong> writes ASCII USD: one mesh prim
-            with vertex normals and a <code>UsdPreviewSurface</code> material. Export OBJ still
-            accepts a <code>.usda</code> path. These are exports, not a round-trip format: opening
-            an OBJ or USDA uses a File SOP.
+            without faces. <strong>File → Export USD Stage…</strong> writes ASCII USD with a
+            default prim, an Xform root, a Mesh or a PointInstancer, the scene camera, the scene
+            lights and a <code>UsdPreviewSurface</code> material. Export OBJ still accepts a
+            <code>.usda</code> path. These are exports, not a round-trip format: opening an OBJ or
+            USDA uses a File SOP. There is no LOP network for editing the stage.
           </p>
 
           <h3>Render still</h3>
@@ -465,7 +470,9 @@ cargo build <span class="p">--release</span></code></pre>
             the fixed key. A texture named <code>&lt;stem&gt;_texture.png</code> or <code>.ppm</code>
             next to the output is sampled through the <code>uv</code> attribute. Every render also
             writes normal, depth, albedo and UV AOVs, and an edge-aware denoiser cleans up the
-            sampled result. It is not a path tracer and has no shader graph or render farm.
+            sampled result. <strong>Path trace</strong> in the render dialog adds next-event
+            estimation, cosine diffuse bounces, a small specular lobe and up to 16 bounces.
+            There is no shader graph or render farm.
           </p>
 
           <h3>HDA assets</h3>
@@ -599,10 +606,10 @@ cargo run <span class="p">--release -- --help</span></code></pre>
           <h2>Limits and status</h2>
           <p>Stream is honest about being early. The current build is a focused SOP workspace, not a full DCC.</p>
           <ul>
-            <li><strong>Small deterministic solvers.</strong> Particle, Vellum, RBD, FLIP and Pyro run on the timeline with a Manual Time override. They are single-threaded and small: RBD uses bounding spheres for body-body contact, FLIP is particle-based and there is no MPM, FEM, ocean, crowd or wire solver. Non-SOP contexts open their nearest real SOP shelf and name the missing solver or data model.</li>
+            <li><strong>Small deterministic solvers.</strong> Particle, Vellum, RBD, FLIP, Pyro, Wire, MPM, FEM and Crowd run on the timeline with a Manual Time override. Rig binds a bone chain with linear blend skinning. They are single-threaded and small: RBD uses bounding spheres for body-body contact, FLIP is particle-based, and MPM and FEM are compact first solvers. File → Render Still also offers a CPU path tracer. Non-SOP contexts open their nearest real SOP shelf and name the missing solver or data model.</li>
             <li><strong>Four scene lights.</strong> Font, Platonic Solid, Camera and Light create real nodes; the shader evaluates at most four scene lights at once.</li>
             <li><strong>Reference-only shelf entries.</strong> Curve Bezier needs an editable Bezier-curve SOP and Draw Curve needs an interactive viewport curve tool. Geometry Light needs mesh-area light sampling, Volume Light needs a participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light needs a photon/caustic pass and Portal Light needs portal importance sampling. These entries state the gap and do not create a fake node.</li>
-            <li><strong>No shader authoring.</strong> The Color SOP writes per-vertex color, and the offline renderer can sample one image texture. There is no shader graph, path tracer or asset manager.</li>
+            <li><strong>No shader authoring.</strong> The Color SOP writes per-vertex color, and the offline renderer can sample one image texture. There is no shader graph, VOP network or asset manager; the path tracer uses vertex color and one texture.</li>
             <li><strong>Model import is geometry-only.</strong> OBJ, STL, glTF/GLB, FBX and ASCII USD meshes load through a File SOP; materials, textures, skinning, cameras and animation are ignored. Scene open accepts Stream JSON only.</li>
             <li><strong>No installers or auto-update.</strong> Build from source.</li>
             <li><strong>Pre-1.0.</strong> The JSON schema is versioned, but UI and parameters can still change.</li>

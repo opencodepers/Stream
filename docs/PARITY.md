@@ -1,226 +1,542 @@
-# Measured Houdini parity
+# Houdini parity audit
 
-This page replaces the old estimate with counted numbers.
+This page is the authoritative gap list. It replaces the old percentage score.
+Every row is either **Done** or **Missing**. Done means Stream has a working
+implementation at the scope written in the Stream column. It does not mean the
+result equals Houdini in depth, speed or quality.
 
-- Measured: 2026-12-09.
-- Houdini source: the 22.0.527 documentation set.
-- Stream source: this repository, 507 node kinds.
-- Reproduce: `python tools/parity.py houdini_sop.html houdini_keys.html`
-  (use `python3` on macOS and Linux) after downloading the two documentation
-  pages listed under [Reproduce](#reproduce).
+- Audited: 2026-12-11.
+- Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
+  confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
+  here, the note says so.
+- Stream source: this repository at the same date.
+- Sizes: S = small, M = medium, L = large, XL = very large. The size is the
+  work to reach the named Houdini capability, not to improve what exists.
 
-## Result
+Sources: [Houdini 20.5 docs](https://www.sidefx.com/docs/houdini20.5/),
+[SOP index](https://www.sidefx.com/docs/houdini20.5/nodes/sop/index.html),
+[DOP index](https://www.sidefx.com/docs/houdini20.5/nodes/dop/index.html),
+[VEX](https://www.sidefx.com/docs/houdini/vex),
+[expressions](https://www.sidefx.com/docs/houdini/network/expressions.html),
+[HOM](https://www.sidefx.com/docs/houdini/hom/index),
+[Solaris](https://www.sidefx.com/docs/houdini/solaris/usd.html),
+[Copernicus](https://www.sidefx.com/docs/houdini/news/20_5/copernicus.html),
+[Karma](https://www.sidefx.com/docs/houdini/news/20_5/karma.html),
+[viewports](https://www.sidefx.com/docs/houdini/news/20_5/viewport.html),
+[TOPs schedulers](https://www.sidefx.com/docs/houdini/tops/schedulers.html),
+[HDA](https://www.sidefx.com/docs/houdini20.5/assets/index.html),
+[HDK](https://www.sidefx.com/docs/hdk/_h_d_k__viewport.html),
+[file formats](https://www.sidefx.com/docs/houdini/io/formats/geometry_formats.html).
 
-| Area | Weight | Houdini | Stream | Score |
-| --- | --- | --- | --- | --- |
-| SOP operator surface | 35% | 1,197 documented SOPs, 8 attribute classes | 505 SOPs (507 kinds), 479 exact names, 5 attribute classes | 26.4% (25.0% exact) |
-| Other contexts | 30% | 9 contexts | 1 (SOP) | 11.1% |
-| Rendering and simulation | 15% | render engines and solvers | one still renderer with textures, AOVs and a denoiser; five solvers | 25.0% |
-| UI shell | 12% | 68 hotkeys and 48 core features | 25 exact + 9 partial; 32 full + 4 partial | 57.1% |
-| Data model | 8% | 8 attribute classes | 5 | 62.5% |
-| **Overall** | **100%** | | | **28.2%** |
+## Counts and how to reproduce them
 
-Rounded: **Stream covers about 28% of Houdini's documented surface on this
-rubric**. The number is higher because Stream has 505 geometry SOPs, a working
-viewport, most of Houdini's everyday scene-view keys, an offline renderer with
-textures, AOVs and a denoiser, five solvers and an HDA parameter interface. It
-is still far from 100%: Stream has one of Houdini's nine node contexts, a small
-renderer, five solver families and no Houdini Engine.
+SideFX publishes no official total node count. The earlier claim of "1,197
+documented SOPs" came from scraping one documentation index; that index also
+contains Labs and third-party pages, and the number cannot be reproduced from
+an official SideFX statement. It is removed from this page and the README.
 
-## How each row is counted
-
-### SOP operator surface: 26.4%
-
-- Houdini's SOP documentation index lists **1,197** unique node pages.
-- **845** remain after removing Labs (221), KineFX (91) and HeightField (40)
-  pages.
-- Stream has **507** node kinds. **505** are geometry SOPs; Camera and Light
-  are scene objects, so they do not count here.
-- Of those 505 names, **479 match a Houdini SOP label exactly**. The other 26
-  use a different label (`PolyExtrude`, `PolyCap`, `Subnet`, `Group Create`,
-  `Platonic Solid`, `Bbox`), an older or undocumented name (`Mountain`,
-  `Taper`, `Debride`, `Path`, `Loft`, `Twist`, `Noise`, `Attribute`,
-  `Attribute Adjust`, `For-Each`), a Labs node (`Capsule`) or a Stream name
-  (`Align`, `Cone`, `Wave`). Exact matching is the conservative choice.
-- Name breadth is **42.2%** of all documented SOPs and **59.8%** of the core set.
-- A Houdini detail can store attributes and groups on points, vertices,
-  primitives and details, plus point, vertex, primitive and edge groups: eight
-  classes. Stream stores point, primitive and detail attributes and point and
-  primitive groups: five classes. Depth is **62.5%**.
-- The row multiplies breadth by depth, **42.2% × 62.5% = 26.4%**. Counting only
-  the 479 exact names gives **25.0%**. An operator that reads only point floats
-  cannot cover the surface of one that reads every class.
-
-Counting core SOPs only gives 59.8% × 62.5% = **37.4%** for this row and **32.1%**
-overall.
-
-The depth limit is wider than attributes. Stream geometry is a triangle list
-with positions, normals, colours and one scale value. Houdini also has polygons
-with n-gons and quads, NURBS and Bezier surfaces, volumes and VDBs, packed
-primitives and agents. Stream has none of those types.
-
-### Other contexts: 11.1%
-
-Houdini's node contexts are SOP, POP/DOP, LOP, COP, TOP, CHOP, VOP, ROP and
-SHOP. Stream implements SOP. The other eight are absent, so the row is
-**1 of 9**. SHOP is a legacy context, but it is still documented, so it counts.
-
-### Rendering and simulation: 25%
-
-Stream has six working systems:
-
-- **Offline still renderer.** File → Render Still traces camera rays against the
-display geometry with a BVH, shades it with the scene lights, tests shadows,
-supersamples each pixel and writes a PNG. It also samples a PNG or PPM texture
-through the `uv` attribute, writes normal, depth, albedo and UV AOVs, and runs
-an edge-aware denoiser. It has no path tracing, shader graph or render farm.
-- **Particle Sim SOP.** A deterministic particle system with staggered birth,
-gravity, a lifetime, a ground bounce and a seed. The current frame drives it by
-default; Manual Time, or a keyed Time channel, holds a fixed time. It accepts
-points as an emitter.
-- **Vellum SOP.** A Verlet cloth solver with structural, shear and bend
-constraints, pins, wind and floor collision.
-- **RBD SOP.** Rigid pieces with quaternion rotation, restitution and floor and
-body-body sphere collisions.
-- **FLIP SOP.** A particle-grid fluid with a spatial hash, density relaxation,
-  wall collisions and a particle-to-grid pressure projection.
-- **Pyro SOP.** A 3D Eulerian smoke grid with advection, buoyancy, dissipation
-and Jacobi pressure projection.
-
-The row scores **25%**: a working still renderer and five solver families, but
-not parity with Karma, Mantra or the full Houdini FX toolset. The solvers are
-small and single-threaded. There is no MPM, FEM, ocean, crowd or wire solver.
-
-### UI shell: 57.1%
-
-This row is the mean of two counted measures.
-
-**Shortcuts: 43.4%.** The official hotkey page has **68** rows. Stream matches
-**25** exactly and has the capability with a different chord or scope on **9**
-more. A partial row counts as half: (25 + 4.5) / 68 = 43.4%.
-
-Exact matches include `Tab`, `Space`+`H`/`A`/`G`, `W`, `D`, `Space`+`B`,
-`Space`+`O`, `Space`+`1`–`4`, `S`/`T`/`R`/`E`, `Esc`, `F8`, `1`–`5`, and the
-left/right frame arrows. Partial rows include the view chords (Stream uses
-`Alt` with the mouse, not `Space`), selection add/toggle, and keyframing
-(Stream uses `Shift`+`K` for every channel).
-
-**Features: 70.8%.** This checklist counts 48 core UI features that the
-Houdini docs name. A feature that works with a reduced scope counts as half.
-
-| Status | Count | Features |
-| --- | --- | --- |
-| Full | 32 | Menus, shelves, toolbar, network editor, Tab add menu with filter, wiring, display/bypass flags, network boxes, sticky notes, node category colours, network layout, parameter pane, floating parameter pane, timeline/range/FPS, keyframes, shaded view, wireframe, grid, view tools, orthographic views, quad view, display options, transform handles, component selection, radial menu, tree view, spreadsheet columns, docking panes, status bar, undo/redo, asset error badges, channel editor |
-| Partial | 4 | Template/render/lock flags (display and bypass only), snapping (magnet only), UI theme choices (one theme), HDA parameter interface (promoted, keyable parameters and save/load, no asset manager) |
-| Missing | 12 | Node handles, node info popup, network bookmarks, parameter expressions, spare parameters, dope sheet, UV view, render view, compositing view, USD scene graph view, Python shell and hscript, Houdini Engine |
-
-The mean, (43.4% + 70.8%) / 2, is **57.1%**. The feature list is a core subset,
-not every dialog in Houdini, so this row flatters Stream less than a full
-inventory would.
-
-"Component selection" is full for picking. The five modes pick points, edges,
-primitives and vertices, and marquee and Shift-add work. Downstream edits are
-not equal yet: Delete builds a Delete SOP for point selections only. The
-checklist counts the selection feature, not every operation that follows it.
-
-### Data model: 62.5%
-
-Eight attribute and group classes exist in Houdini. Stream stores five: point,
-primitive and detail attributes, and point and primitive groups. Vertex
-attributes, vertex groups and edge groups are still missing. See the SOP row
-for the effect of this limit.
-
-## What moves the score
-
-These are arithmetic on the same weights, not promises:
-
-| Change | Points added |
-| --- | --- |
-| Add one missing context, such as a LOP stage | +3.3 |
-| Add 100 more SOP names with the same data model | +1.8 |
-| Cover all eight attribute and group classes | +6.4 |
-| Match all 68 documented hotkeys exactly | +3.4 |
-| Complete all 48 UI checklist features | +1.8 |
-
-A larger node library helps, but the data model and the missing contexts limit
-the total. A full solver family or a USD stage moves the score more than another
-hundred SOP nodes.
-
-## Raw counts
-
-| Count | Value |
-| --- | --- |
-| Stream node kinds (`NodeKind::PRIMARY` + `sop_presets::EXTRA`) | 507 |
-| Stream geometry SOPs | 505 |
-| Stream exact Houdini SOP name matches | 479 |
-| Houdini documented SOP pages | 1,197 |
-| Houdini Labs SOP pages | 221 |
-| Houdini KineFX SOP pages | 91 |
-| Houdini HeightField SOP pages | 40 |
-| Houdini core SOP pages | 845 |
-| Houdini documented hotkey rows | 68 |
-| Hotkey rows matched exactly | 25 |
-| Hotkey rows matched partly | 9 |
-| UI checklist features | 48 |
-| UI checklist full | 32 |
-| UI checklist partial | 4 |
-| UI checklist missing | 12 |
-| Houdini node contexts | 9 |
-| Stream node contexts | 1 |
-| Houdini attribute and group classes | 8 |
-| Stream attribute and group classes | 5 |
-
-## SOP gaps behind the number
-
-| Capability | Houdini | Stream |
-| --- | --- | --- |
-| Geometry types | polygons, NURBS, Bezier, volumes, VDBs, packed primitives, agents | triangles |
-| Attribute classes | point, vertex, primitive, detail | point, primitive, detail |
-| Group classes | point, primitive, edge, vertex | point, primitive |
-| Simulation SOPs | Vellum, RBD, FLIP, Pyro, POP, MPM, FEM, ocean, wires, crowd | particle, Vellum, RBD, FLIP and Pyro SOPs |
-| Volume SOPs | volume and VDB creation, conversion and shaping | none |
-| USD | Solaris, LOP stage, SOP Import | ASCII `.usda` mesh import and export; no LOP stage |
-| Rendering | Karma, Mantra, GL, render ROPs | viewport plus an offline CPU still renderer with textures, AOVs and a denoiser; no production engine |
-| Scripting | VEX, Python, hscript, VOP networks | small VEX-style expression subset |
-| HDAs and Houdini Engine | yes | Subnet assets (`.streamhda`) with a promoted parameter interface; no asset manager or Houdini Engine |
-| File formats | many | six import formats, two export formats |
-
-## Limits of this measurement
-
-- The weights are a judgement. The raw counts are not.
-- An operator name counts once. Parameter depth inside a shared name is not
-  measured.
-- Only 479 of the 505 SOP names match a Houdini label exactly. The other 26 are
-  synonyms or Stream terms, so name breadth is a lower bound in one sense and
-  an upper bound in another.
-- The UI feature checklist is a 48-item core set, not every Houdini dialog.
-- Houdini adds and renames SOP pages between releases, so the denominator
-  moves. The date and version are part of the result.
-- The hotkey row mapping is manual. The script records the row numbers it
-  uses.
-- Some new names implement a parameterised subset, not the full Houdini node.
-  `Attribute Expression` and `Group Expression` use a gain/bias value or a
-  threshold, not an arbitrary expression. `UV Layout` normalises the UV bounds
-  instead of packing islands. `Unsubdivide` welds points instead of reversing a
-  subdivision. The 300-row breadth batch in `src/sop_presets.rs` maps several
-  names to one shared operation with different parameters; the name and the
-  main effect are real, the full parameter set is not. The names follow
-  Houdini; the depth does not.
-
-## Reproduce
+Stream numbers are counted from the code:
 
 ```sh
-curl -sL https://www.sidefx.com/docs/houdini/nodes/sop/index.html -o houdini_sop.html
-curl -sL https://www.sidefx.com/docs/houdini/start/hotkeys -o houdini_keys.html
+# 223 primary entries, 300 breadth presets, 523 node kinds total
+python - <<'EOF'
+import re
+src=open('src/nodes.rs',encoding='utf-8').read()
+print(len(re.findall(r'NodeKind::\w+', src[src.index('pub const PRIMARY'):].split('];')[0])))
+sp=open('src/sop_presets.rs',encoding='utf-8').read()
+print(re.search(r'\[ExtraSpec; (\d+)\]',sp).group(1))
+EOF
 
-# Windows
-python tools/parity.py houdini_sop.html houdini_keys.html
+# solver functions
+grep -n "^pub fn" src/sim.rs src/sop_fx.rs
 
-# macOS and Linux
-python3 tools/parity.py houdini_sop.html houdini_keys.html
+# VEX functions (64) and expression functions (16)
+grep -oE '^\s+"[a-z0-9_]+"' src/vex/stdlib.rs | sort -u
+grep -oE '"(sin|cos|tan|abs|floor|ceil|round|sqrt|exp|log|min|max|pow|atan2|clamp|lerp)"' src/expr.rs
+
+# test count
+grep -c "#\[test\]" src/*.rs | awk -F: '{s+=$2} END {print s}'
+
+# 11 panes
+sed -n '/pub enum Pane/,/^}/p' src/app.rs | grep -c '^    [A-Z]'
+
+# 8 preset families
+sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 ```
 
-The script reads `NodeKind::PRIMARY` from `src/nodes.rs`, reads the 300 rows in
-`src/sop_presets.rs`, checks that the New shelf has one entry per primary kind,
-and prints the table above. The tests check that the New shelf also holds all
-300 breadth operators.
+Result at audit time: 223 primary node entries + 300 presets = **523 node
+kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
+**300 of those names share eight implementations** (`Family` in
+`src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
+`src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
+pair in `src/sop_labs.rs`; **64 VEX functions**; **16 expression functions**;
+**11 UI panes**; **1 node context** (SOP); **208 tests**.
+
+---
+
+## 1. SOPs (geometry)
+
+Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
+and agent geometry. Stream: 223 primary kinds plus 300 breadth names, all
+triangle meshes.
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Triangle polygon mesh | Poly soups and triangle meshes with all attribute classes | `src/geometry.rs`, `src/attributes.rs` | Done | - |
+| Quad and n-gon polygons | Native quads and n-gons, not just triangles | Triangles only | Missing | L |
+| NURBS curves and surfaces | Native NURBS primitives and SOPs | None | Missing | XL |
+| Bezier curve SOP | Editable Bezier curves with handles | Polyline Path SOP only (`src/nodes.rs`) | Missing | M |
+| Bezier surface generator | Tessellated Bezier patch | `sop_labs.rs` bicubic surface | Done | - |
+| Volumes and VDBs | Native volume and VDB primitives, many volume SOPs | Volume isosurface conversion only (`sop_labs.rs`) | Missing | XL |
+| Packed primitives | Packed geometry and packed fragments | Copy to Points expands into one mesh | Missing | L |
+| Point cloud primitive | Native point cloud primitives and pcopen | Points exist as geometry rows | Missing | M |
+| Box, sphere, grid, torus, tube, cone, circle, line | Generators | `src/nodes.rs` | Done | - |
+| Path and polyline | Polygon curves | Path SOP | Done | - |
+| Font/text | Text with holes and extrusion | `src/text.rs`, Font SOP | Done | - |
+| Platonic solids | Platonic Solid SOP | Done | Done | - |
+| Boolean, extrude, sweep, revolve | Core modeling | `src/nodes.rs`, `sop_ops.rs` | Done | - |
+| Subdivide and Catmull-Clark | Subdivision surfaces with creases | `geometry.rs`, `sop_labs.rs` | Done | - |
+| Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
+| Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
+| Terrain heightfield | Noise heightfield and thermal erosion | `sop_labs.rs` | Done | - |
+| Heightfield layers, masks and sculpt | Layered heightfields with masks and sculpting | None | Missing | M |
+| Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
+| Hair and fur | Grooming, guides, dynamics | Ribbon guide generation only (`sop_labs.rs`) | Missing | L |
+| UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `geometry.rs`, `sop_ops.rs`, `sop_labs.rs` | Done | - |
+| UV noise and texture border | UV Noise, Texture Border | None | Missing | M |
+| KineFX rigging | Skeleton, skin weights and bind pose | Automatic bone chain and linear blend skin (`sop_fx.rs`) | Done | - |
+| APEX rig graph and retargeting | APEX graph, joint tagging, retarget | None | Missing | XL |
+| Crowd agents as a primitive | Agent primitive with clips and layers | Steering point solver (`sop_fx.rs`) | Missing | L |
+| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `sop_attrs2.rs`, `sop_presets.rs` | Done | - |
+| Group operators | Point, prim, edge, vertex groups | All four classes (`src/attributes.rs`) | Done | - |
+| 300 breadth SOP names | Full nodes with full parameter sets | Names exist, eight shared implementations (`sop_presets.rs`) | Missing | XL |
+| Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolySplit, PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |
+
+## 2. DOPs and simulation
+
+Houdini: DOP networks with solver objects, constraints, microsolvers, cached
+state and GPU/OpenCL paths. Stream: ten standalone solver SOPs plus Wire,
+Ocean, Hair and the terrain pair, a per-frame file cache, wire colliders and
+plasticity. Solver SOPs still rebuild from t = 0; the File Cache stores each
+frame for resume and retime.
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| DOP network context | Separate DOP graph with objects and data | None | Missing | XL |
+| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`) | Done | - |
+| RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere and floor collisions (`src/sim.rs`) | Done | - |
+| RBD constraints | Pin, spring, glue, angular, hard | None | Missing | L |
+| Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`) | Done | - |
+| Vellum constraints | Stitch, plastic, attach, collide | Pins only | Missing | L |
+| Wire solver | Cable with pinned ends and gravity | Verlet cable with pinned ends (`sop_labs.rs`) | Done | - |
+| Wire constraints and collision | Elasticity, plasticity, collider objects | Elasticity, plasticity with permanent rest length, floor, sphere collider, and collider points with `radius` or `pscale` from a second input (`src/sop_labs.rs`, `tests/sim/wire_*.json`) | Done | - |
+| FLIP fluid | Particle-grid fluid with pressure and walls | Particle-grid fluid with walls (`src/sim.rs`) | Done | - |
+| FLIP extras | Whitewater, foam, spray, surface tension, viscosity | None | Missing | L |
+| Pyro solver | Grid smoke with buoyancy and pressure | Density, buoyancy, dissipation, Jacobi pressure (`src/sim.rs`) | Done | - |
+| Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | None | Missing | XL |
+| Particle system and POPs | POP network with about 70 POP nodes | One Particle SOP (`src/sim.rs`) | Missing | XL |
+| MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
+| MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
+| FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |
+| FEM constraints and collisions | Attach, fuse, target, self-collision | None | Missing | M |
+| Crowd solver | Steering agents with seek and separation | Seek, arrive, separation, terrain (`sop_fx.rs`) | Done | - |
+| Crowd extras | Agent clips, layers, fuzzy logic, ragdoll | None | Missing | L |
+| Rig and skinning | Automatic bone chain and skin weights | Bone chain and LBS (`sop_fx.rs`) | Done | - |
+| Ocean simulation | Ocean spectrum, evaluate, flat tank, FLIP coupling | Surface only | Missing | L |
+| Hair dynamics | Hair simulation and grooming | Guides only | Missing | L |
+| Ripple solver | Ripple configure/object/solver | Damped 2D wave equation on a heightfield, fixed edges, sub-stepped for stability, input points as sources (`src/sim.rs`, `tests/sim/ripple_*.json`) | Done | - |
+| Filament solver | Filament object/solver/source | None | Missing | L |
+| SDF fluid solver | Fluid Solver and Particle Fluid | None | Missing | L |
+| Smoke solver | Smoke Solver and sparse smoke | None | Missing | L |
+| Gas microsolvers | Dozens of gas nodes | None | Missing | XL |
+| Force and field objects | Gravity, wind, buoyancy, impulse DOPs | Forces are constants inside solvers | Missing | M |
+| GPU and OpenCL solvers | OpenCL MPM, XPU-adjacent paths | CPU only | Missing | XL |
+
+## 3. VEX
+
+Houdini: a compiled language with types, arrays, structs, control flow, user
+functions, geometry queries, and SOP/POP/DOP/CHOP/COP/CVEX/shader contexts.
+Stream: a real interpreter in `src/vex/` (lexer, parser, evaluator, standard
+library), 64 built-in functions, four SOP run modes, 61 snippet tests in
+`tests/vex/`.
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Attribute assignments | `@name = expr;` writes | Yes, scalar and vector components | Done | - |
+| Arithmetic | Full operator set | `+ - * / %`, vector and matrix maths, unary minus (`src/vex/eval.rs`) | Done | - |
+| Comparison and boolean operators | Equality, ordering, and, or, not | Full set, short-circuit `&&` and `||` (`src/vex/ast.rs`, `src/vex/eval.rs`) | Done | - |
+| `@P`, `@Cd`, `@uv` access | Full vector and swizzle access | Whole-vector and component reads and writes (`src/vex/eval.rs`) | Done | - |
+| Attribute types | float, int, vector, matrix, string, dict | int, float, vector2/3/4, matrix2/3, string, dict and arrays; implicit casts (`src/vex/mod.rs`, `src/attributes.rs`) | Done | - |
+| Math functions | Large library | 64 built-ins in `src/vex/stdlib.rs` | Done | - |
+| Geometry functions | `neighbours`, `primuv`, `intersect`, `xyzdist`, `npoints` | `point`, `prim`, `vertex`, `npoints`, `nprims`, `set*attrib`; no `neighbours`, `primuv`, `intersect`, `xyzdist` (`src/vex/stdlib.rs`) | Missing | L |
+| Control flow | if/else, for, while, foreach, break, return | All forms, plus do/while and continue (`src/vex/ast.rs`, `src/vex/eval.rs`) | Done | - |
+| Arrays and dictionaries | Native arrays, structs, dictionaries | Typed arrays, array literals and dicts; no structs (`src/vex/eval.rs`, `tests/vex/11_array.vex`) | Done | - |
+| User functions | `function` definitions | Typed parameters, defaults, multiple functions, recursion (`src/vex/eval.rs`) | Done | - |
+| String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
+| Geometry creation | addpoint, addprim, setpointattrib | `setpointattrib` and the other `set*attrib` functions; no `addpoint`, `addprim` (`src/vex/stdlib.rs`) | Missing | L |
+| VEX in POPs | POP Wrangle and VOP | None | Missing | L |
+| VEX in DOPs | Geometry and gas field wrangles | None | Missing | L |
+| VEX in CHOPs | VEX CHOP | None | Missing | L |
+| VEX in COPs | VEX generator and filter | None | Missing | L |
+| CVEX context | Snippet and fur CVEX | None | Missing | L |
+| VOP networks | Visual VEX networks compiled to VEX | None | Missing | XL |
+| VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
+| Compile cache and performance | VCC, cached compiled code | Parses once per cook, interns attribute names, interprets per element (`src/vex/eval.rs`) | Missing | M |
+| Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
+| Error reporting | Line/column compile errors, element runtime errors | Compile errors name line and column; runtime errors name the node and element and leave the input unchanged (`src/vex/mod.rs`, `src/vex/tests.rs`) | Done | - |
+| Structs | User-defined structs | None | Missing | M |
+
+## 4. Python and the expression language
+
+Houdini: Python 3.11 with the full HOM API, Python SOP, Python parameter
+expressions, panels, viewer states, PDG and hapi, plus HScript and a large
+expression library. Stream: an embedded CPython 3.12 interpreter through
+pyo3 (`src/python.rs`), a small `hou` module (`src/hou.py`), a Python SOP and
+Python parameter expressions, plus the older arithmetic expression evaluator
+(`src/expr.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Python runtime | Python 3.11 and 3.10 builds | Embedded CPython 3.12.10 through pyo3, auto-initialised, version shown at start (`src/python.rs`) | Done | - |
+| HOM API | `hou` modules for every context | None | Missing | XL |
+| Python SOP | Script a SOP in Python | Runs once over the input geometry, returns new geometry, traceback in the parameter pane (`src/nodes.rs`, `tests/python/`) | Done | - |
+| Python parameter expressions | Per-parameter language switch | `hou.`, `ch()`, `chs()`, `$F` and `$T` beside the old expressions; inline errors (`src/expr.rs`, `src/python.rs`) | Done | - |
+| Startup scripts | pythonrc.py, ready.py, uiready.py | None | Missing | S |
+| Python panels | Custom Qt panels | None | Missing | L |
+| Python viewer states | `hou.ViewerState`, handles, selectors | None | Missing | XL |
+| hython shell | Standalone Python with HOM | None | Missing | M |
+| PDG Python API | `pdg` module | None | Missing | L |
+| Houdini Engine Python | `hapi` wrapper | None | Missing | XL |
+| HScript | Documented command language | None | Missing | XL |
+| Expression arithmetic | `$F`, `$T`, operators | `$F`, `$T`, `+ - * / % ^`, comparisons (`src/expr.rs`) | Done | - |
+| Global frame variables | `$F`, `$FF`, `$FPS`, `$FSTART`, `$FEND`, `$NFRAMES` | `$F`, `$T` only | Missing | S |
+| Path and environment variables | `$HIP`, `$JOB`, `$HOME`, env | None | Missing | S |
+| Local variables | `$CEX`, `$YMAX`, `$TX`, `@numpt` | Spare parameter names only | Missing | M |
+| Attribute references | `@name` in parameter expressions | None | Missing | M |
+| Expression functions | Hundreds of HScript functions | 16 (`src/expr.rs`) | Missing | L |
+| String and date functions | String, time and matrix functions | None | Missing | M |
+| Custom expression functions | exread-defined functions | None | Missing | M |
+| Expression error reporting | Node error/warning badges | Inline error in the parameter pane | Done | - |
+
+## 5. LOPs and USD (Solaris)
+
+Houdini: Solaris LOP networks on USD 24.03, with stage editing, composition,
+instancing, render settings and Hydra delegates. Stream: a stage exporter
+(`src/stage.rs`) and an ASCII USD mesh importer (`src/import.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| LOP network context | Editable USD stage as a node graph | None | Missing | XL |
+| Stage export from SOPs | Export the display geometry to a stage | Whole display detail exported | Done | - |
+| ASCII USD mesh import | Read an ASCII USD mesh | `.usda` meshes only (`src/import.rs`) | Done | - |
+| Mesh prim authoring | Full Mesh schema | Mesh prim | Done | - |
+| Point instancer authoring | Instancer, clones, prototypes | PointInstancer for point clouds | Done | - |
+| Camera authoring | Camera with aperture and clipping | USD Camera | Done | - |
+| Light authoring | All USD light types | Sphere, Distant and Dome only | Missing | M |
+| Material authoring | One UsdPreviewSurface material | `src/stage.rs` | Done | - |
+| Material networks | MaterialX and UsdShade graphs | None | Missing | XL |
+| Layer composition | Sublayers, references, payloads, variants | Single flat layer | Missing | XL |
+| Stage manager | Prim tree editing, activation, visibility | None | Missing | L |
+| Instancing controls | Prototypes, native instances, clones | PointInstancer only | Missing | L |
+| Render settings LOPs | RenderSettings, RenderProduct, RenderVar | None | Missing | L |
+| Hydra delegate selection | Karma, Storm, third-party | None | Missing | XL |
+| Binary USD | `.usdc`, `.usdz` read and write | ASCII only | Missing | L |
+| Curve, point and volume prims | Native USD schemas | Mesh and PointInstancer only | Missing | L |
+| USD animation | Time samples and animation | None | Missing | L |
+| Units and up axis | Configurable stage metadata | Fixed Y-up, meters | Missing | S |
+| USD Python API | `pxr` modules | None | Missing | L |
+
+## 6. COPs (compositing)
+
+Houdini 20.5 has the legacy COP2 network and the new GPU Copernicus COP
+(beta in 20.5, production work continued in 21). Stream has no image network.
+The Composite View pane is an empty placeholder (`src/panes.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| COP network context | Node graph for 2D/3D image layers | None | Missing | XL |
+| Copernicus COP | GPU, 2D+3D, ONNX, slap comp | None | Missing | XL |
+| Compositing operators | Over, merge, color correct, blur, key | None | Missing | L |
+| 2D and 3D layers | Layer types with depth and geometry | None | Missing | L |
+| GPU rasterizer | Vulkan geometry rasterizer | None | Missing | L |
+| ONNX inference | ML nodes in Copernicus | None | Missing | L |
+| Slap comp viewer | Compare renders beside the viewport | None | Missing | M |
+| COP VEX | VEX generator and filter | None | Missing | L |
+| Image file I/O | EXR and other image input/output | PNG still output only | Missing | M |
+| Composite View pane | Working viewer | Placeholder empty state | Missing | M |
+
+## 7. CHOPs (channels)
+
+Houdini: a CHOP network for channel data, animation layers, audio, device
+input and parameter export. Stream: keyframe curves only (`src/anim.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| CHOP network context | Channel node graph | None | Missing | XL |
+| Channel operators | Math, filter, lag, noise, count, shift | None | Missing | L |
+| CHOP export to parameters | Drive any parameter from a channel | None | Missing | L |
+| Animation layers | Layer CHOP and Animation Layer pane | None | Missing | L |
+| Audio CHOP | Audio input and analysis | None | Missing | M |
+| Device and mocap input | MIDI, OSC, mocap | None | Missing | L |
+| VEX CHOP | Run VEX over channels | None | Missing | L |
+| Clip and sequence tools | Clip Blend, Sequence, Trigger | None | Missing | M |
+| Channel expressions | CHOP local variables and functions | None | Missing | M |
+| CHOP constraints | Constraint networks driving channels | None | Missing | M |
+
+## 8. TOPs and the render farm (PDG)
+
+Houdini: PDG work items, schedulers (Local, HQueue, Deadline, Tractor, Python)
+and farm management. Stream: a command-line single render or USD export
+(`src/main.rs`, `src/headless.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| TOP/PDG network | Work-item graph | None | Missing | XL |
+| Work items and attributes | Typed work items with attributes | None | Missing | XL |
+| Dependencies and partitioning | Partitioners, processors, feedback | None | Missing | L |
+| Local scheduler | In-process and out-of-process local jobs | One synchronous render | Missing | M |
+| HQueue scheduler | Houdini's free farm | None | Missing | L |
+| Deadline and Tractor schedulers | Commercial farm integration | None | Missing | L |
+| Python scheduler | Custom Python scheduler | None | Missing | M |
+| Path mapping and data layers | PDG path map and data layer panes | None | Missing | M |
+| Wedging and caching | Parameter wedges and cached results | None | Missing | L |
+| Farm status and priority | Job states, priorities, retries | None | Missing | M |
+| Render gallery | Background renders with thumbnails | None | Missing | M |
+| Render scheduler pane | Queue and monitor renders | None | Missing | M |
+
+## 9. Materials and shaders
+
+Houdini: Karma CPU and XPU, MaterialX, VOP shader networks, VEX shaders, a
+Vulkan viewport and an OpenGL option. Stream: fixed shading in
+`src/viewport.rs` and `src/render.rs`, per-vertex colour and one image texture.
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Material network context | MAT/VOP shader graphs | None | Missing | XL |
+| Per-vertex colour shading | `Cd` | `geometry.colors` | Done | - |
+| One image texture | Sample one image texture through UV | One PNG/PPM through `uv` | Done | - |
+| USD Preview Surface | UsdPreviewSurface export | `src/stage.rs` | Done | - |
+| MaterialX | `.mtlx` and MtlX VOPs | None | Missing | XL |
+| Principled BRDF | Principled and Karma materials | Fixed diffuse/specular lobe | Missing | L |
+| Layered materials and masks | Layer and mask inputs | None | Missing | L |
+| Texture projections | UV, triplanar, cylindrical | UV only | Missing | M |
+| Normal, bump and displacement | Normal maps and displacement | None | Missing | L |
+| Karma CPU | Production path tracer | Minimal CPU path tracer (`src/render.rs`) | Missing | XL |
+| Karma XPU | GPU and CPU hybrid renderer | None | Missing | XL |
+| Hydra delegate | Render delegate interface | None | Missing | XL |
+| Vulkan viewport | Houdini's Vulkan renderer | wgpu rasterizer (`src/viewport.rs`) | Missing | L |
+| OpenGL viewport option | Houdini GL | None; wgpu chooses a backend | Missing | M |
+| Viewport shadows and AO | Shadows, AO, environment light | Fixed key/fill only | Missing | M |
+| Material library | Material palette and asset browser | Eight Color SOP swatches (`src/panes.rs`) | Missing | L |
+| Texture formats | EXR, HDR, RAT, PIC | PNG and PPM only | Missing | M |
+
+## 10. Render output
+
+Houdini: ROP networks, Mantra, Karma, husk, EXR/deep output, motion blur, DOF,
+render products and farm rendering. Stream: one CPU still renderer writing a
+PNG, with five AOV buffers in memory (`src/render.rs`, `src/headless.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Still renderer | A camera-ray still renderer | CPU ray caster (`src/render.rs`) | Done | - |
+| Path tracing | Secondary bounces in a renderer | CPU path tracer, up to 16 bounces | Done | - |
+| Denoiser | Noise denoiser | Edge-aware denoiser | Done | - |
+| AOV buffers | Utility AOV buffers | Normal, depth, albedo, UV | Done | - |
+| PNG output | Many formats | PNG | Done | - |
+| ROP network | Output node graph | None | Missing | L |
+| EXR and deep output | EXR, deep, multilayer | None | Missing | L |
+| Motion blur | Camera and object blur | None | Missing | L |
+| Depth of field | Physical camera DOF | None | Missing | M |
+| Adaptive sampling | Variance-based sampling | Fixed sample count | Missing | M |
+| Render products and versions | Render Product/Var LOPs, versioning | One beauty file | Missing | M |
+| husk standalone renderer | Command-line USD render | `--render` on a Stream scene | Missing | L |
+| Render farm | HQueue and PDG | None | Missing | XL |
+| Background renders | Render gallery | None | Missing | M |
+| HDR environment light | Dome light with HDR | Constant sky only | Missing | M |
+| Physical camera | Exposure, ISO, shutter | FOV and look-at only | Missing | M |
+| Light sampling | Importance sampling | Per-light sampling | Missing | M |
+| Volumetrics | Volumes in render | None | Missing | XL |
+| Displacement | Render-time displacement | None | Missing | L |
+| Render instancing | Packed and native instances | Point instancer export only | Missing | M |
+| Caustics | Photon and caustic options | None | Missing | L |
+
+## 11. Animation and keyframes
+
+Houdini: keyframes, graph/dopesheet/table editors, channel groups, animation
+layers, CHOP export, constraints and APEX animation. Stream: keyframes,
+smoothstep interpolation, a channel graph, a dope sheet and parameter
+expressions (`src/anim.rs`, `src/panes.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Keyframes on any parameter | Scalar and vector channels | `src/anim.rs` | Done | - |
+| Playbar, range and FPS | Transport, In/Out, FPS | `src/app.rs` | Done | - |
+| Channel graph editor | Graph view with curves | Animation Editor | Done | - |
+| Dope sheet | Key sheet with drag and trim | Dope Sheet pane | Done | - |
+| Smooth interpolation | Interpolation between keys | Smoothstep only | Done | - |
+| Bezier handles and interpolation modes | Editable handles, constant/linear/bezier | None | Missing | M |
+| Channel groups and colors | Grouped channels | None | Missing | S |
+| Table view | Numeric key table | None | Missing | M |
+| Animation layers | Weighted layers and layer keys | None | Missing | L |
+| CHOP export | Channels driving parameters | None | Missing | L |
+| Constraints and parenting | Parent, blend, constraint networks | None | Missing | L |
+| APEX Animate and ragdoll | APEX animation, ragdoll, pose mirror | None | Missing | XL |
+| Motion paths | Editable motion path | None | Missing | M |
+| Time warp and retime | Time warp, retime, playback modes | None | Missing | M |
+| Copy, paste and scale keys | Key editing operations | Add and delete a key only | Missing | S |
+| Audio sync | Audio playback and sync | None | Missing | S |
+
+## 12. UI
+
+Houdini: ten-plus node contexts and about forty panes. Stream: one context
+(SOP) and eleven panes (`Pane` in `src/app.rs`, `src/panes.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| SOP network editor | Full network editor | `src/network.rs` | Done | - |
+| Node info window | Node Info Window | Hover card | Done | - |
+| Network bookmarks | Saved views | Pan and zoom bookmarks | Done | - |
+| Sticky notes and network boxes | Both | `src/graph.rs` | Done | - |
+| Parameter pane and floating parameters | Both | `src/panes.rs` | Done | - |
+| Spare parameters | User parameters | Named scalars | Done | - |
+| Parameter expressions UI | Expression editor | Inline expression fields | Done | - |
+| Dope sheet pane | Yes | New pane | Done | - |
+| UV view pane | UV viewport | New pane | Done | - |
+| Tree view | Scene tree | `src/panes.rs` | Done | - |
+| Geometry spreadsheet | Point/prim/detail tables | Detail, points, vertices, edges | Done | - |
+| Material palette | Material library | Eight swatches that add a Color SOP | Missing | M |
+| Composite View pane | Working viewer | Empty placeholder | Missing | M |
+| Motion FX View pane | Simulation viewer | Empty placeholder | Missing | M |
+| Status bar | Yes | Yes | Done | - |
+| Undo and redo | Yes | Yes | Done | - |
+| Quad view | Yes | Yes | Done | - |
+| Component selection | Five modes | Five modes | Done | - |
+| Radial menu | Yes | Yes | Done | - |
+| Tool palette and shelf | Yes | Shelf tabs | Done | - |
+| OBJ context | Object network | None | Missing | XL |
+| DOP context | Simulation network | None | Missing | XL |
+| VOP context | Shader and VEX networks | None | Missing | XL |
+| LOP context | USD stage network | None | Missing | XL |
+| ROP context | Output network | None | Missing | L |
+| CHOP context | Channel network | None | Missing | XL |
+| COP context | Image network | None | Missing | XL |
+| TOP context | PDG network | None | Missing | XL |
+| APEX context | Rig and animation graph | None | Missing | XL |
+| Node recipes | Quick node presets | None | Missing | M |
+| Bundle list | Named bundles | None | Missing | S |
+| Take list | Takes | None | Missing | M |
+| Render scheduler pane | Queue monitor | None | Missing | M |
+| Performance monitor | Profile and timings | None | Missing | M |
+| Python panel | Custom panels | None | Missing | L |
+| PDG path map and data layer panes | PDG panes | None | Missing | L |
+| Asset browser | HDA and material assets | None | Missing | L |
+| Context view | Mini context map | None | Missing | S |
+| Handle list | Handle manager | None | Missing | S |
+| Houdini hotkey coverage | 68 documented rows | 25 exact and 9 partial (README table) | Missing | L |
+
+## 13. HDA, custom nodes and the plugin SDK
+
+Houdini: HDA/OTL assets with type properties and help, Python-defined nodes and
+states, the C++ HDK, SOHO and Houdini Engine. Stream: Subnet assets with a
+promoted parameter interface saved as JSON (`src/hda.rs`).
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| Promoted parameter interface | HDA parameters | Types, ranges, defaults, bindings | Done | - |
+| Asset save and load | HDA/OTL libraries | `.streamhda` JSON file | Done | - |
+| Parameter interface editor | Type properties | `hda_editor` in `src/panes.rs` | Done | - |
+| Embedded help | Per-parameter and asset help | None | Missing | S |
+| Type properties and labels | Tabs, groups, conditions | Flat list only | Missing | M |
+| Asset library and versioning | Asset manager | None | Missing | L |
+| Python-defined node types | Python SOP and hdaModule | None | Missing | L |
+| Python viewer states | Interactive tools and handles | Only built-in viewport tools | Missing | XL |
+| HDK C++ SDK | Custom SOP/DOP/ROP nodes | None | Missing | XL |
+| Custom viewport hooks | GUI_PrimitiveHook and scene hooks | None | Missing | XL |
+| SOHO scripted output | Scripted render output | None | Missing | L |
+| Houdini Engine and HAPI | Embed Houdini in other apps | None | Missing | XL |
+| SessionSync | Houdini Engine session | None | Missing | XL |
+
+## 14. File formats
+
+Houdini: native bgeo/geo, USD, Alembic, FBX, OBJ, glTF, image formats and
+simulation caches. Stream: six import paths and two geometry export paths.
+
+| Item | Houdini | Stream | Status | Size |
+| --- | --- | --- | --- | --- |
+| OBJ import | Yes | `src/import.rs` | Done | - |
+| STL import | ASCII and binary | `src/import.rs` | Done | - |
+| glTF and GLB import | Yes | `src/import.rs` | Done | - |
+| FBX mesh import | Import FBX mesh geometry | ASCII and binary meshes | Done | - |
+| ASCII USD import | Import an ASCII USD mesh | `.usda` meshes | Done | - |
+| OBJ export | Export OBJ geometry | `src/nodes.rs::to_obj` | Done | - |
+| ASCII USD export | Yes | `src/stage.rs` | Done | - |
+| Scene JSON | Houdini .hip | Stream scene JSON | Done | - |
+| PNG output | Yes | `src/png.rs` | Done | - |
+| PNG and PPM texture read | Yes | `src/render.rs` | Done | - |
+| bgeo, geo and bgeo.sc | Native Houdini geometry | None | Missing | L |
+| Alembic | `.abc` in and out | None | Missing | L |
+| Binary USD | `.usdc` | None | Missing | L |
+| USDZ | `.usdz` | None | Missing | M |
+| VDB | `.vdb` | None | Missing | XL |
+| EXR and HDR images | Yes | None | Missing | M |
+| JPEG, TIFF, RAT and PIC | Yes | None | Missing | M |
+| DOP simulation cache | `.sim` | None | Missing | L |
+| FBX export | Yes | None | Missing | L |
+| glTF export | Yes | None | Missing | L |
+| DXF and RIB export | Yes | None | Missing | M |
+| Image sequences | Yes | Single PNG per render | Missing | M |
+
+---
+
+## Build order
+
+The order is chosen by daily use and by what unblocks the most later work.
+
+| Phase | Work | Why it is here | Size |
+| --- | --- | --- | --- |
+| 1 | Complete VEX: control flow, arrays, types, geometry queries, POP/DOP/CHOP/COP/CVEX contexts, then VOPs | VEX is used in every context and is the cheapest way to make the existing SOPs much deeper | 4-6 turns |
+| 2 | Python 3.11 with HOM, Python SOP, Python parameter expressions, hython | Python is the second most used tool and unlocks scripting, pipelines and custom tools | 5-7 turns |
+| 3 | Simulation depth: DOP network, caching, constraints, POPs, full RBD/Vellum/FLIP/Pyro/MPM | The current solvers are single SOPs without state or constraints, so they cannot make production shots | 8-12 turns |
+| 4 | USD: LOP network, layers, composition, stage manager, USD animation, render settings | The stage export is a dead end today; an editable stage is the pipeline backbone | 6-8 turns |
+| 5 | Materials and render output: VOP/MaterialX shaders, more render AOVs, EXR, motion blur, DOF | Rendering quality is limited by fixed shading and PNG-only output | 5-7 turns |
+| 6 | COPs: compositing network and layer compositing | Needed for slap comps and texture work; not required before shading and render are real | 4-6 turns |
+| 7 | CHOPs and animation layers | Animation needs channel data and layers; it depends on Python and the DOP/CHOP data model | 4-6 turns |
+| 8 | TOPs and the farm: PDG work items, local and HQueue schedulers, caching | Farm work is valuable only after renders and simulations are robust | 5-7 turns |
+| 9 | HDA depth and the SDK: type properties, Python states, HDK plugins, Houdini Engine | Extensibility needs the earlier contexts and a stable node model | 7-10 turns |
+| 10 | File formats and UI parity: bgeo, Alembic, EXR, remaining panes and hotkeys | Broad but lower value than the systems above | 3-5 turns |
+
+## Bottom line
+
+| Area | Done | Missing |
+| --- | --- | --- |
+| SOPs | 15 | 14 |
+| DOPs and simulation | 12 | 17 |
+| VEX | 12 | 11 |
+| Python and expressions | 5 | 15 |
+| LOPs and USD | 6 | 13 |
+| COPs | 0 | 10 |
+| CHOPs | 0 | 10 |
+| TOPs and the farm | 0 | 12 |
+| Materials and shaders | 3 | 14 |
+| Render output | 5 | 16 |
+| Animation | 5 | 11 |
+| UI | 17 | 23 |
+| HDA and SDK | 3 | 10 |
+| File formats | 10 | 12 |
+| **Total** | **93** | **188** |
+
+Total rows: **281**. Done: **93**. Missing: **188**.
+
+The five largest gaps in plain terms:
+
+1. Eight of Houdini's nine node contexts do not exist here: DOP, LOP, VOP,
+   CHOP, COP, TOP, OBJ and APEX. Stream has only the SOP graph.
+2. VEX has types, control flow, arrays, dictionaries, functions, strings and
+   four SOP run modes, but no structs, POP/DOP/CHOP/COP/CVEX contexts, VOPs,
+   shaders, or `neighbours`/`primuv`/`intersect`/`xyzdist` queries.
+3. There is no Python and no HOM. Houdini's main scripting and pipeline layer
+   is absent.
+4. The nine solvers are single SOPs. They have no DOP graph, no constraints,
+   no cached state and no production depth.
+5. Shading and output are fixed: a hemisphere/key shader, one texture, PNG
+   only, no shader graph and no Karma-class renderer.

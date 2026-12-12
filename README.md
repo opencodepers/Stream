@@ -15,7 +15,7 @@ and the result exports as OBJ or saves as plain JSON. Models can be imported fro
 glTF/GLB, FBX and ASCII USD, including by dropping them onto the window. Everything runs in one Rust
 process with an immediate-mode egui interface — no browser, no server, no account.
 
-![The Stream workspace: a shaded torus, SOP network, parameter sliders and a full-width timeline](site/assets/img/hero.png)
+![The Stream workspace: a rigged box bent by the Rig SOP, with the Color output selected and the node network below](site/assets/img/hero.png)
 
 ## Download
 
@@ -44,26 +44,59 @@ On macOS the binary is also unsigned. If Gatekeeper blocks it, run
 
 ## Why Stream
 
-- **The network is the interface.** 507 operators across generators, modifiers and
-  combiners, with ordered inputs, cycle rejection and a single display flag.
+- **The network is the interface.** 523 node kinds: 223 primary nodes plus 300
+  breadth presets that share eight implementations. Ordered inputs, cycle
+  rejection and a single display flag work on all of them.
 - **A real viewport.** Shaded and wireframe display, a ground grid, transform tools,
   orthographic views and framed geometry — rendered with wgpu.
-- **Stills and solvers.** File → Render Still traces the display geometry with shadows,
-  textures, AOVs, anti-aliasing and a denoiser. Particle, Vellum, RBD, FLIP and Pyro SOPs
-  run on the timeline with manual-time overrides.
+- **Stills, a path tracer and solvers.** File → Render Still traces the display geometry
+  with shadows, textures, AOVs, anti-aliasing and a denoiser; Path trace adds secondary
+  bounces. Particle, Vellum, RBD, FLIP, Pyro and Wire SOPs run on the timeline with
+  manual-time overrides. MPM, FEM, Crowd and Rig are SOPs, and so are Ocean and Hair Guides.
 - **A timeline with room.** Transport, current frame, playback mode, In/Out range, FPS and
   a full-width ruler. Keys appear on the ruler and scrub with it.
 - **Bring your own models.** A File SOP reads OBJ, ASCII/binary STL, glTF 2.0 (embedded,
   external or GLB), ASCII/binary FBX meshes and ASCII USD (`.usda`). Drag a model onto the window and it lands
   set as the display operator, ready for Transform, Subdivide and Merge.
 - **Plain files.** Scene JSON at schema version 2, OBJ export with positions, vertex
-  colors, normals and triangle faces, ASCII USD export with normals and a preview material,
-  and `.streamhda` HDA assets with promoted parameters.
+  colors, normals and triangle faces, ASCII USD stage export with a mesh or point instancer,
+  camera, lights and a preview material, and `.streamhda` HDA assets with promoted parameters.
+- **Expressions and inspection.** A parameter can carry an expression such as
+  `sin($F * 0.1) * amp`, where `amp` is a spare parameter on the node. Hover a
+  node for its info popup, save network views as bookmarks, and open the Dope
+  Sheet for keys or the UV View for the `uv` layout.
 - **One visual language.** The same hexagon-and-play Stream mark is used by the title bar,
   window icon, taskbar icon and website; every other toolbar and pane icon is a Lucide icon
   on a shared grid with one border and spacing system.
-- **A small codebase.** Twenty-seven product modules plus a test-only UI harness,
+- **A small codebase.** Thirty product modules plus a test-only UI harness,
   no plugin runtime and no external renderer.
+
+## Gallery
+
+**FEM soft body.** A sphere is embedded in a tetrahedral lattice, falls under gravity
+and flattens on the studio floor. The solved lattice is mapped back onto the surface.
+
+![FEM soft body falling and flattening on the floor](site/assets/img/gallery-fem.png)
+
+**MPM snow.** 2,400 material-point particles carry a scale attribute. Copy to Points
+instances a sphere on every particle, so the packed snow reads as individual grains.
+
+![MPM snow grains instanced on material points](site/assets/img/gallery-mpm.png)
+
+**Path-traced studio.** The same studio scene through the path tracer at 48 samples per
+pixel and four bounces, with next-event estimation and indirect light from the floor.
+
+![Path-traced studio scene with a FEM ball and a rigged tower](site/assets/img/gallery-path.png)
+
+**USD stage.** File → Export USD Stage writes the scene as ASCII `.usda`; this image
+opens that stage again through a File SOP and renders the imported geometry.
+
+![The exported USD stage imported back through a File SOP](site/assets/img/gallery-usd.png)
+
+**Crowd.** Fifty steering agents walk toward a goal with separation forces; Copy to Points
+instances a tube body on every agent.
+
+![Crowd agents walking toward a goal, instanced with Copy to Points](site/assets/img/gallery-crowd.png)
 
 ## Build from source
 
@@ -153,9 +186,14 @@ cargo run --release -- --help
 
 # capture the window to a PNG at frame 60 and exit
 cargo run --release -- --shot frame.png --frame 60
+
+# open a demo scene, then capture it
+cargo run --release -- --scene assets/demos/crowd.json --shot frame.png --frame 60
 ```
 
-`--shot` still needs a GPU and a window server. For headless Linux, run under Xvfb with a
+`--scene` opens a scene JSON at launch. The examples in `assets/demos/` cover the MPM,
+FEM, Crowd and Rig systems (`snow_grains.json`, `still.json`, `usd.json`, `crowd.json`),
+and `--export-usd` writes the same scene as an ASCII stage. `--shot` still needs a GPU and a window server. For headless Linux, run under Xvfb with a
 software Vulkan driver such as lavapipe.
 
 `--export-icons` rewrites `assets/stream.ico` from the same vector mark the title bar
@@ -177,6 +215,7 @@ show the product name.
 | `src/hda.rs` | Digital asset parameter interface: promoted parameters, types and child bindings. |
 | `src/sop_ops.rs`, `src/sop_curves2.rs`, `src/sop_attrs2.rs`, `src/sop_deform2.rs` | Curve, polygon, attribute, group, deformer and UV operators. |
 | `src/sop_extra.rs` | Shared helpers and dispatch for the second SOP batch. |
+| `src/sop_labs.rs` | Half-edge topology, mesh repair, Catmull-Clark, UV packing, heightfields and erosion. |
 | `src/import.rs` | OBJ, STL, glTF/GLB, FBX and USD importers. |
 | `src/text.rs` | Font SOP outline extraction, tessellation and extrusion. |
 | `src/geometry.rs` | Mesh generation, bounds, winding and OBJ parsing. |
@@ -205,7 +244,7 @@ python3 -m http.server 3000 --directory site
 ```
 
 - `site/index.html` — product landing page
-- `site/docs/index.html` — reference covering the workspace, all 507 operators, viewport,
+- `site/docs/index.html` — reference covering the workspace, all 523 node kinds, viewport,
   network, animation, files, shortcuts, CLI, architecture and current limits
 
 The site is not deployed by the build. Point any static host at `site/` when you want it
@@ -219,20 +258,24 @@ and six light types: point, spot, distant, area, ambient and environment). Those
 entries create their real node when clicked or dragged onto the Network, and up to four scene
 lights are evaluated at once.
 
-Measured against Houdini's documented surface on 2026-12-09, Stream covers about 28%.
-The counted table, weights and reproduction steps are in [docs/PARITY.md](docs/PARITY.md).
+The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
+lists 281 capabilities: **93 done** and **188 missing**, each with the Stream file or the
+missing system and a rough size. It also replaces the old percentage score, which was
+based on an unverifiable node count.
 
-Solver and data-model contexts that Stream does not implement (including LOP/USD, MPM,
-rigging, viscous, ocean, DOP, FEM, Wires, crowd and Driven) open their nearest real SOP
-toolshelf and name the missing solver or data model. The Vellum context now opens the
-Vellum cloth SOP. The reference-only shelf entries state what they need and never create a
-fake node: Curve Bezier needs an editable Bezier-curve SOP, Draw Curve needs an interactive
-viewport curve tool, Geometry Light needs mesh-area light sampling, Volume Light needs a
+MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
+with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no
+LOP context; its shelf entry opens a SOP shelf. File → Export USD Stage writes a real
+stage with a mesh or point instancer, camera, lights and a preview material, but the stage
+is not editable. Viscous, DOP and Driven still name the solver or data model they lack.
+The reference-only shelf entries state what they need and never create a fake node: Curve
+Bezier needs an editable Bezier-curve SOP, Draw Curve needs an interactive viewport curve
+tool, Geometry Light needs mesh-area light sampling, Volume Light needs a
 participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light
 needs a photon/caustic pass, and Portal Light needs portal importance sampling.
 
-There is no shader authoring, path tracer or asset manager; the offline renderer has no
-materials beyond vertex colour and an image texture. The JSON schema is
+There is no shader graph, VOP network or asset manager. The path tracer uses vertex
+colour and one image texture, not a material graph. The JSON schema is
 versioned, but UI and parameters can still change. Scene open accepts Stream JSON only. Model
 import goes through a File SOP and reads geometry only: materials, textures, skinning, cameras
 and animation in an FBX or glTF file are not imported. FBX support covers model meshes and
