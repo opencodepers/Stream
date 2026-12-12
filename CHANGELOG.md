@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The material and shader system. A material is our own graph of nodes that run
+  per pixel (`src/shader.rs`): seventeen kinds (Constant, Parameter, Dot, Cross,
+  Normalize, Mix, Multiply, Add, Pow, Noise, Checker, UV Lookup, Fresnel, Normal
+  Map, Bump, Principled and Output), compiled into an ordered program and
+  evaluated at a point with its position, normal, view direction, UV and tangent
+  frame. The Principled node carries base colour, roughness, metallic, specular,
+  emission and opacity, and shading is Lambert diffuse plus a GGX specular lobe
+  with Schlick Fresnel, so a half grey surface facing one unit light gives
+  exactly 0.5 and sixty degrees off gives half of that. A new
+  `src/matrender.rs` shades real geometry: a camera, a flat triangle list, a BVH,
+  Moller-Trumbore, one ray per pixel, two directional lights, a linear float
+  frame written to PNG with no tone map so 0.5 is byte 128. The `Material` LOP
+  node writes the USD shape, a `Material` prim with a `Shader` prim,
+  `outputs:surface` and the UsdPreviewSurface inputs, plus the graph itself in
+  `string stream:shader`, and `scene_from_stage` shades each prim through its
+  `material:binding`, with a default for a prim that has none. A Material
+  Network SOP node and pane author the graph with a shaded sphere preview.
+  `--mat-render` shades cooked SOP geometry, `--mat-stage` shades a LOP stage and
+  `--mat-bench` times both. Twelve unit tests, five renderer tests and fifteen
+  scenario files in `tests/mat/` check real numbers, including a quad that fills
+  the frame as 0.5 in every pixel. `docs/MATERIALS.md` covers it and
+  `docs/PARITY.md` is now 125 done and 176 missing.
 - The COP network and an image model of our own. A COP Network SOP node holds
   an ordered graph of image operators in a text parameter. An image is a
   width, a height, a sample depth and a list of planes; a plane is one name and

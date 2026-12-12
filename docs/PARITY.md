@@ -329,27 +329,37 @@ and farm management. Stream: a command-line single render or USD export
 ## 9. Materials and shaders
 
 Houdini: Karma CPU and XPU, MaterialX, VOP shader networks, VEX shaders, a
-Vulkan viewport and an OpenGL option. Stream: fixed shading in
-`src/viewport.rs` and `src/render.rs`, per-vertex colour and one image texture.
+Vulkan viewport and an OpenGL option. Stream: a graph of 17 shading nodes that
+run per pixel (`src/shader.rs`), a CPU ray tracer that shades SOP geometry and a
+LOP stage through it (`src/matrender.rs`), per-vertex colour and one viewport
+image texture.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| Material network context | MAT/VOP shader graphs | None | Missing | XL |
+| Material network context | MAT/VOP shader graphs | A MAT context: a Material Network SOP node holds a shading graph, `src/shader.rs` compiles it to an ordered program of 17 node kinds and a Material Network pane edits it (`tests/mat/`, `src/mat_scenarios.rs`) | Done | - |
 | Per-vertex colour shading | `Cd` | `geometry.colors` | Done | - |
 | One image texture | Sample one image texture through UV | One PNG/PPM through `uv` | Done | - |
-| USD Preview Surface | UsdPreviewSurface export | `src/stage.rs` | Done | - |
+| USD Preview Surface | UsdPreviewSurface export | A `Material` prim with a `Shader` prim, `outputs:surface` and the diffuse colour, roughness, metallic, specular, emission and opacity inputs (`tests/mat/stage_two_materials.json`) | Done | - |
+| Material binding | `material:binding` and a renderer that walks the stage | Assign Material writes the relationship and the renderer shades each prim with its own material, or with the default when it has none (`tests/mat/stage_two_materials.json`) | Done | - |
+| Principled BRDF | Principled and Karma materials | Base colour, roughness, metallic, specular, emission and opacity: Lambert diffuse and a GGX specular lobe with Schlick Fresnel (`tests/mat/metallic_highlight.json`) | Done | - |
+| Normal maps and bump | Normal maps and bump | A Normal Map node from a tangent-space colour, and a Bump node that tilts the normal from the height gradient (`tests/mat/normal_map.json`, `tests/mat/bump_tilt.json`) | Done | - |
 | MaterialX | `.mtlx` and MtlX VOPs | None | Missing | XL |
-| Principled BRDF | Principled and Karma materials | Fixed diffuse/specular lobe | Missing | L |
+| Texture sampling in a shader | File and texture nodes in a shader | None; the only lookup is the 2x2 colour table of the UV Lookup node | Missing | L |
+| Displacement | Displacement and subdivision | None | Missing | M |
+| IOR glass and refraction | Glass, IOR and transmission | None | Missing | L |
+| Subsurface scattering | SSS | None | Missing | L |
+| Sheen, clearcoat and thin film | Extra reflection lobes | None | Missing | M |
 | Layered materials and masks | Layer and mask inputs | None | Missing | L |
-| Texture projections | UV, triplanar, cylindrical | UV only | Missing | M |
-| Normal, bump and displacement | Normal maps and displacement | None | Missing | L |
-| Karma CPU | Production path tracer | Minimal CPU path tracer (`src/render.rs`) | Missing | XL |
+| Shading node set depth | Subnets, ramps, light path, AO, wireframe | 17 node kinds, with no subnet, ramp, texture sample, light path, AO or wireframe node | Missing | L |
+| Texture projections | UV, triplanar, cylindrical | UV and the tangent frame only | Missing | M |
+| Per-prim material overrides | Material variants and overrides | None | Missing | M |
+| Material library | Material palette and asset browser | Eight Color SOP swatches (`src/panes.rs`) | Missing | L |
+| Karma CPU | Production path tracer | A CPU ray tracer (`src/matrender.rs`): one ray per pixel, two directional lights, no global illumination | Missing | XL |
 | Karma XPU | GPU and CPU hybrid renderer | None | Missing | XL |
 | Hydra delegate | Render delegate interface | None | Missing | XL |
 | Vulkan viewport | Houdini's Vulkan renderer | wgpu rasterizer (`src/viewport.rs`) | Missing | L |
 | OpenGL viewport option | Houdini GL | None; wgpu chooses a backend | Missing | M |
 | Viewport shadows and AO | Shadows, AO, environment light | Fixed key/fill only | Missing | M |
-| Material library | Material palette and asset browser | Eight Color SOP swatches (`src/panes.rs`) | Missing | L |
 | Texture formats | EXR, HDR, RAT, PIC | PNG and PPM only | Missing | M |
 
 ## 10. Render output
@@ -439,6 +449,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
+| MAT context | Shading network | A Material Network pane: a shaded sphere preview of the graph, the node list with each node's wires, the selected node's type, name, inputs and values, and the value that node gives at a point on the preview sphere (`src/panes.rs`, `src/shader.rs`, `src/matrender.rs`) | Done | - |
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
@@ -540,15 +551,15 @@ The order is chosen by daily use and by what unblocks the most later work.
 | COPs | 4 | 8 |
 | CHOPs | 3 | 8 |
 | TOPs and the farm | 0 | 12 |
-| Materials and shaders | 3 | 14 |
+| Materials and shaders | 7 | 18 |
 | Render output | 5 | 16 |
 | Animation | 6 | 10 |
-| UI | 23 | 18 |
+| UI | 24 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **120** | **172** |
+| **Total** | **125** | **176** |
 
-Total rows: **292**. Done: **120**. Missing: **172**.
+Total rows: **301**. Done: **125**. Missing: **176**.
 
 The five largest gaps in plain terms:
 
@@ -566,5 +577,6 @@ The five largest gaps in plain terms:
    has no constraints, no gas fields, one solver per object kind and no VEX
    microsolver, and the POP network has six nodes and no VEX or particle
    collision.
-5. Shading and output are fixed: a hemisphere/key shader, one texture, PNG
-   only, no shader graph and no Karma-class renderer.
+5. Materials are a graph of 17 nodes that run per pixel, but there is no
+   texture sampling inside a shader, no MaterialX, no IOR glass, no subsurface,
+   no layers and no Karma-class renderer; output is still PNG only.

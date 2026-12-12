@@ -329,6 +329,20 @@ by more than half a level. The pane shows the picture with its resolution and pl
 the value under the cursor. See [docs/COP.md](docs/COP.md). It reads and writes 8-bit
 PNG only: no EXR, no 16-bit PNG, no image sequence and no GPU.
 
+The **Material Network** node is a shading graph that runs per pixel. A material is a
+graph of 17 node kinds (Constant, Parameter, Dot, Cross, Normalize, Mix, Multiply, Add,
+Pow, Noise, Checker, UV Lookup, Fresnel, Normal Map, Bump, Principled and Output) that
+`src/shader.rs` compiles into an ordered program and evaluates at a point, given its
+position, normal, view direction, UV and tangent frame. The Principled node holds base
+colour, roughness, metallic, specular, emission and opacity, and the light model is
+Lambert diffuse plus a GGX lobe with Schlick Fresnel, so a half grey surface facing one
+unit light gives exactly 0.5 and a light sixty degrees off gives half of that. The pane
+previews the graph on a shaded sphere and prints the selected node's value;
+`--mat-render <png>` shades the SOP geometry into a PNG, and `--mat-stage <png>` shades a
+LOP stage prim by prim through its `material:binding`. See
+[docs/MATERIALS.md](docs/MATERIALS.md). It samples no texture files, and has no
+MaterialX, no IOR glass, no subsurface, no shadows and no GPU.
+
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. File → Export
 USD Stage writes the display geometry as a stage with a camera, lights and a preview
@@ -339,8 +353,9 @@ tool, Geometry Light needs mesh-area light sampling, Volume Light needs a
 participating-volume pass, GL Light needs Houdini's GL light shader model, Caustic Light
 needs a photon/caustic pass, and Portal Light needs portal importance sampling.
 
-There is no shader graph, VOP network or asset manager. The path tracer uses vertex
-colour and one image texture, not a material graph. The JSON schema is
+There is no asset manager. The viewport and the quick-render path tracer still use
+vertex colour and one image texture; the material graph shades in the offscreen material
+renderer only, with no shadows, no global illumination and no texture sampling. The JSON schema is
 versioned, but UI and parameters can still change. Scene open accepts Stream JSON only. Model
 import goes through a File SOP and reads geometry only: materials, textures, skinning, cameras
 and animation in an FBX or glTF file are not imported. FBX support covers model meshes and
