@@ -1,0 +1,11 @@
+{
+  "op": "wire_collider",
+  "segments": 8,
+  "time": 1.5,
+  "gravity": -9.8,
+  "stiffness": 1.0,
+  "iterations": 8,
+  "elasticity": 1.0,
+  "radius": 0.5,
+  "center": [0.0, 1.0, 0.0]
+}

@@ -1,0 +1,11 @@
+{
+  "op": "wire_plasticity",
+  "segments": 8,
+  "time": 2.0,
+  "gravity": -20.0,
+  "stiffness": 0.5,
+  "iterations": 8,
+  "elasticity": 0.2,
+  "plasticity": 1.0,
+  "min_rest": 0.26
+}

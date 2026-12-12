@@ -1,0 +1,11 @@
+{
+  "op": "ripple_damping",
+  "resolution": 48,
+  "time": 1.0,
+  "live_damping": 1.0,
+  "damped_damping": 0.9,
+  "size": 4.0,
+  "speed": 4.0,
+  "source_radius": 0.3,
+  "amplitude": 1.0
+}

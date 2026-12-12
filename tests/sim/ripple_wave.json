@@ -1,0 +1,11 @@
+{
+  "op": "ripple_wave",
+  "resolution": 64,
+  "time": 0.5,
+  "size": 4.0,
+  "speed": 4.0,
+  "damping": 0.985,
+  "source_radius": 0.3,
+  "amplitude": 1.0,
+  "min_centre_height": 0.001
+}

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::geometry::Geometry;
 use crate::nodes::Values;
@@ -1035,6 +1035,132 @@ fn project(velocity: &mut [Vec3], grid: &Grid, iterations: usize) {
     }
 }
 
+// ---- ripple solver ------------------------------------------------------------
+
+/// A damped 2D wave equation on a square heightfield. Input points act as
+/// sources; with no input, one source sits at the centre. The solver
+/// sub-steps to keep the wave speed stable at every resolution.
+pub fn ripple(input: Option<&Geometry>, p: &Values) -> Geometry {
+    let time = p.f(0).max(0.0);
+    let resolution = p.iv(1).clamp(16, 256) as usize;
+    let size = p.f(2).clamp(0.5, 20.0);
+    let speed = p.f(3).clamp(0.1, 30.0);
+    let damping = p.f(4).clamp(0.8, 1.0);
+    let source_radius = p.f(5).clamp(0.05, 2.0);
+    let amplitude = p.f(6).clamp(0.0, 10.0);
+
+    let sources: Vec<Vec2> = match input.filter(|geo| !geo.positions.is_empty()) {
+        Some(geometry) => geometry
+            .positions
+            .iter()
+            .map(|position| Vec2::new(position.x, position.z))
+            .collect(),
+        None => vec![Vec2::ZERO],
+    };
+    let spacing = size / (resolution.saturating_sub(1)) as f32;
+    let dt = 1.0 / 60.0;
+    // A five-point Laplacian is stable while c*dt/spacing stays below 0.7.
+    let substeps = (speed * dt / (spacing * 0.5)).ceil().max(1.0) as usize;
+    let sub_dt = dt / substeps as f32;
+    let coefficient = speed * speed * sub_dt * sub_dt / (spacing * spacing);
+    let steps = (time * 60.0).ceil().clamp(0.0, 600.0) as usize;
+
+    let mut height = vec![0.0f32; resolution * resolution];
+    let mut velocity = vec![0.0f32; resolution * resolution];
+    for _ in 0..steps {
+        for _ in 0..substeps {
+            for source in &sources {
+                let centre = (resolution as f32 - 1.0) * 0.5;
+                let min_x = (source.x / spacing + centre).floor() as isize - 2;
+                let max_x = (source.x / spacing + centre).ceil() as isize + 2;
+                let min_z = (source.y / spacing + centre).floor() as isize - 2;
+                let max_z = (source.y / spacing + centre).ceil() as isize + 2;
+                for z in min_z.max(1)..=max_z.min(resolution as isize - 2) {
+                    for x in min_x.max(1)..=max_x.min(resolution as isize - 2) {
+                        let px = (x as f32 - (resolution as f32 - 1.0) * 0.5) * spacing;
+                        let pz = (z as f32 - (resolution as f32 - 1.0) * 0.5) * spacing;
+                        let distance = Vec2::new(px - source.x, pz - source.y).length();
+                        let falloff =
+                            (-(distance * distance) / (source_radius * source_radius)).exp();
+                        height[(z as usize) * resolution + x as usize] +=
+                            amplitude * falloff * sub_dt;
+                    }
+                }
+            }
+            for z in 1..resolution - 1 {
+                for x in 1..resolution - 1 {
+                    let index = z * resolution + x;
+                    let laplacian = height[index - 1]
+                        + height[index + 1]
+                        + height[index - resolution]
+                        + height[index + resolution]
+                        - 4.0 * height[index];
+                    velocity[index] = (velocity[index] + coefficient * laplacian) * damping;
+                }
+            }
+            for index in 0..height.len() {
+                height[index] += velocity[index];
+            }
+            // Fixed edges reflect the wave back into the field.
+            for x in 0..resolution {
+                height[x] = 0.0;
+                velocity[x] = 0.0;
+                let bottom = (resolution - 1) * resolution + x;
+                height[bottom] = 0.0;
+                velocity[bottom] = 0.0;
+            }
+            for z in 0..resolution {
+                let left = z * resolution;
+                let right = left + resolution - 1;
+                height[left] = 0.0;
+                velocity[left] = 0.0;
+                height[right] = 0.0;
+                velocity[right] = 0.0;
+            }
+        }
+    }
+
+    let mut out = Geometry::with_capacity(
+        resolution * resolution,
+        (resolution - 1) * (resolution - 1) * 2,
+    );
+    for z in 0..resolution {
+        for x in 0..resolution {
+            let position = Vec3::new(
+                (x as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
+                height[z * resolution + x],
+                (z as f32 - (resolution as f32 - 1.0) * 0.5) * spacing,
+            );
+            let value = height[z * resolution + x];
+            let color = Vec3::new(0.12, 0.32, 0.65)
+                .lerp(Vec3::new(0.55, 0.82, 1.0), value.clamp(0.0, 1.0) * 0.75);
+            out.add_point(position, Vec3::Y, color, 1.0);
+        }
+    }
+    let stride = resolution as u32;
+    for z in 0..resolution as u32 - 1 {
+        for x in 0..resolution as u32 - 1 {
+            let a = z * stride + x;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            out.add_tri(a, b, d);
+            out.add_tri(a, d, c);
+        }
+    }
+    out.attributes
+        .floats
+        .insert("height".to_string(), height.clone());
+    out.attributes
+        .floats
+        .insert("ripple".to_string(), height.clone());
+    out.attributes
+        .floats
+        .insert("wave_velocity".to_string(), velocity);
+    out.compute_normals();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,5 +1406,64 @@ mod tests {
         project(&mut velocity, &grid, 120);
         let after = divergence(&velocity);
         assert!(after < before * 0.7, "divergence {before} -> {after}");
+    }
+    #[test]
+    fn ripple_sends_a_wave_out_from_the_source() {
+        use crate::nodes::{Value, Values};
+        let params = Values(vec![
+            Value::Float(0.5),
+            Value::Int(64),
+            Value::Float(4.0),
+            Value::Float(4.0),
+            Value::Float(0.985),
+            Value::Float(0.3),
+            Value::Float(1.0),
+            Value::Bool(false),
+        ]);
+        let out = ripple(None, &params);
+        assert_eq!(out.point_count(), 64 * 64);
+        assert_eq!(out.tri_count(), 63 * 63 * 2);
+        let height = out
+            .attributes
+            .floats
+            .get("ripple")
+            .expect("ripple attribute");
+        let centre = 32 * 64 + 32;
+        assert!(height[centre] > 0.001, "centre {}", height[centre]);
+        let away = (0..height.len()).any(|index| {
+            let x = (index % 64) as f32;
+            let z = (index / 64) as f32;
+            let distance = ((x - 31.5).powi(2) + (z - 31.5).powi(2)).sqrt() * (4.0 / 63.0);
+            distance > 0.4 && height[index].abs() > 1e-4
+        });
+        assert!(away, "no wave outside the source");
+        assert_eq!(out.positions[0].y, 0.0, "fixed edge");
+    }
+
+    #[test]
+    fn ripple_respects_damping() {
+        use crate::nodes::{Value, Values};
+        let make = |damping: f32| {
+            Values(vec![
+                Value::Float(1.0),
+                Value::Int(48),
+                Value::Float(4.0),
+                Value::Float(4.0),
+                Value::Float(damping),
+                Value::Float(0.3),
+                Value::Float(1.0),
+                Value::Bool(false),
+            ])
+        };
+        let live = ripple(None, &make(1.0));
+        let damped = ripple(None, &make(0.9));
+        let energy = |geo: &Geometry| {
+            geo.attributes.floats["wave_velocity"]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+        };
+        assert!(energy(&damped) < energy(&live));
+        assert!(energy(&damped) > 0.0);
     }
 }
