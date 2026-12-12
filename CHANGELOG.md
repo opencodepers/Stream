@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The CHOP network. A CHOP Network SOP node holds an ordered graph of channel
+  operators, and every channel has a name, a sample rate and a sample array, so
+  a channel is a signal over time and not one number. The graph is compiled once
+  into a topological order and cooked over the whole sample range; loops are
+  refused. Eleven nodes ship: Constant, Wave (sine, square, triangle with
+  amplitude, period and phase), Noise (smooth, deterministic, seeded), Math (add,
+  multiply, sine, clamp, fit range), Lag (a first order filter from rest), Slope,
+  Trigger (a pulse at a threshold crossing), Merge, Switch, Resample and
+  Animation. The output channels are published after every cook, and the existing
+  channel reference reads them: a parameter expression `ch("wave")` returns the
+  sample at the current frame, so a wave into a Transform's Translate cooked at
+  frame 1 and frame 12 moves the points by 0 and 0.517638, which is the hand
+  computed sine. `ch()` also still reads spare parameters, and only `hou.` and
+  `chs()` need Python now. The Animation node reads the app's own keyframes by
+  `node.parameter`, so a channel graph and the playbar share one set of keys. A
+  CHOP Network pane prints the channels with their rate, count and first samples,
+  lists the nodes, edits the selected node's channel name, inputs and values,
+  picks the output node and shows every published channel name. Eight unit tests
+  in `src/chop.rs`, eleven scenario files in `tests/chop/`, a `--chop-bench` run
+  and `docs/CHOP.md` cover it: ten nodes and four channels at 240 samples cook in
+  0.08-0.11 ms. `docs/PARITY.md` is now 111 done and 177 missing.
 - The VOP network. A VOP Network SOP node holds a graph of typed nodes and wires
   in a text parameter, so it saves and reopens with the scene. The graph is
   compiled once into a topological order and then run for every point or every

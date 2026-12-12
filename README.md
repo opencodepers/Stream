@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 287 capabilities: **106 done** and **181 missing**, each with the Stream file or the
+lists 288 capabilities: **111 done** and **177 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -296,6 +296,18 @@ named input attribute per point so a graph works on any geometry, and it writes 
 pane prints the result, lists the nodes, edits the selected node's type, parameters and
 wires, and adds nodes. See [docs/VOP.md](docs/VOP.md). It has no VEX code generation, no
 wrangle node and no shading VOP.
+
+The **CHOP Network** node is a real channel network: a graph of channel operators
+where every channel has a name, a sample rate and a sample array. It ships 11 nodes
+(Constant, Wave, Noise, Math, Lag, Slope, Trigger, Merge, Switch, Resample and Animation),
+it compiles the graph into order and cooks it over the whole sample range, and it
+publishes its output channels so a parameter expression can read them with `ch("wave")`.
+So a wave moves a Transform over the timeline and two frames give two geometries, and the
+Animation node reads the app's own keyframes instead of a second animation system. Its
+pane prints the channels with their rate and samples, lists the nodes, edits the selected
+node's name, inputs and values, picks the output node and shows the published names. See
+[docs/CHOP.md](docs/CHOP.md). It has no audio, device, layer, VEX or count operator, and
+no channel editor.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. There is no

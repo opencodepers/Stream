@@ -70,9 +70,9 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**15 UI panes**; **1 node context** (SOP, with DOP, POP, FEM and VOP network
-nodes that hold solver objects, particles, tetrahedral bodies and node graphs);
-**265 tests**.
+**16 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP and CHOP
+network nodes that hold solver objects, particles, tetrahedral bodies, node
+graphs and channel graphs); **275 tests**.
 
 ---
 
@@ -281,13 +281,15 @@ The Composite View pane is an empty placeholder (`src/panes.rs`).
 ## 7. CHOPs (channels)
 
 Houdini: a CHOP network for channel data, animation layers, audio, device
-input and parameter export. Stream: keyframe curves only (`src/anim.rs`).
+input and parameter export. Stream: keyframe curves (`src/anim.rs`) plus one
+CHOP Network SOP node with eleven channel operators.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| CHOP network context | Channel node graph | None | Missing | XL |
-| Channel operators | Math, filter, lag, noise, count, shift | None | Missing | L |
-| CHOP export to parameters | Drive any parameter from a channel | None | Missing | L |
+| CHOP network context | Channel node graph | One CHOP Network SOP node holding an ordered graph of channel operators: every channel has a name, a sample rate and a sample array, compiled into a topological order and cooked over the whole range at once (`src/chop.rs`, `tests/chop/*.json`, `docs/CHOP.md`) | Done | - |
+| Channel operators | Math, filter, lag, noise, count, shift | Eleven real operators: Constant, Wave (sine, square, triangle), Noise (seeded), Math (add, multiply, sine, clamp, fit range), Lag, Slope, Trigger, Merge, Switch, Resample, Animation (`src/chop.rs`, `tests/chop/wave_shapes.json`, `math_fit.json`, `lag_slope_trigger.json`, `merge_switch.json`) | Done | - |
+| CHOP node library | About 100 channel operators | Eleven of them; no Count, Shift, Trim, Sequence, Sort, Record, Limit, Hold, Logic, Filter, Cycle or Audio node, and no channel editor | Missing | M |
+| CHOP export to parameters | Drive any parameter from a channel | A published channel is read by the existing channel reference: a parameter expression `ch("wave")` returns the sample at the current frame, so a wave moves a transform over the timeline (`src/chop.rs`, `src/expr.rs`, `tests/chop/two_frames.json`, `export_channel.json`) | Done | - |
 | Animation layers | Layer CHOP and Animation Layer pane | None | Missing | L |
 | Audio CHOP | Audio input and analysis | None | Missing | M |
 | Device and mocap input | MIDI, OSC, mocap | None | Missing | L |
@@ -391,7 +393,7 @@ expressions (`src/anim.rs`, `src/panes.rs`).
 | Channel groups and colors | Grouped channels | None | Missing | S |
 | Table view | Numeric key table | None | Missing | M |
 | Animation layers | Weighted layers and layer keys | None | Missing | L |
-| CHOP export | Channels driving parameters | None | Missing | L |
+| CHOP export | Channels driving parameters | A wave into a Transform's Translate through `ch("wave")`, cooked at frames 1 and 12 (`tests/chop/two_frames.json`); the Animation CHOP reads the app's own keyframes (`tests/chop/animation_keys.json`) | Done | - |
 | Constraints and parenting | Parent, blend, constraint networks | None | Missing | L |
 | APEX Animate and ragdoll | APEX animation, ragdoll, pose mirror | None | Missing | XL |
 | Motion paths | Editable motion path | None | Missing | M |
@@ -432,7 +434,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
 | LOP context | USD stage network | None | Missing | XL |
 | ROP context | Output network | None | Missing | L |
-| CHOP context | Channel network | None | Missing | XL |
+| CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
 | COP context | Image network | None | Missing | XL |
 | TOP context | PDG network | None | Missing | XL |
 | APEX context | Rig and animation graph | None | Missing | XL |
@@ -529,24 +531,24 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 6 | 13 |
 | COPs | 0 | 10 |
-| CHOPs | 0 | 10 |
+| CHOPs | 3 | 8 |
 | TOPs and the farm | 0 | 12 |
 | Materials and shaders | 3 | 14 |
 | Render output | 5 | 16 |
-| Animation | 5 | 11 |
-| UI | 20 | 21 |
+| Animation | 6 | 10 |
+| UI | 21 | 20 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **106** | **181** |
+| **Total** | **111** | **177** |
 
-Total rows: **287**. Done: **106**. Missing: **181**.
+Total rows: **288**. Done: **111**. Missing: **177**.
 
 The five largest gaps in plain terms:
 
-1. Six of Houdini's nine node contexts do not exist here: LOP, CHOP, COP,
-   TOP, OBJ and APEX. DOP, POP, FEM and VOP exist as one SOP node each, with
-   their own objects, particles, bodies or node graph, not as separate graph
-   contexts.
+1. Five of Houdini's nine node contexts do not exist here: LOP, COP, TOP, OBJ
+   and APEX. DOP, POP, FEM, VOP and CHOP exist as one SOP node each, with their
+   own objects, particles, bodies, node graphs or channel graphs, not as
+   separate graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks
