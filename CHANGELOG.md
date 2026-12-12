@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- The COP network and an image model of our own. A COP Network SOP node holds
+  an ordered graph of image operators in a text parameter. An image is a
+  width, a height, a sample depth and a list of planes; a plane is one name and
+  one float sample per pixel, so R, G, B, A and extra planes such as depth and
+  mask all travel through a filter. The depths are 8-bit, where a sample sits on
+  the 1/255 grid, and 32-bit float, which is the depth the cook always runs in:
+  an 8-bit PNG is read onto the grid, filtered in float, and quantised only on
+  write. Fourteen nodes ship: Constant, Ramp, Noise, File, ROP File Output,
+  Color Correct, Blur, Composite (over, add, multiply and screen with a straight
+  alpha), Transform 2D, Crop, Resize, Switch, Merge and Subnet. `src/png.rs` now
+  reads 8-bit PNG as well as writing it, so a File node reads a real file and a
+  round trip is proven. A COP Network pane shows the picture with its resolution
+  and plane list, the value under the cursor and every plane's range. Twelve
+  tests and 22 scenario files in `tests/cop/` check real sample values: the
+  constant colour, the hand kernel weights of a blur of one pixel, the composite
+  of half alpha red over blue, both ramp ends, the half pixel transform and the
+  PNG round trip. `--cop-bench` times a 10 node graph at 1024x1024 and a radius
+  20 blur. `docs/PARITY.md` is now 120 done and 172 missing.
 - The LOP network and a USD stage model of our own. A LOP Network SOP node holds
   an ordered graph of stage operators in a text parameter. A stage holds layers,
   a layer holds prims keyed by path, and a prim has a type, attributes and a

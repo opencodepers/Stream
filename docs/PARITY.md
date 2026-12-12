@@ -70,9 +70,9 @@ kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
-**17 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP and LOP
-network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs and USD stages); **288 tests**.
+**18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
+COP network nodes that hold solver objects, particles, tetrahedral bodies, node
+graphs, channel graphs, USD stages and image graphs); **300 tests**.
 
 ---
 
@@ -265,20 +265,24 @@ with its own layer and prim model (`src/lop.rs`), a stage exporter
 ## 6. COPs (compositing)
 
 Houdini 20.5 has the legacy COP2 network and the new GPU Copernicus COP
-(beta in 20.5, production work continued in 21). Stream has no image network.
-The Composite View pane is an empty placeholder (`src/panes.rs`).
+(beta in 20.5, production work continued in 21). Stream has a COP Network SOP
+node with an image model of its own (`src/cop.rs`): a picture is a resolution, a
+sample depth and a list of planes of float samples, and 14 nodes filter it on the
+CPU. The Composite View pane is still an empty placeholder.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| COP network context | Node graph for 2D/3D image layers | None | Missing | XL |
+| COP network context | Node graph for 2D/3D image layers | One COP Network SOP node holding an ordered graph of 14 image operators: an image has a resolution, an 8-bit or 32-bit float depth and a list of planes, each a float sample per pixel, and the graph cooks it (`src/cop.rs`, `tests/cop/*.json`, `docs/COP.md`) | Done | - |
 | Copernicus COP | GPU, 2D+3D, ONNX, slap comp | None | Missing | XL |
-| Compositing operators | Over, merge, color correct, blur, key | None | Missing | L |
-| 2D and 3D layers | Layer types with depth and geometry | None | Missing | L |
+| Compositing operators | Over, merge, color correct, blur, key | Composite with Over, Add, Multiply and Screen and a straight alpha; Color Correct with brightness, contrast, gamma and saturation; a separable Gaussian Blur with a radius in pixels; Transform 2D, Crop, Resize, Merge, Switch and Subnet. No keyer (`src/cop.rs`, `tests/cop/composite_*.json`, `blur_pixel.json`, `color_correct.json`, `transform_half.json`) | Done | - |
+| 2D layers and extra planes | Layer types with depth and geometry | An image holds R, G, B, A and any further plane a node adds, so `depth` and `mask` travel through a filter and a Merge; no 3D layer, no geometry and no layer stack with its own transform (`src/cop.rs`, `tests/cop/merge_planes.json`) | Done | - |
+| 3D layers with geometry | Layers that carry geometry and a camera | None: every plane is 2D | Missing | L |
 | GPU rasterizer | Vulkan geometry rasterizer | None | Missing | L |
 | ONNX inference | ML nodes in Copernicus | None | Missing | L |
 | Slap comp viewer | Compare renders beside the viewport | None | Missing | M |
 | COP VEX | VEX generator and filter | None | Missing | L |
-| Image file I/O | EXR and other image input/output | PNG still output only | Missing | M |
+| PNG image input and output | EXR and other image input/output | A File node reads an 8-bit PNG (grey, RGB and their alpha forms, every filter type) and a ROP File Output node writes one; writing then reading gives the samples back within half a level (`src/png.rs`, `src/cop.rs`, `tests/cop/file.json`, `png_round_trip.json`) | Done | - |
+| EXR, 16-bit and image sequences | Half float and float EXR, 16-bit PNG, `$F` sequences | None: 8-bit PNG only, one file, no frame substitution | Missing | M |
 | Composite View pane | Working viewer | Placeholder empty state | Missing | M |
 
 ## 7. CHOPs (channels)
@@ -438,7 +442,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
-| COP context | Image network | None | Missing | XL |
+| COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, the node list, the selected node's name, path, values and wires, an add node menu and the output node (`src/panes.rs`, `src/cop.rs`) | Done | - |
 | TOP context | PDG network | None | Missing | XL |
 | APEX context | Rig and animation graph | None | Missing | XL |
 | Node recipes | Quick node presets | None | Missing | M |
@@ -533,25 +537,25 @@ The order is chosen by daily use and by what unblocks the most later work.
 | VEX | 16 | 8 |
 | Python and expressions | 5 | 15 |
 | LOPs and USD | 9 | 12 |
-| COPs | 0 | 10 |
+| COPs | 4 | 8 |
 | CHOPs | 3 | 8 |
 | TOPs and the farm | 0 | 12 |
 | Materials and shaders | 3 | 14 |
 | Render output | 5 | 16 |
 | Animation | 6 | 10 |
-| UI | 22 | 19 |
+| UI | 23 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **115** | **175** |
+| **Total** | **120** | **172** |
 
-Total rows: **290**. Done: **115**. Missing: **175**.
+Total rows: **292**. Done: **120**. Missing: **172**.
 
 The five largest gaps in plain terms:
 
-1. Four of Houdini's nine node contexts do not exist here: COP, TOP, OBJ and
-   APEX. DOP, POP, FEM, VOP, CHOP and LOP exist as one SOP node each, with their
-   own objects, particles, bodies, node graphs, channel graphs or USD stages,
-   not as separate graph contexts.
+1. Three of Houdini's nine node contexts do not exist here: TOP, OBJ and APEX.
+   DOP, POP, FEM, VOP, CHOP, LOP and COP exist as one SOP node each, with their
+   own objects, particles, bodies, node graphs, channel graphs, USD stages or
+   image graphs, not as separate graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks

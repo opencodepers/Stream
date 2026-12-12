@@ -259,7 +259,7 @@ entries create their real node when clicked or dragged onto the Network, and up 
 lights are evaluated at once.
 
 The item-by-item audit against Houdini 20.5 is in [docs/PARITY.md](docs/PARITY.md). It
-lists 290 capabilities: **115 done** and **175 missing**, each with the Stream file or the
+lists 292 capabilities: **120 done** and **172 missing**, each with the Stream file or the
 missing system and a rough size. It also replaces the old percentage score, which was
 based on an unverifiable node count.
 
@@ -318,6 +318,16 @@ attributes and shows the `.usda` text, and `--lop-flatten <graph.json> <out.usda
 graph, flattens it and writes the file, which reads back identical. See
 [docs/LOP.md](docs/LOP.md). It reads and writes ASCII `.usda` only: no `.usdc`, no
 payloads, variants, instancing or time samples.
+
+The **COP Network** node makes and filters 2D pictures. An image is a resolution, a sample
+depth of 8-bit or 32-bit float, and a list of planes, each one float sample per pixel, so
+R, G, B, A and extra planes such as depth and mask all compose. It ships 14 nodes:
+Constant, Ramp, Noise, File, ROP File Output, Color Correct, Blur, Composite (over, add,
+multiply, screen), Transform 2D, Crop, Resize, Switch, Merge and Subnet. The cook runs in
+32-bit float, and a PNG is read and written at 8 bits, so a round trip changes no sample
+by more than half a level. The pane shows the picture with its resolution and planes and
+the value under the cursor. See [docs/COP.md](docs/COP.md). It reads and writes 8-bit
+PNG only: no EXR, no 16-bit PNG, no image sequence and no GPU.
 
 MPM, Rigging, FEM and Crowd are real SOPs: an MPM snow/sand solver, an automatic skeleton
 with skin weights, a tetrahedral FEM soft body, and steerable crowd agents. File → Export
