@@ -1,0 +1,14 @@
+{
+  "op": "stiffness",
+  "surface": "box",
+  "surface_size": 1.0,
+  "surface_divisions": 3,
+  "resolution": 4,
+  "shift_y": 0.6,
+  "frames": 40,
+  "floor": 0.0,
+  "stiffness": 40.0,
+  "stiffness_scale": 8.0,
+  "damping": 0.05,
+  "mass": 1.0
+}

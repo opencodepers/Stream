@@ -1,0 +1,9 @@
+{
+  "op": "build",
+  "surface": "box",
+  "surface_size": 1.0,
+  "surface_divisions": 3,
+  "resolution": 4,
+  "min_tets": 100,
+  "mass": 1.0
+}

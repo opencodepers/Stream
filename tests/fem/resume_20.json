@@ -1,0 +1,14 @@
+{
+  "op": "resume",
+  "surface": "box",
+  "surface_size": 1.0,
+  "surface_divisions": 3,
+  "resolution": 4,
+  "shift_y": 1.2,
+  "frames": 40,
+  "resume_from": 20,
+  "floor": 0.0,
+  "stiffness": 100.0,
+  "damping": 0.05,
+  "mass": 1.0
+}

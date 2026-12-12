@@ -1,0 +1,15 @@
+{
+  "op": "collider",
+  "surface": "box",
+  "surface_size": 0.6,
+  "surface_divisions": 2,
+  "resolution": 3,
+  "shift_y": 1.0,
+  "frames": 48,
+  "floor": -2.0,
+  "collider": [0.0, 0.5, 0.0],
+  "collider_extent": [1.0, 0.25, 1.0],
+  "stiffness": 100.0,
+  "damping": 0.05,
+  "mass": 1.0
+}

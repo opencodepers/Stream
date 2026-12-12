@@ -1,0 +1,9 @@
+{
+  "op": "build",
+  "surface": "sphere",
+  "surface_size": 1.0,
+  "surface_divisions": 8,
+  "resolution": 5,
+  "min_tets": 100,
+  "mass": 2.0
+}

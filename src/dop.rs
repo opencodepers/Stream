@@ -335,7 +335,9 @@ impl Collider {
                 );
                 let delta = offset - closest;
                 let distance = delta.length();
-                if distance >= radius {
+                // A point exactly on the surface, or a point inside a box with
+                // no radius of its own, still needs the surface push below.
+                if distance > radius {
                     return (position, velocity, false);
                 }
                 if distance <= 1e-6 {

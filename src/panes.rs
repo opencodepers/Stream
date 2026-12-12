@@ -11,6 +11,7 @@ use egui_dock::{NodePath, TabViewer};
 use crate::anim::Channel;
 use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
 use crate::dop;
+use crate::fem;
 use crate::geometry::Geometry;
 use crate::graph::{Graph, NodeId};
 use crate::hda::{HdaBinding, HdaInterface, HdaParam};
@@ -394,6 +395,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::MotionFxView => self.motion_fx_view(ui),
             Pane::DopNetwork => self.dop_network(ui),
             Pane::PopNetwork => self.pop_network(ui),
+            Pane::FemNetwork => self.fem_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -3462,6 +3464,214 @@ impl PaneViewer<'_> {
             self.mutated = true;
         }
     }
+}
+
+impl PaneViewer<'_> {
+    /// The FEM pane: play, pause and step, the tet and pin counts, the node
+    /// table, and each FEM node in chain order with only its own parameters.
+    fn fem_network(&mut self, ui: &mut egui::Ui) {
+        let frame = self.frame();
+        let selected = *self.selected;
+        let is_fem = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::FemNetwork);
+        let chain: Vec<(&'static str, &'static [usize])> = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::FemNetwork)
+            .map(|node| {
+                fem::Network::from_values(&node.params)
+                    .nodes
+                    .iter()
+                    .map(|link| (link.name(), link.params()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setting = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::FemNetwork)
+            .map(|node| {
+                let network = fem::Network::from_values(&node.params);
+                (node.title.clone(), network.cache.clone(), network.resume)
+            });
+
+        let mut playing = *self.playing;
+        let mut step = false;
+        pane_toolbar(ui, |ui| {
+            let icon = if playing {
+                theme::TransportIcon::Pause
+            } else {
+                theme::TransportIcon::Play
+            };
+            if theme::transport(ui, icon, true).clicked() {
+                playing = !playing;
+            }
+            if theme::transport(ui, theme::TransportIcon::StepForward, false).clicked() {
+                step = true;
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("frame {frame:.0}"))
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((title, cache, resume)) = &setting {
+                    let label = if *resume {
+                        format!("{title} · resuming from {cache}")
+                    } else {
+                        title.clone()
+                    };
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+        *self.playing = playing;
+        if step {
+            self.timeline.step(1.0);
+            self.graph.set_frame(self.timeline.frame);
+            self.mutated = true;
+        }
+
+        let state = fem::last_state();
+        let error = fem::last_error();
+        let mut changed = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Tetrahedra");
+                    let tets = state.as_ref().map(fem::FemState::tet_count).unwrap_or(0);
+                    let nodes = state.as_ref().map(fem::FemState::node_count).unwrap_or(0);
+                    let pinned = state.as_ref().map(fem::FemState::pinned_count).unwrap_or(0);
+                    let substeps = state.as_ref().map(|state| state.substeps).unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{tets} tets · {nodes} nodes · {pinned} pinned · {substeps} substeps"
+                        ))
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &state {
+                    Some(state) if !state.bodies.is_empty() => tet_table(ui, state),
+                    Some(_) => {
+                        ui.label(
+                            RichText::new("The network cooked with no bodies.")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                    None => empty_state(
+                        ui,
+                        "FEM Network",
+                        "Cook a FEM Network operator to list its bodies.",
+                    ),
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "FEM chain");
+                    ui.label(
+                        RichText::new("in order")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_fem {
+                    ui.label(
+                        RichText::new("Select a FEM Network operator to edit its chain.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for (name, params) in &chain {
+                    ui.add_space(6.0);
+                    theme::overline(ui, name);
+                    if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                        changed |= nodes::params_ui_subset(
+                            ui,
+                            NodeKind::FemNetwork,
+                            &mut node.params,
+                            &mut node.anim,
+                            frame,
+                            Some(params),
+                        );
+                    }
+                }
+                if chain.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No FEM node is on. Turn on Tetrahedralize, Gravity, Elastic or Integrate.",
+                        )
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        if changed {
+            self.mutated = true;
+        }
+    }
+}
+
+fn tet_table(ui: &mut egui::Ui, state: &fem::FemState) {
+    egui::Grid::new("fem-bodies")
+        .num_columns(7)
+        .striped(true)
+        .spacing([14.0, 3.0])
+        .show(ui, |ui| {
+            for header in [
+                "ID",
+                "Body",
+                "Tets",
+                "Pinned",
+                "Speed",
+                "Displaced",
+                "Lowest Y",
+            ] {
+                ui.label(
+                    RichText::new(header)
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            ui.end_row();
+            for body in state.bodies.iter().take(50) {
+                let lowest = body
+                    .positions
+                    .iter()
+                    .map(|position| position.y)
+                    .fold(f32::MAX, f32::min);
+                for cell in [
+                    format!("{}", body.id),
+                    body.name.clone(),
+                    format!("{}", body.tet_count()),
+                    format!("{}", body.pinned_count()),
+                    format!("{:.2}", body.mean_speed()),
+                    format!("{:.3}", body.max_displacement()),
+                    format!("{lowest:.2}"),
+                ] {
+                    ui.label(
+                        RichText::new(cell)
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE),
+                    );
+                }
+                ui.end_row();
+            }
+        });
 }
 
 fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {

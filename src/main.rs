@@ -19,6 +19,9 @@ mod dop;
 #[cfg(test)]
 mod dop_scenarios;
 mod expr;
+mod fem;
+#[cfg(test)]
+mod fem_scenarios;
 mod geometry;
 mod graph;
 mod hda;
@@ -71,6 +74,7 @@ fn main() -> eframe::Result<()> {
     let mut sim_bench = false;
     let mut dop_bench = false;
     let mut pop_bench = false;
+    let mut fem_bench = false;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -106,6 +110,10 @@ fn main() -> eframe::Result<()> {
             }
             "--pop-bench" => {
                 pop_bench = true;
+                index += 1;
+            }
+            "--fem-bench" => {
+                fem_bench = true;
                 index += 1;
             }
             "--python-script" => {
@@ -191,6 +199,9 @@ fn main() -> eframe::Result<()> {
                     "  --dop-bench     time a 120-frame DOP cook with and without state files"
                 );
                 println!("  --pop-bench     time a POP cook, a collision cook and the state files");
+                println!(
+                    "  --fem-bench     time a tet build and a settling cook, and the state files"
+                );
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -231,6 +242,10 @@ fn main() -> eframe::Result<()> {
     }
     if pop_bench {
         pop_benchmark();
+        return Ok(());
+    }
+    if fem_bench {
+        fem_benchmark();
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -522,6 +537,134 @@ fn pop_benchmark() {
         bytes as f64 / 1e6,
         saved.as_secs_f64() * 1000.0,
         bytes as f64 / 1e6 / 60.0
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A FEM run: the tet build for a box and a sphere, a settling cook, and the
+/// same cook with the state written each frame.
+fn fem_benchmark() {
+    use crate::fem::{self, Network};
+    use glam::Vec3;
+
+    let mut values = vec![crate::nodes::Value::Float(0.0); fem::P_FRAME + 1];
+    values[fem::P_NAME] = crate::nodes::Value::Text("bench".to_string());
+    values[fem::P_FPS] = crate::nodes::Value::Float(24.0);
+    values[fem::P_TET_ON] = crate::nodes::Value::Bool(true);
+    values[fem::P_RESOLUTION] = crate::nodes::Value::Int(6);
+    values[fem::P_SOURCE] = crate::nodes::Value::Int(0);
+    values[fem::P_SIZE] = crate::nodes::Value::Float(1.0);
+    values[fem::P_MASS] = crate::nodes::Value::Float(1.0);
+    values[fem::P_PIN_ON] = crate::nodes::Value::Bool(false);
+    values[fem::P_PIN_GROUP] = crate::nodes::Value::Text("pin".to_string());
+    values[fem::P_PIN_RADIUS] = crate::nodes::Value::Float(0.2);
+    values[fem::P_GRAVITY_ON] = crate::nodes::Value::Bool(true);
+    values[fem::P_GRAVITY] = crate::nodes::Value::Vec3(Vec3::new(0.0, -9.8, 0.0));
+    values[fem::P_ELASTIC_ON] = crate::nodes::Value::Bool(true);
+    values[fem::P_STIFFNESS] = crate::nodes::Value::Float(100.0);
+    values[fem::P_DAMPING] = crate::nodes::Value::Float(0.05);
+    values[fem::P_INTEGRATE_ON] = crate::nodes::Value::Bool(true);
+    values[fem::P_SUBSTEPS] = crate::nodes::Value::Int(64);
+    values[fem::P_COLLIDE_ON] = crate::nodes::Value::Bool(true);
+    values[fem::P_FLOOR] = crate::nodes::Value::Float(0.0);
+    values[fem::P_RESTITUTION] = crate::nodes::Value::Float(0.1);
+    values[fem::P_FRICTION] = crate::nodes::Value::Float(0.5);
+    values[fem::P_CACHE] = crate::nodes::Value::Text(String::new());
+    values[fem::P_RESUME] = crate::nodes::Value::Bool(false);
+    values[fem::P_WRITE] = crate::nodes::Value::Bool(false);
+    values[fem::P_FRAME] = crate::nodes::Value::Int(1);
+    let network = Network::from_values(&crate::nodes::Values(values));
+
+    for (label, surface) in [
+        ("box 1x1x1", crate::geometry::box_mesh(Vec3::splat(1.0), 3)),
+        ("sphere r 0.5", crate::geometry::sphere_mesh(0.5, 8)),
+    ] {
+        let start = std::time::Instant::now();
+        let body = network.new_body("bench".to_string(), surface.clone());
+        let build = start.elapsed();
+        println!(
+            "FEM {label}, resolution 6: {} nodes, {} tets, {} surface points in {:.2} ms",
+            body.node_count(),
+            body.tet_count(),
+            surface.point_count(),
+            build.as_secs_f64() * 1000.0
+        );
+    }
+
+    let mut surface = crate::geometry::box_mesh(Vec3::splat(1.0), 3);
+    for position in &mut surface.positions {
+        position.y += 1.5;
+    }
+    let start = std::time::Instant::now();
+    let cook = fem::cook(&network, &surface, &[], 60).expect("fem cook");
+    let settle = start.elapsed();
+    println!(
+        "FEM 60 frames settling, {} tets, {} substeps per frame: {:.2} ms ({:.3} ms/frame)",
+        cook.state.tet_count(),
+        cook.state.substeps,
+        settle.as_secs_f64() * 1000.0,
+        settle.as_secs_f64() * 1000.0 / 60.0
+    );
+
+    // The frame the body first comes to rest on the floor.
+    let mut settling = network.initial_state(&surface);
+    let mut settled = None;
+    for frame in 1..=240 {
+        network.step(&mut settling, frame, &[]);
+        let resting = settling
+            .bodies
+            .first()
+            .is_some_and(|body| body.mean_speed() < 0.05);
+        if resting {
+            settled = Some(frame);
+            break;
+        }
+    }
+    match settled {
+        Some(frame) => println!(
+            "FEM comes to rest on the floor after {frame} frames ({:.2} s at 24 fps)",
+            frame as f32 / 24.0
+        ),
+        None => println!("FEM does not come to rest within 240 frames"),
+    }
+
+    if let Some(body) = cook.state.bodies.first() {
+        let mut stiff = network.clone();
+        for node in &mut stiff.nodes {
+            if let crate::fem::FemNode::Elastic(settings) = node {
+                settings.mu = 1000.0;
+            }
+        }
+        println!(
+            "FEM substeps per frame at 24 fps: {} at stiffness 100, {} at 1000",
+            network.stable_substeps(body),
+            stiff.stable_substeps(body)
+        );
+    }
+
+    let directory = std::env::temp_dir().join("stream-fem-bench");
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut writing = network.clone();
+    writing.cache = directory.to_string_lossy().to_string();
+    writing.write = true;
+    let start = std::time::Instant::now();
+    let cook = fem::cook(&writing, &surface, &[], 60).expect("fem state cook");
+    let saved = start.elapsed();
+    let bytes: u64 = std::fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|meta| meta.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    println!(
+        "FEM state files: {} frames, {:.2} MB in {:.0} ms ({:.3} MB per file)",
+        cook.stepped + 1,
+        bytes as f64 / 1e6,
+        saved.as_secs_f64() * 1000.0,
+        bytes as f64 / 1e6 / (cook.stepped + 1) as f64
     );
     let _ = std::fs::remove_dir_all(&directory);
 }

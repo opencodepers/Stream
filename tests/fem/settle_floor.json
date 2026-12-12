@@ -1,0 +1,16 @@
+{
+  "op": "settle",
+  "surface": "box",
+  "surface_size": 1.0,
+  "surface_divisions": 3,
+  "resolution": 4,
+  "shift_y": 1.5,
+  "frames": 96,
+  "floor": 0.0,
+  "restitution": 0.1,
+  "friction": 0.5,
+  "stiffness": 100.0,
+  "damping": 0.05,
+  "mass": 1.0,
+  "rest_speed": 0.5
+}
