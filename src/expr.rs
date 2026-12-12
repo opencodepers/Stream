@@ -45,6 +45,7 @@ pub fn evaluate(source: &str, frame: f32, spare: &[(String, f32)]) -> Result<f32
 
 /// True when `source` parses and evaluates at frame 1. Used by the parameter
 /// pane to mark a channel before the timeline moves.
+#[cfg(test)]
 pub fn is_valid(source: &str, spare: &[(String, f32)]) -> bool {
     evaluate(source, 1.0, spare).is_ok()
 }

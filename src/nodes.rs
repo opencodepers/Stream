@@ -5211,6 +5211,7 @@ pub fn to_obj(geo: &Geometry, name: &str) -> String {
 /// Serialise the detail as ASCII USD (`.usda`) with one static mesh prim,
 /// vertex normals and a preview material. The stage writer owns the format;
 /// this wrapper keeps the mesh-only path for callers without a camera or lights.
+#[cfg(test)]
 pub fn to_usda(geo: &Geometry, name: &str) -> String {
     crate::stage::export(geo, name, None, &[])
 }

@@ -3381,13 +3381,6 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
     out
 }
 
-/// Reverse every triangle's winding in place.
-fn reverse_triangles(indices: &mut [u32]) {
-    for tri in indices.chunks_exact_mut(3) {
-        tri.swap(1, 2);
-    }
-}
-
 /// Parse Wavefront OBJ text into a triangle stream. The parser handles
 /// positions (with optional per-vertex colour), normals, faces of any size
 /// (fanned into triangles) and negative indices.

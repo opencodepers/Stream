@@ -1405,7 +1405,7 @@ pub fn hair(
             .normalize_or(Vec3::Y);
             let side = tangent.cross(*normal).normalize_or(side_base) * thickness.max(0.0001);
             let a = out.add_point(points[step] - side, *normal, Vec3::ONE, 1.0);
-            let b = out.add_point(points[step] + side, *normal, Vec3::ONE, 1.0);
+            out.add_point(points[step] + side, *normal, Vec3::ONE, 1.0);
             ids.extend_from_slice(&[guide as f32, guide as f32]);
             along.extend_from_slice(&[t, t]);
             if step < segments {
