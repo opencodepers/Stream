@@ -15,6 +15,9 @@ mod anim;
 mod app;
 mod attributes;
 mod cache;
+mod dop;
+#[cfg(test)]
+mod dop_scenarios;
 mod expr;
 mod geometry;
 mod graph;
@@ -63,6 +66,7 @@ fn main() -> eframe::Result<()> {
     let mut vex_bench = false;
     let mut python_bench = false;
     let mut sim_bench = false;
+    let mut dop_bench = false;
     let mut python_script: Option<std::path::PathBuf> = None;
     let mut export_usd = None;
     while index < args.len() {
@@ -90,6 +94,10 @@ fn main() -> eframe::Result<()> {
             }
             "--sim-bench" => {
                 sim_bench = true;
+                index += 1;
+            }
+            "--dop-bench" => {
+                dop_bench = true;
                 index += 1;
             }
             "--python-script" => {
@@ -171,6 +179,9 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --sim-bench     time a 256x256 ripple cook and a frame cache round trip"
                 );
+                println!(
+                    "  --dop-bench     time a 120-frame DOP cook with and without state files"
+                );
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
                 return Ok(());
             }
@@ -203,6 +214,10 @@ fn main() -> eframe::Result<()> {
     }
     if sim_bench {
         sim_benchmark();
+        return Ok(());
+    }
+    if dop_bench {
+        dop_benchmark();
         return Ok(());
     }
     if let Some(script_path) = python_script {
@@ -299,6 +314,99 @@ fn run_python_script(
         out.tri_count()
     );
     Ok(())
+}
+
+/// A DOP network: 120 frames of four falling bodies, then the same run with a
+/// state file written every frame.
+fn dop_benchmark() {
+    use crate::dop::{MicroSolver, Network, ObjectKind, RigidSettings};
+    use glam::Vec3;
+    let mut network = Network {
+        name: "bench".to_string(),
+        kind: ObjectKind::Rigid,
+        mass: 1.0,
+        lifetime: None,
+        radius: 0.4,
+        fps: 24.0,
+        cache: String::new(),
+        resume: false,
+        write: false,
+        solvers: vec![
+            MicroSolver::Gravity(Vec3::new(0.0, -9.8, 0.0)),
+            MicroSolver::Rigid(RigidSettings {
+                restitution: 0.2,
+                friction: 0.6,
+                floor: 0.0,
+                iterations: 4,
+            }),
+        ],
+        colliders: Vec::new(),
+    };
+    let mut objects = Vec::new();
+    for index in 0..4 {
+        let mut geometry = crate::dop::ball(0.4);
+        for position in &mut geometry.positions {
+            *position += Vec3::new(index as f32 * 1.1 - 1.6, 3.0 + index as f32 * 0.6, 0.0);
+        }
+        objects.push(geometry);
+    }
+    let start = std::time::Instant::now();
+    let cook = crate::dop::cook(&network, &objects, &[], 120).expect("dop cook");
+    let plain = start.elapsed();
+    println!(
+        "DOP {} rigid objects, 120 frames: {:.2} ms ({:.2} ms/frame)",
+        cook.state.objects.len(),
+        plain.as_secs_f64() * 1000.0,
+        plain.as_secs_f64() * 1000.0 / 120.0
+    );
+
+    let mut ripple = network.clone();
+    ripple.kind = ObjectKind::Ripple;
+    ripple.solvers = vec![
+        MicroSolver::Gravity(Vec3::new(0.0, -9.8, 0.0)),
+        MicroSolver::Ripple(crate::dop::RippleSettings {
+            resolution: 128,
+            size: 4.0,
+            speed: 4.0,
+            damping: 0.985,
+            amplitude: 1.0,
+        }),
+    ];
+    let source = vec![objects[0].clone()];
+    let start = std::time::Instant::now();
+    let cook = crate::dop::cook(&ripple, &source, &[], 60).expect("dop ripple cook");
+    let plain = start.elapsed();
+    println!(
+        "DOP ripple object 128x128, 60 frames: {:.1} ms ({:.2} ms/frame), {} points",
+        plain.as_secs_f64() * 1000.0,
+        plain.as_secs_f64() * 1000.0 / 60.0,
+        cook.state.objects[0].geometry.point_count()
+    );
+
+    let directory = std::env::temp_dir().join("stream-dop-bench");
+    let _ = std::fs::remove_dir_all(&directory);
+    network.cache = directory.to_string_lossy().to_string();
+    network.write = true;
+    let start = std::time::Instant::now();
+    let cook = crate::dop::cook(&network, &objects, &[], 120).expect("dop cook with state");
+    let saved = start.elapsed();
+    let bytes: u64 = std::fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|meta| meta.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    println!(
+        "DOP state files: {} frames, {:.2} MB in {:.0} ms ({:.3} MB per file)",
+        cook.stepped,
+        bytes as f64 / 1e6,
+        saved.as_secs_f64() * 1000.0,
+        bytes as f64 / 1e6 / 120.0
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// A ripple cook, cache write and cache read, and a VEX point pass over the

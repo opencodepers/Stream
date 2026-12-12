@@ -70,6 +70,8 @@ pub enum NodeKind {
     PythonSop,
     /// A per-frame file cache for solver output.
     FileCache,
+    /// A DOP network: solver objects, a microsolver chain and resumable state.
+    DopNetwork,
     AttributeCopy,
     Measure,
     Sort,
@@ -598,6 +600,7 @@ impl NodeKind {
             NodeKind::Rbd => "RBD",
             NodeKind::Ripple => "Ripple",
             NodeKind::FileCache => "File Cache",
+            NodeKind::DopNetwork => "DOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
             NodeKind::Clean => "Clean",
@@ -1297,6 +1300,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
             .map_or(1, |spec| spec.inputs);
     }
     match kind {
+        NodeKind::DopNetwork => 2,
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
@@ -2641,6 +2645,10 @@ fn eval_file_cache(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     }
 }
 
+fn eval_dop_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::dop::evaluate(inputs, p)
+}
+
 fn eval_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -3003,6 +3011,55 @@ for point in geo.points():
                 boolean("Write", true),
             ],
             eval: eval_file_cache,
+        },
+        NodeDef {
+            kind: NodeKind::DopNetwork,
+            label: "DOP Network",
+            category: Category::Modifier,
+            params: vec![
+                text("Object name", "sim"),
+                choice("Objects", 0, &["Rigid", "Wire", "Ripple", "Static"]),
+                float("Mass", 1.0, 0.001, 1000.0),
+                float("Lifetime", 0.0, 0.0, 600.0),
+                float("Radius", 0.5, 0.0, 100.0),
+                float("FPS", 24.0, 1.0, 240.0),
+                boolean("Gravity", true),
+                vector("Gravity force", Vec3::new(0.0, -9.8, 0.0)),
+                boolean("Wind", false),
+                vector("Wind force", Vec3::ZERO),
+                float("Drag", 0.0, 0.0, 20.0),
+                boolean("Ripple", false),
+                float("Ripple speed", 4.0, 0.1, 30.0),
+                float("Ripple damping", 0.985, 0.8, 1.0),
+                float("Ripple amplitude", 1.0, 0.0, 10.0),
+                int("Ripple resolution", 64, 16, 256),
+                float("Ripple size", 4.0, 0.5, 20.0),
+                boolean("Wire", false),
+                int("Wire segments", 16, 2, 256),
+                float("Wire stiffness", 0.8, 0.0, 1.0),
+                float("Wire elasticity", 0.8, 0.0, 1.0),
+                float("Wire plasticity", 0.0, 0.0, 1.0),
+                int("Wire iterations", 8, 1, 32),
+                boolean("Rigid body", true),
+                float("Restitution", 0.2, 0.0, 0.95),
+                float("Friction", 0.6, 0.0, 1.0),
+                float("Floor", 0.0, -100.0, 100.0),
+                int("Iterations", 4, 1, 32),
+                boolean("Spawn", false),
+                int("Spawn frame", 5, 1, 10000),
+                int("Spawn count", 1, 1, 64),
+                vector("Spawn position", Vec3::new(0.0, 4.0, 0.0)),
+                float("Spawn radius", 0.3, 0.01, 20.0),
+                float("Spawn mass", 1.0, 0.001, 1000.0),
+                float("Spawn lifetime", 0.0, 0.0, 600.0),
+                boolean("Lifetime", false),
+                float("Lifetime rate", 1.0, 0.0, 10.0),
+                text("Cache path", "stream_dop"),
+                boolean("Resume", false),
+                boolean("Write", false),
+                int("Frame", 1, 1, 100000),
+            ],
+            eval: eval_dop_network,
         },
         NodeDef {
             kind: NodeKind::Capsule,
@@ -4696,9 +4753,26 @@ pub fn params_ui(
     anim: &mut Anim,
     frame: f32,
 ) -> bool {
+    params_ui_subset(ui, kind, values, anim, frame, None)
+}
+
+/// One group of parameters, in sheet order. The DOP pane uses this to show
+/// each microsolver with only the parameters that solver owns; the Parameters
+/// pane passes `None` and gets every row.
+pub fn params_ui_subset(
+    ui: &mut egui::Ui,
+    kind: NodeKind,
+    values: &mut Values,
+    anim: &mut Anim,
+    frame: f32,
+    keep: Option<&[usize]>,
+) -> bool {
     let def = def(kind);
     let mut changed = false;
     for (index, schema) in def.params.iter().enumerate() {
+        if keep.is_some_and(|keep| !keep.contains(&index)) {
+            continue;
+        }
         if index >= values.0.len() {
             values.0 = defaults(kind).0;
         }

@@ -10,6 +10,7 @@ use egui_dock::{NodePath, TabViewer};
 
 use crate::anim::Channel;
 use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
+use crate::dop;
 use crate::geometry::Geometry;
 use crate::graph::{Graph, NodeId};
 use crate::hda::{HdaBinding, HdaInterface, HdaParam};
@@ -390,6 +391,7 @@ impl TabViewer for PaneViewer<'_> {
             Pane::AnimationEditor => self.animation_editor(ui),
             Pane::CompositeView => self.composite_view(ui),
             Pane::MotionFxView => self.motion_fx_view(ui),
+            Pane::DopNetwork => self.dop_network(ui),
             Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
             Pane::Parameters => self.parameters(ui),
             Pane::Network => self.network_pane(ui),
@@ -3131,6 +3133,210 @@ fn scene_geometry(graph: &mut Graph, frame: f32) -> Option<Arc<Geometry>> {
         scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));
     }
     (!scene.is_empty()).then(|| Arc::new(scene))
+}
+
+// ---- DOP network -----------------------------------------------------------
+
+impl PaneViewer<'_> {
+    /// The DOP pane: play, pause and step, the object list of the last cook,
+    /// and each microsolver in chain order with only its own parameters.
+    fn dop_network(&mut self, ui: &mut egui::Ui) {
+        let frame = self.frame();
+        let selected = *self.selected;
+        let is_dop = selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::DopNetwork);
+        let chain: Vec<(&'static str, &'static [usize])> = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::DopNetwork)
+            .map(|node| {
+                dop::Network::from_values(&node.params)
+                    .solvers
+                    .iter()
+                    .map(|solver| (solver.name(), solver.params()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setting = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::DopNetwork)
+            .map(|node| {
+                let network = dop::Network::from_values(&node.params);
+                (
+                    node.title.clone(),
+                    network.kind.label(),
+                    network.cache.clone(),
+                    network.resume,
+                )
+            });
+
+        let mut playing = *self.playing;
+        let mut step = false;
+        pane_toolbar(ui, |ui| {
+            let icon = if playing {
+                theme::TransportIcon::Pause
+            } else {
+                theme::TransportIcon::Play
+            };
+            if theme::transport(ui, icon, true).clicked() {
+                playing = !playing;
+            }
+            if theme::transport(ui, theme::TransportIcon::StepForward, false).clicked() {
+                step = true;
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("frame {frame:.0}"))
+                    .font(theme::medium(12.0))
+                    .color(theme::ON_SURFACE),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((title, kind, cache, resume)) = &setting {
+                    let label = if *resume {
+                        format!("{title} · {kind} · resuming from {cache}")
+                    } else {
+                        format!("{title} · {kind}")
+                    };
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        });
+        *self.playing = playing;
+        if step {
+            self.timeline.step(1.0);
+            self.graph.set_frame(self.timeline.frame);
+            self.mutated = true;
+        }
+
+        let state = dop::last_state();
+        let error = dop::last_error();
+        let mut changed = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Objects");
+                    let count = state.as_ref().map(|state| state.objects.len()).unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!("{count}"))
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if let Some(error) = &error {
+                    ui.label(
+                        RichText::new(error)
+                            .font(theme::body_small())
+                            .color(theme::ERROR),
+                    );
+                }
+                match &state {
+                    Some(state) if !state.objects.is_empty() => object_table(ui, state),
+                    Some(_) => {
+                        ui.label(
+                            RichText::new("The network cooked with no objects.")
+                                .font(theme::body_small())
+                                .color(theme::ON_SURFACE_VARIANT),
+                        );
+                    }
+                    None => empty_state(
+                        ui,
+                        "DOP Network",
+                        "Cook a DOP Network operator to list its objects.",
+                    ),
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Microsolvers");
+                    ui.label(
+                        RichText::new("in order")
+                            .font(theme::label_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                });
+                if !is_dop {
+                    ui.label(
+                        RichText::new("Select a DOP Network operator to edit its chain.")
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE_VARIANT),
+                    );
+                    return;
+                }
+                for (name, params) in &chain {
+                    ui.add_space(6.0);
+                    theme::overline(ui, name);
+                    if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                        changed |= nodes::params_ui_subset(
+                            ui,
+                            NodeKind::DopNetwork,
+                            &mut node.params,
+                            &mut node.anim,
+                            frame,
+                            Some(params),
+                        );
+                    }
+                }
+                if chain.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No microsolver is on. Turn on Gravity, Ripple, Wire or Rigid Body.",
+                        )
+                        .font(theme::body_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                    );
+                }
+            });
+        if changed {
+            self.mutated = true;
+        }
+    }
+}
+
+fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
+    egui::Grid::new("dop-objects")
+        .num_columns(7)
+        .striped(true)
+        .spacing([14.0, 3.0])
+        .show(ui, |ui| {
+            for header in ["ID", "Object", "Kind", "Mass", "Speed", "Life", "Position"] {
+                ui.label(
+                    RichText::new(header)
+                        .font(theme::label_small())
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
+            }
+            ui.end_row();
+            for object in state.objects.iter().take(500) {
+                let life = match object.lifetime {
+                    Some(seconds) => format!("{seconds:.2}s"),
+                    None => "—".to_string(),
+                };
+                for cell in [
+                    format!("{}", object.id),
+                    object.name.clone(),
+                    object.kind.label().to_string(),
+                    format!("{:.2}", object.mass),
+                    format!("{:.2}", object.velocity.length()),
+                    life,
+                    format!(
+                        "{:.2}, {:.2}, {:.2}",
+                        object.position.x, object.position.y, object.position.z
+                    ),
+                ] {
+                    ui.label(
+                        RichText::new(cell)
+                            .font(theme::body_small())
+                            .color(theme::ON_SURFACE),
+                    );
+                }
+                ui.end_row();
+            }
+        });
 }
 
 // ---- pane helpers ----------------------------------------------------------

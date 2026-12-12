@@ -1,0 +1,15 @@
+{
+  "op": "sphere",
+  "frames": 60,
+  "fps": 24,
+  "radius": 0.5,
+  "mass": 1.0,
+  "start": [0.15, 4.0, 0.0],
+  "gravity": [0.0, -9.8, 0.0],
+  "floor": 0.0,
+  "restitution": 0.2,
+  "friction": 0.6,
+  "iterations": 4,
+  "collider_center": [0.0, 2.0, 0.0],
+  "collider_radius": 0.4
+}

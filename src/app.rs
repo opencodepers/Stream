@@ -30,6 +30,7 @@ pub enum Pane {
     AnimationEditor,
     CompositeView,
     MotionFxView,
+    DopNetwork,
     GeometrySpreadsheet,
     Parameters,
     Network,
@@ -40,11 +41,12 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 11] = [
+    pub const ALL: [Pane; 12] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
         Pane::MotionFxView,
+        Pane::DopNetwork,
         Pane::GeometrySpreadsheet,
         Pane::Parameters,
         Pane::Network,
@@ -60,6 +62,7 @@ impl Pane {
             Pane::AnimationEditor => "Animation Editor",
             Pane::CompositeView => "Composite View",
             Pane::MotionFxView => "Motion FX View",
+            Pane::DopNetwork => "DOP Network",
             Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
             Pane::Parameters => "Parameters",
             Pane::Network => "/obj",
@@ -3596,6 +3599,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::Network,
             Pane::TreeView,
             Pane::MaterialPalette,
+            Pane::DopNetwork,
             Pane::DopeSheet,
             Pane::UvView,
         ],
@@ -3799,6 +3803,7 @@ impl App {
                 viewport,
                 network,
                 timeline,
+                playing,
                 active_tool,
                 spreadsheet_mode,
                 subnet_path,
@@ -3822,6 +3827,7 @@ impl App {
                 network,
                 geometry,
                 timeline,
+                playing,
                 active_tool,
                 spreadsheet_mode,
                 open_panes,
@@ -3917,6 +3923,7 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) network: &'a mut NetworkEditor,
     pub(crate) geometry: Option<Arc<Geometry>>,
     pub(crate) timeline: &'a mut Playback,
+    pub(crate) playing: &'a mut bool,
     pub(crate) active_tool: &'a mut ViewportTool,
     pub(crate) spreadsheet_mode: &'a mut SpreadsheetMode,
     pub(crate) open_panes: Vec<Pane>,

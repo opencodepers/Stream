@@ -1,0 +1,17 @@
+{
+  "op": "ripple",
+  "frames": 6,
+  "fps": 24,
+  "resolution": 32,
+  "size": 4.0,
+  "speed": 4.0,
+  "damping": 0.985,
+  "amplitude": 1.0,
+  "gravity": [0.0, -9.8, 0.0],
+  "floor": 0.0,
+  "restitution": 0.2,
+  "friction": 0.6,
+  "iterations": 4,
+  "min_height": 0.01,
+  "start": [0.0, 0.0, 0.0]
+}
