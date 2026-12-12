@@ -15,7 +15,6 @@ pub(crate) enum Tok {
     Slash,
     Percent,
     Caret,
-    Eq,
     EqEq,
     NotEq,
     Lt,

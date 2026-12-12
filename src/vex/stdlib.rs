@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use glam::{Vec2, Vec3, Vec4};
 use noise::{NoiseFn, Perlin};
 
-use super::eval::{AttrKind, Class, Interp};
+use super::eval::Interp;
 use super::{Type, Value, VexError};
 use crate::attributes::Attributes;
 use crate::geometry::Geometry;
@@ -362,6 +362,36 @@ impl<'a> Interp<'a> {
             "atoi" => Ok(Value::Int(
                 self.str(&args, 0)?.trim().parse::<i64>().unwrap_or(0),
             )),
+            "len" => {
+                let value = self.arg(&args, 0, "len needs an array or a string")?;
+                Ok(Value::Int(match value {
+                    Value::Array(items) => items.len() as i64,
+                    Value::Str(text) => text.chars().count() as i64,
+                    Value::Dict(entries) => entries.len() as i64,
+                    other => {
+                        return Err(self.rt(format!(
+                            "len needs an array or a string, found {}",
+                            other.type_name()
+                        )));
+                    }
+                }))
+            }
+            "append" => {
+                let mut items = self
+                    .arg(&args, 0, "append needs an array and a value")?
+                    .as_array()
+                    .map_err(|message| self.rt(message))?
+                    .to_vec();
+                items.push(
+                    self.arg(&args, 1, "append needs an array and a value")?
+                        .clone(),
+                );
+                Ok(Value::Array(items))
+            }
+            "neighbours" | "neighbors" => self.neighbours(&args),
+            "primuv" => self.primuv(&args),
+            "addpoint" => self.add_point(&args),
+            "addprim" => self.add_prim(&args),
             "point" => self.read_geometry_point(&args),
             "prim" => self.read_geometry_prim(&args),
             "vertex" => self.read_geometry_vertex(&args),
@@ -400,7 +430,7 @@ impl<'a> Interp<'a> {
         value.as_vec2().map_err(|m| self.rt(m))
     }
 
-    fn vec3(&self, value: &Value) -> Result<Vec3, VexError> {
+    pub(super) fn vec3(&self, value: &Value) -> Result<Vec3, VexError> {
         value.as_vec3().map_err(|m| self.rt(m))
     }
 
@@ -438,7 +468,7 @@ impl<'a> Interp<'a> {
             .map(|(_, value)| *value)
     }
 
-    fn input_index(&self, args: &[Value]) -> Result<i64, VexError> {
+    pub(super) fn input_index(&self, args: &[Value]) -> Result<i64, VexError> {
         let input = self.num(self.arg(args, 0, "the input index is missing")?)?;
         if input != 0.0 {
             return Err(self.rt(format!(
@@ -446,6 +476,121 @@ impl<'a> Interp<'a> {
             )));
         }
         Ok(0)
+    }
+
+    /// Point numbers that share an edge with `point`.
+    fn neighbours(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let point = self.num(self.arg(args, 1, "neighbours needs a point number")?)?;
+        if point < 0.0 || point as usize >= self.input.positions.len() {
+            return Err(self.rt(format!("point {point} does not exist")));
+        }
+        Ok(Value::Array(
+            neighbour_points(self.input, point as usize)
+                .into_iter()
+                .map(Value::Int)
+                .collect(),
+        ))
+    }
+
+    /// The value of a point attribute at a uv position on a primitive. Point 0
+    /// sits at uv (0, 0), point 1 at (1, 0) and point 2 at (0, 1). Values
+    /// outside the triangle extrapolate, as Houdini does.
+    fn primuv(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let name = self.str(args, 1)?.to_string();
+        let index = self.num(self.arg(args, 2, "primuv needs a primitive number")?)? as usize;
+        if index >= self.input.tri_count() {
+            return Err(self.rt(format!("primitive {index} does not exist")));
+        }
+        let uv = self.vec2(self.arg(args, 3, "primuv needs a uv position")?)?;
+        if args.len() > 4 {
+            return Err(
+                self.rt("primuv reads a value only; writing through primuv is not supported")
+            );
+        }
+        let corners = prim_point_indices(self.input, index);
+        let weights = [1.0 - uv.x - uv.y, uv.x, uv.y];
+        let sample_vectors = |values: &[Vec3]| -> Result<Vec3, VexError> {
+            if values.len() <= corners.iter().copied().max().unwrap_or(0) {
+                return Err(self.rt(format!("no point attribute {name}")));
+            }
+            Ok(values[corners[0]] * weights[0]
+                + values[corners[1]] * weights[1]
+                + values[corners[2]] * weights[2])
+        };
+        match name.as_str() {
+            "P" => Ok(Value::Vec3(sample_vectors(&self.input.positions)?)),
+            "Cd" => {
+                let mut colors = self.input.colors.clone();
+                colors.resize(self.input.positions.len(), Vec3::ONE);
+                Ok(Value::Vec3(sample_vectors(&colors)?))
+            }
+            "N" => {
+                let mut normals = self.input.normals.clone();
+                normals.resize(self.input.positions.len(), Vec3::Y);
+                Ok(Value::Vec3(sample_vectors(&normals)?))
+            }
+            other => {
+                if let Some(values) = self.input.attributes.vectors.get(other) {
+                    return Ok(Value::Vec3(sample_vectors(values)?));
+                }
+                if let Some(values) = self.input.attributes.floats.get(other) {
+                    if values.len() <= corners.iter().copied().max().unwrap_or(0) {
+                        return Err(self.rt(format!("no point attribute {other}")));
+                    }
+                    return Ok(Value::Float(
+                        values[corners[0]] as f64 * weights[0] as f64
+                            + values[corners[1]] as f64 * weights[1] as f64
+                            + values[corners[2]] as f64 * weights[2] as f64,
+                    ));
+                }
+                Err(self.rt(format!("no point attribute {name}")))
+            }
+        }
+    }
+
+    /// Add one point and return its number. New points get a white colour, a
+    /// Y normal and a scale of one, so every column keeps the same length.
+    fn add_point(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let position = self.vec3(self.arg(args, 1, "addpoint needs a position")?)?;
+        let index = self.out.positions.len();
+        self.out.positions.push(position);
+        grow_column(&mut self.out.colors, index, Vec3::ONE);
+        grow_column(&mut self.out.normals, index, Vec3::Y);
+        grow_column(&mut self.out.pscale, index, 1.0);
+        Ok(Value::Int(index as i64))
+    }
+
+    /// Add one triangle and return its number. The geometry is a triangle
+    /// mesh, so "poly" takes exactly three points and other kinds are an
+    /// error that names the limit.
+    fn add_prim(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let kind = self.str(args, 1)?.to_string();
+        if !matches!(kind.as_str(), "poly" | "polygon" | "tri" | "triangle") {
+            return Err(self.rt(format!(
+                "addprim builds a triangle mesh only: use \"poly\" with three points, not {kind:?}"
+            )));
+        }
+        if args.len() > 5 {
+            return Err(
+                self.rt("addprim builds a triangle from three points; n-gons are not supported")
+            );
+        }
+        let mut corners = [0u32; 3];
+        for (slot, corner) in corners.iter_mut().enumerate() {
+            let point =
+                self.num(self.arg(args, 2 + slot, "addprim needs three point numbers")?)?;
+            if point < 0.0 || point as usize >= self.out.positions.len() {
+                return Err(self.rt(format!("point {point} does not exist")));
+            }
+            *corner = point as u32;
+        }
+        let index = self.out.tri_count();
+        self.out.indices.extend(corners);
+        Ok(Value::Int(index as i64))
     }
 
     fn read_geometry_point(&mut self, args: &[Value]) -> Result<Value, VexError> {
@@ -815,6 +960,14 @@ fn display_value(value: &Value) -> String {
         Value::Mat2(value) => format!("{:?}", value),
         Value::Mat3(value) => format!("{:?}", value),
         Value::Str(value) => value.clone(),
+        Value::Struct(name, fields) => {
+            let body = fields
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", display_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name}({body})")
+        }
         Value::Dict(entries) => {
             let body = entries
                 .iter()
@@ -1029,6 +1182,160 @@ fn write_custom_at(
         }
     }
     Ok(())
+}
+
+/// A ray hit or a closest point on the triangle mesh.
+pub(super) struct Hit {
+    pub prim: usize,
+    pub point: Vec3,
+    pub uv: Vec2,
+    pub distance: f32,
+}
+
+fn triangle(geometry: &Geometry, prim: usize) -> (Vec3, Vec3, Vec3) {
+    let base = prim * 3;
+    (
+        geometry.positions[geometry.indices[base] as usize],
+        geometry.positions[geometry.indices[base + 1] as usize],
+        geometry.positions[geometry.indices[base + 2] as usize],
+    )
+}
+
+/// The nearest forward hit of a ray, with the barycentric uv of the point.
+/// Only triangles are tested, because every primitive here is a triangle.
+pub(super) fn intersect_mesh(geometry: &Geometry, origin: Vec3, direction: Vec3) -> Option<Hit> {
+    let mut best: Option<Hit> = None;
+    for prim in 0..geometry.tri_count() {
+        let (a, b, c) = triangle(geometry, prim);
+        let edge1 = b - a;
+        let edge2 = c - a;
+        let pvec = direction.cross(edge2);
+        let det = edge1.dot(pvec);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let inv = 1.0 / det;
+        let tvec = origin - a;
+        let u = tvec.dot(pvec) * inv;
+        if !(-1e-6..=1.0 + 1e-6).contains(&u) {
+            continue;
+        }
+        let qvec = tvec.cross(edge1);
+        let v = direction.dot(qvec) * inv;
+        if v < -1e-6 || u + v > 1.0 + 1e-6 {
+            continue;
+        }
+        let distance = edge2.dot(qvec) * inv;
+        if distance < 1e-6 {
+            continue;
+        }
+        if best
+            .as_ref()
+            .map(|hit| distance < hit.distance)
+            .unwrap_or(true)
+        {
+            best = Some(Hit {
+                prim,
+                point: origin + direction * distance,
+                uv: Vec2::new(u, v),
+                distance,
+            });
+        }
+    }
+    best
+}
+
+/// The closest point on the mesh to `origin`, with its primitive and uv.
+pub(super) fn closest_point(geometry: &Geometry, origin: Vec3) -> Option<Hit> {
+    let mut best: Option<Hit> = None;
+    for prim in 0..geometry.tri_count() {
+        let (a, b, c) = triangle(geometry, prim);
+        let (point, u, v) = closest_on_triangle(a, b, c, origin);
+        let distance = (point - origin).length();
+        if best
+            .as_ref()
+            .map(|hit| distance < hit.distance)
+            .unwrap_or(true)
+        {
+            best = Some(Hit {
+                prim,
+                point,
+                uv: Vec2::new(u, v),
+                distance,
+            });
+        }
+    }
+    best
+}
+
+/// Closest point on one triangle, as a point and the barycentric weights of
+/// the second and third corners (the primuv convention).
+fn closest_on_triangle(a: Vec3, b: Vec3, c: Vec3, point: Vec3) -> (Vec3, f32, f32) {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = point - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, 0.0, 0.0);
+    }
+    let bp = point - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, 1.0, 0.0);
+    }
+    let cp = point - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, 0.0, 1.0);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, v, 0.0);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, 0.0, w);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, 1.0 - w, w);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (a + ab * v + ac * w, v, w)
+}
+
+/// Points on the other end of an edge from `point`, once each, in order.
+pub(super) fn neighbour_points(geometry: &Geometry, point: usize) -> Vec<i64> {
+    let mut found = Vec::new();
+    for prim in 0..geometry.tri_count() {
+        let corners = prim_point_indices(geometry, prim);
+        if corners.contains(&point) {
+            for corner in corners {
+                if corner != point {
+                    found.push(corner as i64);
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+fn grow_column<T: Clone>(column: &mut Vec<T>, index: usize, value: T) {
+    if column.len() == index {
+        column.push(value);
+    } else if !column.is_empty() {
+        column.resize(index + 1, value);
+    }
 }
 
 #[allow(dead_code)]

@@ -11,11 +11,13 @@ mod ast;
 mod eval;
 mod lexer;
 mod stdlib;
+#[cfg(test)]
 mod tests;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -31,15 +33,6 @@ pub enum RunMode {
 }
 
 impl RunMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            RunMode::Points => "Points",
-            RunMode::Primitives => "Primitives",
-            RunMode::Vertices => "Vertices",
-            RunMode::Detail => "Detail",
-        }
-    }
-
     pub fn from_index(index: usize) -> Self {
         match index {
             1 => RunMode::Primitives,
@@ -70,41 +63,11 @@ pub enum Type {
     Mat3,
     Str,
     Dict,
+    /// A user-defined struct, by name.
+    Struct(String),
     Array(Box<Type>),
     Auto,
     Void,
-}
-
-impl Type {
-    pub fn name(&self) -> String {
-        match self {
-            Type::Int => "int".to_string(),
-            Type::Float => "float".to_string(),
-            Type::Vec2 => "vector2".to_string(),
-            Type::Vec3 => "vector".to_string(),
-            Type::Vec4 => "vector4".to_string(),
-            Type::Mat2 => "matrix2".to_string(),
-            Type::Mat3 => "matrix3".to_string(),
-            Type::Str => "string".to_string(),
-            Type::Dict => "dict".to_string(),
-            Type::Array(inner) => format!("{}[]", inner.name()),
-            Type::Auto => "auto".to_string(),
-            Type::Void => "void".to_string(),
-        }
-    }
-
-    pub fn is_numeric(&self) -> bool {
-        matches!(
-            self,
-            Type::Int
-                | Type::Float
-                | Type::Vec2
-                | Type::Vec3
-                | Type::Vec4
-                | Type::Mat2
-                | Type::Mat3
-        )
-    }
 }
 
 /// A runtime VEX value. Numbers use f64 so accumulations do not drift; the
@@ -120,6 +83,8 @@ pub enum Value {
     Mat3([f64; 9]),
     Str(String),
     Dict(BTreeMap<String, Value>),
+    /// A struct value: the type name and its fields in declaration order.
+    Struct(String, BTreeMap<String, Value>),
     Array(Vec<Value>),
 }
 
@@ -135,12 +100,9 @@ impl Value {
             Value::Mat3(_) => "matrix3",
             Value::Str(_) => "string",
             Value::Dict(_) => "dict",
+            Value::Struct(_, _) => "struct",
             Value::Array(_) => "array",
         }
-    }
-
-    pub fn is_number(&self) -> bool {
-        matches!(self, Value::Int(_) | Value::Float(_))
     }
 
     pub fn truthy(&self) -> bool {
@@ -154,6 +116,7 @@ impl Value {
             Value::Mat3(value) => value.iter().any(|v| *v != 0.0),
             Value::Str(value) => !value.is_empty(),
             Value::Dict(value) => !value.is_empty(),
+            Value::Struct(_, fields) => !fields.is_empty(),
             Value::Array(value) => !value.is_empty(),
         }
     }
@@ -315,6 +278,10 @@ impl Value {
                 Value::Dict(value) => Ok(Value::Dict(value)),
                 other => Err(format!("cannot cast {} to dict", other.type_name())),
             },
+            Type::Struct(name) => match self {
+                Value::Struct(found, fields) if &found == name => Ok(Value::Struct(found, fields)),
+                other => Err(format!("cannot cast {} to {name}", other.type_name())),
+            },
             Type::Array(inner) => match self {
                 Value::Array(items) => Ok(Value::Array(
                     items
@@ -353,6 +320,7 @@ impl VexError {
         }
     }
 
+    #[cfg(test)]
     pub fn message(&self) -> &str {
         match self {
             VexError::Compile { message, .. } | VexError::Runtime { message, .. } => message,
@@ -440,28 +408,6 @@ fn current_channels() -> Vec<(String, f64)> {
     CHANNELS.with(|slot| slot.borrow().clone())
 }
 
-/// Compile and run a snippet over points with default context.
-pub fn run(
-    source: &str,
-    geometry: &crate::geometry::Geometry,
-) -> (crate::geometry::Geometry, Option<String>) {
-    let context = RunContext {
-        frame: current_frame(),
-        time: current_frame() / 24.0,
-        channels: current_channels(),
-    };
-    match run_with(source, geometry, RunMode::Points, &context) {
-        Ok(geometry) => {
-            clear_last_error();
-            (geometry, None)
-        }
-        Err(error) => {
-            record_error(&error);
-            (geometry.clone(), Some(error.to_string()))
-        }
-    }
-}
-
 /// Compile and run a snippet over the chosen elements with the current frame
 /// and spare channels. The app calls this from the wrangle node.
 pub fn run_mode(
@@ -490,6 +436,50 @@ pub fn run_with(
     mode: RunMode,
     context: &RunContext,
 ) -> Result<crate::geometry::Geometry, VexError> {
-    let program = compile(source)?;
+    let program = compile_cached(source)?;
     eval::run_program(&program, geometry, mode, context, &node_name())
+}
+
+thread_local! {
+    static COMPILED: RefCell<HashMap<String, Rc<ast::Program>>> = RefCell::new(HashMap::new());
+}
+
+const COMPILED_LIMIT: usize = 128;
+
+#[cfg(test)]
+thread_local! {
+    static PARSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Parsed programs, kept by source text. A wrangle parses its snippet once and
+/// every later cook reuses the tree. The cache is per thread because `Program`
+/// is not `Send`, and it clears when it reaches the limit.
+fn compile_cached(source: &str) -> Result<Rc<ast::Program>, VexError> {
+    if let Some(program) = COMPILED.with(|cache| cache.borrow().get(source).cloned()) {
+        return Ok(program);
+    }
+    #[cfg(test)]
+    PARSES.with(|count| count.set(count.get() + 1));
+    let program = Rc::new(compile(source)?);
+    COMPILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= COMPILED_LIMIT {
+            cache.clear();
+        }
+        cache.insert(source.to_string(), Rc::clone(&program));
+    });
+    Ok(program)
+}
+
+/// How many times this thread parsed a snippet, for the cache test.
+#[cfg(test)]
+pub(crate) fn parse_count() -> usize {
+    PARSES.with(|count| count.get())
+}
+
+/// Empty the per-thread program cache and its parse counter.
+#[cfg(test)]
+pub(crate) fn clear_compiled() {
+    COMPILED.with(|cache| cache.borrow_mut().clear());
+    PARSES.with(|count| count.set(0));
 }

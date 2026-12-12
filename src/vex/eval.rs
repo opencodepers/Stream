@@ -76,6 +76,7 @@ pub(super) struct Interp<'a> {
     pub(super) node: String,
     bindings: Vec<Binding>,
     functions: &'a HashMap<String, Function>,
+    structs: &'a HashMap<String, Vec<(String, Type)>>,
     scopes: Vec<HashMap<String, Var>>,
     depth: usize,
     iterations: u64,
@@ -89,7 +90,7 @@ pub(super) fn run_program(
     context: &RunContext,
     node: &str,
 ) -> Result<Geometry, VexError> {
-    let mut out = geometry.clone();
+    let out = geometry.clone();
     let bindings = bind_names(&program.attrs, &out, mode);
     let count = element_count(mode, &out);
     let mut interp = Interp {
@@ -101,6 +102,7 @@ pub(super) fn run_program(
         node: node.to_string(),
         bindings,
         functions: &program.functions,
+        structs: &program.structs,
         scopes: Vec::new(),
         depth: 0,
         iterations: 0,
@@ -264,10 +266,6 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn error(&self, message: impl Into<String>) -> VexError {
-        self.rt(message)
-    }
-
     fn exec_block(&mut self, statements: &[Stmt]) -> Result<Flow, VexError> {
         for statement in statements {
             let flow = self.exec_stmt(statement)?;
@@ -406,17 +404,16 @@ impl<'a> Interp<'a> {
                     self.scopes.push(HashMap::new());
                     let inferred = ty.clone().unwrap_or_else(|| Type::from_value(&value));
                     self.declare(name, inferred, value);
-                    flow = self.exec_block(body)?;
+                    let result = self.exec_block(body)?;
                     self.scopes.pop();
-                    if flow == Flow::Break {
-                        flow = Flow::Normal;
+                    // Break ends the loop and Continue goes to the next item;
+                    // both leave the last value at Normal. A return leaves now.
+                    if result == Flow::Break {
                         break;
                     }
-                    if matches!(flow, Flow::Return(_)) {
+                    if matches!(result, Flow::Return(_)) {
+                        flow = result;
                         break;
-                    }
-                    if flow == Flow::Continue {
-                        flow = Flow::Normal;
                     }
                 }
                 Ok(flow)
@@ -428,17 +425,15 @@ impl<'a> Interp<'a> {
                     if !self.eval_expr(cond)?.truthy() {
                         break;
                     }
-                    flow = self.exec_scoped(body)?;
-                    if flow == Flow::Break {
-                        flow = Flow::Normal;
+                    let result = self.exec_scoped(body)?;
+                    if result == Flow::Break {
                         break;
                     }
-                    if matches!(flow, Flow::Return(_)) {
+                    if matches!(result, Flow::Return(_)) {
+                        flow = result;
                         break;
                     }
-                    if flow == Flow::Continue {
-                        flow = Flow::Normal;
-                    }
+                    // Continue goes back to the condition, as in VEX.
                 }
                 Ok(flow)
             }
@@ -446,16 +441,13 @@ impl<'a> Interp<'a> {
                 let mut flow = Flow::Normal;
                 loop {
                     self.tick()?;
-                    flow = self.exec_scoped(body)?;
-                    if flow == Flow::Break {
-                        flow = Flow::Normal;
+                    let result = self.exec_scoped(body)?;
+                    if result == Flow::Break {
                         break;
                     }
-                    if matches!(flow, Flow::Return(_)) {
+                    if matches!(result, Flow::Return(_)) {
+                        flow = result;
                         break;
-                    }
-                    if flow == Flow::Continue {
-                        flow = Flow::Normal;
                     }
                     if !self.eval_expr(cond)?.truthy() {
                         break;
@@ -580,6 +572,9 @@ impl<'a> Interp<'a> {
                 let base = self.eval_expr(base)?;
                 self.component(&base, name)
             }
+            Expr::Call(name, arguments) if name == "intersect" || name == "xyzdist" => {
+                self.call_with_references(name, arguments)
+            }
             Expr::Call(name, arguments) => {
                 let values = arguments
                     .iter()
@@ -602,6 +597,12 @@ impl<'a> Interp<'a> {
     }
 
     fn component(&self, value: &Value, name: &str) -> Result<Value, VexError> {
+        if let Value::Struct(_, fields) = value {
+            return fields
+                .get(name)
+                .cloned()
+                .ok_or_else(|| self.rt(format!("this struct has no field {name}")));
+        }
         if let Some(rest) = name.strip_prefix('m') {
             let bytes = rest.as_bytes();
             if bytes.len() == 2 && bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() {
@@ -1021,10 +1022,84 @@ impl<'a> Interp<'a> {
     }
 
     fn call(&mut self, name: &str, arguments: Vec<Value>) -> Result<Value, VexError> {
+        if let Some(fields) = self.structs.get(name).cloned() {
+            return self.build_struct(name, &fields, arguments);
+        }
         if let Some(function) = self.functions.get(name).cloned() {
             return self.call_user(function, arguments);
         }
         self.builtin(name, arguments)
+    }
+
+    /// `Particle(1.5, {0, 1, 0})` builds a struct in field declaration order.
+    fn build_struct(
+        &mut self,
+        name: &str,
+        fields: &[(String, Type)],
+        arguments: Vec<Value>,
+    ) -> Result<Value, VexError> {
+        if arguments.len() != fields.len() {
+            return Err(self.rt(format!(
+                "{name} takes {} values, got {}",
+                fields.len(),
+                arguments.len()
+            )));
+        }
+        let mut values = std::collections::BTreeMap::new();
+        for ((field, ty), argument) in fields.iter().zip(arguments) {
+            let value = argument
+                .coerce(ty)
+                .map_err(|message| self.rt(format!("{name}.{field}: {message}")))?;
+            values.insert(field.clone(), value);
+        }
+        Ok(Value::Struct(name.to_string(), values))
+    }
+
+    /// `intersect` and `xyzdist` fill their trailing arguments, as in Houdini.
+    /// The arguments are `&` references there, so a literal in that slot has
+    /// nowhere to go and is an error.
+    fn call_with_references(&mut self, name: &str, arguments: &[Expr]) -> Result<Value, VexError> {
+        let values = arguments
+            .iter()
+            .map(|argument| self.eval_expr(argument))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.input_index(&values)?;
+        let origin = self.vec3(
+            values
+                .get(1)
+                .ok_or_else(|| self.rt(format!("{name} needs an origin vector")))?,
+        )?;
+        if name == "intersect" {
+            let direction = self.vec3(
+                values
+                    .get(2)
+                    .ok_or_else(|| self.rt("intersect needs a direction vector"))?,
+            )?;
+            let hit = super::stdlib::intersect_mesh(self.input, origin, direction);
+            let (prim, point, uv, distance) = match hit {
+                Some(hit) => (hit.prim as i64, hit.point, hit.uv, hit.distance as f64),
+                None => (-1, origin, glam::Vec2::ZERO, -1.0),
+            };
+            self.write_reference(arguments.get(3), Value::Vec3(point))?;
+            self.write_reference(arguments.get(4), Value::Vec3(Vec3::new(uv.x, uv.y, 0.0)))?;
+            self.write_reference(arguments.get(5), Value::Float(distance))?;
+            return Ok(Value::Int(prim));
+        }
+        let hit = super::stdlib::closest_point(self.input, origin);
+        let (prim, uv, distance) = match hit {
+            Some(hit) => (hit.prim as i64, hit.uv, hit.distance as f64),
+            None => (-1, glam::Vec2::ZERO, -1.0),
+        };
+        self.write_reference(arguments.get(2), Value::Int(prim))?;
+        self.write_reference(arguments.get(3), Value::Vec3(Vec3::new(uv.x, uv.y, 0.0)))?;
+        Ok(Value::Float(distance))
+    }
+
+    fn write_reference(&mut self, target: Option<&Expr>, value: Value) -> Result<(), VexError> {
+        match target {
+            Some(target) => self.assign_target(target, value),
+            None => Ok(()),
+        }
     }
 
     fn call_user(&mut self, function: Function, arguments: Vec<Value>) -> Result<Value, VexError> {
@@ -1212,7 +1287,6 @@ impl<'a> Interp<'a> {
                     _ => a % b,
                 }))
             }
-            BinOp::Pow => unreachable!("exponentiation uses pow()"),
             BinOp::And | BinOp::Or => unreachable!("short circuited earlier"),
         }
     }
@@ -1252,14 +1326,6 @@ impl<'a> Interp<'a> {
         let b = self.point_position(points[1])?;
         let c = self.point_position(points[2])?;
         Ok((b - a).cross(c - a).normalize_or_zero())
-    }
-
-    pub(super) fn vertex_point(&self, vertex: usize) -> Result<usize, VexError> {
-        self.out
-            .indices
-            .get(vertex)
-            .map(|point| *point as usize)
-            .ok_or_else(|| self.rt(format!("vertex {vertex} does not exist")))
     }
 
     pub(super) fn random(&mut self) -> f64 {
@@ -1320,6 +1386,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Mat3 => Value::Mat3([0.0; 9]),
         Type::Str => Value::Str(String::new()),
         Type::Dict => Value::Dict(std::collections::BTreeMap::new()),
+        Type::Struct(name) => Value::Struct(name.clone(), std::collections::BTreeMap::new()),
         Type::Array(_) => Value::Array(Vec::new()),
         Type::Auto => Value::Int(0),
         Type::Void => Value::Int(0),
@@ -1338,6 +1405,7 @@ impl Type {
             Value::Mat3(_) => Type::Mat3,
             Value::Str(_) => Type::Str,
             Value::Dict(_) => Type::Dict,
+            Value::Struct(name, _) => Type::Struct(name.clone()),
             Value::Array(items) => Type::Array(Box::new(
                 items.first().map(Type::from_value).unwrap_or(Type::Auto),
             )),
@@ -1355,6 +1423,7 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Vec2(a), Value::Vec2(b)) => a == b,
         (Value::Vec3(a), Value::Vec3(b)) => a == b,
         (Value::Vec4(a), Value::Vec4(b)) => a == b,
+        (Value::Struct(an, a), Value::Struct(bn, b)) => an == bn && a == b,
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_equal(a, b))
         }
@@ -1483,6 +1552,16 @@ fn mul_matrices(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
 }
 
 fn set_component(value: &mut Value, name: &str, new_value: Value) -> Result<(), String> {
+    if let Value::Struct(_, fields) = value {
+        return match fields.get_mut(name) {
+            Some(field) => {
+                let ty = Type::from_value(field);
+                *field = new_value.coerce(&ty)?;
+                Ok(())
+            }
+            None => Err(format!("this struct has no field {name}")),
+        };
+    }
     let index = match name {
         "x" | "r" | "u" => 0,
         "y" | "g" | "v" => 1,

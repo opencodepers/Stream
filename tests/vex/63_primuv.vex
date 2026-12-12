@@ -1,0 +1,6 @@
+// @run primitives
+// @expect sampled@0 = 0.25 0.25 0
+// @expect position@0 = 0.25 0.25 0
+vector uv = primuv(0, "uv", @primnum, {0.25, 0.25});
+@sampled = uv;
+@position = primuv(0, "P", @primnum, {0.25, 0.25});

@@ -1,0 +1,12 @@
+// @run points
+// @expect mass@0 = 2.5
+// @expect moved@0 = 1 3 3
+struct Particle {
+    float mass;
+    vector pos;
+}
+
+Particle p = Particle(2.5, {1, 2, 3});
+p.pos += {0, 1, 0};
+@mass = p.mass;
+@moved = p.pos;

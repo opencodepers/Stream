@@ -16,7 +16,6 @@ pub(crate) enum BinOp {
     Mul,
     Div,
     Mod,
-    Pow,
     Eq,
     Ne,
     Lt,
@@ -118,6 +117,8 @@ pub struct Program {
     pub(crate) functions: HashMap<String, Function>,
     pub(crate) statements: Vec<Stmt>,
     pub(crate) attrs: Vec<String>,
+    /// User structs, with their fields in declaration order.
+    pub(crate) structs: HashMap<String, Vec<(String, Type)>>,
 }
 
 pub fn compile(source: &str) -> Result<Program, VexError> {
@@ -126,6 +127,7 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
             functions: HashMap::new(),
             statements: Vec::new(),
             attrs: Vec::new(),
+            structs: HashMap::new(),
         });
     }
     let (tokens, attrs) = Lexer::new(source).tokens()?;
@@ -133,10 +135,19 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
         tokens,
         pos: 0,
         depth: 0,
+        structs: HashMap::new(),
     };
     let mut functions = HashMap::new();
     let mut statements = Vec::new();
     while !parser.check(&Tok::Eof) {
+        if parser.struct_ahead() {
+            let (name, fields) = parser.struct_definition()?;
+            if parser.structs.contains_key(&name) {
+                return Err(parser.error(format!("struct {name} is defined twice")));
+            }
+            parser.structs.insert(name, fields);
+            continue;
+        }
         if parser.function_ahead() {
             let function = parser.function()?;
             if functions.contains_key(&function.name) {
@@ -151,6 +162,7 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
         functions,
         statements,
         attrs,
+        structs: parser.structs,
     })
 }
 
@@ -158,6 +170,7 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
+    structs: HashMap<String, Vec<(String, Type)>>,
 }
 
 impl Parser {
@@ -214,7 +227,7 @@ impl Parser {
         }
     }
 
-    fn type_of(token: &Tok) -> Option<(Type, bool)> {
+    fn type_of(&self, token: &Tok) -> Option<Type> {
         let Tok::Ident(name) = token else {
             return None;
         };
@@ -230,17 +243,18 @@ impl Parser {
             "dict" => Type::Dict,
             "void" => Type::Void,
             "auto" => Type::Auto,
+            other if self.structs.contains_key(other) => Type::Struct(other.to_string()),
             _ => return None,
         };
-        Some((ty, true))
+        Some(ty)
     }
 
     fn type_start(&self) -> bool {
-        Self::type_of(&self.peek().tok).is_some()
+        self.type_of(&self.peek().tok).is_some()
     }
 
     fn parse_type(&mut self) -> Result<Type, VexError> {
-        let Some((mut ty, _)) = Self::type_of(&self.peek().tok) else {
+        let Some(mut ty) = self.type_of(&self.peek().tok) else {
             return Err(self.error("expected a type"));
         };
         self.advance();
@@ -253,9 +267,48 @@ impl Parser {
     }
 
     fn function_ahead(&self) -> bool {
-        Self::type_of(&self.peek().tok).is_some()
+        self.type_of(&self.peek().tok).is_some()
             && matches!(&self.peek_at(1).tok, Tok::Ident(_))
             && self.peek_at(2).tok == Tok::LParen
+    }
+
+    fn struct_ahead(&self) -> bool {
+        matches!(&self.peek().tok, Tok::Ident(name) if name == "struct")
+    }
+
+    /// `struct Name { float mass; vector pos; }` with optional array fields
+    /// and several fields on one line.
+    fn struct_definition(&mut self) -> Result<(String, Vec<(String, Type)>), VexError> {
+        self.advance();
+        let name = self.ident("a struct name")?;
+        self.expect(&Tok::LBrace, "{")?;
+        let mut fields = Vec::new();
+        while !self.check(&Tok::RBrace) && !self.check(&Tok::Eof) {
+            let base = self.parse_type()?;
+            loop {
+                let field = self.ident("a field name")?;
+                let mut ty = base.clone();
+                while self.check(&Tok::LBracket) && self.peek_at(1).tok == Tok::RBracket {
+                    self.advance();
+                    self.advance();
+                    ty = Type::Array(Box::new(ty));
+                }
+                if fields.iter().any(|(found, _)| found == &field) {
+                    return Err(self.error(format!("struct {name} has two fields named {field}")));
+                }
+                fields.push((field, ty));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(&Tok::Semicolon, ";")?;
+        }
+        self.expect(&Tok::RBrace, "}")?;
+        self.eat(&Tok::Semicolon);
+        if fields.is_empty() {
+            return Err(self.error(format!("struct {name} has no fields")));
+        }
+        Ok((name, fields))
     }
 
     fn statement(&mut self) -> Result<Stmt, VexError> {

@@ -430,6 +430,17 @@ fn vex_benchmark() {
 @Cd = {n, @P.y * 0.1 + 0.5, 1.0 - n};
 ";
     let start = std::time::Instant::now();
+    match vex::compile(source) {
+        Ok(_) => println!(
+            "VEX compile: {} us for the snippet; later cooks reuse the tree",
+            start.elapsed().as_micros()
+        ),
+        Err(error) => {
+            eprintln!("VEX benchmark snippet failed to compile: {error}");
+            std::process::exit(1);
+        }
+    }
+    let start = std::time::Instant::now();
     match vex::run_mode(source, &geometry, vex::RunMode::Points) {
         Ok(out) => {
             let elapsed = start.elapsed();

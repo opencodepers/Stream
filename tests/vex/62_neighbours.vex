@@ -1,0 +1,6 @@
+// @run points
+// @expect nb@0 = [1, 2]
+// @expect count@0 = 2
+int nb[] = neighbours(0, @ptnum);
+@nb = nb;
+@count = len(nb);

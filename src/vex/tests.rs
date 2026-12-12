@@ -364,6 +364,91 @@ fn array_bounds_is_a_runtime_error() {
 }
 
 #[test]
+fn addpoint_and_addprim_build_geometry() {
+    let out = run_with(
+        "int p = addpoint(0, {5, 5, 5});\nint t = addprim(0, \"poly\", 0, 1, p);\n@prim = t;",
+        &fixture(),
+        RunMode::Detail,
+        &context(),
+    )
+    .unwrap();
+    assert_eq!(out.point_count(), 4, "one new point");
+    assert_eq!(out.tri_count(), 2, "one new triangle");
+    assert_eq!(out.positions[3], Vec3::new(5.0, 5.0, 5.0));
+    assert_eq!(&out.indices[3..], &[0, 1, 3]);
+    assert_eq!(out.colors.len(), 4, "every point column keeps its length");
+    assert_eq!(out.normals.len(), 4);
+}
+
+#[test]
+fn addprim_refuses_a_quad_and_names_the_limit() {
+    let error = run_with(
+        "addprim(0, \"poly\", 0, 1, 2, 2);",
+        &fixture(),
+        RunMode::Detail,
+        &context(),
+    )
+    .unwrap_err();
+    assert!(
+        error.message().contains("three points"),
+        "{error}: the error should name the limit"
+    );
+}
+
+#[test]
+fn structs_keep_their_fields_and_types() {
+    let source = "struct Pair { int count; vector pos; }\nPair p = Pair(3, {1, 2, 3});\np.pos.y = 9.0;\n@count = p.count;\n@pos = p.pos;";
+    let out = run_with(source, &fixture(), RunMode::Points, &context()).unwrap();
+    assert_eq!(out.attributes.floats["count"][0], 3.0);
+    let pos = out.attributes.vectors["pos"][0];
+    assert_eq!(pos, Vec3::new(1.0, 9.0, 3.0));
+}
+
+#[test]
+fn a_struct_constructor_needs_every_field() {
+    let error = run_with(
+        "struct Pair { int count; vector pos; }\nPair p = Pair(1);",
+        &fixture(),
+        RunMode::Detail,
+        &context(),
+    )
+    .unwrap_err();
+    assert!(error.message().contains("takes 2 values"), "{error}");
+}
+
+#[test]
+fn a_field_that_does_not_exist_is_a_runtime_error() {
+    let error = run_with(
+        "struct Pair { int count; }\nPair p = Pair(1);\n@value = p.missing;",
+        &fixture(),
+        RunMode::Detail,
+        &context(),
+    )
+    .unwrap_err();
+    assert!(error.message().contains("no field missing"), "{error}");
+}
+
+#[test]
+fn a_snippet_is_parsed_once_per_source() {
+    super::clear_compiled();
+    let source = "@parsed = 1.0;";
+    run_with(source, &fixture(), RunMode::Points, &context()).unwrap();
+    run_with(source, &fixture(), RunMode::Points, &context()).unwrap();
+    assert_eq!(super::parse_count(), 1, "the second cook reuses the tree");
+    run_with("@parsed = 2.0;", &fixture(), RunMode::Points, &context()).unwrap();
+    assert_eq!(super::parse_count(), 2, "a new source is parsed");
+}
+
+#[test]
+fn a_broken_snippet_is_not_cached() {
+    super::clear_compiled();
+    let error = run_with("int x = ;", &fixture(), RunMode::Detail, &context()).unwrap_err();
+    assert!(matches!(error, VexError::Compile { .. }));
+    run_with("int x = ;", &fixture(), RunMode::Detail, &context()).unwrap_err();
+    assert_eq!(super::parse_count(), 2, "a failed parse is tried again");
+}
+
+#[test]
 fn empty_snippet_leaves_geometry_unchanged() {
     let geometry = fixture();
     let out = run_with("", &geometry, RunMode::Points, &context()).unwrap();
