@@ -1,0 +1,6 @@
+# Controls that really do nothing in the real Stream UI.
+#
+# Format: pane <TAB> control <TAB> reason
+# The sweep skips these and counts them, so the suite stays green while the
+# fault stays on record. Add a line only after seeing the control fail with a
+# real click or a real grab; do not add a line to make a new control pass.

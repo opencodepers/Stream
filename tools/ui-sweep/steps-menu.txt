@@ -1,0 +1,8 @@
+# Menu bar and dock tabs. One activation at the start of the run.
+shot docs/checks/ui-sweep/01-start.png
+click 119 67
+shot docs/checks/ui-sweep/02-file-menu.png
+key {ESC}
+click 397 67
+shot docs/checks/ui-sweep/03-windows-menu.png
+key {ESC}

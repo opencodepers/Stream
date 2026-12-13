@@ -1567,6 +1567,13 @@ impl App {
         .collapsible(true)
         .resizable(true)
         .default_size([320.0, 420.0])
+        // A floating pane belongs to the workspace, never on top of the menu
+        // bar: clamp it to the area below the menu bar so File, Edit and
+        // Render stay readable and clickable while it is open.
+        .constrain_to(egui::Rect::from_min_max(
+            egui::pos2(ctx.content_rect().left(), theme::MENU_HEIGHT),
+            ctx.content_rect().max,
+        ))
         .frame(
             egui::Frame::new()
                 .fill(theme::SURFACE_CONTAINER)
@@ -1685,7 +1692,11 @@ impl App {
         let delta = (now - self.last_time).clamp(0.0, 0.25) as f32;
         self.last_time = now;
 
-        if self.playing {
+        // Playback belongs to the focused window only. A window behind another
+        // window must not advance frames on its own: the sweep caught the
+        // timeline running from frame 1 to 48 with no Play press and the
+        // workspace behind another application.
+        if self.playing && ctx.input(|input| input.focused) {
             self.timeline.frame += delta * self.timeline.fps;
             if self.timeline.frame > self.timeline.end + 0.999 {
                 if self.loop_playback {
@@ -1995,9 +2006,14 @@ impl App {
                 Vec2::new(scroll_width, 25.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    // A visible bar is the only sign that more tabs exist. The
+                    // hidden bar left the last tabs cut off with no way to
+                    // reach them at 1280 px wide.
                     egui::ScrollArea::horizontal()
                         .id_salt("shelf-tabs-scroll")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -3529,9 +3545,11 @@ pub(crate) fn shelf_tool_row(
         #[cfg(test)]
         rects: Vec::new(),
     };
+    // Same as the tab row: a visible bar so the tools past the right edge can
+    // be found and scrolled to instead of being clipped silently.
     egui::ScrollArea::horizontal()
         .id_salt("shelf-tools-scroll")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.set_min_width(available);

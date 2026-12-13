@@ -67,9 +67,27 @@ pub const PRIMARY_TABS: [ShelfTab; 15] = [
 ];
 
 /// Network-context tabs shown to the right of the shelf tabs.
+// Whole short names, never dotted abbreviations such as "Rig...": a tab that
+// reads as a cut word is unreadable at any width. The row scrolls, so a longer
+// name costs nothing.
 pub const CONTEXTS: [&str; 17] = [
-    "Lop", "Colli.", "Part.", "Grains", "Vellum", "MPM", "Rig...", "Part...", "Visc...", "Oce...",
-    "SOP...", "SOP...", "DOP...", "FEM", "Wires", "Cro...", "Driv...",
+    "Lop",
+    "Collisions",
+    "Particles",
+    "Grains",
+    "Vellum",
+    "MPM",
+    "Rigging",
+    "Points",
+    "Viscous",
+    "Ocean",
+    "SOP Model",
+    "SOP Create",
+    "DOP",
+    "FEM",
+    "Wires",
+    "Crowd",
+    "Driven",
 ];
 
 /// Houdini's shelf row also exposes network contexts. Stream is a SOP engine,

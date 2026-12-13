@@ -187,16 +187,45 @@ pub fn tool_button(
     tooltip: &str,
     max_label_width: f32,
 ) -> Response {
-    let font = theme::regular(10.0);
+    // The caption must fit the cell on one line with no ellipsis mid-word.
+    // Try the full name at the label size, then a step smaller, then the
+    // written short name ("Geometry Light" -> "Geometry"), which is what the
+    // hover text still spells out in full. A partial word with "…" reads as a
+    // broken label, so it is never used.
     let mut shown = label.to_owned();
-    let mut galley =
-        ui.painter()
-            .layout_no_wrap(shown.clone(), font.clone(), theme::ON_SURFACE_VARIANT);
-    while galley.size().x > max_label_width && shown.chars().count() > 1 {
-        shown.pop();
+    let mut size = 10.0;
+    let mut galley = ui.painter().layout_no_wrap(
+        shown.clone(),
+        theme::regular(size),
+        theme::ON_SURFACE_VARIANT,
+    );
+    for smaller in [9.0, 8.5] {
+        if galley.size().x <= max_label_width {
+            break;
+        }
+        size = smaller;
         galley = ui.painter().layout_no_wrap(
-            format!("{}…", shown.trim_end()),
-            font.clone(),
+            shown.clone(),
+            theme::regular(size),
+            theme::ON_SURFACE_VARIANT,
+        );
+    }
+    if galley.size().x > max_label_width
+        && let Some(first) = label.split_whitespace().next()
+        && first.chars().count() > 1
+    {
+        shown = first.to_string();
+        galley = ui.painter().layout_no_wrap(
+            shown.clone(),
+            theme::regular(size),
+            theme::ON_SURFACE_VARIANT,
+        );
+    }
+    while galley.size().x > max_label_width && size > 7.5 {
+        size = (size - 0.5).max(7.5);
+        galley = ui.painter().layout_no_wrap(
+            shown.clone(),
+            theme::regular(size),
             theme::ON_SURFACE_VARIANT,
         );
     }
