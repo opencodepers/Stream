@@ -1715,7 +1715,8 @@ mod tests {
                     id: 2,
                     kind: "Command".to_string(),
                     name: "maybe".to_string(),
-                    pattern: "if [ $F -eq 3 ]; then exit 3; else echo $F > ok_$F.txt; fi".to_string(),
+                    pattern: "if [ $F -eq 3 ]; then exit 3; else echo $F > ok_$F.txt; fi"
+                        .to_string(),
                     attribute: "ok_$F.txt".to_string(),
                     inputs: vec![Some(1)],
                     ..TopNode::default()
