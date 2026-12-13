@@ -3806,21 +3806,37 @@ impl App {
             }
             selected = Some(id);
         }
+        // Configure the DOP, POP and FEM demos.
+        if let Some(id) = app.network_node(NodeKind::PopNetwork)
+            && let Some(node) = app.graph.node_mut(id)
+        {
+            // Enable collision so the pane shows a real collider.
+            if node.params.len() > crate::pop::P_COLLISION_ON {
+                node.params.0[crate::pop::P_COLLISION_ON] = crate::nodes::Value::Bool(true);
+            }
+        }
+        if let Some(id) = app.network_node(NodeKind::FemNetwork)
+            && let Some(node) = app.graph.node_mut(id)
+        {
+            // Pin an attach group so the pane shows a real constraint.
+            if node.params.len() > crate::fem::P_PIN_ON {
+                node.params.0[crate::fem::P_PIN_ON] = crate::nodes::Value::Bool(true);
+            }
+        }
         // Cook the networks that need it.
-        if let Some(id) = app.network_node(NodeKind::VopNetwork) {
-            let _ = app.graph.evaluate_node(id);
-        }
-        if let Some(id) = app.network_node(NodeKind::ChopNetwork) {
-            let _ = app.graph.evaluate_node(id);
-        }
-        if let Some(id) = app.network_node(NodeKind::LopNetwork) {
-            let _ = app.graph.evaluate_node(id);
-        }
-        if let Some(id) = app.network_node(NodeKind::CopNetwork) {
-            let _ = app.graph.evaluate_node(id);
-        }
-        if let Some(id) = app.network_node(NodeKind::MatNetwork) {
-            let _ = app.graph.evaluate_node(id);
+        for kind in [
+            NodeKind::VopNetwork,
+            NodeKind::ChopNetwork,
+            NodeKind::LopNetwork,
+            NodeKind::CopNetwork,
+            NodeKind::MatNetwork,
+            NodeKind::DopNetwork,
+            NodeKind::PopNetwork,
+            NodeKind::FemNetwork,
+        ] {
+            if let Some(id) = app.network_node(kind) {
+                let _ = app.graph.evaluate_node(id);
+            }
         }
         // TOP graph: shell-free demo so the TOP pane is instant.
         let demo_top = crate::top::Graph {
