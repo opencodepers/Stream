@@ -80,6 +80,35 @@ mod vop_scenarios;
 fn main() -> eframe::Result<()> {
     python::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--mcp") {
+        if let Err(error) = run_mcp() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some(command) = args.first().cloned() {
+        let result = match command.as_str() {
+            "cook" => cli_cook(&args),
+            "export" => cli_export(&args),
+            "parm" => cli_parm(&args),
+            "info" => cli_info(&args),
+            "shot" => cli_shot(&args),
+            _ => Ok(()),
+        };
+        if matches!(
+            command.as_str(),
+            "cook" | "export" | "parm" | "info" | "shot"
+        ) {
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     let mut shot_path = None;
     let mut shot_frame = 1.0f32;
     let mut scene_path = None;
@@ -1886,4 +1915,639 @@ fn vex_benchmark() {
             std::process::exit(1);
         }
     }
+}
+
+fn cli_cook(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut frame = 1.0f32;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--frame" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    frame = value;
+                }
+                index += 2;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "cook: missing scene file".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("cook: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("cook: {error}"))?;
+    graph.set_playback(playback);
+    graph.set_frame(frame);
+    let geometry = graph
+        .evaluate()
+        .ok_or_else(|| "cook: the display node produced no geometry".to_string())?;
+    println!(
+        "points {} prims {}",
+        geometry.point_count(),
+        geometry.prim_count()
+    );
+    Ok(())
+}
+
+fn cli_export(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut frame = 1.0f32;
+    let mut obj = None;
+    let mut usda = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--frame" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    frame = value;
+                }
+                index += 2;
+            }
+            "--obj" => {
+                obj = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--usda" => {
+                usda = args.get(index + 1).cloned();
+                index += 2;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "export: missing scene file".to_string())?;
+    if obj.is_none() && usda.is_none() {
+        return Err("export: need --obj or --usda".to_string());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("export: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("export: {error}"))?;
+    graph.set_playback(playback);
+    graph.set_frame(frame);
+    if let Some(path) = &obj {
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
+        let mut out = String::new();
+        for point in &geometry.positions {
+            out.push_str(&format!("v {} {} {}\n", point.x, point.y, point.z));
+        }
+        for triangle in geometry.indices.chunks(3) {
+            out.push_str(&format!(
+                "f {} {} {}\n",
+                triangle[0] + 1,
+                triangle[1] + 1,
+                triangle[2] + 1
+            ));
+        }
+        std::fs::write(path, out)
+            .map_err(|error| format!("export: could not write {}: {error}", path))?;
+        println!("wrote {path}");
+    }
+    if let Some(path) = &usda {
+        crate::headless::export_usd(&file, std::path::Path::new(path), frame)
+            .map_err(|error| format!("export: {error}"))?;
+    }
+    Ok(())
+}
+
+fn find_node_by_path(graph: &crate::graph::Graph, path: &str) -> Option<crate::graph::NodeId> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    graph.nodes().into_iter().find(|&id| {
+        graph
+            .node(id)
+            .map(|node| node.title == name)
+            .unwrap_or(false)
+    })
+}
+
+fn cli_parm(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut node_path = None;
+    let mut set = None;
+    let mut save = false;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--node" => {
+                node_path = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--set" => {
+                set = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--save" => {
+                save = true;
+                index += 1;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "parm: missing scene file".to_string())?;
+    let node_path = node_path.ok_or_else(|| "parm: missing --node".to_string())?;
+    let set = set.ok_or_else(|| "parm: missing --set".to_string())?;
+    let (name, value) = set
+        .split_once('=')
+        .ok_or_else(|| "parm: --set needs name=value".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("parm: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("parm: {error}"))?;
+    let id = find_node_by_path(&graph, &node_path)
+        .ok_or_else(|| format!("parm: no node named {node_path}"))?;
+    let kind = graph.node(id).unwrap().kind;
+    let def = crate::nodes::def(kind);
+    let param_index = def
+        .params
+        .iter()
+        .position(|param| param.label == name)
+        .ok_or_else(|| format!("parm: {kind:?} has no parameter named {name}"))?;
+    let new_value = match &def.params[param_index].default {
+        crate::nodes::Value::Bool(_) => crate::nodes::Value::Bool(value == "true"),
+        crate::nodes::Value::Int(_) => crate::nodes::Value::Int(value.parse().unwrap_or(0)),
+        crate::nodes::Value::Float(_) => crate::nodes::Value::Float(value.parse().unwrap_or(0.0)),
+        _ => crate::nodes::Value::Text(value.to_string()),
+    };
+    {
+        let node = graph.node_mut(id).ok_or("parm: node vanished")?;
+        node.params.0[param_index] = new_value;
+    }
+    if save {
+        let serialized = graph
+            .to_scene_json(&playback)
+            .map_err(|error| format!("parm: {error}"))?;
+        std::fs::write(&file, serialized)
+            .map_err(|error| format!("parm: could not write {}: {error}", file.display()))?;
+        println!(
+            "saved {} ({} = {})",
+            graph.node(id).unwrap().title,
+            name,
+            value
+        );
+    } else {
+        println!(
+            "set {} ({} = {}) (not saved)",
+            graph.node(id).unwrap().title,
+            name,
+            value
+        );
+    }
+    Ok(())
+}
+
+fn cli_info(args: &[String]) -> Result<(), String> {
+    let file = args
+        .get(1)
+        .ok_or_else(|| "info: missing scene file".to_string())?;
+    let file = std::path::PathBuf::from(file);
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("info: could not read {}: {error}", file.display()))?;
+    let (graph, _) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("info: {error}"))?;
+    println!("nodes: {}", graph.nodes().len());
+    match graph.display {
+        Some(id) => println!(
+            "display: {}",
+            graph
+                .node(id)
+                .map(|node| node.title.clone())
+                .unwrap_or_default()
+        ),
+        None => println!("display: none"),
+    }
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for id in graph.nodes() {
+        if let Some(node) = graph.node(id) {
+            if node.kind.label().contains("Network") {
+                *counts.entry(node.kind.label().to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    for (kind, count) in &counts {
+        println!("{kind}: {count}");
+    }
+    let bypassed = graph
+        .nodes()
+        .iter()
+        .filter(|id| graph.node(**id).map(|node| node.bypass).unwrap_or(false))
+        .count();
+    println!("bypassed: {bypassed}");
+    Ok(())
+}
+
+fn cli_shot(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut frame = 1.0f32;
+    let mut out = None;
+    let mut width = 1440u32;
+    let mut height = 900u32;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--frame" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    frame = value;
+                }
+                index += 2;
+            }
+            "--out" => {
+                out = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--size" => {
+                if let Some(value) = args.get(index + 1) {
+                    let parts: Vec<&str> = value.split('x').collect();
+                    if parts.len() == 2 {
+                        width = parts[0].parse().unwrap_or(width);
+                        height = parts[1].parse().unwrap_or(height);
+                    }
+                }
+                index += 2;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "shot: missing scene file".to_string())?;
+    let out = out.ok_or_else(|| "shot: missing --out".to_string())?;
+    let mut request = crate::headless::StillRequest::default();
+    request.path = std::path::PathBuf::from(&out);
+    request.width = width;
+    request.height = height;
+    request.frame = frame;
+    crate::headless::render_scene(&file, &request).map_err(|error| format!("shot: {error}"))?;
+    Ok(())
+}
+
+fn run_mcp() -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let mut state_file: Option<std::path::PathBuf> = None;
+    let mut state_graph: Option<crate::graph::Graph> = None;
+
+    let tools = serde_json::json!([
+        {"name":"stream_open","description":"Open a scene JSON file.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+        {"name":"stream_info","description":"Describe the open scene.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_add_node","description":"Add a node to the open scene.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"title":{"type":"string"}},"required":["kind"]}},
+        {"name":"stream_connect","description":"Connect one node to another.","inputSchema":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"slot":{"type":"integer"}},"required":["from","to"]}},
+        {"name":"stream_set_parm","description":"Set a parameter on a node.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
+        {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
+        {"name":"stream_shot","description":"Render a PNG of the display geometry.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"}},"required":["path"]}},
+        {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}}
+    ]);
+
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|error| format!("mcp: {error}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(error) => {
+                let response = serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("{error}")}});
+                writeln!(stdout, "{}", response).ok();
+                stdout.flush().ok();
+                continue;
+            }
+        };
+        let id = request.get("id").cloned();
+        let method = request
+            .get("method")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let params = request
+            .get("params")
+            .cloned()
+            .unwrap_or(serde_json::json!({}));
+
+        let (result, error) = match method {
+            "initialize" => (
+                Some(
+                    serde_json::json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stream","version":"0.2.0"}}),
+                ),
+                None,
+            ),
+            "ping" => (Some(serde_json::json!({})), None),
+            "tools/list" => (Some(serde_json::json!({"tools":tools})), None),
+            "tools/call" => {
+                let tool_name = params
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or(serde_json::json!({}));
+                let (text, is_error) = match tool_name {
+                    "stream_open" => {
+                        let path = arguments
+                            .get("path")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        match std::fs::read_to_string(path) {
+                            Ok(text) => match crate::graph::Graph::from_scene_json(&text) {
+                                Ok((graph, _playback)) => {
+                                    state_file = Some(std::path::PathBuf::from(path));
+                                    state_graph = Some(graph);
+                                    ("opened".to_string(), false)
+                                }
+                                Err(error) => (format!("open failed: {error}"), true),
+                            },
+                            Err(error) => (format!("open failed: {error}"), true),
+                        }
+                    }
+                    "stream_info" => {
+                        if let Some(graph) = &state_graph {
+                            (
+                                format!(
+                                    "nodes {} display {}",
+                                    graph.nodes().len(),
+                                    graph
+                                        .display
+                                        .and_then(|id| graph
+                                            .node(id)
+                                            .map(|node| node.title.clone()))
+                                        .unwrap_or_else(|| "none".to_string())
+                                ),
+                                false,
+                            )
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_add_node" => {
+                        if let Some(graph) = &mut state_graph {
+                            let kind_name = arguments
+                                .get("kind")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let kind = crate::nodes::NodeKind::PRIMARY
+                                .iter()
+                                .copied()
+                                .find(|kind| kind.label() == kind_name);
+                            match kind {
+                                Some(kind) => {
+                                    let title =
+                                        arguments.get("title").and_then(|value| value.as_str());
+                                    let id = if let Some(title) = title {
+                                        graph.add_node_with(
+                                            title.to_string(),
+                                            kind,
+                                            crate::nodes::defaults(kind),
+                                            crate::anim::Anim::new(),
+                                            [32.0, 32.0],
+                                        )
+                                    } else {
+                                        graph.add_node(kind, [32.0, 32.0])
+                                    };
+                                    (
+                                        format!("added node {} ({})", id.index(), kind.label()),
+                                        false,
+                                    )
+                                }
+                                None => ("unknown node type".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_connect" => {
+                        if let Some(graph) = &mut state_graph {
+                            let from = arguments
+                                .get("from")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let to = arguments
+                                .get("to")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let slot = arguments
+                                .get("slot")
+                                .and_then(|value| value.as_u64())
+                                .unwrap_or(0) as u32;
+                            let from_id = find_node_by_path(graph, from);
+                            let to_id = find_node_by_path(graph, to);
+                            match (from_id, to_id) {
+                                (Some(from_id), Some(to_id)) => {
+                                    graph.connect(from_id, to_id, slot);
+                                    ("connected".to_string(), false)
+                                }
+                                _ => ("node not found".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_set_parm" => {
+                        if let Some(graph) = &mut state_graph {
+                            let node_name = arguments
+                                .get("node")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let name = arguments
+                                .get("name")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let value = arguments
+                                .get("value")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let id = find_node_by_path(graph, node_name);
+                            match id {
+                                Some(id) => {
+                                    let node = graph.node_mut(id).unwrap();
+                                    let kind = node.kind;
+                                    let def = crate::nodes::def(kind);
+                                    if let Some(param_index) =
+                                        def.params.iter().position(|param| param.label == name)
+                                    {
+                                        let new_value = match &def.params[param_index].default {
+                                            crate::nodes::Value::Bool(_) => {
+                                                crate::nodes::Value::Bool(value == "true")
+                                            }
+                                            crate::nodes::Value::Int(_) => {
+                                                crate::nodes::Value::Int(value.parse().unwrap_or(0))
+                                            }
+                                            crate::nodes::Value::Float(_) => {
+                                                crate::nodes::Value::Float(
+                                                    value.parse().unwrap_or(0.0),
+                                                )
+                                            }
+                                            _ => crate::nodes::Value::Text(value.to_string()),
+                                        };
+                                        node.params.0[param_index] = new_value;
+                                        ("set".to_string(), false)
+                                    } else {
+                                        (format!("no parameter named {name}"), true)
+                                    }
+                                }
+                                None => ("node not found".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_cook" => {
+                        if let Some(graph) = &mut state_graph {
+                            graph.set_frame(1.0);
+                            match graph.evaluate() {
+                                Some(geometry) => (
+                                    format!(
+                                        "points {} prims {}",
+                                        geometry.point_count(),
+                                        geometry.prim_count()
+                                    ),
+                                    false,
+                                ),
+                                None => ("cook failed".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_export" => {
+                        let format = arguments
+                            .get("format")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        let path = arguments
+                            .get("path")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        if let Some(graph) = &mut state_graph {
+                            graph.set_frame(1.0);
+                            if format == "obj" {
+                                match graph.evaluate() {
+                                    Some(geometry) => {
+                                        let mut out = String::new();
+                                        for point in &geometry.positions {
+                                            out.push_str(&format!(
+                                                "v {} {} {}\n",
+                                                point.x, point.y, point.z
+                                            ));
+                                        }
+                                        for triangle in geometry.indices.chunks(3) {
+                                            out.push_str(&format!(
+                                                "f {} {} {}\n",
+                                                triangle[0] + 1,
+                                                triangle[1] + 1,
+                                                triangle[2] + 1
+                                            ));
+                                        }
+                                        match std::fs::write(path, out) {
+                                            Ok(()) => (format!("wrote {path}"), false),
+                                            Err(error) => (format!("write failed: {error}"), true),
+                                        }
+                                    }
+                                    None => ("cook failed".to_string(), true),
+                                }
+                            } else if format == "usda" {
+                                if let Some(file) = &state_file {
+                                    match crate::headless::export_usd(
+                                        file,
+                                        std::path::Path::new(path),
+                                        1.0,
+                                    ) {
+                                        Ok(()) => (format!("wrote {path}"), false),
+                                        Err(error) => (format!("export failed: {error}"), true),
+                                    }
+                                } else {
+                                    ("no file path".to_string(), true)
+                                }
+                            } else {
+                                ("unknown format".to_string(), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_shot" => {
+                        let path = arguments
+                            .get("path")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        let width = arguments
+                            .get("width")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(1440) as u32;
+                        let height = arguments
+                            .get("height")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(900) as u32;
+                        let frame = arguments
+                            .get("frame")
+                            .and_then(|value| value.as_f64())
+                            .unwrap_or(1.0) as f32;
+                        if let Some(file) = &state_file {
+                            let mut request = crate::headless::StillRequest::default();
+                            request.path = std::path::PathBuf::from(path);
+                            request.width = width;
+                            request.height = height;
+                            request.frame = frame;
+                            match crate::headless::render_scene(file, &request) {
+                                Ok(()) => (format!("wrote {path}"), false),
+                                Err(error) => (format!("shot failed: {error}"), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_list_node_types" => (
+                        crate::nodes::NodeKind::PRIMARY
+                            .iter()
+                            .map(|kind| kind.label().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        false,
+                    ),
+                    _ => ("unknown tool".to_string(), true),
+                };
+                let tool_result =
+                    serde_json::json!({"content":[{"type":"text","text":text}],"isError":is_error});
+                (Some(tool_result), None)
+            }
+            "notifications/initialized" => (None, None),
+            _ => (
+                None,
+                Some(serde_json::json!({"code":-32601,"message":"method not found"})),
+            ),
+        };
+
+        if method.starts_with("notifications/") {
+            continue;
+        }
+        if let Some(id) = id {
+            let response = if let Some(error) = error {
+                serde_json::json!({"jsonrpc":"2.0","id":id,"error":error})
+            } else {
+                serde_json::json!({"jsonrpc":"2.0","id":id,"result":result.unwrap_or(serde_json::json!({}))})
+            };
+            writeln!(stdout, "{}", response).ok();
+            stdout.flush().ok();
+        }
+    }
+    Ok(())
 }
