@@ -63,8 +63,14 @@ fn scene_camera(
     if let Some(pose) = graph.active_camera.and_then(|id| {
         graph
             .node(id)
-            .filter(|node| node.kind == NodeKind::Camera)
-            .map(|node| nodes::camera_pose(&node.resolved(frame)))
+            .filter(|node| node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+            .map(|node| {
+                if node.kind == NodeKind::ObjCam {
+                    nodes::obj_camera_pose(&node.resolved(frame))
+                } else {
+                    nodes::camera_pose(&node.resolved(frame))
+                }
+            })
     }) {
         return RenderCamera {
             eye: pose.eye,
@@ -91,7 +97,13 @@ fn scene_lights(graph: &Graph, frame: f32) -> Vec<LightData> {
         .into_iter()
         .filter_map(|id| {
             graph.node(id).and_then(|node| {
-                (node.kind == NodeKind::Light).then(|| nodes::light_data(&node.resolved(frame)))
+                if node.kind == NodeKind::Light {
+                    Some(nodes::light_data(&node.resolved(frame)))
+                } else if node.kind == NodeKind::ObjLight {
+                    Some(nodes::obj_light_data(&node.resolved(frame)))
+                } else {
+                    None
+                }
             })
         })
         .take(4)

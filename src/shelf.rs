@@ -503,7 +503,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 223] = [
+const NEW: [ShelfTool; 230] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -791,6 +791,13 @@ const NEW: [ShelfTool; 223] = [
     tool("FEM", Icon::Shaded, NodeKind::Fem),
     tool("Crowd", Icon::Group, NodeKind::Crowd),
     tool("Rig", Icon::Magnet, NodeKind::Rig),
+    tool("Geo", Icon::Group, NodeKind::ObjGeo),
+    tool("Xform", Icon::Move, NodeKind::ObjXform),
+    tool("Merge Object", Icon::Group, NodeKind::ObjMerge),
+    tool("Instance Object", Icon::CopyToPoints, NodeKind::ObjInstance),
+    tool("Null Object", Icon::Group, NodeKind::ObjNull),
+    tool("Cam", Icon::Camera, NodeKind::ObjCam),
+    tool("Light Object", Icon::PointLight, NodeKind::ObjLight),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1064,6 +1071,13 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Fem => Icon::Shaded,
         NodeKind::Crowd => Icon::Group,
         NodeKind::Rig => Icon::Magnet,
+        NodeKind::ObjGeo
+        | NodeKind::ObjXform
+        | NodeKind::ObjMerge
+        | NodeKind::ObjInstance
+        | NodeKind::ObjNull
+        | NodeKind::ObjCam
+        | NodeKind::ObjLight => Icon::Group,
         NodeKind::Extra(id) => sop_presets::EXTRA[id as usize].icon,
     }
 }

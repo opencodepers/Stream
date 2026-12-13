@@ -2132,6 +2132,30 @@ fn cli_info(args: &[String]) -> Result<(), String> {
         ),
         None => println!("display: none"),
     }
+    for id in graph.nodes() {
+        if let Some(node) = graph.node(id) {
+            if matches!(
+                node.kind,
+                crate::nodes::NodeKind::ObjGeo
+                    | crate::nodes::NodeKind::ObjXform
+                    | crate::nodes::NodeKind::ObjMerge
+                    | crate::nodes::NodeKind::ObjInstance
+                    | crate::nodes::NodeKind::ObjNull
+                    | crate::nodes::NodeKind::ObjCam
+                    | crate::nodes::NodeKind::ObjLight
+            ) {
+                let values = node.resolved(1.0);
+                let parent = values.string(0).to_string();
+                let parent = if parent.trim().is_empty() {
+                    "none".to_string()
+                } else {
+                    parent
+                };
+                let display = graph.display == Some(id);
+                println!("obj: {} parent={} display={}", node.title, parent, display);
+            }
+        }
+    }
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for id in graph.nodes() {
         if let Some(node) = graph.node(id) {
@@ -2216,7 +2240,10 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render a PNG of the display geometry.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"}},"required":["path"]}},
-        {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}}
+        {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_add_obj","description":"Add an object node to the open scene.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"title":{"type":"string"},"parent":{"type":"string"}},"required":["kind"]}},
+        {"name":"stream_set_parent","description":"Set an object's parent.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"parent":{"type":"string"}},"required":["node","parent"]}},
+        {"name":"stream_cook_obj","description":"Cook the display (or named) object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"}}}}
     ]);
 
     for line in stdin.lock().lines() {
@@ -2523,6 +2550,105 @@ fn run_mcp() -> Result<(), String> {
                             .join("\n"),
                         false,
                     ),
+                    "stream_add_obj" => {
+                        if let Some(graph) = &mut state_graph {
+                            let kind_name = arguments
+                                .get("kind")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let kind = match kind_name.to_lowercase().as_str() {
+                                "geo" => Some(crate::nodes::NodeKind::ObjGeo),
+                                "xform" => Some(crate::nodes::NodeKind::ObjXform),
+                                "merge" | "merge_obj" => Some(crate::nodes::NodeKind::ObjMerge),
+                                "instance" | "instance_obj" => {
+                                    Some(crate::nodes::NodeKind::ObjInstance)
+                                }
+                                "null" | "null_obj" => Some(crate::nodes::NodeKind::ObjNull),
+                                "cam" | "camera" | "objcam" => Some(crate::nodes::NodeKind::ObjCam),
+                                "light" | "objlight" => Some(crate::nodes::NodeKind::ObjLight),
+                                _ => None,
+                            };
+                            match kind {
+                                Some(kind) => {
+                                    let title =
+                                        arguments.get("title").and_then(|value| value.as_str());
+                                    let id = if let Some(title) = title {
+                                        graph.add_node_with(
+                                            title.to_string(),
+                                            kind,
+                                            crate::nodes::defaults(kind),
+                                            crate::anim::Anim::new(),
+                                            [32.0, 32.0],
+                                        )
+                                    } else {
+                                        graph.add_node(kind, [32.0, 32.0])
+                                    };
+                                    if let Some(parent) =
+                                        arguments.get("parent").and_then(|value| value.as_str())
+                                    {
+                                        let _ = graph.set_obj_parent(id, parent);
+                                    }
+                                    (
+                                        format!(
+                                            "added object {} ({})",
+                                            graph.node(id).unwrap().title,
+                                            kind.label()
+                                        ),
+                                        false,
+                                    )
+                                }
+                                None => ("unknown object type".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_set_parent" => {
+                        if let Some(graph) = &mut state_graph {
+                            let node_name = arguments
+                                .get("node")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let parent = arguments
+                                .get("parent")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            match find_node_by_path(graph, node_name) {
+                                Some(id) => match graph.set_obj_parent(id, parent) {
+                                    Ok(()) => ("parent set".to_string(), false),
+                                    Err(error) => (error, true),
+                                },
+                                None => ("node not found".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_cook_obj" => {
+                        if let Some(graph) = &mut state_graph {
+                            if let Some(node_name) =
+                                arguments.get("node").and_then(|value| value.as_str())
+                            {
+                                if let Some(id) = find_node_by_path(graph, node_name) {
+                                    graph.display = Some(id);
+                                }
+                            }
+                            graph.set_frame(1.0);
+                            match graph.evaluate() {
+                                Some(geometry) => (
+                                    format!(
+                                        "points {} prims {}",
+                                        geometry.point_count(),
+                                        geometry.prim_count()
+                                    ),
+                                    false,
+                                ),
+                                None => ("cook failed".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
                     _ => ("unknown tool".to_string(), true),
                 };
                 let tool_result =

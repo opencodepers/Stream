@@ -92,7 +92,10 @@ impl Node {
             hda_values: Values::default(),
             revision: 0,
         };
-        if matches!(kind, NodeKind::Subnet | NodeKind::ForEach) {
+        if matches!(
+            kind,
+            NodeKind::Subnet | NodeKind::ForEach | NodeKind::ObjGeo
+        ) {
             // A fresh subnet starts with its input wired to the display flag,
             // so it passes its parent input through until nodes are added.
             let mut child = Graph::new();
@@ -769,6 +772,112 @@ impl Graph {
             .and_then(|node| node.subnet.as_deref_mut())
     }
 
+    /// Object nodes whose Parent parameter names this node.
+    pub fn obj_children(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(parent_name) = self.g.node_weight(id).map(|node| node.title.clone()) else {
+            return Vec::new();
+        };
+        self.g
+            .node_indices()
+            .filter(|candidate| {
+                if *candidate == id {
+                    return false;
+                }
+                if let Some(node) = self.g.node_weight(*candidate) {
+                    if !matches!(
+                        node.kind,
+                        NodeKind::ObjGeo
+                            | NodeKind::ObjXform
+                            | NodeKind::ObjMerge
+                            | NodeKind::ObjInstance
+                            | NodeKind::ObjNull
+                            | NodeKind::ObjCam
+                            | NodeKind::ObjLight
+                    ) {
+                        return false;
+                    }
+                    let values = node.resolved(self.frame);
+                    values.string(0) == parent_name
+                } else {
+                    false
+                }
+            })
+            .collect()
+    }
+
+    /// The node named by an object's Parent parameter, if any.
+    pub fn obj_parent_id(&self, id: NodeId) -> Option<NodeId> {
+        let node = self.g.node_weight(id)?;
+        let values = node.resolved(self.frame);
+        let name = values.string(0);
+        if name.trim().is_empty() {
+            return None;
+        }
+        self.g.node_indices().find(|candidate| {
+            self.g
+                .node_weight(*candidate)
+                .map(|node| node.title == name)
+                .unwrap_or(false)
+        })
+    }
+
+    /// True when making `child`'s parent `parent` would create a cycle.
+    pub fn obj_would_cycle(&self, child: NodeId, parent: NodeId) -> bool {
+        if child == parent {
+            return true;
+        }
+        let mut current = Some(parent);
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) {
+                return true;
+            }
+            if id == child {
+                return true;
+            }
+            current = self.obj_parent_id(id);
+        }
+        false
+    }
+
+    /// Set an object's Parent parameter. Refuses cycles and missing parents.
+    pub fn set_obj_parent(&mut self, id: NodeId, parent_name: &str) -> Result<(), String> {
+        let node = self.g.node_weight(id).ok_or("object not found")?;
+        if !matches!(
+            node.kind,
+            NodeKind::ObjGeo
+                | NodeKind::ObjXform
+                | NodeKind::ObjMerge
+                | NodeKind::ObjInstance
+                | NodeKind::ObjNull
+                | NodeKind::ObjCam
+                | NodeKind::ObjLight
+        ) {
+            return Err("not an object node".to_string());
+        }
+        if !parent_name.trim().is_empty() {
+            let parent_id = self
+                .g
+                .node_indices()
+                .find(|candidate| {
+                    self.g
+                        .node_weight(*candidate)
+                        .map(|node| node.title == parent_name)
+                        .unwrap_or(false)
+                })
+                .ok_or_else(|| format!("no object named {parent_name}"))?;
+            if self.obj_would_cycle(id, parent_id) {
+                return Err("parenting would create a cycle".to_string());
+            }
+        }
+        let node = self.g.node_weight_mut(id).ok_or("object vanished")?;
+        // Parent is parameter 0.
+        node.params.0[0] = Value::Text(parent_name.to_string());
+        self.cache.clear();
+        self.touch(id);
+        Ok(())
+    }
+
     fn evaluate_branch(
         &mut self,
         root: Option<NodeId>,
@@ -875,6 +984,15 @@ impl Graph {
                     }
                     output
                 }
+                Some(
+                    NodeKind::ObjGeo
+                    | NodeKind::ObjXform
+                    | NodeKind::ObjMerge
+                    | NodeKind::ObjInstance
+                    | NodeKind::ObjNull
+                    | NodeKind::ObjCam
+                    | NodeKind::ObjLight,
+                ) => self.evaluate_obj(id, &inputs),
                 _ => self.compute(id, &inputs),
             };
             let Some(geometry) = geometry else {
@@ -1023,6 +1141,88 @@ impl Graph {
     }
 
     /// The pure, per-node geometry operation at the current frame.
+    fn evaluate_obj(
+        &mut self,
+        id: NodeId,
+        inputs: &[Option<Arc<Geometry>>],
+    ) -> Option<Arc<Geometry>> {
+        let node = self.g.node_weight(id)?;
+        let kind = node.kind;
+        let frame = self.frame;
+        let values = node.resolved(frame);
+
+        // Base geometry in this object's own space.
+        let mut base: Geometry = match kind {
+            NodeKind::ObjGeo => {
+                let (interface, hda_values, mut child) = {
+                    let node = self.g.node_weight(id)?;
+                    (
+                        node.hda.clone(),
+                        nodes::resolve(&node.hda_values, &node.anim, frame),
+                        node.subnet.as_deref().cloned(),
+                    )
+                };
+                if let Some(child) = child.as_mut() {
+                    child.set_frame(frame);
+                    if let Some(interface) = interface.as_ref() {
+                        crate::hda::apply(interface, &hda_values, child);
+                    }
+                }
+                child
+                    .as_mut()
+                    .and_then(|child| child.evaluate_with_input(None))
+                    .map(|arc| (*arc).clone())
+                    .unwrap_or_default()
+            }
+            NodeKind::ObjXform => inputs
+                .first()
+                .and_then(|input| input.clone())
+                .map(|arc| (*arc).clone())
+                .unwrap_or_default(),
+            NodeKind::ObjMerge => {
+                let count = values.iv(6).clamp(1, 8) as usize;
+                let parts: Vec<&Geometry> = (0..count)
+                    .filter_map(|index| inputs.get(index).and_then(|input| input.as_deref()))
+                    .collect();
+                if parts.is_empty() {
+                    Geometry::new()
+                } else {
+                    Geometry::merged(&parts)
+                }
+            }
+            NodeKind::ObjInstance => {
+                let source = inputs.first().and_then(|input| input.as_deref());
+                let reference = inputs.get(1).and_then(|input| input.as_deref());
+                match (source, reference) {
+                    (Some(source), Some(reference)) => {
+                        nodes::instance_object(source, reference, values.iv(6))
+                    }
+                    _ => Geometry::new(),
+                }
+            }
+            NodeKind::ObjNull => inputs
+                .first()
+                .and_then(|input| input.clone())
+                .map(|arc| (*arc).clone())
+                .unwrap_or_default(),
+            NodeKind::ObjCam | NodeKind::ObjLight => Geometry::new(),
+            _ => Geometry::new(),
+        };
+
+        // Aggregate child objects.
+        let children = self.obj_children(id);
+        for child in children {
+            if let Some(child_geo) = self.evaluate_branch(Some(child), None) {
+                base.append(&child_geo);
+            }
+        }
+
+        // Apply this object's local transform.
+        let matrix = nodes::obj_local_transform(&values);
+        let out = base.transformed(matrix, glam::Vec3::ONE);
+        Some(std::sync::Arc::new(out))
+    }
+
     fn compute(&self, id: NodeId, inputs: &[Option<Arc<Geometry>>]) -> Option<Arc<Geometry>> {
         let node = self.g.node_weight(id)?;
         let values = node.resolved(self.frame);
@@ -1189,9 +1389,9 @@ impl Graph {
         graph.active_camera = active_camera
             .and_then(|index| ids.get(index).copied())
             .filter(|id| {
-                graph
-                    .node(*id)
-                    .is_some_and(|node| node.kind == NodeKind::Camera)
+                graph.node(*id).is_some_and(|node| {
+                    node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam
+                })
             });
         graph.notes = notes
             .into_iter()
@@ -2125,5 +2325,18 @@ for index, point in enumerate(geo.points()):
             target.evaluate().expect("key at frame 2").tri_count(),
             6 * 6 * 2
         );
+    }
+
+    #[test]
+    fn obj_parenting_refuses_a_cycle() {
+        let mut graph = Graph::new();
+        let a = graph.add_node(NodeKind::ObjGeo, [0.0, 0.0]);
+        let b = graph.add_node(NodeKind::ObjGeo, [100.0, 0.0]);
+        graph.node_mut(a).unwrap().title = "parent_a".to_string();
+        graph.node_mut(b).unwrap().title = "child_b".to_string();
+        assert!(graph.set_obj_parent(b, "parent_a").is_ok());
+        let error = graph.set_obj_parent(a, "child_b").unwrap_err();
+        assert_eq!(error, "parenting would create a cycle");
+        assert_eq!(graph.nodes().len(), 2);
     }
 }
