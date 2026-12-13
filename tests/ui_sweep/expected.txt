@@ -1,0 +1,231 @@
+animation	obj/top_network
+chop	1  Wave
+chop	2  Lag
+chop	2 nodes · 2 steps · 1 channels · 240 samples · 1.0-240.0 at 24 Hz, 24 fps · 0.02 ms
+chop	Add node
+chop	Amplitude
+chop	CHOP network
+chop	Delete node
+chop	Output
+chop	Sine
+chop	choose a node
+chop	wave
+composite	img/top_network
+cop	1  Ramp
+cop	2  Noise
+cop	3  Composite
+cop	Interpolation
+cop	Linear
+cop	U (across)
+cop	ramp
+dop	0.00
+dop	0.20
+dop	0.60
+dop	4
+dope	obj/top_network
+fem	0.05
+fem	0.20
+fem	1.00
+fem	1.00
+fem	100.00
+fem	4
+fem	64
+fem	Box
+lop	1  /root  (Xform)
+lop	1  Stage root
+lop	2  /root/geo  (Xform)
+lop	2  Xform /root/geo/box
+lop	3  /root/geo/box  (Cube)
+lop	3  Transform /root/geo/box
+lop	Delete node
+lop	choose a node
+lop	root
+main	+ Add
+main	/obj/top_network
+main	0 keys · 0/0 channels
+main	24
+main	Add
+main	Assets
+main	Auto Update
+main	Build
+main	Char.
+main	Circle
+main	Colli.
+main	Const.
+main	Curve
+main	Curve Bez…
+main	DOP...
+main	Deform
+main	Display
+main	Display
+main	Distant Li…
+main	Dope Sheet
+main	Draw Curve
+main	Edit
+main	FEM
+main	File
+main	Grains
+main	Grid
+main	Guid.
+main	Hair
+main	Help
+main	In
+main	Key All Channels
+main	Line
+main	Lop
+main	MPM
+main	Model
+main	Modify
+main	Name
+main	New…
+main	Null
+main	Oce...
+main	Part.
+main	Part...
+main	Path
+main	Playback
+main	Polyg.
+main	Render
+main	Reset
+main	Rig...
+main	Rigging
+main	SOP...
+main	SOP...
+main	Simpl.
+main	TOP Network
+main	Terra.
+main	Texture
+main	Torus
+main	UV View
+main	Vellum
+main	View
+main	Visc...
+main	Volume
+main	Windows
+main	obj/top_network
+main	obj/top_network
+main	obj/top_network
+main	target/tmp/ui-shot-top
+main	top
+mat	1  Checker
+mat	2  Principled
+mat	3  Output
+mat	Delete node
+mat	checker
+mat	choose a node
+mat	the node that answers the surface
+motionfx	obj/top_network
+palette	Amber
+palette	Blue
+palette	Clay
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Color SOP
+palette	Coral
+palette	Jade
+palette	Material Palette
+palette	Pearl
+palette	Slate
+palette	Steel
+palette	mat/top_network
+parameters	+ Add
+parameters	+ Add
+parameters	Add a named scalar that expressions can read.
+parameters	Display
+parameters	Name
+parameters	Reset
+parameters	TOP Network
+parameters	Use $F, $T and spare names, e.g. sin($F * 0.1) * 2.
+parameters	obj/top_network
+parameters	target/tmp/ui-shot-top
+parameters	{"nodes":[{"id":1,"kind":"Range","name":"range","pattern":"","attribute":"","variable":"","inputs":[],"values":[1.0,24.0,1.0]},{"id":2,"kind":"Wedge","name":"wedge","pattern":"","attribute":"","variable":"","inputs":[1],"values":[1.0,2.0,3.0]},{"id":3,"kind":"Sort","name":"sort","pattern":"","attribute":"","variable":"","inputs":[2],"values":[0.0]}],"output":3}
+pop	0.00
+pop	0.00
+pop	0.05
+pop	1.00
+pop	2.00
+pop	24.00
+pop	30.00
+pop	Alternate
+pop	Cone
+pop	Group 0
+pop	Group 1
+pop	Group 1
+pop	Inherit
+pop	Volume
+sop	Add
+sop	Edit
+sop	Go
+sop	Help
+sop	Layout
+sop	Tools
+sop	View
+sop	obj/studio_color
+spreadsheet	Detail
+spreadsheet	Edges
+spreadsheet	Points
+spreadsheet	Primitives
+spreadsheet	Vertices
+spreadsheet	obj/top_network
+top	1  done       frame    1  partition 0  index 0
+top	10  done       frame   10  partition 0  index 9
+top	11  done       frame   11  partition 0  index 10
+top	12  done       frame   12  partition 0  index 11
+top	13  done       frame   13  partition 0  index 12
+top	14  done       frame   14  partition 0  index 13
+top	15  done       frame   15  partition 0  index 14
+top	16  done       frame   16  partition 0  index 15
+top	17  done       frame   17  partition 0  index 16
+top	18  done       frame   18  partition 0  index 17
+top	19  done       frame   19  partition 0  index 18
+top	2  done       frame    2  partition 0  index 1
+top	20  done       frame   20  partition 0  index 19
+top	21  done       frame   21  partition 0  index 20
+top	22  done       frame   22  partition 0  index 21
+top	23  done       frame   23  partition 0  index 22
+top	24  done       frame   24  partition 0  index 23
+top	25  done       frame    1  partition 0  index 0
+top	3  done       frame    3  partition 0  index 2
+top	4  done       frame    4  partition 0  index 3
+top	5  done       frame    5  partition 0  index 4
+top	6  done       frame    6  partition 0  index 5
+top	7  done       frame    7  partition 0  index 6
+top	8  done       frame    8  partition 0  index 7
+top	9  done       frame    9  partition 0  index 8
+top	96 work items · 72 output · 3 nodes · cook 1.4 ms · order 0.4 ms · 0 failed
+top	Cook
+top	Plan
+top	TOP network
+tree	/obj
+tree	CHOP Network
+tree	COP Network
+tree	DOP Network
+tree	FEM Network
+tree	LOP Network
+tree	Material Network
+tree	POP Network
+tree	TOP Network
+tree	VOP Network
+tree	bend_tower
+tree	compose
+tree	fem_slab
+tree	obj/top_network
+tree	place_slab
+tree	place_tower
+tree	rig_tower
+tree	soft_slab
+tree	studio_color
+uv	obj/top_network
+viewport	View
+viewport	obj/top_network
+vop	1  Noise
+vop	2  Ramp
+vop	Delete node
+vop	Frequency
+vop	choose a node
+vop	—
