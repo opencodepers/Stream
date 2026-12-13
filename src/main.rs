@@ -2167,6 +2167,17 @@ fn cli_info(args: &[String]) -> Result<(), String> {
     for (kind, count) in &counts {
         println!("{kind}: {count}");
     }
+    println!(
+        "apex: joints {} clips {} skin_points {}",
+        graph.apex.joints.len(),
+        graph.apex.clips.len(),
+        graph
+            .apex
+            .skin
+            .as_ref()
+            .map(|skin| skin.points.len())
+            .unwrap_or(0)
+    );
     let bypassed = graph
         .nodes()
         .iter()
@@ -2243,7 +2254,10 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_add_obj","description":"Add an object node to the open scene.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"title":{"type":"string"},"parent":{"type":"string"}},"required":["kind"]}},
         {"name":"stream_set_parent","description":"Set an object's parent.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"parent":{"type":"string"}},"required":["node","parent"]}},
-        {"name":"stream_cook_obj","description":"Cook the display (or named) object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"}}}}
+        {"name":"stream_cook_obj","description":"Cook the display (or named) object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"}}}},
+        {"name":"stream_apex_rig","description":"Create an APEX rig.","inputSchema":{"type":"object","properties":{"joints":{"type":"integer"},"title":{"type":"string"}}}},
+        {"name":"stream_apex_pose","description":"Pose a joint.","inputSchema":{"type":"object","properties":{"joint":{"type":"integer"},"rx":{"type":"number"},"ry":{"type":"number"},"rz":{"type":"number"}}}},
+        {"name":"stream_apex_cook","description":"Cook the APEX skin.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"clip":{"type":"string"}}}}
     ]);
 
     for line in stdin.lock().lines() {
@@ -2635,6 +2649,105 @@ fn run_mcp() -> Result<(), String> {
                             }
                             graph.set_frame(1.0);
                             match graph.evaluate() {
+                                Some(geometry) => (
+                                    format!(
+                                        "points {} prims {}",
+                                        geometry.point_count(),
+                                        geometry.prim_count()
+                                    ),
+                                    false,
+                                ),
+                                None => ("cook failed".to_string(), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_apex_rig" => {
+                        if let Some(graph) = &mut state_graph {
+                            let count = arguments
+                                .get("joints")
+                                .and_then(|value| value.as_i64())
+                                .unwrap_or(4)
+                                .clamp(1, 64) as usize;
+                            let mut joints = Vec::new();
+                            for index in 0..count {
+                                joints.push(crate::graph::ApexJoint {
+                                    name: format!("joint_{}", index),
+                                    parent: if index == 0 { None } else { Some(index - 1) },
+                                    rest_t: glam::Vec3::new(index as f32 * 1.0, 0.0, 0.0),
+                                    rest_r: glam::Vec3::ZERO,
+                                    rest_s: glam::Vec3::ONE,
+                                    local_r: glam::Vec3::ZERO,
+                                });
+                            }
+                            // A simple skinned strip along the chain.
+                            let mut points = Vec::new();
+                            let mut bone = Vec::new();
+                            let mut weight = Vec::new();
+                            for index in 0..count {
+                                points.push(glam::Vec3::new(index as f32, 0.0, 0.0));
+                                bone.push(index);
+                                weight.push(1.0);
+                            }
+                            graph.apex = crate::graph::ApexState {
+                                joints,
+                                clips: Vec::new(),
+                                active_clip: None,
+                                skin: Some(crate::graph::ApexSkin {
+                                    points,
+                                    bone,
+                                    weight,
+                                }),
+                                frame: 1.0,
+                            };
+                            (format!("rig {} joints", count), false)
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_apex_pose" => {
+                        if let Some(graph) = &mut state_graph {
+                            let joint = arguments
+                                .get("joint")
+                                .and_then(|value| value.as_i64())
+                                .unwrap_or(0) as usize;
+                            let rx = arguments
+                                .get("rx")
+                                .and_then(|value| value.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            let ry = arguments
+                                .get("ry")
+                                .and_then(|value| value.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            let rz = arguments
+                                .get("rz")
+                                .and_then(|value| value.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            if joint < graph.apex.joints.len() {
+                                graph.apex.joints[joint].local_r = glam::Vec3::new(rx, ry, rz);
+                                ("posed".to_string(), false)
+                            } else {
+                                ("joint not found".to_string(), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_apex_cook" => {
+                        if let Some(graph) = &mut state_graph {
+                            if let Some(frame) =
+                                arguments.get("frame").and_then(|value| value.as_f64())
+                            {
+                                graph.apex.frame = frame as f32;
+                            }
+                            if let Some(clip) =
+                                arguments.get("clip").and_then(|value| value.as_str())
+                            {
+                                graph.apex.active_clip = Some(clip.to_string());
+                            }
+                            graph.set_frame(graph.apex.frame);
+                            match crate::graph::apex_deform(&graph.apex, graph.apex.frame) {
                                 Some(geometry) => (
                                     format!(
                                         "points {} prims {}",

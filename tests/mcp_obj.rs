@@ -32,7 +32,9 @@ fn mcp_obj_tools_work_over_json_rpc() {
         line
     };
 
-    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#);
+    send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+    );
     let init = recv();
     assert!(init.contains("\"result\""));
 
@@ -46,20 +48,28 @@ fn mcp_obj_tools_work_over_json_rpc() {
     assert!(opened.contains("\"result\""));
     assert!(!opened.contains("\"isError\":true"));
 
-    send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stream_add_obj","arguments":{"kind":"geo","title":"geo_a"}}}"#);
+    send(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stream_add_obj","arguments":{"kind":"geo","title":"geo_a"}}}"#,
+    );
     let added = recv();
     assert!(added.contains("added object"));
 
-    send(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"stream_add_obj","arguments":{"kind":"geo","title":"geo_b"}}}"#);
+    send(
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"stream_add_obj","arguments":{"kind":"geo","title":"geo_b"}}}"#,
+    );
     let added2 = recv();
     assert!(added2.contains("added object"));
 
-    send(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"stream_set_parent","arguments":{"node":"geo_b","parent":"geo_a"}}}"#);
+    send(
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"stream_set_parent","arguments":{"node":"geo_b","parent":"geo_a"}}}"#,
+    );
     let parented = recv();
     assert!(parented.contains("\"result\""));
     assert!(!parented.contains("\"isError\":true"));
 
-    send(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stream_cook_obj","arguments":{}}}"#);
+    send(
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"stream_cook_obj","arguments":{}}}"#,
+    );
     let cooked = recv();
     assert!(cooked.contains("points"));
     assert!(cooked.contains("prims"));

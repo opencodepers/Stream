@@ -460,7 +460,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
 | COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, the node list, the selected node's name, path, values and wires, an add node menu and the output node (`src/panes.rs`, `src/cop.rs`) | Done | - |
 | TOP context | PDG network | None | Missing | XL |
-| APEX context | Rig and animation graph | None | Missing | XL |
+| APEX context | Rig and animation graph | APEX joints, parenting, rest and local transforms, skinning, clips, pose and cook (`src/graph.rs`) | Done | - |
 | Node recipes | Quick node presets | None | Missing | M |
 | Bundle list | Named bundles | None | Missing | S |
 | Take list | Takes | None | Missing | M |
@@ -562,13 +562,13 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **133** | **173** |
+| **Total** | **134** | **172** |
 
-Total rows: **306**. Done: **133**. Missing: **173**.
+Total rows: **306**. Done: **134**. Missing: **172**.
 
 The five largest gaps in plain terms:
 
-1. One of Houdini's node contexts does not exist here: APEX. DOP,
+1. DOP,
    POP, FEM, VOP, CHOP, LOP, COP, MAT and TOP exist as one SOP node each, with
    their own objects, particles, bodies, node graphs, channel graphs, USD
    stages, image graphs, shading graphs or work item lists, not as separate

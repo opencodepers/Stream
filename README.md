@@ -94,7 +94,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 308 parity audit rows, 134 Done and 174 Missing.
+- 308 parity audit rows, 135 Done and 173 Missing.
 - 341 tests passing.
 - 20 panes.
 - 390 shelf tools.
@@ -106,7 +106,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no APEX, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture.
+No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture.
 
 ## Install and run
 

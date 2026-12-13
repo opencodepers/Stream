@@ -248,6 +248,8 @@ struct SceneSubnet {
     #[serde(default)]
     active_camera: Option<usize>,
     #[serde(default)]
+    apex: ApexState,
+    #[serde(default)]
     notes: Vec<NetworkNote>,
     #[serde(default)]
     boxes: Vec<SceneBox>,
@@ -274,6 +276,8 @@ struct Scene {
     #[serde(default)]
     active_camera: Option<usize>,
     #[serde(default)]
+    apex: ApexState,
+    #[serde(default)]
     playback: Playback,
     #[serde(default)]
     notes: Vec<NetworkNote>,
@@ -285,11 +289,155 @@ struct Scene {
 
 /// The node network. Edge weights are the input slot index on the downstream
 /// node, which is what gives Copy to Points its ordered inputs.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexJoint {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub rest_t: glam::Vec3,
+    pub rest_r: glam::Vec3,
+    pub rest_s: glam::Vec3,
+    pub local_r: glam::Vec3,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexKey {
+    pub frame: f32,
+    pub rotation: glam::Vec3,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexTrack {
+    pub joint: usize,
+    pub keys: Vec<ApexKey>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexClip {
+    pub name: String,
+    pub tracks: Vec<ApexTrack>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexSkin {
+    pub points: Vec<glam::Vec3>,
+    pub bone: Vec<usize>,
+    pub weight: Vec<f32>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ApexState {
+    pub joints: Vec<ApexJoint>,
+    pub clips: Vec<ApexClip>,
+    pub active_clip: Option<String>,
+    pub skin: Option<ApexSkin>,
+    pub frame: f32,
+}
+
+impl ApexState {
+    pub fn world_matrices(&self, frame: f32) -> Vec<glam::Mat4> {
+        // Sample active clip into a temporary local rotation override.
+        let mut local = vec![glam::Vec3::ZERO; self.joints.len()];
+        for joint in &self.joints {
+            local[joint.parent.unwrap_or(0)] = local[joint.parent.unwrap_or(0)];
+        }
+        if let Some(name) = &self.active_clip {
+            if let Some(clip) = self.clips.iter().find(|clip| clip.name == *name) {
+                for track in &clip.tracks {
+                    if track.joint < self.joints.len() {
+                        local[track.joint] = sample_keys(&track.keys, frame);
+                    }
+                }
+            }
+        }
+        for (index, joint) in self.joints.iter().enumerate() {
+            if local[index] == glam::Vec3::ZERO && joint.local_r != glam::Vec3::ZERO {
+                local[index] = joint.local_r;
+            }
+        }
+        let mut worlds = vec![glam::Mat4::IDENTITY; self.joints.len()];
+        for index in 0..self.joints.len() {
+            let joint = &self.joints[index];
+            let rotation = joint.rest_r + local[index];
+            let matrix = glam::Mat4::from_translation(joint.rest_t)
+                * glam::Mat4::from_euler(
+                    glam::EulerRot::XYZ,
+                    rotation.x.to_radians(),
+                    rotation.y.to_radians(),
+                    rotation.z.to_radians(),
+                )
+                * glam::Mat4::from_scale(joint.rest_s);
+            worlds[index] = match joint.parent {
+                Some(parent) if parent < worlds.len() => worlds[parent] * matrix,
+                _ => matrix,
+            };
+        }
+        worlds
+    }
+}
+
+fn sample_keys(keys: &[ApexKey], frame: f32) -> glam::Vec3 {
+    if keys.is_empty() {
+        return glam::Vec3::ZERO;
+    }
+    if frame <= keys[0].frame {
+        return keys[0].rotation;
+    }
+    if frame >= keys[keys.len() - 1].frame {
+        return keys[keys.len() - 1].rotation;
+    }
+    for window in keys.windows(2) {
+        let a = &window[0];
+        let b = &window[1];
+        if frame >= a.frame && frame <= b.frame {
+            let span = (b.frame - a.frame).max(1e-6);
+            let t = ((frame - a.frame) / span).clamp(0.0, 1.0);
+            return a.rotation + (b.rotation - a.rotation) * t;
+        }
+    }
+    keys[keys.len() - 1].rotation
+}
+
+pub fn apex_deform(state: &ApexState, frame: f32) -> Option<crate::geometry::Geometry> {
+    let skin = state.skin.as_ref()?;
+    if skin.points.is_empty() {
+        return None;
+    }
+    let posed = state.world_matrices(frame);
+    let bind = {
+        let mut saved = state.clone();
+        saved.active_clip = None;
+        for joint in &mut saved.joints {
+            joint.local_r = glam::Vec3::ZERO;
+        }
+        saved.world_matrices(frame)
+    };
+    let mut inv_bind = vec![glam::Mat4::IDENTITY; bind.len()];
+    for (index, matrix) in bind.iter().enumerate() {
+        inv_bind[index] = matrix.inverse();
+    }
+    let mut geometry = crate::geometry::Geometry::new();
+    geometry.positions = skin
+        .points
+        .iter()
+        .enumerate()
+        .map(|(point_index, point)| {
+            let bone = skin.bone.get(point_index).copied().unwrap_or(0);
+            let weight = skin.weight.get(point_index).copied().unwrap_or(1.0);
+            if bone >= posed.len() {
+                return *point;
+            }
+            let deformed = posed[bone] * inv_bind[bone] * point.extend(1.0);
+            point.lerp(deformed.truncate(), weight.clamp(0.0, 1.0))
+        })
+        .collect();
+    Some(geometry)
+}
 #[derive(Clone)]
 pub struct Graph {
     pub g: StableDiGraph<Node, u32>,
     pub display: Option<NodeId>,
     pub active_camera: Option<NodeId>,
+    pub apex: ApexState,
     pub notes: Vec<NetworkNote>,
     pub boxes: Vec<NetworkBox>,
     pub bookmarks: Vec<NetworkBookmark>,
@@ -311,6 +459,7 @@ impl Graph {
             g: StableDiGraph::new(),
             display: None,
             active_camera: None,
+            apex: ApexState::default(),
             notes: Vec::new(),
             boxes: Vec::new(),
             bookmarks: Vec::new(),
@@ -746,7 +895,16 @@ impl Graph {
     /// Evaluate the display node's subtree, reusing cached `Arc<Geometry>` for
     /// every node whose signature is unchanged.
     pub fn evaluate(&mut self) -> Option<Arc<Geometry>> {
-        self.evaluate_branch(self.display, None)
+        let mut result = self.evaluate_branch(self.display, None);
+        if let Some(apex_geometry) = apex_deform(&self.apex, self.frame) {
+            let mut combined = result
+                .as_ref()
+                .map(|geometry| (**geometry).clone())
+                .unwrap_or_else(crate::geometry::Geometry::new);
+            combined.append(&apex_geometry);
+            result = Some(std::sync::Arc::new(combined));
+        }
+        result
     }
 
     /// Evaluate a single node's subtree, used by the inspector's info card.
@@ -1273,6 +1431,7 @@ impl Graph {
             edges: body.edges,
             display: body.display,
             active_camera: body.active_camera,
+            apex: body.apex,
             playback: *playback,
             notes: body.notes,
             boxes: body.boxes,
@@ -1329,6 +1488,7 @@ impl Graph {
             edges,
             display: self.display.and_then(|id| index_of.get(&id).copied()),
             active_camera: self.active_camera.and_then(|id| index_of.get(&id).copied()),
+            apex: self.apex.clone(),
             notes: self.notes.clone(),
             boxes: self
                 .boxes
@@ -1353,6 +1513,7 @@ impl Graph {
             edges,
             display,
             active_camera,
+            apex,
             notes,
             boxes,
             bookmarks,
@@ -1393,6 +1554,7 @@ impl Graph {
                     node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam
                 })
             });
+        graph.apex = apex;
         graph.notes = notes
             .into_iter()
             .filter(|note| note.pos.iter().all(|value| value.is_finite()))
@@ -1437,6 +1599,7 @@ impl Graph {
             edges: scene.edges,
             display: scene.display,
             active_camera: scene.active_camera,
+            apex: scene.apex,
             notes: scene.notes,
             boxes: scene.boxes,
             bookmarks: scene.bookmarks,
@@ -2338,5 +2501,69 @@ for index, point in enumerate(geo.points()):
         let error = graph.set_obj_parent(a, "child_b").unwrap_err();
         assert_eq!(error, "parenting would create a cycle");
         assert_eq!(graph.nodes().len(), 2);
+    }
+
+    #[test]
+    fn apex_bind_pose_reproduces_input_points() {
+        let mut state = ApexState::default();
+        state.joints.push(ApexJoint {
+            name: "root".to_string(),
+            parent: None,
+            rest_t: glam::Vec3::ZERO,
+            rest_r: glam::Vec3::ZERO,
+            rest_s: glam::Vec3::ONE,
+            local_r: glam::Vec3::ZERO,
+        });
+        state.joints.push(ApexJoint {
+            name: "tip".to_string(),
+            parent: Some(0),
+            rest_t: glam::Vec3::new(1.0, 0.0, 0.0),
+            rest_r: glam::Vec3::ZERO,
+            rest_s: glam::Vec3::ONE,
+            local_r: glam::Vec3::ZERO,
+        });
+        state.skin = Some(ApexSkin {
+            points: vec![
+                glam::Vec3::new(0.5, 0.0, 0.0),
+                glam::Vec3::new(1.5, 0.0, 0.0),
+            ],
+            bone: vec![0, 1],
+            weight: vec![1.0, 1.0],
+        });
+        let geometry = apex_deform(&state, 1.0).expect("bind pose");
+        assert!((geometry.positions[0] - glam::Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+        assert!((geometry.positions[1] - glam::Vec3::new(1.5, 0.0, 0.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn apex_rotated_joint_moves_only_weighted_points() {
+        let mut state = ApexState::default();
+        state.joints.push(ApexJoint {
+            name: "root".to_string(),
+            parent: None,
+            rest_t: glam::Vec3::ZERO,
+            rest_r: glam::Vec3::ZERO,
+            rest_s: glam::Vec3::ONE,
+            local_r: glam::Vec3::ZERO,
+        });
+        state.joints.push(ApexJoint {
+            name: "tip".to_string(),
+            parent: Some(0),
+            rest_t: glam::Vec3::new(1.0, 0.0, 0.0),
+            rest_r: glam::Vec3::ZERO,
+            rest_s: glam::Vec3::ONE,
+            local_r: glam::Vec3::new(0.0, 90.0, 0.0),
+        });
+        state.skin = Some(ApexSkin {
+            points: vec![
+                glam::Vec3::new(0.5, 0.0, 0.0),
+                glam::Vec3::new(1.5, 0.0, 0.0),
+            ],
+            bone: vec![0, 1],
+            weight: vec![1.0, 1.0],
+        });
+        let geometry = apex_deform(&state, 1.0).expect("posed");
+        assert!((geometry.positions[0] - glam::Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+        assert!((geometry.positions[1] - glam::Vec3::new(1.0, 0.0, -0.5)).length() < 1e-4);
     }
 }
