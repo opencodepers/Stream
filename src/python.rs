@@ -122,14 +122,14 @@ pub fn init() {
                 }
                 let version = sys_version(py).unwrap_or_else(|error| format!("unknown ({error})"));
                 let _ = HOU.set(module.unbind());
-                println!("Python: {version}");
+                eprintln!("Python: {version}");
                 Status {
                     version: Some(version),
                     error: None,
                 }
             }
             Err(error) => {
-                println!("Python: unavailable ({error})");
+                eprintln!("Python: unavailable ({error})");
                 Status {
                     version: None,
                     error: Some(error.to_string()),
