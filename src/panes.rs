@@ -395,28 +395,7 @@ impl TabViewer for PaneViewer<'_> {
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
         ui.painter()
             .rect_filled(ui.max_rect(), CornerRadius::same(0), theme::SURFACE);
-        match tab {
-            Pane::SceneView => self.scene_view(ui),
-            Pane::AnimationEditor => self.animation_editor(ui),
-            Pane::CompositeView => self.composite_view(ui),
-            Pane::MotionFxView => self.motion_fx_view(ui),
-            Pane::DopNetwork => self.dop_network(ui),
-            Pane::PopNetwork => self.pop_network(ui),
-            Pane::FemNetwork => self.fem_network(ui),
-            Pane::VopNetwork => self.vop_network(ui),
-            Pane::ChopNetwork => self.chop_network(ui),
-            Pane::LopNetwork => self.lop_network(ui),
-            Pane::CopNetwork => self.cop_network(ui),
-            Pane::MatNetwork => self.mat_network(ui),
-            Pane::TopNetwork => self.top_network(ui),
-            Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
-            Pane::Parameters => self.parameters(ui),
-            Pane::Network => self.network_pane(ui),
-            Pane::TreeView => self.tree_view(ui),
-            Pane::MaterialPalette => self.material_palette(ui),
-            Pane::DopeSheet => self.dope_sheet(ui),
-            Pane::UvView => self.uv_view(ui),
-        }
+        self.pane(ui, tab);
     }
 
     fn scroll_bars(&self, _tab: &Pane) -> [bool; 2] {
@@ -457,6 +436,31 @@ impl PaneViewer<'_> {
 
     fn set_feedback(&mut self, message: impl Into<String>) {
         self.feedback = Some(message.into());
+    }
+
+    pub fn pane(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
+        match tab {
+            Pane::SceneView => self.scene_view(ui),
+            Pane::AnimationEditor => self.animation_editor(ui),
+            Pane::CompositeView => self.composite_view(ui),
+            Pane::MotionFxView => self.motion_fx_view(ui),
+            Pane::DopNetwork => self.dop_network(ui),
+            Pane::PopNetwork => self.pop_network(ui),
+            Pane::FemNetwork => self.fem_network(ui),
+            Pane::VopNetwork => self.vop_network(ui),
+            Pane::ChopNetwork => self.chop_network(ui),
+            Pane::LopNetwork => self.lop_network(ui),
+            Pane::CopNetwork => self.cop_network(ui),
+            Pane::MatNetwork => self.mat_network(ui),
+            Pane::TopNetwork => self.top_network(ui),
+            Pane::GeometrySpreadsheet => self.geometry_spreadsheet(ui),
+            Pane::Parameters => self.parameters(ui),
+            Pane::Network => self.network_pane(ui),
+            Pane::TreeView => self.tree_view(ui),
+            Pane::MaterialPalette => self.material_palette(ui),
+            Pane::DopeSheet => self.dope_sheet(ui),
+            Pane::UvView => self.uv_view(ui),
+        }
     }
 
     // ---- scene view --------------------------------------------------------

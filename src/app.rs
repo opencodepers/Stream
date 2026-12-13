@@ -3739,6 +3739,399 @@ impl eframe::App for App {
 }
 
 impl App {
+    pub(crate) fn pane_viewer(&mut self) -> PaneViewer<'_> {
+        let geometry = self.graph.evaluate();
+        PaneViewer {
+            graph: &mut self.graph,
+            subnet_labels: &mut self.subnet_labels,
+            curve_drag: &mut self.curve_drag,
+            handle_axis: &mut self.handle_axis,
+            selected: &mut self.selected,
+            viewport: &mut self.viewport,
+            network: &mut self.network,
+            geometry,
+            timeline: &mut self.timeline,
+            playing: &mut self.playing,
+            active_tool: &mut self.active_tool,
+            spreadsheet_mode: &mut self.spreadsheet_mode,
+            open_panes: Vec::new(),
+            pending_pane: None,
+            feedback: None,
+            key_all_requested: false,
+            mutated: false,
+            vop_selected: 0,
+            chop_selected: 0,
+            lop_selected: 0,
+            lop_prim: 0,
+            cop_selected: 0,
+            cop_texture: None,
+            mat_selected: 0,
+            mat_texture: None,
+            mat_preview_key: 0,
+            top_selected: 0,
+            top_node: 0,
+            top_cook: None,
+            top_message: String::new(),
+        }
+    }
+
+    pub fn demo() -> Self {
+        let mut app = Self::base();
+        // Load the hero scene so the viewport and parameters panes have real geometry.
+        if let Ok(text) = std::fs::read_to_string("assets/demos/hero.json")
+            && let Ok((graph, playback)) = Graph::from_scene_json(&text)
+        {
+            app.selected = graph.display;
+            app.timeline = playback;
+            app.graph = graph;
+        }
+        // Add one node of each network kind, chained off the display node.
+        let mut selected = app.graph.display;
+        for kind in [
+            NodeKind::VopNetwork,
+            NodeKind::ChopNetwork,
+            NodeKind::LopNetwork,
+            NodeKind::CopNetwork,
+            NodeKind::MatNetwork,
+            NodeKind::TopNetwork,
+            NodeKind::DopNetwork,
+            NodeKind::PopNetwork,
+            NodeKind::FemNetwork,
+        ] {
+            let id = app.graph.add_node(kind, [32.0, 32.0]);
+            if let Some(previous) = selected
+                && app.graph.node(id).is_some_and(|n| n.max_inputs() > 0)
+            {
+                app.graph.connect(previous, id, 0);
+            }
+            selected = Some(id);
+        }
+        // Cook the networks that need it.
+        if let Some(id) = app.network_node(NodeKind::VopNetwork) {
+            let _ = app.graph.evaluate_node(id);
+        }
+        if let Some(id) = app.network_node(NodeKind::ChopNetwork) {
+            let _ = app.graph.evaluate_node(id);
+        }
+        if let Some(id) = app.network_node(NodeKind::LopNetwork) {
+            let _ = app.graph.evaluate_node(id);
+        }
+        if let Some(id) = app.network_node(NodeKind::CopNetwork) {
+            let _ = app.graph.evaluate_node(id);
+        }
+        if let Some(id) = app.network_node(NodeKind::MatNetwork) {
+            let _ = app.graph.evaluate_node(id);
+        }
+        // TOP graph: shell-free demo so the TOP pane is instant.
+        let demo_top = crate::top::Graph {
+            nodes: vec![
+                crate::top::TopNode {
+                    id: 1,
+                    kind: "Range".to_string(),
+                    name: "range".to_string(),
+                    values: vec![1.0, 24.0, 1.0],
+                    ..crate::top::TopNode::default()
+                },
+                crate::top::TopNode {
+                    id: 2,
+                    kind: "Wedge".to_string(),
+                    name: "wedge".to_string(),
+                    values: vec![1.0, 2.0, 3.0],
+                    inputs: vec![Some(1)],
+                    ..crate::top::TopNode::default()
+                },
+                crate::top::TopNode {
+                    id: 3,
+                    kind: "Sort".to_string(),
+                    name: "sort".to_string(),
+                    values: vec![0.0],
+                    inputs: vec![Some(2)],
+                    ..crate::top::TopNode::default()
+                },
+            ],
+            output: Some(3),
+        };
+        if let Some(id) = app.network_node(NodeKind::TopNetwork) {
+            let mut params = crate::nodes::defaults(NodeKind::TopNetwork);
+            // Ensure length.
+            while params.len() <= crate::top::P_GRAPH {
+                params.0.push(crate::nodes::Value::Text(String::new()));
+            }
+            params.0[crate::top::P_GRAPH] = crate::nodes::Value::Text(demo_top.to_text());
+            // cache path
+            while params.len() <= crate::top::P_CACHE {
+                params.0.push(crate::nodes::Value::Text(String::new()));
+            }
+            params.0[crate::top::P_CACHE] =
+                crate::nodes::Value::Text("target/tmp/ui-shot-top".to_string());
+            if let Some(node) = app.graph.node_mut(id) {
+                node.params = params;
+            }
+            app.selected = Some(id);
+            // cook it
+            if let Some(node) = app.graph.node(id) {
+                let graph = crate::top::graph_from_values(&node.params);
+                let cache = node.params.string(crate::top::P_CACHE).to_string();
+                if let Ok(cook) = crate::top::cook_text(&graph.to_text(), &cache) {
+                    // store cook? PaneViewer will cook on draw? Actually top_network pane uses self.top_cook.
+                    // We'll set via app? App doesn't have top_cook. PaneViewer has. Can't store in app.
+                    let _ = cook;
+                }
+            }
+        }
+        // Home the camera.
+        app.graph.set_frame(1.0);
+        if let Some(geometry) = app.graph.evaluate() {
+            app.viewport.camera.home(Some(&geometry));
+        }
+        app
+    }
+
+    pub fn network_node(&self, kind: NodeKind) -> Option<NodeId> {
+        self.graph
+            .nodes()
+            .into_iter()
+            .find(|&id| self.graph.node(id).is_some_and(|n| n.kind == kind))
+    }
+
+    pub fn shot_ui(&mut self, what: &str, ui: &mut egui::Ui) {
+        if what == "main" {
+            self.workspace_tab = WorkspaceTab::Main;
+            self.workspace(ui);
+            return;
+        }
+        // Set selection for network panes.
+        let pane = match Self::pane_from_shot(what) {
+            Some(pane) => pane,
+            None => return,
+        };
+        match pane {
+            Pane::VopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::VopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::ChopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::ChopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::LopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::LopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::CopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::CopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::MatNetwork => {
+                if let Some(id) = self.network_node(NodeKind::MatNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::TopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::TopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::DopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::DopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::PopNetwork => {
+                if let Some(id) = self.network_node(NodeKind::PopNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::FemNetwork => {
+                if let Some(id) = self.network_node(NodeKind::FemNetwork) {
+                    self.selected = Some(id);
+                }
+            }
+            Pane::Network => {
+                self.selected = self.graph.display;
+            }
+            _ => {}
+        }
+        // Cook the TOP graph ahead of borrowing the pane viewer.
+        let top_cook = if pane == Pane::TopNetwork {
+            self.network_node(NodeKind::TopNetwork).and_then(|id| {
+                let node = self.graph.node(id)?;
+                let graph = crate::top::graph_from_values(&node.params);
+                let cache = node.params.string(crate::top::P_CACHE).to_string();
+                let cook = crate::top::cook_text(&graph.to_text(), &cache).ok()?;
+                Some((cook, graph.nodes.first().map(|n| n.id).unwrap_or(0)))
+            })
+        } else {
+            None
+        };
+        let mut viewer = self.pane_viewer();
+        let mut tab = pane;
+        if let Some((cook, node_id)) = top_cook {
+            viewer.top_cook = Some(cook);
+            viewer.top_node = node_id;
+        }
+        viewer.pane(ui, &mut tab);
+    }
+
+    pub fn shot_scene(&mut self, width: u32, height: u32) -> Option<Vec<u8>> {
+        self.graph.set_frame(1.0);
+        let geometry = self.graph.evaluate()?;
+        // camera
+        let aspect = width as f32 / height.max(1) as f32;
+        let camera = if let Some(pose) = self.graph.active_camera.and_then(|id| {
+            self.graph
+                .node(id)
+                .filter(|node| node.kind == NodeKind::Camera)
+                .map(|node| nodes::camera_pose(&node.resolved(1.0)))
+        }) {
+            crate::render::RenderCamera {
+                eye: pose.eye,
+                target: pose.target,
+                up: pose.up,
+                fov_y: 2.0 * ((pose.fov_x * 0.5).tan() / aspect.max(0.01)).atan(),
+                ortho: false,
+            }
+        } else {
+            let mut camera = crate::viewport::Camera::default();
+            camera.home(Some(&geometry));
+            crate::render::RenderCamera {
+                eye: camera.eye(),
+                target: camera.target,
+                up: glam::Vec3::Y,
+                fov_y: camera.fov_y,
+                ortho: false,
+            }
+        };
+        let lights = self.demo_shot_lights();
+        let settings = crate::render::RenderSettings {
+            width,
+            height,
+            samples: 4,
+            denoise: true,
+            texture: None,
+            path_trace: false,
+            bounces: 4,
+        };
+        Some(crate::render::render(
+            &geometry, &camera, &lights, &settings,
+        ))
+    }
+
+    pub fn demo_shot_lights(&self) -> Vec<nodes::LightData> {
+        let mut lights: Vec<nodes::LightData> = self
+            .graph
+            .nodes()
+            .into_iter()
+            .filter_map(|id| {
+                self.graph.node(id).and_then(|node| {
+                    (node.kind == NodeKind::Light).then(|| nodes::light_data(&node.resolved(1.0)))
+                })
+            })
+            .take(4)
+            .collect();
+        if lights.is_empty() {
+            lights.push(nodes::LightData {
+                kind: 2,
+                direction: glam::Vec3::new(0.45, -1.0, 0.55).normalize(),
+                color: glam::Vec3::new(1.0, 0.93, 0.82),
+                intensity: 3.0,
+                ..nodes::LightData::default()
+            });
+            lights.push(nodes::LightData {
+                kind: 0,
+                position: glam::Vec3::new(-4.0, 3.2, 2.5),
+                color: glam::Vec3::new(0.55, 0.72, 1.0),
+                intensity: 14.0,
+                ..nodes::LightData::default()
+            });
+            lights.push(nodes::LightData {
+                kind: 2,
+                direction: glam::Vec3::new(-0.35, -0.55, -1.0).normalize(),
+                color: glam::Vec3::new(0.72, 0.86, 1.0),
+                intensity: 1.6,
+                ..nodes::LightData::default()
+            });
+        }
+        lights
+    }
+
+    #[allow(dead_code)]
+    pub fn shot_name(pane: Pane) -> &'static str {
+        match pane {
+            Pane::SceneView => "viewport",
+            Pane::AnimationEditor => "animation",
+            Pane::CompositeView => "composite",
+            Pane::MotionFxView => "motionfx",
+            Pane::DopNetwork => "dop",
+            Pane::PopNetwork => "pop",
+            Pane::FemNetwork => "fem",
+            Pane::VopNetwork => "vop",
+            Pane::ChopNetwork => "chop",
+            Pane::LopNetwork => "lop",
+            Pane::CopNetwork => "cop",
+            Pane::MatNetwork => "mat",
+            Pane::TopNetwork => "top",
+            Pane::GeometrySpreadsheet => "spreadsheet",
+            Pane::Parameters => "parameters",
+            Pane::Network => "sop",
+            Pane::TreeView => "tree",
+            Pane::MaterialPalette => "palette",
+            Pane::DopeSheet => "dope",
+            Pane::UvView => "uv",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn pane_from_shot(name: &str) -> Option<Pane> {
+        match name {
+            "viewport" => Some(Pane::SceneView),
+            "animation" => Some(Pane::AnimationEditor),
+            "composite" => Some(Pane::CompositeView),
+            "motionfx" => Some(Pane::MotionFxView),
+            "dop" => Some(Pane::DopNetwork),
+            "pop" => Some(Pane::PopNetwork),
+            "fem" => Some(Pane::FemNetwork),
+            "vop" => Some(Pane::VopNetwork),
+            "chop" => Some(Pane::ChopNetwork),
+            "lop" => Some(Pane::LopNetwork),
+            "cop" => Some(Pane::CopNetwork),
+            "mat" => Some(Pane::MatNetwork),
+            "top" => Some(Pane::TopNetwork),
+            "spreadsheet" => Some(Pane::GeometrySpreadsheet),
+            "parameters" => Some(Pane::Parameters),
+            "sop" => Some(Pane::Network),
+            "tree" => Some(Pane::TreeView),
+            "palette" => Some(Pane::MaterialPalette),
+            "dope" => Some(Pane::DopeSheet),
+            "uv" => Some(Pane::UvView),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn valid_shot(name: &str) -> bool {
+        name == "main" || Self::pane_from_shot(name).is_some()
+    }
+}
+
+#[allow(dead_code)]
+pub fn shot_name(pane: Pane) -> &'static str {
+    App::shot_name(pane)
+}
+#[allow(dead_code)]
+pub fn pane_from_shot(name: &str) -> Option<Pane> {
+    App::pane_from_shot(name)
+}
+#[allow(dead_code)]
+pub fn valid_shot(name: &str) -> bool {
+    App::valid_shot(name)
+}
+
+impl App {
     fn workspace(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.advance(&ctx);
@@ -3818,69 +4211,17 @@ impl App {
             mutated |= self.key_all_channels(&ctx);
         }
 
-        let geometry = self.graph.evaluate();
-        let open_panes: Vec<Pane> = self
-            .active_dock()
-            .iter_all_tabs()
-            .map(|(_, tab)| *tab)
-            .collect();
+        // The pane state borrows most of `self`, so the dock it draws into is
+        // taken out for the call and put back once the panes are done.
+        let mut dock = match self.workspace_tab {
+            WorkspaceTab::Build => std::mem::replace(&mut self.dock, DockState::new(Vec::new())),
+            WorkspaceTab::Main => {
+                std::mem::replace(&mut self.main_dock, DockState::new(Vec::new()))
+            }
+        };
 
         let (mutated_dock, feedback, pending, key_all_requested) = {
-            let App {
-                dock,
-                main_dock,
-                workspace_tab,
-                graph,
-                selected,
-                viewport,
-                network,
-                timeline,
-                playing,
-                active_tool,
-                spreadsheet_mode,
-                subnet_path,
-                subnet_labels,
-                curve_drag,
-                handle_axis,
-                ..
-            } = self;
-            let dock = match workspace_tab {
-                WorkspaceTab::Build => dock,
-                WorkspaceTab::Main => main_dock,
-            };
-            let graph = subnet_graph_mut(graph, subnet_path);
-            let mut viewer = PaneViewer {
-                graph,
-                subnet_labels,
-                curve_drag,
-                handle_axis,
-                selected,
-                viewport,
-                network,
-                geometry,
-                timeline,
-                playing,
-                active_tool,
-                spreadsheet_mode,
-                open_panes,
-                pending_pane: None,
-                feedback: None,
-                key_all_requested: false,
-                mutated: false,
-                vop_selected: 0,
-                chop_selected: 0,
-                lop_selected: 0,
-                lop_prim: 0,
-                cop_selected: 0,
-                cop_texture: None,
-                mat_selected: 0,
-                mat_texture: None,
-                mat_preview_key: 0,
-                top_selected: 0,
-                top_node: 0,
-                top_cook: None,
-                top_message: String::new(),
-            };
+            let mut viewer = self.pane_viewer();
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -3889,7 +4230,7 @@ impl App {
                 )
                 .show(ui, |ui| {
                     let style = dock_style(ui.style().as_ref());
-                    DockArea::new(dock)
+                    DockArea::new(&mut dock)
                         .style(style)
                         .show_close_buttons(true)
                         .show_leaf_close_all_buttons(false)
@@ -3905,6 +4246,10 @@ impl App {
                 viewer.key_all_requested,
             )
         };
+        match self.workspace_tab {
+            WorkspaceTab::Build => self.dock = dock,
+            WorkspaceTab::Main => self.main_dock = dock,
+        }
 
         if let Some((path, pane)) = pending {
             self.focus_or_add_pane(path, pane);

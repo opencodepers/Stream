@@ -70,6 +70,7 @@ mod test_harness;
 mod text;
 mod theme;
 mod top;
+mod uishot;
 mod vex;
 mod viewport;
 mod vop;
@@ -100,6 +101,7 @@ fn main() -> eframe::Result<()> {
     let mut mat_stage: Option<String> = None;
     let mut top_bench = false;
     let mut top_cook: Option<String> = None;
+    let mut ui_shot: Option<(String, std::path::PathBuf)> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -164,6 +166,12 @@ fn main() -> eframe::Result<()> {
                     top_cook = Some(path.clone());
                 }
                 index += 2;
+            }
+            "--ui-shot" => {
+                if let (Some(what), Some(path)) = (args.get(index + 1), args.get(index + 2)) {
+                    ui_shot = Some((what.clone(), std::path::PathBuf::from(path)));
+                }
+                index += 3;
             }
             "--mat-bench" => {
                 mat_bench = true;
@@ -287,6 +295,7 @@ fn main() -> eframe::Result<()> {
                 println!("  --mat-bench     time a 512x512 quad and a 50,000 triangle shade");
                 println!("  --top-bench     time a 1,000 item TOP cook and a dependency sort");
                 println!("  --top-cook <graph.json>  cook a TOP graph and report every item");
+                println!("  --ui-shot <what> <out.png>  render one pane offscreen and exit");
                 println!(
                     "  --mat-render <out.png>  shade SOP geometry with a material and write it"
                 );
@@ -438,6 +447,24 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some((what, path)) = ui_shot {
+        let mut app = app::App::demo();
+        match uishot::shot(&mut app, &what, 1440, 900) {
+            Ok(shot) => {
+                if let Err(error) = shot.write(&path) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+                println!("wrote {}", path.display());
+            }
+            Err(error) => {
+                eprintln!("ui shot failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     let shot = shot_path.map(|path| app::ShotRequest {
         path,
         frame: shot_frame,
