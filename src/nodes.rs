@@ -296,6 +296,20 @@ pub enum NodeKind {
     Crowd,
     /// An automatic bone chain with linear blend skinning.
     Rig,
+    /// An object node that owns a SOP network at /obj/<name>/sopnet.
+    ObjGeo,
+    /// An object node that transforms its input object.
+    ObjXform,
+    /// An object node that merges several objects.
+    ObjMerge,
+    /// An object node that instances its input over a reference object.
+    ObjInstance,
+    /// An object node that is a named pass-through.
+    ObjNull,
+    /// An object node that is a camera.
+    ObjCam,
+    /// An object node that is a light.
+    ObjLight,
     /// A breadth operator from `sop_presets::EXTRA`.
     Extra(u16),
 }
@@ -318,7 +332,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 223] = [
+    pub const PRIMARY: [NodeKind; 230] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -542,6 +556,13 @@ impl NodeKind {
         NodeKind::Fem,
         NodeKind::Crowd,
         NodeKind::Rig,
+        NodeKind::ObjGeo,
+        NodeKind::ObjXform,
+        NodeKind::ObjMerge,
+        NodeKind::ObjInstance,
+        NodeKind::ObjNull,
+        NodeKind::ObjCam,
+        NodeKind::ObjLight,
     ];
 
     /// Every node kind: the 207 primary kinds and the breadth batch.
@@ -792,6 +813,13 @@ impl NodeKind {
             NodeKind::Fem => "FEM",
             NodeKind::Crowd => "Crowd",
             NodeKind::Rig => "Rig",
+            NodeKind::ObjGeo => "Geo",
+            NodeKind::ObjXform => "Xform",
+            NodeKind::ObjMerge => "Merge Object",
+            NodeKind::ObjInstance => "Instance Object",
+            NodeKind::ObjNull => "Null Object",
+            NodeKind::ObjCam => "Cam",
+            NodeKind::ObjLight => "Light Object",
             NodeKind::Extra(id) => sop_presets::EXTRA
                 .get(id as usize)
                 .map_or("Unknown", |spec| spec.label),
@@ -801,7 +829,10 @@ impl NodeKind {
     /// Cameras and lights are scene objects: they contribute viewport state
     /// and guides, not a replacement for the displayed geometry.
     pub fn is_scene_object(self) -> bool {
-        matches!(self, NodeKind::Camera | NodeKind::Light)
+        matches!(
+            self,
+            NodeKind::Camera | NodeKind::Light | NodeKind::ObjCam | NodeKind::ObjLight
+        )
     }
 
     pub fn category(self) -> Category {
@@ -1352,6 +1383,10 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::MatchSize
         | NodeKind::SwitchIf => 2,
         NodeKind::ObjectMerge => 8,
+        NodeKind::ObjXform => 1,
+        NodeKind::ObjInstance => 2,
+        NodeKind::ObjNull => 1,
+        NodeKind::ObjMerge => values.iv(6).clamp(1, 8) as usize,
         _ => match kind.category() {
             Category::Generator => 0,
             _ => 1,
@@ -1920,6 +1955,119 @@ pub struct CameraPose {
     pub fov_x: f32,
 }
 
+/// Transform matrix for an object node: scale, rotate, translate around pivot.
+pub fn obj_local_transform(p: &Values) -> glam::Mat4 {
+    let translate = p.v(1);
+    let rotate = p.v(2);
+    let scale = p.v(3) * p.f(4);
+    let pivot = p.v(5);
+    let rotation = glam::Quat::from_euler(
+        glam::EulerRot::XYZ,
+        rotate.x.to_radians(),
+        rotate.y.to_radians(),
+        rotate.z.to_radians(),
+    );
+    glam::Mat4::from_translation(translate + pivot)
+        * glam::Mat4::from_quat(rotation)
+        * glam::Mat4::from_scale(scale)
+        * glam::Mat4::from_translation(-pivot)
+}
+
+pub fn obj_camera_pose(p: &Values) -> CameraPose {
+    let translate = p.v(1);
+    let rotate = p.v(2);
+    let rotation = glam::Quat::from_euler(
+        glam::EulerRot::XYZ,
+        rotate.x.to_radians(),
+        rotate.y.to_radians(),
+        rotate.z.to_radians(),
+    );
+    let forward = rotation * Vec3::NEG_Z;
+    let up = rotation * Vec3::Y;
+    let focal = p.f(6).max(1.0);
+    let sensor = p.f(7).max(1.0);
+    CameraPose {
+        eye: translate,
+        target: translate + forward,
+        up,
+        fov_x: 2.0 * (sensor / (2.0 * focal)).atan(),
+    }
+}
+
+pub fn obj_light_data(p: &Values) -> LightData {
+    let translate = p.v(1);
+    let rotate = p.v(2);
+    let rotation = glam::Quat::from_euler(
+        glam::EulerRot::XYZ,
+        rotate.x.to_radians(),
+        rotate.y.to_radians(),
+        rotate.z.to_radians(),
+    );
+    let forward = rotation * Vec3::NEG_Z;
+    LightData {
+        kind: p.ev(6) as u32,
+        position: translate,
+        direction: forward,
+        color: p.v(7),
+        intensity: p.f(8).max(0.0),
+        cone: p.f(9).clamp(1.0, 89.0).to_radians().cos(),
+        width: 1.0,
+        height: 1.0,
+    }
+}
+
+/// Instance `source` once per point of `reference`, reading orient and scale
+/// point attributes when present and honouring `cap`.
+pub fn instance_object(source: &Geometry, reference: &Geometry, cap: i32) -> Geometry {
+    let cap = cap.clamp(1, 100_000) as usize;
+    let count = reference.point_count().min(cap);
+    if source.point_count() == 0 || count == 0 {
+        return Geometry::new();
+    }
+    if source.point_count().saturating_mul(count) > MAX_POINTS {
+        return source.clone();
+    }
+    let mut out = Geometry::new();
+    for target_index in 0..count {
+        let position = reference.positions[target_index];
+        // Scale: vector attribute "scale", float attribute "scale", or pscale.
+        let mut scale =
+            glam::Vec3::splat(reference.pscale.get(target_index).copied().unwrap_or(1.0));
+        if let Some(value) = reference.attributes.float("scale", target_index) {
+            scale = glam::Vec3::splat(value);
+        }
+        if let Some(value) = reference.attributes.vector("scale", target_index) {
+            scale = value;
+        }
+        // Orient: quaternion from a float array "orient" (x,y,z,w), or a
+        // vector attribute treated as Euler degrees.
+        let mut rotation = glam::Quat::IDENTITY;
+        if let Some(row) = reference.attributes.array("orient", target_index) {
+            if row.len() >= 4 {
+                let q = glam::Quat::from_xyzw(row[0], row[1], row[2], row[3]);
+                rotation = if q.length_squared() > 1e-12 {
+                    q.normalize()
+                } else {
+                    glam::Quat::IDENTITY
+                };
+            }
+        } else if let Some(value) = reference.attributes.vector("orient", target_index) {
+            rotation = glam::Quat::from_euler(
+                glam::EulerRot::XYZ,
+                value.x.to_radians(),
+                value.y.to_radians(),
+                value.z.to_radians(),
+            );
+        }
+        let matrix = glam::Mat4::from_translation(position)
+            * glam::Mat4::from_quat(rotation)
+            * glam::Mat4::from_scale(scale);
+        let transformed = source.transformed(matrix, glam::Vec3::ONE);
+        out.append(&transformed);
+    }
+    out
+}
+
 pub fn camera_pose(p: &Values) -> CameraPose {
     let eye = p.v(0);
     let target = p.v(1);
@@ -1992,6 +2140,14 @@ fn camera_gizmo(p: &Values) -> Geometry {
 
 fn eval_camera(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     camera_gizmo(p)
+}
+
+fn eval_obj_null(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    Geometry::new()
+}
+
+fn eval_obj_cam(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    Geometry::new()
 }
 
 /// Light parameters resolved for the viewport shader. `kind` matches the
@@ -3652,6 +3808,116 @@ for point in geo.points():
                 float("Area height", 1.0, 0.01, 20.0),
             ],
             eval: eval_light,
+        },
+        NodeDef {
+            kind: NodeKind::ObjGeo,
+            label: "Geo",
+            category: Category::Generator,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+            ],
+            eval: eval_obj_null,
+        },
+        NodeDef {
+            kind: NodeKind::ObjXform,
+            label: "Xform",
+            category: Category::Modifier,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+            ],
+            eval: eval_obj_null,
+        },
+        NodeDef {
+            kind: NodeKind::ObjMerge,
+            label: "Merge Object",
+            category: Category::Combiner,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+                int("Inputs", 2, 1, 8),
+            ],
+            eval: eval_obj_null,
+        },
+        NodeDef {
+            kind: NodeKind::ObjInstance,
+            label: "Instance Object",
+            category: Category::Combiner,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+                int("Cap", 10000, 1, 100000),
+            ],
+            eval: eval_obj_null,
+        },
+        NodeDef {
+            kind: NodeKind::ObjNull,
+            label: "Null Object",
+            category: Category::Modifier,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+            ],
+            eval: eval_obj_null,
+        },
+        NodeDef {
+            kind: NodeKind::ObjCam,
+            label: "Cam",
+            category: Category::Generator,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::new(4.0, 2.6, 7.0)),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+                float("Focal length", 50.0, 8.0, 300.0),
+                float("Sensor width", 36.0, 4.0, 70.0),
+                float("Near", 0.1, 0.01, 100.0),
+                float("Far", 1000.0, 1.0, 100000.0),
+                boolean("Show frustum", true),
+            ],
+            eval: eval_obj_cam,
+        },
+        NodeDef {
+            kind: NodeKind::ObjLight,
+            label: "Light Object",
+            category: Category::Generator,
+            params: vec![
+                text("Parent", ""),
+                vector("Translate", Vec3::new(2.5, 4.0, 3.0)),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                float("Uniform scale", 1.0, 0.01, 10.0),
+                vector("Pivot", Vec3::ZERO),
+                choice("Type", 0, &LIGHT_TYPES),
+                color("Color", Vec3::new(1.0, 0.94, 0.82)),
+                float("Intensity", 1.4, 0.0, 8.0),
+                float("Cone angle", 35.0, 1.0, 89.0),
+                float("Falloff", 1.0, 0.0, 8.0),
+            ],
+            eval: eval_obj_null,
         },
         NodeDef {
             kind: NodeKind::Transform,
@@ -5866,15 +6132,15 @@ mod tests {
     #[test]
     fn the_library_has_523_kinds_and_521_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 523);
-        assert_eq!(NodeKind::PRIMARY.len(), 223);
+        assert_eq!(all.len(), 530);
+        assert_eq!(NodeKind::PRIMARY.len(), 230);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            521
+            526
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 523, "node labels must be unique");
+        assert_eq!(labels.len(), 530, "node labels must be unique");
     }
 
     #[test]

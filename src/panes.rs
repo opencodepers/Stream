@@ -505,15 +505,19 @@ impl PaneViewer<'_> {
             .graph
             .active_camera
             .and_then(|id| self.graph.node(id))
-            .is_none_or(|node| node.kind != NodeKind::Camera)
+            .is_none_or(|node| node.kind != NodeKind::Camera && node.kind != NodeKind::ObjCam)
         {
             self.graph.active_camera = None;
         }
         let frame = self.frame();
         self.viewport.camera_override = self.graph.active_camera.and_then(|id| {
-            self.graph
-                .node(id)
-                .map(|node| nodes::camera_pose(&node.resolved(frame)))
+            self.graph.node(id).map(|node| {
+                if node.kind == NodeKind::ObjCam {
+                    nodes::obj_camera_pose(&node.resolved(frame))
+                } else {
+                    nodes::camera_pose(&node.resolved(frame))
+                }
+            })
         });
         self.viewport.lights = self
             .graph
@@ -521,7 +525,13 @@ impl PaneViewer<'_> {
             .into_iter()
             .filter_map(|id| {
                 self.graph.node(id).and_then(|node| {
-                    (node.kind == NodeKind::Light).then(|| nodes::light_data(&node.resolved(frame)))
+                    if node.kind == NodeKind::ObjLight {
+                        Some(nodes::obj_light_data(&node.resolved(frame)))
+                    } else if node.kind == NodeKind::Light {
+                        Some(nodes::light_data(&node.resolved(frame)))
+                    } else {
+                        None
+                    }
                 })
             })
             .take(4)
@@ -1631,7 +1641,7 @@ impl PaneViewer<'_> {
                         .into_iter()
                         .filter_map(|id| {
                             self.graph.node(id).and_then(|node| {
-                                (node.kind == NodeKind::Camera).then(|| (id, node.title.clone()))
+                                (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam).then(|| (id, node.title.clone()))
                             })
                         })
                         .collect();
@@ -3148,7 +3158,9 @@ fn scene_geometry(graph: &mut Graph, frame: f32) -> Option<Arc<Geometry>> {
         if !node.kind.is_scene_object() {
             continue;
         }
-        if node.kind == NodeKind::Camera && graph.active_camera == Some(id) {
+        if (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+            && graph.active_camera == Some(id)
+        {
             continue;
         }
         scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));

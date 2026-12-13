@@ -4001,8 +4001,14 @@ impl App {
         let camera = if let Some(pose) = self.graph.active_camera.and_then(|id| {
             self.graph
                 .node(id)
-                .filter(|node| node.kind == NodeKind::Camera)
-                .map(|node| nodes::camera_pose(&node.resolved(1.0)))
+                .filter(|node| node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+                .map(|node| {
+                    if node.kind == NodeKind::ObjCam {
+                        nodes::obj_camera_pose(&node.resolved(1.0))
+                    } else {
+                        nodes::camera_pose(&node.resolved(1.0))
+                    }
+                })
         }) {
             crate::render::RenderCamera {
                 eye: pose.eye,
@@ -4044,7 +4050,13 @@ impl App {
             .into_iter()
             .filter_map(|id| {
                 self.graph.node(id).and_then(|node| {
-                    (node.kind == NodeKind::Light).then(|| nodes::light_data(&node.resolved(1.0)))
+                    if node.kind == NodeKind::ObjLight {
+                        Some(nodes::obj_light_data(&node.resolved(1.0)))
+                    } else if node.kind == NodeKind::Light {
+                        Some(nodes::light_data(&node.resolved(1.0)))
+                    } else {
+                        None
+                    }
                 })
             })
             .take(4)
