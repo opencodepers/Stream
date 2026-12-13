@@ -33,6 +33,7 @@ mod graph;
 mod hda;
 mod headless;
 mod icons;
+mod imageio;
 mod import;
 mod logo;
 mod lop;
@@ -231,6 +232,22 @@ fn main() -> eframe::Result<()> {
             "--python-script" => {
                 if let Some(path) = args.get(index + 1) {
                     python_script = Some(std::path::PathBuf::from(path));
+                }
+                index += 2;
+            }
+            "--format" => {
+                if let Some(value) = args.get(index + 1) {
+                    still.format = value.clone();
+                }
+                index += 2;
+            }
+            "--depth" => {
+                still.depth = true;
+                index += 1;
+            }
+            "--fov" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    still.fov = Some(value);
                 }
                 index += 2;
             }

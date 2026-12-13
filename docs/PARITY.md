@@ -379,8 +379,12 @@ PNG, with five AOV buffers in memory (`src/render.rs`, `src/headless.rs`).
 | Denoiser | Noise denoiser | Edge-aware denoiser | Done | - |
 | AOV buffers | Utility AOV buffers | Normal, depth, albedo, UV | Done | - |
 | PNG output | Many formats | PNG | Done | - |
+| Render settings | Resolution, samples, camera | Real resolution, samples and camera FOV (`src/render.rs`, `render::different_fovs_give_different_images`, `render::more_samples_changes_the_image`) | Done | - |
+| Depth pass | Depth AOV | Normalised depth EXR (`src/render.rs`, `render::depth_is_normalised_and_linear`) | Done | - |
+| Output naming and folders | `$F` sequences, folders | `name.####.exr`, folder creation (`src/headless.rs`, `headless::render_scene_creates_folders_and_writes_png`) | Done | - |
 | ROP network | Output node graph | None | Missing | L |
-| EXR and deep output | EXR, deep, multilayer | None | Missing | L |
+| EXR output | EXR, multilayer | Half-float RGB EXR write and read (`src/imageio.rs`, `imageio::exr_round_trips_floats`) | Done | - |
+| Deep output | Deep EXR | None | Missing | L |
 | Motion blur | Camera and object blur | None | Missing | L |
 | Depth of field | Physical camera DOF | None | Missing | M |
 | Adaptive sampling | Variance-based sampling | Fixed sample count | Missing | M |
@@ -517,8 +521,10 @@ simulation caches. Stream: six import paths and two geometry export paths.
 | Binary USD | `.usdc` | `.usdc` crate files via `openusd`, guessed from the extension (`src/lop.rs` `read_file`/`write_flat`) | Done | - |
 | USDZ | `.usdz` | None | Missing | M |
 | VDB | `.vdb` | None | Missing | XL |
-| EXR and HDR images | Yes | None | Missing | M |
-| JPEG, TIFF, RAT and PIC | Yes | None | Missing | M |
+| EXR images | Half float and float EXR | Half-float EXR read and write (`src/imageio.rs`, `imageio::exr_round_trips_floats`) | Done | - |
+| HDR images | HDR | None | Missing | M |
+| JPEG images | JPEG | Quality JPEG read and write (`src/imageio.rs`, `imageio::jpeg_round_trips_loosely`) | Done | - |
+| TIFF, RAT and PIC | TIFF, RAT, PIC | None | Missing | M |
 | DOP simulation cache | `.sim` | JSON `dop.NNNN.dop` state files, one per frame, written and read by the DOP Network node; not Houdini's binary format (`src/dop.rs`, `tests/dop/resume.json`) | Done | - |
 | FBX export | Yes | None | Missing | L |
 | glTF export | Yes | None | Missing | L |
@@ -557,14 +563,14 @@ The order is chosen by daily use and by what unblocks the most later work.
 | CHOPs | 3 | 8 |
 | TOPs and the farm | 6 | 10 |
 | Materials and shaders | 7 | 18 |
-| Render output | 5 | 16 |
+| Render output | 9 | 16 |
 | Animation | 6 | 10 |
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
-| File formats | 12 | 10 |
-| **Total** | **136** | **170** |
+| File formats | 15 | 10 |
+| **Total** | **143** | **170** |
 
-Total rows: **306**. Done: **136**. Missing: **170**.
+Total rows: **313**. Done: **143**. Missing: **170**.
 
 The five largest gaps in plain terms:
 

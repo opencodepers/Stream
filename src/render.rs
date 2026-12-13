@@ -121,8 +121,10 @@ impl Default for RenderSettings {
 /// Beauty and utility buffers, each row-major RGBA at the render size.
 pub struct RenderOutput {
     pub beauty: Vec<u8>,
+    pub beauty_f32: Vec<Vec3>,
     pub normal: Vec<u8>,
     pub depth: Vec<u8>,
+    pub depth_f32: Vec<f32>,
     pub albedo: Vec<u8>,
     pub uv: Vec<u8>,
 }
@@ -331,10 +333,22 @@ pub fn render_outputs(
         uv_bytes[index + 3] = 255;
     }
 
+    let beauty_f32 = color.clone();
+    let depth_f32 = (0..pixels)
+        .map(|pixel| {
+            if hit_flags[pixel] {
+                (depth_sum[pixel] / max_depth).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect();
     RenderOutput {
         beauty,
+        beauty_f32,
         normal: normal_bytes,
         depth: depth_bytes,
+        depth_f32,
         albedo: albedo_bytes,
         uv: uv_bytes,
     }
@@ -1791,5 +1805,103 @@ mod tests {
                 .all(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0),
             "the sky gradient fills an empty view"
         );
+    }
+
+    #[test]
+    fn different_fovs_give_different_images() {
+        let geo = crate::geometry::box_mesh(glam::Vec3::ONE, 1);
+        let lights = [crate::nodes::LightData {
+            kind: 2,
+            direction: glam::Vec3::new(-0.4, 0.8, 0.6).normalize(),
+            color: glam::Vec3::ONE,
+            intensity: 2.0,
+            ..crate::nodes::LightData::default()
+        }];
+        let mut camera = RenderCamera {
+            eye: glam::Vec3::new(0.0, 0.0, 4.0),
+            target: glam::Vec3::ZERO,
+            up: glam::Vec3::Y,
+            fov_y: 30.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(32, 32);
+        let narrow = render(&geo, &camera, &lights, &settings);
+        camera.fov_y = 70.0f32.to_radians();
+        let wide = render(&geo, &camera, &lights, &settings);
+        assert_ne!(narrow, wide);
+    }
+
+    #[test]
+    fn more_samples_changes_the_image() {
+        let geo = crate::geometry::box_mesh(glam::Vec3::ONE, 1);
+        let lights = [crate::nodes::LightData {
+            kind: 2,
+            direction: glam::Vec3::new(-0.4, 0.8, 0.6).normalize(),
+            color: glam::Vec3::ONE,
+            intensity: 2.0,
+            ..crate::nodes::LightData::default()
+        }];
+        let camera = RenderCamera {
+            eye: glam::Vec3::new(0.0, 0.0, 4.0),
+            target: glam::Vec3::ZERO,
+            up: glam::Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let mut one = base_settings(32, 32);
+        one.samples = 1;
+        one.denoise = false;
+        let mut four = one.clone();
+        four.samples = 4;
+        let a = render(&geo, &camera, &lights, &one);
+        let b = render(&geo, &camera, &lights, &four);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn depth_is_normalised_and_linear() {
+        let mut geo = crate::geometry::box_mesh(glam::Vec3::ONE, 1);
+        for position in &mut geo.positions {
+            *position += glam::Vec3::new(-1.5, 0.0, 0.0);
+        }
+        for color in &mut geo.colors {
+            *color = glam::Vec3::ONE;
+        }
+        let mut far = crate::geometry::box_mesh(glam::Vec3::ONE, 1);
+        for position in &mut far.positions {
+            *position += glam::Vec3::new(1.5, 0.0, -4.0);
+        }
+        for color in &mut far.colors {
+            *color = glam::Vec3::ONE;
+        }
+        // Combine geometries.
+        let offset = geo.positions.len() as u32;
+        geo.positions.extend(far.positions);
+        geo.normals.extend(far.normals);
+        geo.colors.extend(far.colors);
+        for index in far.indices {
+            geo.indices.push(index + offset);
+        }
+        let camera = RenderCamera {
+            eye: glam::Vec3::new(0.0, 0.0, 4.0),
+            target: glam::Vec3::ZERO,
+            up: glam::Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [];
+        let settings = base_settings(32, 32);
+        let output = render_outputs(&geo, &camera, &lights, &settings);
+        let surfaces: Vec<f32> = output
+            .depth_f32
+            .iter()
+            .copied()
+            .filter(|value| *value > 0.0 && *value < 0.99)
+            .collect();
+        let min = surfaces.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = surfaces.iter().copied().fold(0.0f32, f32::max);
+        assert!(max > min);
+        let ratio = max / min;
+        assert!(ratio > 1.5 && ratio < 2.5, "depth ratio {ratio}");
     }
 }

@@ -23,6 +23,9 @@ pub struct StillRequest {
     pub bounces: u32,
     pub path_trace: bool,
     pub frame: f32,
+    pub format: String,
+    pub depth: bool,
+    pub fov: Option<f32>,
 }
 
 impl Default for StillRequest {
@@ -35,6 +38,9 @@ impl Default for StillRequest {
             bounces: 4,
             path_trace: false,
             frame: 1.0,
+            format: "png".to_string(),
+            depth: false,
+            fov: None,
         }
     }
 }
@@ -136,16 +142,29 @@ fn scene_lights(graph: &Graph, frame: f32) -> Vec<LightData> {
 }
 
 /// Render one scene to a PNG. The parent folder is created when needed.
+fn frame_path(path: &std::path::Path, frame: f32) -> std::path::PathBuf {
+    let frame_number = frame.round().max(1.0) as u32;
+    let text = path.to_string_lossy();
+    if text.contains("####") {
+        std::path::PathBuf::from(text.replace("####", &format!("{frame_number:04}")))
+    } else {
+        path.to_path_buf()
+    }
+}
+
 pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(), String> {
     let (graph, geometry) = load_scene(scene, request.frame)?;
     let width = request.width.clamp(64, 4096);
     let height = request.height.clamp(64, 4096);
-    let camera = scene_camera(
+    let mut camera = scene_camera(
         &graph,
         &geometry,
         request.frame,
         width as f32 / height as f32,
     );
+    if let Some(fov) = request.fov {
+        camera.fov_y = fov.clamp(0.01, 3.0);
+    }
     let settings = RenderSettings {
         width,
         height,
@@ -161,16 +180,69 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
         &scene_lights(&graph, request.frame),
         &settings,
     );
-    if let Some(parent) = request.path.parent()
+    let output_path = frame_path(&request.path, request.frame);
+    if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    crate::png::write(&request.path, width, height, &outputs.beauty)
-        .map_err(|error| format!("could not write {}: {error}", request.path.display()))?;
+    let format = request.format.to_ascii_lowercase();
+    let format = if format.is_empty() {
+        output_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase()
+    } else {
+        format
+    };
+    match format.as_str() {
+        "png" => {
+            crate::png::write(&output_path, width, height, &outputs.beauty)
+                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
+        }
+        "jpg" | "jpeg" => {
+            let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+            for pixel in outputs.beauty.chunks_exact(4) {
+                rgb.push(pixel[0]);
+                rgb.push(pixel[1]);
+                rgb.push(pixel[2]);
+            }
+            crate::imageio::write_jpeg(&output_path, width, height, &rgb, 90)
+                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
+        }
+        "exr" => {
+            crate::imageio::write_exr(&output_path, width, height, &outputs.beauty_f32)
+                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
+        }
+        other => {
+            return Err(format!("unsupported output format: {other}"));
+        }
+    }
+    if request.depth {
+        let depth_path = output_path.with_file_name(format!(
+            "{}_depth{}",
+            output_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("render"),
+            output_path
+                .extension()
+                .map(|ext| format!(".{}", ext.to_string_lossy()))
+                .unwrap_or_else(|| ".exr".to_string())
+        ));
+        // Depth is saved as EXR with normalised linear values.
+        let depth_rgb: Vec<Vec3> = outputs
+            .depth_f32
+            .iter()
+            .map(|value| Vec3::splat(*value))
+            .collect();
+        crate::imageio::write_exr(&depth_path, width, height, &depth_rgb)
+            .map_err(|error| format!("could not write {}: {error}", depth_path.display()))?;
+    }
     println!(
         "rendered {} ({width}x{height}, {} samples{})",
-        request.path.display(),
+        output_path.display(),
         settings.samples,
         if settings.path_trace {
             ", path traced"
@@ -264,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_scene_round_trips_to_a_usda_file() {
-        let graph = box_graph();
+        let mut graph = box_graph();
         let playback = Playback::default();
         let directory =
             std::env::temp_dir().join(format!("stream-headless-{}", std::process::id()));
@@ -279,6 +351,51 @@ mod tests {
         assert!(text.contains("def Mesh"));
         assert!(text.contains("def Camera"));
         assert!(text.contains("DistantLight"));
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn render_scene_creates_folders_and_writes_png() {
+        let mut graph = box_graph();
+        let playback = crate::anim::Playback::default();
+        let directory = std::env::temp_dir().join(format!("stream-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let scene = directory.join("scene.json");
+        std::fs::create_dir_all(&directory).expect("create temp folder");
+        std::fs::write(&scene, graph.to_scene_json(&playback).expect("scene json"))
+            .expect("write scene");
+        let output = directory.join("nested/out.0001.png");
+        let mut request = StillRequest::default();
+        request.path = output.clone();
+        request.width = 64;
+        request.height = 64;
+        request.samples = 1;
+        render_scene(&scene, &request).expect("render scene");
+        assert!(output.exists());
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn render_scene_errors_when_folder_cannot_be_created() {
+        let mut graph = box_graph();
+        let playback = crate::anim::Playback::default();
+        let directory =
+            std::env::temp_dir().join(format!("stream-render-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create temp folder");
+        let scene = directory.join("scene.json");
+        std::fs::write(&scene, graph.to_scene_json(&playback).expect("scene json"))
+            .expect("write scene");
+        // Make a file where a folder is expected.
+        let blocker = directory.join("blocker");
+        std::fs::write(&blocker, b"x").expect("write blocker");
+        let output = blocker.join("out.png");
+        let mut request = StillRequest::default();
+        request.path = output;
+        request.width = 64;
+        request.height = 64;
+        let error = render_scene(&scene, &request).expect_err("rendering must fail");
+        assert!(!error.is_empty());
         std::fs::remove_dir_all(&directory).ok();
     }
 }

@@ -65,6 +65,8 @@ mod hda;
 mod headless;
 #[path = "../src/icons.rs"]
 mod icons;
+#[path = "../src/imageio.rs"]
+mod imageio;
 #[path = "../src/import.rs"]
 mod import;
 #[path = "../src/logo.rs"]
