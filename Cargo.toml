@@ -19,6 +19,7 @@ glam = { version = "0.34.3", features = ["serde"] }
 lyon = "1.0"
 miniz_oxide = "0.9"
 noise = "0.9.0"
+openusd = "0.9.0"
 petgraph = "0.8.3"
 pyo3 = { version = "0.23", features = ["auto-initialize", "abi3-py38"] }
 serde = { version = "1.0.229", features = ["derive"] }

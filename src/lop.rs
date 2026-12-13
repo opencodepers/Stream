@@ -419,11 +419,17 @@ fn parse_error(line: usize, message: &str) -> String {
 
 fn unquote(text: &str) -> String {
     let trimmed = text.trim();
-    let inner = trimmed
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(trimmed);
-    inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    let inner = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.strip_suffix('"').unwrap_or(trimmed)
+    } else if let Some(rest) = trimmed.strip_prefix('\'') {
+        rest.strip_suffix('\'').unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    inner
+        .replace("\\\"", "\"")
+        .replace("\\'", "'")
+        .replace("\\\\", "\\")
 }
 
 fn numbers(text: &str) -> Vec<f64> {
@@ -508,10 +514,39 @@ pub fn parse_usda(text: &str) -> Result<Layer, String> {
     let mut depth = 0usize;
     let mut in_header = false;
     let mut started = false;
-
-    for (index, raw) in text.lines().enumerate() {
-        let line = index + 1;
+    // Join attribute values that span several lines before parsing.
+    let mut logical_lines: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    for raw in text.lines() {
         let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            if let Some(value) = pending.take() {
+                logical_lines.push(value);
+            }
+            logical_lines.push(String::new());
+            continue;
+        }
+        if let Some(buffer) = &mut pending {
+            *buffer = format!("{} {}", buffer, trimmed);
+            if brackets_balanced(buffer) {
+                logical_lines.push(buffer.clone());
+                pending = None;
+            }
+            continue;
+        }
+        if parse_attribute(trimmed).is_some() && !brackets_balanced(trimmed) {
+            pending = Some(trimmed.to_string());
+        } else {
+            logical_lines.push(trimmed.to_string());
+        }
+    }
+    if let Some(value) = pending.take() {
+        logical_lines.push(value);
+    }
+
+    for (index, logical) in logical_lines.iter().enumerate() {
+        let line = index + 1;
+        let trimmed = logical.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             if trimmed.starts_with("#usda") {
                 started = true;
@@ -600,6 +635,18 @@ fn path_of(frames: &[(String, usize)]) -> String {
     full
 }
 
+fn brackets_balanced(text: &str) -> bool {
+    let mut depth = 0i32;
+    for ch in text.chars() {
+        match ch {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// Split `float x = 1`, `rel material:binding = </a>` and
 /// `uniform token[] xformOpOrder = [...]` into type, name and value.
 fn parse_attribute(line: &str) -> Option<(&str, String, &str)> {
@@ -617,10 +664,45 @@ fn parse_attribute(line: &str) -> Option<(&str, String, &str)> {
     Some((type_word, name, right.trim()))
 }
 
+/// Write one layer as binary `.usdc`.
+pub fn to_usdc(layer: &Layer) -> Result<Vec<u8>, String> {
+    let text = to_usda(layer);
+    let data = openusd::usda::parse(&text)
+        .map_err(|error| format!("cannot parse generated usda: {error}"))?;
+    let mut bytes = Vec::new();
+    openusd::usdc::CrateWriter::write(&data, &mut std::io::Cursor::new(&mut bytes))
+        .map_err(|error| format!("cannot write usdc: {error}"))?;
+    Ok(bytes)
+}
+
+/// Read binary `.usdc` bytes into one layer.
+pub fn parse_usdc(bytes: &[u8]) -> Result<Layer, String> {
+    let data = openusd::usdc::CrateData::open(bytes.to_vec(), true)
+        .map_err(|error| format!("cannot read usdc: {error}"))?;
+    let text = openusd::usda::TextWriter::write_to_string(&data)
+        .map_err(|error| format!("cannot write usda from usdc: {error}"))?;
+    parse_usda(&text)
+}
+
 /// Read a `.usda` file from disk into a stage of one layer.
 pub fn read_file(path: &str) -> Result<Stage, String> {
-    let text = std::fs::read_to_string(path.trim())
-        .map_err(|error| format!("cannot read {path}: {error}"))?;
+    let trimmed = path.trim();
+    if std::path::Path::new(trimmed)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("usdc"))
+    {
+        let bytes =
+            std::fs::read(trimmed).map_err(|error| format!("cannot read {path}: {error}"))?;
+        let mut layer = parse_usdc(&bytes)?;
+        let name = std::path::Path::new(trimmed)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "root".to_string());
+        layer.name = name;
+        return Ok(Stage::new(layer));
+    }
+    let text =
+        std::fs::read_to_string(trimmed).map_err(|error| format!("cannot read {path}: {error}"))?;
     let mut layer = parse_usda(&text)?;
     let name = std::path::Path::new(path.trim())
         .file_stem()
@@ -1609,9 +1691,18 @@ pub fn store_graph(values: &mut Values, graph: &Graph) {
 
 /// Write a flattened stage to a `.usda` file.
 pub fn write_flat(path: &str, graph: &Graph) -> Result<Report, String> {
-    let (_, report) = run(graph)?;
-    std::fs::write(path, &report.flat_text)
-        .map_err(|error| format!("cannot write {path}: {error}"))?;
+    let (stage, report) = run(graph)?;
+    let trimmed = path.trim();
+    if std::path::Path::new(trimmed)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("usdc"))
+    {
+        let bytes = to_usdc(&stage.flatten())?;
+        std::fs::write(trimmed, bytes).map_err(|error| format!("cannot write {path}: {error}"))?;
+    } else {
+        std::fs::write(trimmed, &report.flat_text)
+            .map_err(|error| format!("cannot write {path}: {error}"))?;
+    }
     Ok(report)
 }
 
@@ -1780,6 +1871,94 @@ mod tests {
         for (name, value) in &layer.prims["/root"].attributes {
             assert_eq!(&parsed.prims["/root"].attributes[name], value, "{name}");
         }
+    }
+
+    #[test]
+    fn every_value_type_round_trips_through_usdc() {
+        let mut layer = Layer::new("root");
+        layer.set_prim(Prim::new("/root", "Xform"));
+        layer.default_prim = Some("/root".to_string());
+        layer.set_attribute("/root", "f", AttrValue::Float(1.5));
+        layer.set_attribute("/root", "d", AttrValue::Double(2.25));
+        layer.set_attribute("/root", "i", AttrValue::Int(-7));
+        layer.set_attribute("/root", "b", AttrValue::Bool(true));
+        layer.set_attribute("/root", "t", AttrValue::Token("hello world".to_string()));
+        layer.set_attribute(
+            "/root",
+            "s",
+            AttrValue::Text("a \"quoted\" word".to_string()),
+        );
+        layer.set_attribute("/root", "f3", AttrValue::Float3(1.0, 2.0, 3.0));
+        layer.set_attribute("/root", "c3", AttrValue::Color3f(0.1, 0.2, 0.3));
+        layer.set_attribute(
+            "/root",
+            "mat",
+            AttrValue::Matrix4(Mat4::from_scale(Vec3::splat(2.0))),
+        );
+        layer.set_attribute("/root", "rel", AttrValue::Rel(vec!["/root/a".to_string()]));
+        layer.set_attribute(
+            "/root",
+            "many",
+            AttrValue::Rel(vec!["/root/a".to_string(), "/root/b".to_string()]),
+        );
+        let bytes = to_usdc(&layer).expect("write usdc");
+        let parsed = parse_usdc(&bytes).expect("read usdc");
+        assert_eq!(parsed.default_prim, layer.default_prim);
+        for (name, value) in &layer.prims["/root"].attributes {
+            assert_eq!(&parsed.prims["/root"].attributes[name], value, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stage_with_two_sublayers_round_trips_through_usdc() {
+        let mut strong = Layer::new("strong");
+        strong.set_prim(Prim::new("/root", "Xform"));
+        strong.set_attribute("/root", "doc", AttrValue::Token("from root".to_string()));
+        strong.default_prim = Some("/root".to_string());
+        let mut weak = Layer::new("sub");
+        weak.set_prim(Prim::new("/root/geo", "Scope"));
+        weak.set_attribute("/root", "doc", AttrValue::Token("from sub".to_string()));
+        weak.set_attribute("/root/geo", "count", AttrValue::Int(3));
+        let stage = Stage {
+            layers: vec![strong, weak],
+        };
+        let flat = stage.flatten();
+        let bytes = to_usdc(&flat).expect("write usdc");
+        let parsed = parse_usdc(&bytes).expect("read usdc");
+        assert_eq!(parsed.prims, flat.prims);
+        assert_eq!(parsed.default_prim, flat.default_prim);
+    }
+
+    #[test]
+    fn a_reference_round_trips_through_usdc() {
+        let mut referenced = Layer::new("asset");
+        referenced.set_prim(Prim::new("/root/geo/box", "Cube"));
+        referenced.set_attribute("/root/geo/box", "size", AttrValue::Float(1.0));
+        referenced.default_prim = Some("/root".to_string());
+        let referenced_stage = Stage::new(referenced);
+        let bytes = to_usdc(&referenced_stage.flatten()).expect("write usdc");
+        let read_back = parse_usdc(&bytes).expect("read usdc");
+        let referenced_stage = Stage::new(read_back);
+        let mut local = Layer::new("root");
+        local.set_prim(Prim::new("/root", "Xform"));
+        local.default_prim = Some("/root".to_string());
+        let mut stage = Stage::new(local);
+        stage
+            .layers
+            .push(reference_layer(&referenced_stage, "/root/props"));
+        let composed = stage.compose();
+        assert!(composed.contains_key("/root/props/geo/box"));
+    }
+
+    #[test]
+    fn a_truncated_usdc_fails_clearly() {
+        let mut layer = Layer::new("root");
+        layer.set_prim(Prim::new("/root", "Xform"));
+        layer.default_prim = Some("/root".to_string());
+        let bytes = to_usdc(&layer).expect("write usdc");
+        let truncated = &bytes[..bytes.len() / 2];
+        let error = parse_usdc(truncated).expect_err("truncated usdc must fail");
+        assert!(!error.is_empty());
     }
 
     #[test]

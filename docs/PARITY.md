@@ -256,7 +256,7 @@ with its own layer and prim model (`src/lop.rs`), a stage exporter
 | Instancing controls | Prototypes, native instances, clones | PointInstancer only | Missing | L |
 | Render settings LOPs | RenderSettings, RenderProduct, RenderVar | None | Missing | L |
 | Hydra delegate selection | Karma, Storm, third-party | None | Missing | XL |
-| Binary USD | `.usdc`, `.usdz` read and write | ASCII only | Missing | L |
+| Binary USD | `.usdc` read and write | `.usdc` crate files via `openusd`, guessed from the extension (`src/lop.rs` `to_usdc`/`parse_usdc`, `read_file`, `write_flat`; tests `every_value_type_round_trips_through_usdc`, `a_stage_with_two_sublayers_round_trips_through_usdc`, `a_reference_round_trips_through_usdc`, `a_truncated_usdc_fails_clearly`) | Done | - |
 | Curve, point and volume prims | Native USD schemas | Mesh and PointInstancer only | Missing | L |
 | USD animation | Time samples and animation | None | Missing | L |
 | Units and up axis | Configurable stage metadata | Fixed Y-up, meters | Missing | S |
@@ -514,7 +514,7 @@ simulation caches. Stream: six import paths and two geometry export paths.
 | PNG and PPM texture read | Yes | `src/render.rs` | Done | - |
 | bgeo, geo and bgeo.sc | Native Houdini geometry | None | Missing | L |
 | Alembic | `.abc` in and out | None | Missing | L |
-| Binary USD | `.usdc` | None | Missing | L |
+| Binary USD | `.usdc` | `.usdc` crate files via `openusd`, guessed from the extension (`src/lop.rs` `read_file`/`write_flat`) | Done | - |
 | USDZ | `.usdz` | None | Missing | M |
 | VDB | `.vdb` | None | Missing | XL |
 | EXR and HDR images | Yes | None | Missing | M |
@@ -552,7 +552,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | DOPs and simulation | 17 | 16 |
 | VEX | 16 | 8 |
 | Python and expressions | 5 | 15 |
-| LOPs and USD | 9 | 12 |
+| LOPs and USD | 10 | 11 |
 | COPs | 4 | 8 |
 | CHOPs | 3 | 8 |
 | TOPs and the farm | 6 | 10 |
@@ -561,10 +561,10 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Animation | 6 | 10 |
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
-| File formats | 11 | 11 |
-| **Total** | **134** | **172** |
+| File formats | 12 | 10 |
+| **Total** | **136** | **170** |
 
-Total rows: **306**. Done: **134**. Missing: **172**.
+Total rows: **306**. Done: **136**. Missing: **170**.
 
 The five largest gaps in plain terms:
 
