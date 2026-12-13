@@ -94,10 +94,10 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 308 parity audit rows, 133 Done and 175 Missing.
+- 308 parity audit rows, 134 Done and 174 Missing.
 - 341 tests passing.
 - 20 panes.
-- 383 shelf tools.
+- 390 shelf tools.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.
@@ -106,7 +106,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no OBJ context, no APEX, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture.
+No farm, no PDG Python, no APEX, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture.
 
 ## Install and run
 

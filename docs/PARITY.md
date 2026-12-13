@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 223 primary entries, 300 breadth presets, 523 node kinds total
+# 230 primary entries, 300 breadth presets, 530 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -64,7 +64,7 @@ sed -n '/pub enum Pane/,/^}/p' src/app.rs | grep -c '^    [A-Z]'
 sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 ```
 
-Result at audit time: 223 primary node entries + 300 presets = **523 node
+Result at audit time: 230 primary node entries + 300 presets = **530 node
 kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
@@ -79,7 +79,7 @@ graphs, channel graphs, USD stages and image graphs); **300 tests**.
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 223 primary kinds plus 300 breadth names, all
+and agent geometry. Stream: 230 primary kinds plus 300 breadth names, all
 triangle meshes.
 
 | Item | Houdini | Stream | Status | Size |
@@ -449,7 +449,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | Component selection | Five modes | Five modes | Done | - |
 | Radial menu | Yes | Yes | Done | - |
 | Tool palette and shelf | Yes | Shelf tabs | Done | - |
-| OBJ context | Object network | None | Missing | XL |
+| OBJ context | Object network | Object nodes with parenting, transforms, geo SOP networks, xform, merge, instance, null, cam and light; cook and export the assembled scene (`src/nodes.rs`, `src/graph.rs`) | Done | - |
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
@@ -562,13 +562,13 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 11 | 11 |
-| **Total** | **132** | **174** |
+| **Total** | **133** | **173** |
 
-Total rows: **306**. Done: **132**. Missing: **174**.
+Total rows: **306**. Done: **133**. Missing: **173**.
 
 The five largest gaps in plain terms:
 
-1. Two of Houdini's nine node contexts do not exist here: OBJ and APEX. DOP,
+1. One of Houdini's node contexts does not exist here: APEX. DOP,
    POP, FEM, VOP, CHOP, LOP, COP, MAT and TOP exist as one SOP node each, with
    their own objects, particles, bodies, node graphs, channel graphs, USD
    stages, image graphs, shading graphs or work item lists, not as separate
