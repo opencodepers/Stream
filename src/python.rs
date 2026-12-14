@@ -112,6 +112,13 @@ thread_local! {
 /// Initialise CPython once and print the version it found.
 pub fn init() {
     let status = STATUS.get_or_init(|| {
+        if std::env::var("STREAM_NO_PYTHON").ok().as_deref() == Some("1") {
+            eprintln!("Python: unavailable (disabled by STREAM_NO_PYTHON)");
+            return Status {
+                version: None,
+                error: Some("disabled by STREAM_NO_PYTHON".to_string()),
+            };
+        }
         pyo3::prepare_freethreaded_python();
         Python::with_gil(|py| match load_hou(py) {
             Ok(module) => {
@@ -278,6 +285,11 @@ pub fn run_sop(script: &str, geometry: &Geometry) -> Result<Geometry, String> {
         let payload = result.get_item(1).map_err(|error| format!("{error}"))?;
         if status != "ok" {
             let message: String = payload.extract().map_err(|error| format!("{error}"))?;
+            let message = if message.contains(context.pwd.as_str()) {
+                message
+            } else {
+                format!("{}: {}", context.pwd, message)
+            };
             return Err(message);
         }
         geometry_from_py(py, &payload, geometry)
@@ -827,5 +839,18 @@ mod tests {
         assert_eq!(eval_expression("$F / 5", 25.0, &[]), Ok(5.0));
         assert!(eval_expression("chs(\"height\")", 1.0, &spare).is_err());
         assert!(eval_expression("hou.nope()", 1.0, &[]).is_err());
+    }
+
+    #[test]
+    fn python_expression_re_evaluates_across_frames() {
+        init();
+        assert_eq!(
+            crate::expr::evaluate("python:hou.frame()*2", 1.0, &[]),
+            Ok(2.0)
+        );
+        assert_eq!(
+            crate::expr::evaluate("python:hou.frame()*2", 2.0, &[]),
+            Ok(4.0)
+        );
     }
 }

@@ -38,6 +38,11 @@ class _AttribTypeNamespace:
 attribType = _AttribTypeNamespace()
 
 
+class _NodeType(str):
+    def name(self):
+        return str(self)
+
+
 class _Namespace:
     pass
 
@@ -74,7 +79,7 @@ class Attrib:
         return self._name
 
     def type(self):
-        return self._kind
+        return _NodeType(self._kind)
 
     def size(self):
         return self._size
@@ -293,11 +298,40 @@ class Geometry:
             column["values"].append(_copy_value(self._default(column["kind"])))
         return Point(self, len(self._positions) - 1)
 
+    def addPoint(self, position):
+        values = list(position)
+        if len(values) != 3:
+            raise OperationError("addPoint needs three numbers")
+        self._positions.append([float(values[0]), float(values[1]), float(values[2])])
+        for column in self._attrs["point"].values():
+            column["values"].append(_copy_value(self._default(column["kind"])))
+        return Point(self, len(self._positions) - 1)
+
     def numPoints(self):
         return len(self._positions)
 
     def numPrims(self):
         return len(self._indices) // 3
+
+    def pointFloatAttribValues(self, name):
+        if name == "P":
+            return [float(coord) for position in self._positions for coord in position]
+        if name not in self._attrs["point"]:
+            raise OperationError('No point attribute named "%s"' % name)
+        column = self._attrs["point"][name]
+        if column["kind"] == "vector":
+            return [float(item) for value in column["values"] for item in value]
+        return [float(value) for value in column["values"]]
+
+    def pointIntAttribValues(self, name):
+        if name == "P":
+            return [int(coord) for position in self._positions for coord in position]
+        if name not in self._attrs["point"]:
+            raise OperationError('No point attribute named "%s"' % name)
+        column = self._attrs["point"][name]
+        if column["kind"] == "vector":
+            return [int(item) for value in column["values"] for item in value]
+        return [int(value) for value in column["values"]]
 
     def _data(self):
         return {
@@ -325,7 +359,7 @@ class ParmTemplate:
         return self._name
 
     def type(self):
-        return self._kind
+        return _NodeType(self._kind)
 
     def __getattr__(self, name):
         raise OperationError("hou.ParmTemplate.%s is not implemented" % name)
@@ -338,6 +372,21 @@ class Parm:
 
     def name(self):
         return self._name
+
+    def path(self):
+        return "%s/%s" % (self._path.rstrip("/"), self._name)
+
+    def type(self):
+        value = self.eval()
+        if isinstance(value, (list, tuple)):
+            return _NodeType("vector")
+        if isinstance(value, bool):
+            return _NodeType("toggle")
+        if isinstance(value, int):
+            return _NodeType("int")
+        if isinstance(value, str):
+            return _NodeType("string")
+        return _NodeType("float")
 
     def eval(self):
         return _node_data(self._path)["params"].get(self._name)
@@ -372,6 +421,18 @@ class ParmTuple:
     def name(self):
         return self._name
 
+    def type(self):
+        value = self.eval()
+        if isinstance(value, (list, tuple)):
+            return _NodeType("vector")
+        if isinstance(value, bool):
+            return _NodeType("toggle")
+        if isinstance(value, int):
+            return _NodeType("int")
+        if isinstance(value, str):
+            return _NodeType("string")
+        return _NodeType("float")
+
     def eval(self):
         return _node_data(self._path)["params"].get(self._name)
 
@@ -396,7 +457,7 @@ class Node:
         return _node_data(self._path)["path"]
 
     def type(self):
-        return _node_data(self._path).get("kind", "unknown")
+        return _NodeType(_node_data(self._path).get("kind", "unknown"))
 
     def geometry(self):
         if self._path != _pwd:
@@ -425,6 +486,10 @@ class Node:
 
     def cook(self, force=False):
         _node_data(self._path)
+        return None
+
+    def setDisplayFlag(self, value):
+        _node_data(self._path)["displayFlag"] = bool(value)
         return None
 
     def errors(self):
@@ -524,6 +589,41 @@ def frame():
 
 def time():
     return _frame / 24.0
+
+
+def setFrame(frame):
+    global _frame
+    _frame = float(frame)
+
+
+def appendSessionModule():
+    return None
+
+
+def error(message):
+    raise OperationError(str(message))
+
+
+def parm(path):
+    if not isinstance(path, str):
+        raise OperationError("hou.parm needs a parameter path string")
+    if "/" not in path.strip("/"):
+        raise OperationError("hou.parm needs a full parameter path")
+    parent, name = path.rstrip("/").rsplit("/", 1)
+    if not parent:
+        parent = "/"
+    return Node(parent).parm(name)
+
+
+def parmTuple(path):
+    if not isinstance(path, str):
+        raise OperationError("hou.parmTuple needs a parameter path string")
+    if "/" not in path.strip("/"):
+        raise OperationError("hou.parmTuple needs a full parameter path")
+    parent, name = path.rstrip("/").rsplit("/", 1)
+    if not parent:
+        parent = "/"
+    return Node(parent).parmTuple(name)
 
 
 def _begin(state):

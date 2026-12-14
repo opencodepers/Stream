@@ -4,7 +4,7 @@ Stream embeds CPython with pyo3. There is no separate `python.exe` process; the
 interpreter lives in the app. A small `hou` module makes simple Houdini scripts
 run unchanged.
 
-Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (40 scripts).
+Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (46 scripts).
 
 ## Python version
 
@@ -78,7 +78,8 @@ value back into the saved scene.
 ## Python SOP
 
 Create a **Python** SOP. The script runs once, not once per point, and edits
-the input geometry itself:
+the input geometry itself. Use a loop over `geo.points()` for per-point work,
+like a wrangle that runs over points:
 
 ```python
 import hou
@@ -104,7 +105,8 @@ AssertionError
 
 ## Parameter expressions
 
-A parameter field can use Python when it contains `hou.`, `ch(` or `chs(`:
+A parameter field can use Python when it contains `hou.`, `ch(` or `chs(`, or
+when it starts with `python:`:
 
 ```text
 hou.frame() * 0.5
@@ -112,12 +114,15 @@ hou.time() + 2
 ch("height") * 2
 chs("label") == "on"
 $F + ch("offset")
+python:hou.frame()*2
 ```
 
 `ch()` and `chs()` read the node's spare parameters. `$F` and `$T` are
-expanded in the same expression. Existing expressions such as `$F * 0.5` or
-`clamp(sin($F * 0.05), 0, 1) * height` still use the old parser and do not start
-Python. A Python error appears inline on the field.
+expanded in the same expression. `python:` forces Python even when the text has
+no `hou.` call, and the result is re-evaluated for each frame. Existing
+expressions such as `$F * 0.5` or `clamp(sin($F * 0.05), 0, 1) * height` still
+use the old parser and do not start Python. A Python error appears inline on the
+field.
 
 ## Headless use
 
@@ -160,7 +165,7 @@ with no boundary crossing. This is the cost of the boundary.
 
 ## Tests
 
-`tests/python/` has 40 scripts with assertions inside the file. The runner
+`tests/python/` has 46 scripts with assertions inside the file. The runner
 starts the context, runs the script, and treats a raised exception as failure
 unless the file starts with `# @error <text>`. Covered: root and node lookup,
 missing nodes, parm read/write/float/tuple, inputs and outputs, cook, errors,

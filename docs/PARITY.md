@@ -211,7 +211,7 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | Python runtime | Python 3.11 and 3.10 builds | Embedded CPython 3.12.10 through pyo3, auto-initialised, version shown at start (`src/python.rs`) | Done | - |
-| HOM API | `hou` modules for every context | None | Missing | XL |
+| HOM API | `hou` modules for every context | Small subset: node, parm, parmTuple, geometry, frame, time, cook and display flag (`src/hou.py`, `src/python.rs`, `tests/python/`) | Done | - |
 | Python SOP | Script a SOP in Python | Runs once over the input geometry, returns new geometry, traceback in the parameter pane (`src/nodes.rs`, `tests/python/`) | Done | - |
 | Python parameter expressions | Per-parameter language switch | `hou.`, `ch()`, `chs()`, `$F` and `$T` beside the old expressions; inline errors (`src/expr.rs`, `src/python.rs`) | Done | - |
 | Startup scripts | pythonrc.py, ready.py, uiready.py | None | Missing | S |
@@ -557,7 +557,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | SOPs | 15 | 14 |
 | DOPs and simulation | 17 | 16 |
 | VEX | 16 | 8 |
-| Python and expressions | 5 | 15 |
+| Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
 | COPs | 4 | 8 |
 | CHOPs | 3 | 8 |
@@ -568,9 +568,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **143** | **170** |
+| **Total** | **144** | **169** |
 
-Total rows: **313**. Done: **143**. Missing: **170**.
+Total rows: **313**. Done: **144**. Missing: **169**.
 
 The five largest gaps in plain terms:
 
@@ -583,8 +583,8 @@ The five largest gaps in plain terms:
    strings, geometry queries, geometry creation and four SOP run modes, but no
    compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks
    exist as their own SOP node and graph, not as VEX code.
-3. There is no Python and no HOM. Houdini's main scripting and pipeline layer
-   is absent.
+3. Python and a small HOM subset exist, but there are no panels, viewer states,
+   PDG, Houdini Engine or HScript.
 4. The standalone solvers are single SOPs with no constraints. The DOP network
    has no constraints, no gas fields, one solver per object kind and no VEX
    microsolver, and the POP network has six nodes and no VEX or particle

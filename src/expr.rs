@@ -20,6 +20,10 @@ const FPS: f64 = 24.0;
 /// `hou.` and `chs()` need the Python runtime; everything else is evaluated
 /// here.
 pub fn evaluate(source: &str, frame: f32, spare: &[(String, f32)]) -> Result<f32, String> {
+    let source = source
+        .strip_prefix("python:")
+        .map(str::trim)
+        .unwrap_or(source);
     let native = evaluate_native(source, frame, spare);
     if native.is_ok() {
         return native;
