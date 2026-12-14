@@ -1,0 +1,85 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "Grid",
+      "kind": "Grid",
+      "params": [
+        {
+          "Vec3": [
+            14.0,
+            0.0,
+            14.0
+          ]
+        },
+        {
+          "Int": 40
+        }
+      ],
+      "pos": [
+        -200.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "Twist",
+      "kind": "Twist",
+      "params": [
+        {
+          "Float": 90.0
+        },
+        {
+          "Enum": 1
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {
+        "0": {
+          "keys": [
+            {
+              "frame": 1.0,
+              "value": 0.0,
+              "interp": "Smooth"
+            },
+            {
+              "frame": 24.0,
+              "value": 180.0,
+              "interp": "Smooth"
+            }
+          ]
+        }
+      },
+      "bypass": false
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    }
+  ],
+  "display": 1,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 24.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}

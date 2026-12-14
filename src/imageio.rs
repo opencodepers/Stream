@@ -3,6 +3,7 @@
 use glam::Vec3;
 
 /// Write an 8-bit RGBA PNG.
+#[allow(dead_code)]
 pub fn write_png(
     path: &std::path::Path,
     width: u32,
@@ -53,12 +54,14 @@ pub fn write_exr(
 }
 
 /// Read a PNG into RGBA8.
+#[allow(dead_code)]
 pub fn read_png(path: &std::path::Path) -> Result<crate::png::Decoded, String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     crate::png::decode(&bytes)
 }
 
 /// Read a JPEG into RGB8.
+#[allow(dead_code)]
 pub fn read_jpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let image = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
@@ -67,6 +70,7 @@ pub fn read_jpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> 
 }
 
 /// Read an EXR into RGB f32.
+#[allow(dead_code)]
 pub fn read_exr(path: &std::path::Path) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
     use exr::prelude::*;
     let image = read_first_rgba_layer_from_file(

@@ -1028,6 +1028,7 @@ fn eval_step(
                     .map(|(frame, sample)| crate::anim::Key {
                         frame: *frame,
                         value: *sample,
+                        interp: crate::anim::Interpolation::Smooth,
                     })
                     .collect(),
             };

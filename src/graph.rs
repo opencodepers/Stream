@@ -264,7 +264,7 @@ struct SceneEdge {
     slot: u32,
 }
 
-const SCENE_VERSION: u32 = 2;
+const SCENE_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Scene {
@@ -1587,7 +1587,7 @@ impl Graph {
         if scene.app != "stream" {
             return Err(format!("Not a Stream scene (found app {:?})", scene.app));
         }
-        if scene.version != SCENE_VERSION {
+        if scene.version != SCENE_VERSION && scene.version != 2 {
             return Err(format!(
                 "Unsupported scene version {}; this build reads version {}",
                 scene.version, SCENE_VERSION
@@ -2565,5 +2565,31 @@ for index, point in enumerate(geo.points()):
         let geometry = apex_deform(&state, 1.0).expect("posed");
         assert!((geometry.positions[0] - glam::Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
         assert!((geometry.positions[1] - glam::Vec3::new(1.0, 0.0, -0.5)).length() < 1e-4);
+    }
+
+    #[test]
+    fn animation_keys_round_trip() {
+        let mut graph = Graph::new();
+        let id = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        let mut anim = Anim::new();
+        let channel = crate::anim::channel(0, 0);
+        let curve = anim.entry(channel).or_default();
+        assert!(curve.set_with(1.0, 2.0, crate::anim::Interpolation::Constant));
+        assert!(curve.set_with(3.0, 5.0, crate::anim::Interpolation::Linear));
+        graph.node_mut(id).expect("node").anim = anim.clone();
+        let playback = graph.playback;
+        let json = graph.to_scene_json(&playback).expect("scene json");
+        let (loaded, _) = Graph::from_scene_json(&json).expect("load scene");
+        let loaded_id = loaded
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                loaded
+                    .node(*id)
+                    .map(|node| node.kind == NodeKind::Grid)
+                    .unwrap_or(false)
+            })
+            .expect("grid");
+        assert_eq!(loaded.node(loaded_id).unwrap().anim, anim);
     }
 }

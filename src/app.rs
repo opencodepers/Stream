@@ -420,7 +420,7 @@ pub struct App {
     display_options: bool,
     /// Houdini's P: a floating parameter pane for the selected operator.
     parameters_window: bool,
-    /// The Path node and control point currently dragged by the Curve tool.
+    // The Path node and control point currently dragged by the Curve tool.
     curve_drag: Option<(NodeId, usize)>,
     /// The axis handle under a transform drag, or held down via X/C/V.
     handle_axis: Option<usize>,
