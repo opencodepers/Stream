@@ -1702,6 +1702,20 @@ mod tests {
     fn a_failing_item_blocks_everything_downstream() {
         let cache = cache_dir("fail");
         // Frame 3 exits with a failure; frames 4 and 5 wait for it.
+        // The command runs through `cmd` on Windows and `sh` elsewhere, so the
+        // shell syntax follows the platform: `$F` means nothing to `cmd`, and
+        // `%F%` means nothing to `sh`.
+        let (maybe, after) = if cfg!(windows) {
+            (
+                "if %F%==3 (exit /b 3) else (echo %F% > ok_%F%.txt)",
+                "echo %F% > after_%F%.txt",
+            )
+        } else {
+            (
+                "if [ $F -eq 3 ]; then exit 3; else echo $F > ok_$F.txt; fi",
+                "echo $F > after_$F.txt",
+            )
+        };
         let graph = Graph {
             nodes: vec![
                 TopNode {
@@ -1715,8 +1729,7 @@ mod tests {
                     id: 2,
                     kind: "Command".to_string(),
                     name: "maybe".to_string(),
-                    pattern: "if [ $F -eq 3 ]; then exit 3; else echo $F > ok_$F.txt; fi"
-                        .to_string(),
+                    pattern: maybe.to_string(),
                     attribute: "ok_$F.txt".to_string(),
                     inputs: vec![Some(1)],
                     ..TopNode::default()
@@ -1732,7 +1745,7 @@ mod tests {
                     id: 4,
                     kind: "Command".to_string(),
                     name: "after".to_string(),
-                    pattern: "echo $F > after_$F.txt".to_string(),
+                    pattern: after.to_string(),
                     attribute: "after_$F.txt".to_string(),
                     inputs: vec![Some(3)],
                     ..TopNode::default()
