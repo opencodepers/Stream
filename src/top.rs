@@ -1707,8 +1707,8 @@ mod tests {
         // `%F%` means nothing to `sh`.
         let (maybe, after) = if cfg!(windows) {
             (
-                "if %F%==3 (exit /b 3) else (echo %F% > ok_%F%.txt)",
-                "echo %F% > after_%F%.txt",
+                "if $F==3 (exit /b 3) else (echo $F > ok_$F.txt)",
+                "echo $F > after_$F.txt",
             )
         } else {
             (

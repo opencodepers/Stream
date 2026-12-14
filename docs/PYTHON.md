@@ -103,6 +103,8 @@ Traceback (most recent call last):
 AssertionError
 ```
 
+![A 120x120 grid whose Y positions were rewritten by a Python SOP using math.sin on the point X and the frame](shots/python.png)
+
 ## Parameter expressions
 
 A parameter field can use Python when it contains `hou.`, `ch(` or `chs(`, or
