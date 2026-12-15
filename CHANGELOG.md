@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## [0.3.0] - 2026-12-15
 
+- Ember design system with a dark and a light theme. Press `Ctrl+Shift+T`, or
+  use Display, to switch. The tokens live in `src/ember_tokens.rs`; the rules and
+  colour tables are in `docs/ember/designsystem.md`.
+- A compact, dense interface: 22-24 px parameter rows, a 300 px Parameters pane,
+  110x26 network nodes, a 24 px menu bar and a 84 px timeline. The tool shelf and
+  the tab row show whole items in one row and a "more" menu for the rest, so no
+  tool or tab is cut at 1600 or 1440. No label is smaller than 11 px.
+- Interface text uses Inter and readouts use JetBrains Mono. Both SIL OFL fonts
+  are bundled in `assets/fonts/` with their licence files.
+- The light theme viewport sky is a pale blue-grey; the dark sky is unchanged.
 - The TOP network and a work item model. A TOP Network SOP node holds a graph of
   scheduling nodes that cooks to a list of work items (`src/top.rs`). A work
   item has an id, a frame or a frame range, a partition, an index, the ids it
