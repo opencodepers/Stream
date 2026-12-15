@@ -2075,7 +2075,8 @@ impl App {
         let overflow = total > available;
         let mut show = widths.len();
         if overflow {
-            let budget = (available - 26.0 - TAB_DIVIDER).max(0.0);
+            // The divider is counted when the row crosses into the contexts.
+            let budget = (available - 26.0).max(0.0);
             let mut used = 0.0;
             show = 0;
             for (index, width) in widths.iter().enumerate() {

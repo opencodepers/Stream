@@ -1030,8 +1030,9 @@ fn sky(direction: Vec3) -> Vec3 {
     if crate::theme::dark() {
         Vec3::new(0.08, 0.11, 0.16).lerp(Vec3::new(0.35, 0.45, 0.60), t)
     } else {
-        // Light theme: a pale studio sky so the viewport sits in the light UI.
-        Vec3::new(0.62, 0.66, 0.72).lerp(Vec3::new(0.92, 0.94, 0.97), t)
+        // Light theme: a pale blue-grey sky that sits above the white shell.
+        // The horizon is about sRGB (211, 220, 231); the top is a little deeper.
+        Vec3::new(1.456, 1.632, 1.960).lerp(Vec3::new(0.822, 1.037, 1.394), t)
     }
 }
 

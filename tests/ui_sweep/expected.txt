@@ -48,10 +48,10 @@ main	Add
 main	Assets
 main	Auto Update
 main	Build
-main	Char.
+main	Character
 main	Circle
 main	Colli.
-main	Const.
+main	Constraints
 main	Curve
 main	Curve Bez…
 main	DOP...
@@ -66,7 +66,7 @@ main	FEM
 main	File
 main	Grains
 main	Grid
-main	Guid.
+main	Guides
 main	Hair
 main	Help
 main	In
@@ -77,23 +77,23 @@ main	MPM
 main	Model
 main	Modify
 main	Name
-main	New…
+main	New Node
 main	Null
 main	Oce...
 main	Part.
 main	Part...
 main	Path
 main	Playback
-main	Polyg.
+main	Polygons
 main	Render
 main	Reset
 main	Rig...
 main	Rigging
 main	SOP...
 main	SOP...
-main	Simpl.
+main	Simplify
 main	TOP Network
-main	Terra.
+main	Terrain
 main	Texture
 main	Torus
 main	UV View
