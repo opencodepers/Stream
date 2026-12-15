@@ -5433,22 +5433,52 @@ pub fn params_ui_subset(
                 }
                 let mut edits = [false; 3];
                 let mut keyed = false;
-                param_row(ui, schema.label, |ui| {
-                    ui.horizontal(|ui| {
+                if ui.available_width() < 420.0 {
+                    // Narrow inspector: the caption sits above three compact
+                    // axis rows, one field and one key diamond each.
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            egui::RichText::new(schema.label)
+                                .font(theme::body_small())
+                                .color(theme::text_muted()),
+                        );
                         for component in 0..components {
-                            edits[component] =
-                                theme::number_field(ui, &mut shown[component], schema.step);
-                            let axis = ["X", "Y", "Z"][component];
-                            ui.label(
-                                egui::RichText::new(axis)
-                                    .font(theme::label_small())
-                                    .color(theme::text_muted()),
-                            );
-                            let channel = anim::channel(index, component);
-                            keyed |= key_editor(ui, anim, channel, frame, shown[component]);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(["X", "Y", "Z"][component])
+                                        .font(theme::label_medium())
+                                        .color(theme::text_muted()),
+                                );
+                                edits[component] = theme::number_field_sized(
+                                    ui,
+                                    &mut shown[component],
+                                    schema.step,
+                                    88.0,
+                                );
+                                let channel = anim::channel(index, component);
+                                keyed |= key_editor(ui, anim, channel, frame, shown[component]);
+                            });
                         }
                     });
-                });
+                } else {
+                    param_row(ui, schema.label, |ui| {
+                        ui.horizontal(|ui| {
+                            for component in 0..components {
+                                edits[component] =
+                                    theme::number_field(ui, &mut shown[component], schema.step);
+                                let axis = ["X", "Y", "Z"][component];
+                                ui.label(
+                                    egui::RichText::new(axis)
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let channel = anim::channel(index, component);
+                                keyed |= key_editor(ui, anim, channel, frame, shown[component]);
+                            }
+                        });
+                    });
+                }
                 for component in 0..components {
                     let channel = anim::channel(index, component);
                     if edits[component] {
@@ -5493,7 +5523,8 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
                 egui::RichText::new(label.to_uppercase())
-                    .font(theme::mono(8.5))
+                    .font(theme::label_small())
+                    .extra_letter_spacing(0.5)
                     .color(theme::text_muted()),
             );
             ui.horizontal(|ui| add(ui)).inner
@@ -5501,15 +5532,17 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
         .inner
     } else {
         ui.horizontal(|ui| {
-            ui.set_min_height(30.0);
+            ui.set_min_height(theme::ROW_DENSE);
             ui.add_sized(
-                [96.0, 20.0],
+                [84.0, 20.0],
                 egui::Label::new(
                     egui::RichText::new(label)
                         .font(theme::body_small())
                         .color(theme::text_muted()),
-                ),
-            );
+                )
+                .truncate(),
+            )
+            .on_hover_text(label);
             add(ui)
         })
         .inner

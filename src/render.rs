@@ -1027,7 +1027,12 @@ fn hit_bounds(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3, t_min: f32, t
 
 fn sky(direction: Vec3) -> Vec3 {
     let t = (direction.y * 0.5 + 0.5).clamp(0.0, 1.0);
-    Vec3::new(0.08, 0.11, 0.16).lerp(Vec3::new(0.35, 0.45, 0.60), t)
+    if crate::theme::dark() {
+        Vec3::new(0.08, 0.11, 0.16).lerp(Vec3::new(0.35, 0.45, 0.60), t)
+    } else {
+        // Light theme: a pale studio sky so the viewport sits in the light UI.
+        Vec3::new(0.62, 0.66, 0.72).lerp(Vec3::new(0.92, 0.94, 0.97), t)
+    }
 }
 
 /// Planar UV for geometry without a `uv` attribute: project on the plane of

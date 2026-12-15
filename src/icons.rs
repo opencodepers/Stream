@@ -131,9 +131,9 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
-/// Square icon button, 26 px by default.
+/// Square icon button, 22 px by default.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool, tooltip: &str) -> Response {
-    icon_button_sized(ui, icon, 26.0, active, tooltip)
+    icon_button_sized(ui, icon, 22.0, active, tooltip)
 }
 
 pub fn icon_button_sized(
@@ -159,7 +159,7 @@ pub fn icon_button_sized(
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(theme::SHAPE_S), fill);
     }
-    let icon_side = (size * 0.66).clamp(13.0, 20.0);
+    let icon_side = (size * 0.68).clamp(12.0, 20.0);
     paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(icon_side)),
@@ -177,6 +177,42 @@ pub fn icon_button_sized(
         .on_hover_text(tooltip)
 }
 
+/// Height of one shelf tool cell: a 20 px icon above an 11 px caption.
+pub const TOOL_CELL_HEIGHT: f32 = 40.0;
+const TOOL_ICON_SIZE: f32 = 20.0;
+const TOOL_LABEL_SIZE: f32 = 11.0;
+
+/// The caption is painted on one line at 11 px, never smaller. A long name
+/// falls back to its first word ("Geometry Light" -> "Geometry"), which the
+/// hover text still spells out in full. A word cut with "…" reads as broken,
+/// so it is never used.
+fn tool_caption(painter: &egui::Painter, label: &str, max_label_width: f32) -> std::sync::Arc<egui::Galley> {
+    let font = theme::regular(TOOL_LABEL_SIZE);
+    let mut shown = label.to_owned();
+    let mut galley = painter.layout_no_wrap(shown.clone(), font.clone(), theme::text_muted());
+    if galley.size().x > max_label_width
+        && let Some(first) = label.split_whitespace().next()
+        && first.chars().count() > 1
+    {
+        shown = first.to_string();
+        galley = painter.layout_no_wrap(shown.clone(), font.clone(), theme::text_muted());
+    }
+    if galley.size().x > max_label_width
+        && let Some(head) = shown.split('-').next()
+        && head.chars().count() > 1
+    {
+        shown = head.to_string();
+        galley = painter.layout_no_wrap(shown, font, theme::text_muted());
+    }
+    galley
+}
+
+/// Width of one shelf tool cell, so the row can fit whole tools only.
+pub fn tool_cell_width(ui: &egui::Ui, label: &str, max_label_width: f32) -> f32 {
+    let galley = tool_caption(ui.painter(), label, max_label_width);
+    (galley.size().x + 12.0).clamp(36.0, 150.0).ceil()
+}
+
 /// Shelf tool cell: Lucide mark above a single-line label.
 pub fn tool_button(
     ui: &mut egui::Ui,
@@ -187,49 +223,9 @@ pub fn tool_button(
     tooltip: &str,
     max_label_width: f32,
 ) -> Response {
-    // The caption must fit the cell on one line with no ellipsis mid-word.
-    // Try the full name at the label size, then a step smaller, then the
-    // written short name ("Geometry Light" -> "Geometry"), which is what the
-    // hover text still spells out in full. A partial word with "…" reads as a
-    // broken label, so it is never used.
-    let mut shown = label.to_owned();
-    let mut size = 10.0;
-    let mut galley = ui.painter().layout_no_wrap(
-        shown.clone(),
-        theme::regular(size),
-        theme::text_muted(),
-    );
-    for smaller in [9.0, 8.5] {
-        if galley.size().x <= max_label_width {
-            break;
-        }
-        size = smaller;
-        galley = ui.painter().layout_no_wrap(
-            shown.clone(),
-            theme::regular(size),
-            theme::text_muted(),
-        );
-    }
-    if galley.size().x > max_label_width
-        && let Some(first) = label.split_whitespace().next()
-        && first.chars().count() > 1
-    {
-        shown = first.to_string();
-        galley = ui.painter().layout_no_wrap(
-            shown.clone(),
-            theme::regular(size),
-            theme::text_muted(),
-        );
-    }
-    while galley.size().x > max_label_width && size > 7.5 {
-        size = (size - 0.5).max(7.5);
-        galley = ui.painter().layout_no_wrap(
-            shown.clone(),
-            theme::regular(size),
-            theme::text_muted(),
-        );
-    }
-    let width = (galley.size().x + 14.0).clamp(46.0, max_label_width + 14.0);
+    let galley = tool_caption(ui.painter(), label, max_label_width);
+    let width = tool_cell_width(ui, label, max_label_width);
+    let height = TOOL_CELL_HEIGHT;
     let sense = if enabled {
         // Click creates the node; the shelf also starts a drag payload so the
         // tool can be dropped on the network at a chosen position.
@@ -239,7 +235,7 @@ pub fn tool_button(
         // can explain what is missing. They never start a drag payload.
         Sense::click()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
 
@@ -254,7 +250,7 @@ pub fn tool_button(
     };
     if fill != Color32::TRANSPARENT {
         ui.painter().rect_filled(
-            rect.shrink2(Vec2::new(1.0, 2.0)),
+            rect.shrink2(Vec2::new(1.0, 1.0)),
             egui::CornerRadius::same(theme::SHAPE_S),
             fill,
         );
@@ -263,8 +259,8 @@ pub fn tool_button(
     paint(
         ui.painter(),
         Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.top() + 16.0),
-            Vec2::splat(18.0),
+            egui::pos2(rect.center().x, rect.top() + 12.0),
+            Vec2::splat(TOOL_ICON_SIZE),
         ),
         icon,
         if active {
@@ -280,7 +276,7 @@ pub fn tool_button(
     ui.painter().galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,
-            rect.bottom() - 13.0,
+            rect.bottom() - 2.0 - galley.size().y,
         ),
         galley,
         if active {

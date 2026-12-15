@@ -416,7 +416,7 @@ pub struct App {
     workspace_tab: WorkspaceTab,
     active_tool: ViewportTool,
     spreadsheet_mode: SpreadsheetMode,
-    scroll_shelf: bool,
+    
     range_memory: Option<(f32, f32)>,
     display_options: bool,
     /// Houdini's P: a floating parameter pane for the selected operator.
@@ -434,6 +434,8 @@ pub struct App {
     top_shot_cook: Option<crate::top::Cook>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
+    /// Window width the dock split was last set for.
+    dock_width: f32,
 }
 
 /// Walk from the root into the Subnet child network at `path`.
@@ -576,7 +578,6 @@ impl App {
             workspace_tab: WorkspaceTab::Build,
             active_tool: ViewportTool::Select,
             spreadsheet_mode: SpreadsheetMode::Points,
-            scroll_shelf: false,
             range_memory: None,
             display_options: false,
             parameters_window: false,
@@ -587,6 +588,7 @@ impl App {
             last_tool: None,
             top_shot_cook: None,
             docs_shot: false,
+            dock_width: 0.0,
         }
     }
 
@@ -1668,7 +1670,7 @@ impl App {
         changed |= theme::name_field(ui, &mut title, "Operator name").changed();
         ui.label(
             RichText::new(&path)
-                .font(theme::mono(9.5))
+                .font(theme::mono(theme::FONT_MONO))
                 .color(theme::text_muted().gamma_multiply(0.72)),
         );
         ui.add_space(4.0);
@@ -1684,7 +1686,7 @@ impl App {
                 }
             });
         });
-        ui.style_mut().override_font_id = Some(theme::mono(10.5));
+        ui.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
         changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
         if kind == NodeKind::Subnet {
             theme::divider(ui);
@@ -1773,23 +1775,23 @@ impl App {
         let width = ui.available_width();
         ui.horizontal(|ui| {
             ui.set_min_width(width);
-            ui.set_max_height(26.0);
+            ui.set_max_height(20.0);
             ui.spacing_mut().item_spacing.x = 1.0;
 
             ui.add_space(1.0);
-            let (mark, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
-            ui.add_space(5.0);
+            ui.add_space(4.0);
             ui.label(
                 RichText::new("Stream")
-                    .font(theme::semibold(12.5))
+                    .font(theme::semibold(12.0))
                     .color(theme::text_primary()),
             );
-            ui.add_space(7.0);
-            let (brand_rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+            ui.add_space(5.0);
+            let (brand_rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
             ui.painter()
                 .rect_filled(brand_rule, CornerRadius::same(0), theme::border_subtle());
-            ui.add_space(6.0);
+            ui.add_space(4.0);
 
             top_menu(ui, "File", |ui| {
                 if theme::menu_item_shortcut(ui, "New Scene", "") {
@@ -2052,95 +2054,137 @@ impl App {
     }
 
     fn shelf_tabs(&mut self, ui: &mut egui::Ui) {
-        let wide = ui.available_width() > 1480.0;
-        let scroll_width = ui.available_width();
+        let available = ui.available_width();
+        let primary = shelf::PRIMARY_TABS.len();
+        // Fit whole tabs only. When a tab does not fit, a chevron at the right
+        // edge lists every shelf and context, so no label is cut by the edge.
+        let mut widths: Vec<f32> = shelf::PRIMARY_TABS
+            .iter()
+            .map(|tab| {
+                let active = self.context_tab.is_none() && self.shelf_tab == *tab;
+                shelf_tab_width(ui, tab.label(), active, false)
+            })
+            .collect();
+        for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+            widths.push(shelf_tab_width(ui, label, self.context_tab == Some(index), true));
+        }
+        let total: f32 = widths.iter().sum::<f32>() + TAB_DIVIDER + 24.0;
+        let overflow = total > available;
+        let mut show = widths.len();
+        if overflow {
+            let budget = (available - 26.0 - TAB_DIVIDER).max(0.0);
+            let mut used = 0.0;
+            show = 0;
+            for (index, width) in widths.iter().enumerate() {
+                let extra = if index == primary { TAB_DIVIDER } else { 0.0 };
+                if used + extra + *width > budget {
+                    break;
+                }
+                used += extra + *width;
+                show = index + 1;
+            }
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(scroll_width, 25.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    // A visible bar is the only sign that more tabs exist. The
-                    // hidden bar left the last tabs cut off with no way to
-                    // reach them at 1280 px wide.
-                    egui::ScrollArea::horizontal()
-                        .id_salt("shelf-tabs-scroll")
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                for tab in shelf::PRIMARY_TABS {
-                                    let active =
-                                        self.context_tab.is_none() && self.shelf_tab == tab;
-                                    let response =
-                                        shelf_tab_button(ui, tab.label(), active, false, wide);
-                                    if response.clicked() {
-                                        self.shelf_tab = tab;
-                                        self.context_tab = None;
-                                        self.hint = "Shift+RMB to toggle full range".to_string();
-                                    }
-                                    if active && self.scroll_shelf {
-                                        response.scroll_to_me(Some(Align::Center));
-                                    }
-                                }
-                                let plus = icons::icon_button_sized(
-                                    ui,
-                                    Icon::Plus,
-                                    22.0,
-                                    false,
-                                    "Shelf tabs",
-                                );
-                                egui::Popup::menu(&plus).show(|ui| {
-                                    ui.set_width(170.0);
-                                    for tab in shelf::PRIMARY_TABS {
-                                        if theme::menu_item(ui, tab.label()) {
-                                            self.shelf_tab = tab;
-                                            self.context_tab = None;
-                                            self.hint =
-                                                "Shift+RMB to toggle full range".to_string();
-                                            self.scroll_shelf = true;
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                                tab_divider(ui);
-                                for (index, label) in shelf::CONTEXTS.iter().enumerate() {
-                                    let active = self.context_tab == Some(index);
-                                    let response = shelf_tab_button(ui, label, active, true, wide);
-                                    if response.clicked() {
-                                        self.context_tab = Some(index);
-                                        self.hint = shelf::context_hint(index).to_string();
-                                    }
-                                }
-                                let plus = icons::icon_button_sized(
-                                    ui,
-                                    Icon::Plus,
-                                    22.0,
-                                    false,
-                                    "Network contexts",
-                                );
-                                egui::Popup::menu(&plus).show(|ui| {
-                                    ui.set_width(160.0);
-                                    ui.label(
-                                        RichText::new("Contexts")
-                                            .font(theme::label_small())
-                                            .color(theme::text_muted()),
-                                    );
-                                    for (index, label) in shelf::CONTEXTS.iter().enumerate() {
-                                        if theme::menu_item(ui, label) {
-                                            self.context_tab = Some(index);
-                                            self.hint = shelf::context_hint(index).to_string();
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            });
-                        });
-                },
-            );
+            for (index, tab) in shelf::PRIMARY_TABS.iter().enumerate() {
+                if index >= show {
+                    break;
+                }
+                let active = self.context_tab.is_none() && self.shelf_tab == *tab;
+                let response = shelf_tab_button(ui, tab.label(), active, false);
+                if response.clicked() {
+                    self.shelf_tab = *tab;
+                    self.context_tab = None;
+                    self.hint = "Shift+RMB to toggle full range".to_string();
+                }
+            }
+            if !overflow {
+                let plus = icons::icon_button_sized(ui, Icon::Plus, 22.0, false, "Shelf tabs");
+                egui::Popup::menu(&plus).show(|ui| {
+                    ui.set_width(170.0);
+                    for tab in shelf::PRIMARY_TABS {
+                        if theme::menu_item(ui, tab.label()) {
+                            self.shelf_tab = tab;
+                            self.context_tab = None;
+                            self.hint = "Shift+RMB to toggle full range".to_string();
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if show > primary {
+                tab_divider(ui);
+                for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+                    if primary + index >= show {
+                        break;
+                    }
+                    let active = self.context_tab == Some(index);
+                    let response = shelf_tab_button(ui, label, active, true);
+                    if response.clicked() {
+                        self.context_tab = Some(index);
+                        self.hint = shelf::context_hint(index).to_string();
+                    }
+                }
+            }
+            if !overflow {
+                let plus = icons::icon_button_sized(
+                    ui,
+                    Icon::Plus,
+                    22.0,
+                    false,
+                    "Network contexts",
+                );
+                egui::Popup::menu(&plus).show(|ui| {
+                    ui.set_width(160.0);
+                    ui.label(
+                        RichText::new("CONTEXTS")
+                            .font(theme::label_small())
+                            .extra_letter_spacing(0.6)
+                            .color(theme::text_muted()),
+                    );
+                    for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+                        if theme::menu_item(ui, label) {
+                            self.context_tab = Some(index);
+                            self.hint = shelf::context_hint(index).to_string();
+                            ui.close();
+                        }
+                    }
+                });
+            } else {
+                let more =
+                    icons::icon_button_sized(ui, Icon::ChevronRight, 22.0, false, "More shelves and contexts");
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_width(180.0);
+                    ui.label(
+                        RichText::new("SHELVES")
+                            .font(theme::label_small())
+                            .extra_letter_spacing(0.6)
+                            .color(theme::text_muted()),
+                    );
+                    for tab in shelf::PRIMARY_TABS {
+                        if theme::menu_item(ui, tab.label()) {
+                            self.shelf_tab = tab;
+                            self.context_tab = None;
+                            self.hint = "Shift+RMB to toggle full range".to_string();
+                            ui.close();
+                        }
+                    }
+                    theme::divider(ui);
+                    ui.label(
+                        RichText::new("CONTEXTS")
+                            .font(theme::label_small())
+                            .extra_letter_spacing(0.6)
+                            .color(theme::text_muted()),
+                    );
+                    for (index, label) in shelf::CONTEXTS.iter().enumerate() {
+                        if theme::menu_item(ui, label) {
+                            self.context_tab = Some(index);
+                            self.hint = shelf::context_hint(index).to_string();
+                            ui.close();
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -2151,7 +2195,7 @@ impl App {
             None => shelf::tools(self.shelf_tab),
         };
         let available = ui.available_width();
-        let max_label_width = if available > 1480.0 { 80.0 } else { 54.0 };
+        let max_label_width = if available > 1480.0 { 80.0 } else { 64.0 };
         let row = shelf_tool_row(ui, tools, context, available, max_label_width);
         if let Some(tool) = row.clicked {
             return self.use_shelf_tool(ctx, tool);
@@ -2181,12 +2225,12 @@ impl App {
         );
 
         let key_frames = self.key_frames();
-        let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+        let inner = rect.shrink2(Vec2::new(8.0, 0.0));
         let top =
-            egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + 40.0));
+            egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + 32.0));
         let ruler_area = egui::Rect::from_min_max(
             egui::pos2(inner.left(), top.bottom()),
-            egui::pos2(inner.right(), inner.bottom() - 8.0),
+            egui::pos2(inner.right(), inner.bottom() - 5.0),
         );
 
         let mut timeline = self.timeline;
@@ -2231,18 +2275,19 @@ impl App {
                     timeline.frame = timeline.end;
                     frame_changed = true;
                 }
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 timeline_label(ui, "Frame");
-                if frame_field(ui, &mut timeline.frame, 66.0) {
+                if frame_field(ui, &mut timeline.frame, 54.0) {
                     frame_changed = true;
                 }
-                ui.add_space(6.0);
-                if icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback").clicked()
+                ui.add_space(4.0);
+                if icons::icon_button_sized(ui, Icon::Loop, 22.0, self.loop_playback, "Loop playback")
+                    .clicked()
                 {
                     self.loop_playback = !self.loop_playback;
                 }
-                ui.add_space(4.0);
-                pill_menu(ui, "Playback", 86.0, |ui| {
+                ui.add_space(3.0);
+                pill_menu(ui, "Playback", 74.0, |ui| {
                     if theme::menu_item(ui, "Play once") {
                         self.loop_playback = false;
                         ui.close();
@@ -2252,30 +2297,30 @@ impl App {
                         ui.close();
                     }
                 });
-                vertical_rule(ui, 18.0);
+                vertical_rule(ui, 16.0);
                 timeline_label(ui, "In");
-                if frame_field(ui, &mut timeline.start, 58.0) {
+                if frame_field(ui, &mut timeline.start, 46.0) {
                     timeline.clamp();
                     frame_changed = true;
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 timeline_label(ui, "Out");
-                if frame_field(ui, &mut timeline.end, 58.0) {
+                if frame_field(ui, &mut timeline.end, 46.0) {
                     timeline.clamp();
                     frame_changed = true;
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 timeline_label(ui, "FPS");
                 let mut fps = timeline.fps;
-                if number_field(ui, &mut fps, 1.0, 1.0, 240.0, 46.0, 0) {
+                if number_field(ui, &mut fps, 1.0, 1.0, 240.0, 40.0, 0) {
                     timeline.fps = fps.clamp(1.0, 240.0);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(2.0);
-                    if status_button(ui, "Key All Channels", Icon::Key, 138.0) {
+                    if status_button(ui, "Key All Channels", Icon::Key, 112.0) {
                         key_all = true;
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new(format!(
                             "{keys} key{} · {channels}/{total} channels",
@@ -2352,10 +2397,10 @@ impl App {
             rect.top(),
             Stroke::new(1.0, theme::border_subtle()),
         );
-        ui.add_space(2.0);
+        ui.add_space(1.0);
         ui.horizontal(|ui| {
             ui.set_min_width(rect.width());
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add(
                 egui::Label::new(
@@ -2366,7 +2411,7 @@ impl App {
                 .truncate(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(crate::python::short_status())
                         .font(theme::body_small())
@@ -2387,15 +2432,20 @@ impl App {
                     );
                     ui.add_space(4.0);
                 }
-                compact_toggle(ui, &mut self.auto_update, "Auto Update", 112.0);
+                compact_toggle(ui, &mut self.auto_update, "Auto Update", 92.0);
                 ui.add_space(4.0);
                 crate::panes::disabled_icon(
                     ui,
                     Icon::Speaker,
                     "Audio is not available in this build",
                 );
-                let loop_response =
-                    icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback");
+                let loop_response = icons::icon_button_sized(
+                    ui,
+                    Icon::Loop,
+                    22.0,
+                    self.loop_playback,
+                    "Loop playback",
+                );
                 if loop_response.clicked() {
                     self.loop_playback = !self.loop_playback;
                 }
@@ -3188,13 +3238,13 @@ fn top_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
         widgets.active.weak_bg_fill = theme::bg_pressed();
         widgets.active.bg_fill = theme::bg_pressed();
         widgets.active.bg_stroke = Stroke::NONE;
-        ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
+        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
         ui.menu_button(
             RichText::new(label)
                 .font(theme::regular(12.0))
                 .color(theme::text_muted()),
             |ui| {
-                ui.set_width(250.0);
+                ui.set_width(220.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 add(ui)
             },
@@ -3204,40 +3254,52 @@ fn top_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
     .inner
 }
 
+/// Height and padding of the shelf tab row (26 px row, 22 px hit area).
+const SHELF_TAB_HEIGHT: f32 = 22.0;
+const TAB_DIVIDER: f32 = 13.0;
+
+fn shelf_tab_font(active: bool) -> egui::FontId {
+    if active {
+        theme::medium(11.0)
+    } else {
+        theme::regular(11.0)
+    }
+}
+
+fn shelf_tab_width(ui: &egui::Ui, label: &str, active: bool, compact: bool) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        shelf_tab_font(active),
+        theme::text_muted(),
+    );
+    galley.size().x + if compact { 16.0 } else { 20.0 }
+}
+
 fn shelf_tab_button(
     ui: &mut egui::Ui,
     label: &str,
     active: bool,
     compact: bool,
-    wide: bool,
 ) -> egui::Response {
-    let size = if compact {
-        if wide { 10.0 } else { 9.5 }
-    } else if wide {
-        11.5
-    } else {
-        10.5
-    };
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        if active {
-            theme::medium(size)
-        } else {
-            theme::regular(size)
-        },
+        shelf_tab_font(active),
         if active {
             theme::text_primary()
         } else {
             theme::text_muted()
         },
     );
-    let padding = if compact { 9.0 } else { 12.0 };
+    let padding = if compact { 8.0 } else { 10.0 };
     let width = galley.size().x + padding * 2.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, SHELF_TAB_HEIGHT),
+        Sense::click(),
+    );
     let hovered = response.hovered();
     if hovered && !active {
         ui.painter().rect_filled(
-            rect.shrink2(Vec2::new(1.0, 2.0)),
+            rect.shrink2(Vec2::new(1.0, 1.0)),
             CornerRadius::same(theme::SHAPE_S),
             theme::bg_hover(),
         );
@@ -3253,7 +3315,7 @@ fn shelf_tab_button(
     );
     if active {
         let underline = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + padding * 0.5, rect.bottom() - 2.0),
+            egui::pos2(rect.left() + padding * 0.5, rect.bottom() - 1.0),
             egui::pos2(rect.right() - padding * 0.5, rect.bottom()),
         );
         ui.painter()
@@ -3264,7 +3326,7 @@ fn shelf_tab_button(
 
 fn tab_divider(ui: &mut egui::Ui) {
     ui.add_space(6.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
     ui.add_space(6.0);
@@ -3272,7 +3334,7 @@ fn tab_divider(ui: &mut egui::Ui) {
 
 /// A Wanted pill button that opens a menu.
 fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
         rect,
@@ -3286,7 +3348,7 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         theme::body_small(),
@@ -3295,14 +3357,14 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
     icons::paint(
         ui.painter(),
         egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(11.0, 0.0),
-            Vec2::splat(12.0),
+            rect.right_center() - Vec2::new(10.0, 0.0),
+            Vec2::splat(11.0),
         ),
         Icon::ChevronDown,
         theme::text_muted(),
     );
     egui::Popup::menu(&response).show(|ui| {
-        ui.set_width(170.0);
+        ui.set_width(160.0);
         add(ui);
     });
 }
@@ -3352,7 +3414,7 @@ fn timeline_ruler(
         egui::StrokeKind::Inside,
     );
     let plot = rect.shrink2(Vec2::new(14.0, 0.0));
-    let rail_y = rect.top() + 37.0;
+    let rail_y = rect.top() + 24.0;
     painter.hline(plot.x_range(), rail_y, Stroke::new(1.0, theme::bg_hover()));
 
     let span = (timeline.end - timeline.start).max(1.0);
@@ -3371,7 +3433,7 @@ fn timeline_ruler(
             Stroke::new(1.0, theme::border_subtle()),
         );
         painter.text(
-            egui::pos2(x, rect.bottom() - 6.0),
+            egui::pos2(x, rect.bottom() - 3.0),
             Align2::CENTER_BOTTOM,
             format!("{tick:.0}"),
             theme::micro(),
@@ -3419,7 +3481,7 @@ fn timeline_ruler(
     let bubble = egui::Rect::from_center_size(
         egui::pos2(
             head_x.clamp(rect.left() + 24.0, rect.right() - 24.0),
-            rect.top() + 13.0,
+            rect.top() + 10.0,
         ),
         galley.size() + Vec2::new(14.0, 6.0),
     );
@@ -3445,20 +3507,20 @@ fn number_field(
     width: f32,
     decimals: usize,
 ) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
     ui.painter().rect(
         rect,
-        CornerRadius::same(theme::SHAPE_M),
+        CornerRadius::same(theme::SHAPE_S),
         theme::bg_sunken(),
         Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
+            .max_rect(rect.shrink2(Vec2::new(6.0, 1.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    inner.style_mut().override_font_id = Some(theme::mono(10.5));
+    inner.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
     inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
@@ -3466,7 +3528,7 @@ fn number_field(
     inner.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
     inner
         .add_sized(
-            [width - 16.0, 20.0],
+            [width - 12.0, 20.0],
             egui::DragValue::new(value)
                 .speed(speed)
                 .range(min..=max)
@@ -3493,7 +3555,7 @@ fn vertical_rule(ui: &mut egui::Ui, height: f32) {
 }
 
 fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     let mut changed = false;
     if response.clicked() {
         *value = !*value;
@@ -3501,22 +3563,22 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
     }
     let hovered = response.hovered();
     let track = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 15.0, rect.center().y),
-        Vec2::new(30.0, 16.0),
+        egui::pos2(rect.right() - 13.0, rect.center().y),
+        Vec2::new(26.0, 14.0),
     );
     let t = ui
         .ctx()
         .animate_bool_with_time(response.id.with("compact-toggle"), *value, 0.12);
     ui.painter().rect(
         track,
-        CornerRadius::same(8),
+        CornerRadius::same(7),
         theme::mix(theme::bg_sunken(), theme::accent(), t),
         Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     ui.painter().circle_filled(
         egui::pos2(
-            track.left() + 8.0 + (track.width() - 16.0) * t,
+            track.left() + 7.0 + (track.width() - 14.0) * t,
             track.center().y,
         ),
         5.0,
@@ -3538,7 +3600,7 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
 }
 
 fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
         rect,
@@ -3553,7 +3615,7 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
     );
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.left_center() + Vec2::new(13.0, 0.0), Vec2::splat(14.0)),
+        egui::Rect::from_center_size(rect.left_center() + Vec2::new(11.0, 0.0), Vec2::splat(13.0)),
         icon,
         if hovered {
             theme::text_primary()
@@ -3562,7 +3624,7 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
         },
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 24.0, rect.center().y),
+        egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         theme::label_medium(),
@@ -3579,12 +3641,17 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
 /// does.
 pub(crate) struct ShelfRow {
     pub clicked: Option<ShelfTool>,
+    /// Tools that did not fit on the row and sit behind the "more" control.
+    pub hidden: usize,
     #[cfg(test)]
     pub dragged: Option<ShelfTool>,
     #[cfg(test)]
     pub rects: Vec<(ShelfTool, egui::Rect)>,
 }
 
+/// One tight shelf row: whole tool cells only. When the tools do not all fit,
+/// a chevron button at the right edge lists them in a menu, so no cell is cut
+/// in half by the window edge.
 pub(crate) fn shelf_tool_row(
     ui: &mut egui::Ui,
     tools: &[ShelfTool],
@@ -3594,42 +3661,89 @@ pub(crate) fn shelf_tool_row(
 ) -> ShelfRow {
     let mut row = ShelfRow {
         clicked: None,
+        hidden: 0,
         #[cfg(test)]
         dragged: None,
         #[cfg(test)]
         rects: Vec::new(),
     };
-    // Same as the tab row: a visible bar so the tools past the right edge can
-    // be found and scrolled to instead of being clipped silently.
-    egui::ScrollArea::horizontal()
-        .id_salt("shelf-tools-scroll")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_min_width(available);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                if let Some(index) = context {
-                    ui.label(
-                        RichText::new(shelf::context_header(index))
-                            .font(theme::micro())
-                            .color(theme::text_muted().gamma_multiply(0.65)),
-                    );
-                    ui.add_space(4.0);
-                }
-                for tool in tools {
-                    let (_response, gesture) = tool.gesture(ui, max_label_width);
-                    #[cfg(test)]
-                    row.rects.push((*tool, _response.rect));
-                    match gesture {
-                        Some(shelf::ShelfGesture::Click(tool)) => row.clicked = Some(tool),
-                        #[cfg(test)]
-                        Some(shelf::ShelfGesture::Drag(tool)) => row.dragged = Some(tool),
-                        _ => {}
-                    }
-                }
+    let spacing = 1.0;
+    let more_width = 24.0;
+    let header = context.map(shelf::context_header);
+    let header_width = header.as_deref().map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), theme::micro(), theme::text_muted())
+            .size()
+            .x
+            + 7.0
+    });
+    let widths: Vec<f32> = tools
+        .iter()
+        .map(|tool| icons::tool_cell_width(ui, tool.label, max_label_width))
+        .collect();
+    let full: f32 = header_width
+        + widths.iter().sum::<f32>()
+        + spacing * tools.len().saturating_sub(1) as f32;
+    let mut show = tools.len();
+    if full > available {
+        let budget = (available - more_width - spacing).max(8.0);
+        let mut used = header_width;
+        show = 0;
+        for (index, width) in widths.iter().enumerate() {
+            let next = used + if index == 0 { *width } else { spacing + *width };
+            if next > budget {
+                break;
+            }
+            used = next;
+            show = index + 1;
+        }
+    }
+    row.hidden = tools.len() - show;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        if let Some(text) = header.as_deref() {
+            ui.label(
+                RichText::new(text)
+                    .font(theme::micro())
+                    .color(theme::text_muted().gamma_multiply(0.65)),
+            );
+            ui.add_space(2.0);
+        }
+        for tool in &tools[..show] {
+            let (_response, gesture) = tool.gesture(ui, max_label_width);
+            #[cfg(test)]
+            row.rects.push((*tool, _response.rect));
+            match gesture {
+                Some(shelf::ShelfGesture::Click(tool)) => row.clicked = Some(tool),
+                #[cfg(test)]
+                Some(shelf::ShelfGesture::Drag(tool)) => row.dragged = Some(tool),
+                _ => {}
+            }
+        }
+        if show < tools.len() {
+            let more = icons::icon_button_sized(ui, Icon::ChevronRight, 22.0, false, "More tools");
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_width(190.0);
+                ui.label(
+                    RichText::new("ALL TOOLS")
+                        .font(theme::label_small())
+                        .extra_letter_spacing(0.6)
+                        .color(theme::text_muted()),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for tool in tools {
+                            if theme::menu_item(ui, tool.label) {
+                                row.clicked = Some(*tool);
+                                ui.close();
+                            }
+                        }
+                    });
             });
-        });
+        }
+    });
     row
 }
 
@@ -3687,12 +3801,11 @@ fn build_dock() -> DockState<Pane> {
         Pane::GeometrySpreadsheet,
     ]);
     let surface = state.main_surface_mut();
-    let [_, right] = surface.split_right(NodeIndex::root(), 0.72, vec![Pane::Parameters]);
+    let [left, right] = surface.split_right(NodeIndex::root(), 0.80, vec![Pane::Parameters]);
     let [_, lower] = surface.split_below(
         right,
-        0.60,
+        0.55,
         vec![
-            Pane::Network,
             Pane::TreeView,
             Pane::MaterialPalette,
             Pane::DopNetwork,
@@ -3709,6 +3822,8 @@ fn build_dock() -> DockState<Pane> {
         ],
     );
     let _ = surface.set_active_tab(lower, 0);
+    let [_, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
+    let _ = surface.set_active_tab(network, 0);
     state
 }
 
@@ -3717,37 +3832,57 @@ fn build_dock() -> DockState<Pane> {
 fn build_main_dock() -> DockState<Pane> {
     let mut state = DockState::new(vec![Pane::SceneView]);
     let surface = state.main_surface_mut();
-    let [_, right] = surface.split_right(NodeIndex::root(), 0.72, vec![Pane::Parameters]);
+    let [left, right] = surface.split_right(NodeIndex::root(), 0.80, vec![Pane::Parameters]);
     let [_, lower] = surface.split_below(
         right,
-        0.60,
-        vec![Pane::Network, Pane::TreeView, Pane::DopeSheet, Pane::UvView],
+        0.55,
+        vec![Pane::TreeView, Pane::DopeSheet, Pane::UvView],
     );
     let _ = surface.set_active_tab(lower, 0);
+    let [_, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
+    let _ = surface.set_active_tab(network, 0);
     state
 }
 
-/// Docs layout: scene view over the network on the left, parameters over the
-/// network's own detail pane on the right. The network keeps enough height for
-/// the node cards to stay readable.
-fn build_docs_dock(detail: Option<Pane>, params: f32) -> DockState<Pane> {
+/// Docs layout: scene view over the network on the left, the compact
+/// Parameters pane on the right, and the network's detail pane as a middle
+/// column when the shot needs one. `set_dock_widths` fixes the column widths.
+fn build_docs_dock(detail: Option<Pane>) -> DockState<Pane> {
     let mut state = DockState::new(vec![Pane::SceneView]);
     let surface = state.main_surface_mut();
-    let [left, right] = surface.split_right(NodeIndex::root(), 0.66, vec![Pane::Parameters]);
-    if let Some(detail) = detail {
-        let [_, lower] = surface.split_below(right, params, vec![detail]);
-        let _ = surface.set_active_tab(lower, 0);
-    }
-    let [_, network] = surface.split_below(left, 0.58, vec![Pane::Network]);
+    let [left, _right] = surface.split_right(NodeIndex::root(), 0.80, vec![Pane::Parameters]);
+    let left = if let Some(detail) = detail {
+        surface.split_right(left, 0.70, vec![detail])[0]
+    } else {
+        left
+    };
+    let [_, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
     let _ = surface.set_active_tab(network, 0);
     state
+}
+
+/// Set the Parameters column to `theme::PARAMS_WIDTH` px and, when the dock
+/// has a middle detail column, that column to `theme::DETAIL_WIDTH` px.
+fn set_dock_widths(dock: &mut DockState<Pane>, total: f32) {
+    let total = total.max(1.0);
+    let tree = dock.main_surface_mut();
+    if let egui_dock::Node::Horizontal(split) = &mut tree[NodeIndex::root()] {
+        split.fraction = (1.0 - theme::PARAMS_WIDTH / total).clamp(0.35, 0.92);
+    }
+    if tree.len() > 1 {
+        let left = NodeIndex::root().left();
+        if let egui_dock::Node::Horizontal(split) = &mut tree[left] {
+            let left_width = (total - theme::PARAMS_WIDTH).max(1.0);
+            split.fraction = (1.0 - theme::DETAIL_WIDTH / left_width).clamp(0.4, 0.85);
+        }
+    }
 }
 
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.dock_area_padding = None;
     dock.tab_bar.bg_fill = theme::bg_raised();
-    dock.tab_bar.height = 32.0;
+    dock.tab_bar.height = 26.0;
     dock.tab_bar.hline_color = theme::border_subtle();
     dock.tab_bar.corner_radius = CornerRadius::same(0);
     dock.tab_bar.inner_margin = Margin::symmetric(6, 0);
@@ -4336,7 +4471,7 @@ impl App {
 
         // The COP preview is a 220 px square in the detail pane, so that shot
         // gives the detail pane the height it needs to show the whole picture.
-        app.main_dock = build_docs_dock(detail, if what == "cop" { 0.42 } else { 0.58 });
+        app.main_dock = build_docs_dock(detail);
         app.graph.set_frame(24.0);
         if let Some(geometry) = app.graph.evaluate() {
             app.viewport.camera.frame(&geometry);
@@ -4634,7 +4769,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(10, 4)),
+                    .inner_margin(Margin::symmetric(8, 1)),
             )
             .show(ui, |ui| {
                 action = self.top_bar(ui);
@@ -4648,19 +4783,18 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_raised())
-                    .inner_margin(Margin::symmetric(10, 4)),
+                    .inner_margin(Margin::symmetric(8, 2)),
             )
             .show(ui, |ui| {
                 self.shelf_tabs(ui);
             });
-        self.scroll_shelf = false;
 
         egui::Panel::top("shelf-tools")
             .exact_size(theme::SHELF_HEIGHT)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(10, 4)),
+                    .inner_margin(Margin::symmetric(8, 2)),
             )
             .show(ui, |ui| {
                 mutated |= self.shelf_tools(&ctx, ui);
@@ -4671,7 +4805,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(10, 2)),
+                    .inner_margin(Margin::symmetric(8, 0)),
             )
             .show(ui, |ui| {
                 self.status_bar(ui);
@@ -4694,6 +4828,15 @@ impl App {
 
         // The pane state borrows most of `self`, so the dock it draws into is
         // taken out for the call and put back once the panes are done.
+        // Keep the Parameters pane at a fixed compact width. This runs only
+        // when the window width changes, so a separator drag by the user stays.
+        let dock_width = ui.available_width();
+        if (self.dock_width - dock_width).abs() > 0.5 {
+            self.dock_width = dock_width;
+            set_dock_widths(&mut self.dock, dock_width);
+            set_dock_widths(&mut self.main_dock, dock_width);
+        }
+
         let mut dock = match self.workspace_tab {
             WorkspaceTab::Build => std::mem::replace(&mut self.dock, DockState::new(Vec::new())),
             WorkspaceTab::Main => {

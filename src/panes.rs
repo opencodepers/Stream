@@ -486,7 +486,7 @@ impl PaneViewer<'_> {
             egui::pos2(body.left(), toolbar_rect.bottom() + 1.0),
             body.max,
         );
-        let rail_width = 38.0;
+        let rail_width = 30.0;
         let left_rect =
             egui::Rect::from_min_size(content.min, Vec2::new(rail_width, content.height()));
         let right_rect = egui::Rect::from_min_size(
@@ -1071,14 +1071,14 @@ impl PaneViewer<'_> {
     fn scene_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(10.0, 5.0)))
+                .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 disabled_icon(ui, Icon::ChevronLeft, "Previous context");
                 disabled_icon(ui, Icon::ChevronRight, "Next context");
                 ui.add_space(2.0);
-                path_pill(ui, self.graph, self.selected, 150.0, "obj");
+                path_pill(ui, self.graph, self.selected, 136.0, "obj");
                 ui.add_space(3.0);
                 if icons::icon_button(ui, Icon::Frame, false, "Frame all (A)").clicked() {
                     self.free_frame();
@@ -1218,12 +1218,12 @@ impl PaneViewer<'_> {
         );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(4.0, 6.0)))
+                .max_rect(rect.shrink2(Vec2::new(3.0, 4.0)))
                 .layout(Layout::top_down(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let compact = rect.height() < 540.0;
-                let size = if compact { 24.0 } else { 28.0 };
+                let size = if compact { 22.0 } else { 24.0 };
                 let tools = [
                     ViewportTool::Select,
                     ViewportTool::Move,
@@ -1341,12 +1341,12 @@ impl PaneViewer<'_> {
         );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(4.0, 6.0)))
+                .max_rect(rect.shrink2(Vec2::new(3.0, 4.0)))
                 .layout(Layout::top_down(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let compact = rect.height() < 540.0;
-                let size = if compact { 24.0 } else { 27.0 };
+                let size = if compact { 22.0 } else { 24.0 };
                 if icons::icon_button_sized(ui, Icon::Frame, size, false, "Frame geometry")
                     .clicked()
                 {
@@ -1507,17 +1507,17 @@ impl PaneViewer<'_> {
 
     fn viewport_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let top = egui::Rect::from_min_size(
-            rect.left_top() + Vec2::new(10.0, 9.0),
-            Vec2::new(rect.width() - 20.0, 26.0),
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            Vec2::new(rect.width() - 16.0, 22.0),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(top)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let (view, view_response) =
-                    ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(56.0, 22.0), Sense::click());
                 paint_pill(ui, view, "View", false);
                 egui::Popup::menu(&view_response).show(|ui| {
                     ui.set_width(224.0);
@@ -1648,7 +1648,7 @@ impl PaneViewer<'_> {
                         .map(|node| node.title.clone())
                         .unwrap_or_else(|| "No cam".to_string());
                     let (no_cam, no_cam_response) =
-                        ui.allocate_exact_size(Vec2::new(78.0, 26.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(68.0, 22.0), Sense::click());
                     paint_pill(
                         ui,
                         no_cam,
@@ -1695,7 +1695,7 @@ impl PaneViewer<'_> {
                     });
                     ui.add_space(3.0);
                     let (persp, persp_response) =
-                        ui.allocate_exact_size(Vec2::new(76.0, 26.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(64.0, 22.0), Sense::click());
                     let label = match self.viewport.camera.view {
                         View::Perspective => "Persp",
                         View::Top => "Top",
@@ -1740,8 +1740,8 @@ impl PaneViewer<'_> {
     /// three display controls that matter in a SOP preview.
     fn viewport_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let strip = egui::Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.top() + 23.0),
-            Vec2::new(266.0, 30.0),
+            egui::pos2(rect.center().x, rect.top() + 42.0),
+            Vec2::new(200.0, 22.0),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -1758,7 +1758,7 @@ impl PaneViewer<'_> {
                     if icons::icon_button_sized(
                         ui,
                         tool.icon(),
-                        24.0,
+                        22.0,
                         *self.active_tool == tool,
                         tool.label(),
                     )
@@ -1770,7 +1770,7 @@ impl PaneViewer<'_> {
                 if icons::icon_button_sized(
                     ui,
                     Icon::Magnet,
-                    24.0,
+                    22.0,
                     self.viewport.snap,
                     "Snap transforms",
                 )
@@ -1778,14 +1778,14 @@ impl PaneViewer<'_> {
                 {
                     self.viewport.snap = !self.viewport.snap;
                 }
-                let (rule, _) = ui.allocate_exact_size(Vec2::new(7.0, 16.0), Sense::hover());
+                let (rule, _) = ui.allocate_exact_size(Vec2::new(7.0, 14.0), Sense::hover());
                 let line = egui::Rect::from_center_size(rule.center(), Vec2::new(1.0, 14.0));
                 ui.painter()
                     .rect_filled(line, CornerRadius::same(0), theme::border_subtle());
                 if icons::icon_button_sized(
                     ui,
                     Icon::Grid,
-                    24.0,
+                    22.0,
                     false,
                     if self.viewport.grid {
                         "Hide ground grid (G)"
@@ -1797,7 +1797,7 @@ impl PaneViewer<'_> {
                 {
                     self.viewport.grid = !self.viewport.grid;
                 }
-                if icons::icon_button_sized(ui, Icon::Shaded, 24.0, false, "Shaded display")
+                if icons::icon_button_sized(ui, Icon::Shaded, 22.0, false, "Shaded display")
                     .clicked()
                 {
                     self.viewport.wireframe = false;
@@ -1805,7 +1805,7 @@ impl PaneViewer<'_> {
                 if icons::icon_button_sized(
                     ui,
                     Icon::Wireframe,
-                    24.0,
+                    22.0,
                     false,
                     if self.viewport.wireframe {
                         "Hide wireframe overlay (W)"
@@ -1817,7 +1817,7 @@ impl PaneViewer<'_> {
                 {
                     self.viewport.wireframe = !self.viewport.wireframe;
                 }
-                if icons::icon_button_sized(ui, Icon::Frame, 24.0, false, "Frame all (A)").clicked()
+                if icons::icon_button_sized(ui, Icon::Frame, 22.0, false, "Frame all (A)").clicked()
                 {
                     self.free_frame();
                 }
@@ -1849,7 +1849,7 @@ impl PaneViewer<'_> {
             disabled_icon(ui, Icon::ChevronLeft, "Previous operator");
             disabled_icon(ui, Icon::ChevronRight, "Next operator");
             ui.add_space(2.0);
-            path_pill(ui, self.graph, self.selected, 190.0, "obj");
+            path_pill(ui, self.graph, self.selected, 160.0, "obj");
             ui.add_space(3.0);
             let search = icons::icon_button(ui, Icon::Search, false, "Operators");
             egui::Popup::menu(&search)
@@ -1921,14 +1921,14 @@ impl PaneViewer<'_> {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Frame::new()
-                    .inner_margin(Margin::symmetric(14, 14))
+                    .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         changed |= theme::name_field(ui, &mut title, "Operator name").changed();
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&path)
-                                    .font(theme::mono(9.5))
+                                    .font(theme::mono(theme::FONT_MONO))
                                     .color(theme::text_muted().gamma_multiply(0.72)),
                             )
                             .truncate(),
@@ -1948,7 +1948,7 @@ impl PaneViewer<'_> {
                                 }
                             });
                         });
-                        ui.style_mut().override_font_id = Some(theme::mono(10.5));
+                        ui.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
                         changed |= if crate::uishot::docs_mode() {
                             if let Some(keep) = docs_param_keep(kind) {
                                 nodes::params_ui_subset(
@@ -1986,7 +1986,7 @@ impl PaneViewer<'_> {
                                 if ui
                                     .add(
                                         egui::TextEdit::singleline(&mut param.name)
-                                            .desired_width(96.0),
+                                            .desired_width(72.0),
                                     )
                                     .changed()
                                 {
@@ -2016,42 +2016,34 @@ impl PaneViewer<'_> {
                         }
 
                         theme::divider(ui);
+                        theme::overline(ui, "Parameter Expressions");
                         ui.horizontal(|ui| {
-                            theme::overline(ui, "Parameter Expressions");
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::text_button(ui, "+ Add") {
-                                    let id = egui::Id::unique("expr-add-channel");
-                                    let chosen = ui
-                                        .data(|data| data.get_temp::<usize>(id))
-                                        .unwrap_or(0)
-                                        .min(nodes::def(kind).params.len().saturating_sub(1));
-                                    if let Some(entry) =
-                                        expr.iter_mut().find(|(index, _)| *index as usize == chosen)
+                            let id = egui::Id::unique("expr-add-channel");
+                            let mut chosen = ui
+                                .data(|data| data.get_temp::<usize>(id))
+                                .unwrap_or(0)
+                                .min(nodes::def(kind).params.len().saturating_sub(1));
+                            let label = param_label(kind, chosen as u32);
+                            egui::ComboBox::from_id_salt("expr-add-combo")
+                                .selected_text(label)
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for (index, param) in nodes::def(kind).params.iter().enumerate()
                                     {
-                                        entry.1 = "1".to_string();
-                                    } else {
-                                        expr.push((chosen as u32, "1".to_string()));
+                                        ui.selectable_value(&mut chosen, index, param.label);
                                     }
-                                    extra_changed = true;
+                                });
+                            ui.data_mut(|data| data.insert_temp(id, chosen));
+                            if theme::text_button(ui, "+ Add") {
+                                if let Some(entry) =
+                                    expr.iter_mut().find(|(index, _)| *index as usize == chosen)
+                                {
+                                    entry.1 = "1".to_string();
+                                } else {
+                                    expr.push((chosen as u32, "1".to_string()));
                                 }
-                                let id = egui::Id::unique("expr-add-channel");
-                                let mut chosen = ui
-                                    .data(|data| data.get_temp::<usize>(id))
-                                    .unwrap_or(0)
-                                    .min(nodes::def(kind).params.len().saturating_sub(1));
-                                let label = param_label(kind, chosen as u32);
-                                egui::ComboBox::from_id_salt("expr-add-combo")
-                                    .selected_text(label)
-                                    .width(130.0)
-                                    .show_ui(ui, |ui| {
-                                        for (index, param) in
-                                            nodes::def(kind).params.iter().enumerate()
-                                        {
-                                            ui.selectable_value(&mut chosen, index, param.label);
-                                        }
-                                    });
-                                ui.data_mut(|data| data.insert_temp(id, chosen));
-                            });
+                                extra_changed = true;
+                            }
                         });
                         let spare_values: Vec<(String, f32)> = spare
                             .iter()
@@ -2066,7 +2058,7 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 if ui
-                                    .add(egui::TextEdit::singleline(source).desired_width(150.0))
+                                    .add(egui::TextEdit::singleline(source).desired_width(96.0))
                                     .changed()
                                 {
                                     extra_changed = true;
@@ -2182,7 +2174,7 @@ impl PaneViewer<'_> {
                         "Frame {:.0}  ·  {:.0}–{:.0}",
                         self.timeline.frame, self.timeline.start, self.timeline.end
                     ))
-                    .font(theme::mono(10.0))
+                    .font(theme::mono(theme::FONT_MONO))
                     .color(theme::text_muted()),
                 );
             });
@@ -2340,7 +2332,7 @@ impl PaneViewer<'_> {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new("uv attribute")
-                        .font(theme::mono(10.0))
+                        .font(theme::mono(theme::FONT_MONO))
                         .color(theme::text_muted()),
                 );
             });
@@ -2430,13 +2422,13 @@ impl PaneViewer<'_> {
             disabled_icon(ui, Icon::ChevronRight, "Forward");
             ui.add_space(2.0);
             if self.subnet_labels.is_empty() {
-                path_pill(ui, self.graph, self.selected, 170.0, "obj");
+                path_pill(ui, self.graph, self.selected, 150.0, "obj");
             } else {
                 if icons::icon_button(ui, Icon::ChevronLeft, false, "Leave the subnet").clicked() {
                     self.network.exit_subnet = true;
                 }
                 let path = format!("obj/{}", self.subnet_labels.join("/"));
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(230.0, 26.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(170.0, 22.0), Sense::hover());
                 paint_pill(ui, rect, &path, false);
             }
             ui.add_space(2.0);
@@ -2537,11 +2529,11 @@ impl PaneViewer<'_> {
             self.mutated = true;
         }
         ui.painter().text(
-            egui::pos2(area.right() - 14.0, area.top() + 10.0),
+            egui::pos2(area.right() - 10.0, area.top() + 8.0),
             Align2::RIGHT_TOP,
             "Objects",
-            theme::semibold(18.0),
-            theme::text_muted().gamma_multiply(0.28),
+            theme::semibold(12.0),
+            theme::text_muted().gamma_multiply(0.32),
         );
     }
 
@@ -2558,7 +2550,7 @@ impl PaneViewer<'_> {
                         "Frame {:.0}  ·  {:.0}–{:.0}",
                         self.timeline.frame, self.timeline.start, self.timeline.end
                     ))
-                    .font(theme::mono(10.0))
+                    .font(theme::mono(theme::FONT_MONO))
                     .color(theme::text_muted()),
                 );
             });
@@ -3727,24 +3719,14 @@ impl PaneViewer<'_> {
                 ),
                 None => "not cooked yet".to_string(),
             };
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    let bind = report
-                        .as_ref()
-                        .map(|report| report.bind.clone())
-                        .unwrap_or_default();
-                    ui.label(
-                        RichText::new(format!("{title} · bind {bind}"))
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
+            let meta = title.as_ref().map(|title| {
+                let bind = report
+                    .as_ref()
+                    .map(|report| report.bind.clone())
+                    .unwrap_or_default();
+                format!("{title} · bind {bind}")
             });
+            toolbar_text(ui, &summary, meta.as_deref());
         });
 
         egui::ScrollArea::vertical()
@@ -4157,20 +4139,7 @@ impl PaneViewer<'_> {
                 ),
                 None => "not cooked yet".to_string(),
             };
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            toolbar_text(ui, &summary, title.as_deref());
         });
 
         egui::ScrollArea::vertical()
@@ -4283,10 +4252,13 @@ impl PaneViewer<'_> {
                         {
                             self.chop_selected = node.id;
                         }
-                        ui.label(
-                            RichText::new(format!("{} · {}", wires, node.channel_name()))
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{} · {}", wires, node.channel_name()))
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -4541,7 +4513,7 @@ impl PaneViewer<'_> {
                 }
 
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     theme::overline(ui, "Exported channels");
                     ui.label(
                         RichText::new("read with ch(\"name\") in a parameter expression")
@@ -4650,20 +4622,7 @@ impl PaneViewer<'_> {
                     .map(|material| material.steps())
                     .unwrap_or(0)
             );
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            toolbar_text(ui, &summary, title.as_deref());
         });
 
         egui::ScrollArea::vertical()
@@ -4760,10 +4719,13 @@ impl PaneViewer<'_> {
                         {
                             self.mat_selected = node.id;
                         }
-                        ui.label(
-                            RichText::new(format!("{} · {}", wires, node.label()))
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{} · {}", wires, node.label()))
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -5072,20 +5034,7 @@ impl PaneViewer<'_> {
                 ),
                 None => "not cooked yet".to_string(),
             };
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            toolbar_text(ui, &summary, title.as_deref());
         });
 
         egui::ScrollArea::vertical()
@@ -5305,10 +5254,13 @@ impl PaneViewer<'_> {
                         {
                             self.top_node = node.id;
                         }
-                        ui.label(
-                            RichText::new(format!("{wires}{tag}"))
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{wires}{tag}"))
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -5535,20 +5487,7 @@ impl PaneViewer<'_> {
                 ),
                 None => "not cooked yet".to_string(),
             };
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            toolbar_text(ui, &summary, title.as_deref());
         });
 
         egui::ScrollArea::vertical()
@@ -5732,10 +5671,13 @@ impl PaneViewer<'_> {
                         {
                             self.cop_selected = node.id;
                         }
-                        ui.label(
-                            RichText::new(format!("{} · {}", wires, node.label()))
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{} · {}", wires, node.label()))
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -6046,27 +5988,14 @@ impl PaneViewer<'_> {
                 ),
                 None => "not cooked yet".to_string(),
             };
-            ui.label(
-                RichText::new(summary)
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(title) = &title {
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                }
-            });
+            toolbar_text(ui, &summary, title.as_deref());
         });
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     theme::overline(ui, "Flattened stage");
                     ui.label(
                         RichText::new("the composed prims, strongest opinion first")
@@ -6185,10 +6114,13 @@ impl PaneViewer<'_> {
                         {
                             self.lop_selected = node.id;
                         }
-                        ui.label(
-                            RichText::new(wires)
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(wires)
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -6662,7 +6594,7 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
     );
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(10.0, 5.0)))
+            .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -6672,11 +6604,52 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
     .inner
 }
 
+/// Summary and meta text of a pane toolbar. The summary truncates with an
+/// ellipsis when the pane is narrow, and the meta text is drawn only when it
+/// fits, so neither runs into the next pane.
+fn toolbar_text(ui: &mut egui::Ui, summary: &str, meta: Option<&str>) {
+    let font = theme::label_small();
+    let meta_width = meta.map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), theme::text_muted())
+            .size()
+            .x
+    });
+    let available = ui.available_width().max(24.0);
+    let show_meta = meta_width > 0.0 && available > meta_width + 150.0;
+    let summary_width = if show_meta {
+        available - meta_width - 10.0
+    } else {
+        available
+    };
+    ui.add_sized(
+        [summary_width.max(24.0), 16.0],
+        egui::Label::new(
+            RichText::new(summary)
+                .font(font.clone())
+                .color(theme::text_muted()),
+        )
+        .truncate(),
+    )
+    .on_hover_text(summary);
+    if show_meta {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(meta) = meta {
+                ui.label(
+                    RichText::new(meta)
+                        .font(font)
+                        .color(theme::text_muted()),
+                );
+            }
+        });
+    }
+}
+
 pub(crate) fn disabled_icon(ui: &mut egui::Ui, icon: Icon, tooltip: &str) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
         icon,
         theme::text_muted().gamma_multiply(0.34),
     );
@@ -6684,11 +6657,11 @@ pub(crate) fn disabled_icon(ui: &mut egui::Ui, icon: Icon, tooltip: &str) {
 }
 
 fn rail_rule(ui: &mut egui::Ui) {
-    ui.add_space(5.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 1.0), Sense::hover());
+    ui.add_space(3.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 1.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
-    ui.add_space(5.0);
+    ui.add_space(3.0);
 }
 
 fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
@@ -6704,7 +6677,7 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         theme::body_small(),
@@ -6713,8 +6686,8 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
     icons::paint(
         ui.painter(),
         egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(11.0, 0.0),
-            Vec2::splat(12.0),
+            rect.right_center() - Vec2::new(9.0, 0.0),
+            Vec2::splat(11.0),
         ),
         Icon::ChevronDown,
         theme::text_muted(),
@@ -6733,11 +6706,11 @@ fn path_pill(
         .and_then(|id| graph.node(id))
         .map(|node| format!("{}/{}", root, node.title.to_lowercase().replace(' ', "_")))
         .unwrap_or_else(|| root.to_string());
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
         rect,
-        CornerRadius::same(theme::SHAPE_M),
+        CornerRadius::same(theme::SHAPE_S),
         if hovered {
             theme::bg_hover()
         } else {
@@ -6748,23 +6721,23 @@ fn path_pill(
     );
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(14.0)),
+        egui::Rect::from_center_size(rect.left_center() + Vec2::new(10.0, 0.0), Vec2::splat(13.0)),
         Icon::Tree,
         theme::text_muted(),
     );
     let text = truncate_middle(&label, 30);
     ui.painter().text(
-        egui::pos2(rect.left() + 24.0, rect.center().y),
+        egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
-        theme::mono(10.0),
+        theme::mono(theme::FONT_MONO),
         theme::text_primary(),
     );
     icons::paint(
         ui.painter(),
         egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(11.0, 0.0),
-            Vec2::splat(12.0),
+            rect.right_center() - Vec2::new(9.0, 0.0),
+            Vec2::splat(11.0),
         ),
         Icon::ChevronDown,
         theme::text_muted(),
@@ -7157,7 +7130,7 @@ fn spreadsheet_header(ui: &mut egui::Ui, title: &str) {
 fn spreadsheet_value(ui: &mut egui::Ui, value: &str) {
     ui.label(
         RichText::new(value)
-            .font(theme::mono(9.5))
+            .font(theme::mono(theme::FONT_MONO))
             .color(theme::text_muted()),
     );
 }
@@ -7427,7 +7400,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ] {
                                     ui.label(
                                         RichText::new(value)
-                                            .font(theme::mono(9.5))
+                                            .font(theme::mono(theme::FONT_MONO))
                                             .color(theme::text_muted()),
                                     );
                                 }
@@ -7579,7 +7552,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                     );
                     ui.label(
                         RichText::new(value)
-                            .font(theme::mono(10.0))
+                            .font(theme::mono(theme::FONT_MONO))
                             .color(theme::text_primary()),
                     );
                 });

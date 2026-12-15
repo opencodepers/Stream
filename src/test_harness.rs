@@ -52,7 +52,7 @@ fn shelf_row_frame_with_context(
     let mut output = ctx.run_ui(raw_input(time, events), |ui| {
         let available = ui.available_width();
         // Match the label-width choice in App::shelf_tools.
-        let max_label_width = if available > 1480.0 { 80.0 } else { 54.0 };
+        let max_label_width = if available > 1480.0 { 80.0 } else { 64.0 };
         row = Some(crate::app::shelf_tool_row(
             ui,
             tools,

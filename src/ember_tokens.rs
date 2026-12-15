@@ -97,10 +97,10 @@ pub mod metrics {
     pub const RADIUS_SM: u8 = 4;
     pub const RADIUS_MD: u8 = 6;
     pub const RADIUS_LG: u8 = 8;
-    pub const ROW_DENSE: f32 = 28.0;
-    pub const ROW_COMFORTABLE: f32 = 36.0;
-    pub const CONTROL_DENSE: f32 = 28.0;
-    pub const TARGET_MIN: f32 = 24.0;
+    pub const ROW_DENSE: f32 = 22.0;
+    pub const ROW_COMFORTABLE: f32 = 28.0;
+    pub const CONTROL_DENSE: f32 = 22.0;
+    pub const TARGET_MIN: f32 = 22.0;
     pub const PANEL_MIN: f32 = 200.0;
     pub const PANEL_MAX: f32 = 480.0;
     pub const MOTION_FAST: f32 = 0.090;
@@ -116,8 +116,8 @@ pub fn apply_ember_style(ctx: &egui::Context, dark: bool) {
         egui::Theme::Light
     };
     let mut style = (*ctx.style_of(theme)).clone();
-    style.spacing.item_spacing = Vec2::new(metrics::SPACE_2, metrics::SPACE_2);
-    style.spacing.button_padding = Vec2::new(10.0, 4.0);
+    style.spacing.item_spacing = Vec2::new(metrics::SPACE_1, metrics::SPACE_1);
+    style.spacing.button_padding = Vec2::new(6.0, 2.0);
     style.spacing.interact_size = Vec2::new(metrics::TARGET_MIN, metrics::TARGET_MIN);
     style.spacing.window_margin = Margin::same(metrics::SPACE_3 as i8);
     style.animation_time = metrics::MOTION_FAST;

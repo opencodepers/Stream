@@ -1476,11 +1476,20 @@ impl ViewportResources {
                 depth_slice: None,
                 resolve_target: Some(&target.resolve_view),
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.022,
-                        g: 0.023,
-                        b: 0.026,
-                        a: 1.0,
+                    load: wgpu::LoadOp::Clear(if crate::theme::dark() {
+                        wgpu::Color {
+                            r: 0.022,
+                            g: 0.023,
+                            b: 0.026,
+                            a: 1.0,
+                        }
+                    } else {
+                        wgpu::Color {
+                            r: 0.58,
+                            g: 0.63,
+                            b: 0.70,
+                            a: 1.0,
+                        }
                     }),
                     store: wgpu::StoreOp::Store,
                 },

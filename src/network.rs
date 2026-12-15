@@ -12,9 +12,9 @@ use crate::nodes::{Category, NodeKind};
 use crate::shelf::ShelfTool;
 use crate::theme;
 
-const NODE_W: f32 = 144.0;
-const NODE_H: f32 = 40.0;
-const PORT_RADIUS: f32 = 5.0;
+const NODE_W: f32 = 110.0;
+const NODE_H: f32 = 26.0;
+const PORT_RADIUS: f32 = 3.5;
 
 pub struct NetworkEditor {
     pub pan: Vec2,
@@ -166,7 +166,7 @@ impl NetworkEditor {
         let size = (max - min).max(Vec2::splat(80.0));
         // A short dock pane can be under 80 px tall; do not force a larger
         // fit area than the pane itself or the chain hangs off the bottom.
-        let available = (rect.size() - Vec2::new(56.0, 56.0)).max(Vec2::splat(8.0));
+        let available = (rect.size() - Vec2::new(28.0, 24.0)).max(Vec2::splat(8.0));
         let zoom = (available.x / size.x)
             .min(available.y / size.y)
             .clamp(0.25, 1.5);
@@ -924,8 +924,8 @@ impl NetworkEditor {
         // Display marker: corner chip filled copper on the node feeding the viewport.
         let z = zoom.max(0.6);
         let flag = Rect::from_center_size(
-            rect.left_top() + Vec2::splat(10.0 * z),
-            Vec2::splat(6.0 * z),
+            rect.left_top() + Vec2::splat(9.0 * z),
+            Vec2::splat(5.0 * z),
         );
         if is_display {
             painter.rect_filled(flag, CornerRadius::same(1), theme::accent());
@@ -941,8 +941,8 @@ impl NetworkEditor {
         // Bypass marker: a yellow chip on the bottom-left corner.
         if node.bypass {
             let bypass = Rect::from_center_size(
-                rect.left_bottom() + Vec2::splat(10.0 * z),
-                Vec2::splat(6.0 * z),
+                rect.left_bottom() + Vec2::splat(9.0 * z),
+                Vec2::splat(5.0 * z),
             );
             painter.rect_filled(bypass, CornerRadius::same(1), theme::warning());
         }
@@ -1007,9 +1007,9 @@ impl NetworkEditor {
         // Left-aligned, elided node name contained by the card.
         if zoom > 0.34 {
             let z = zoom.max(0.6);
-            let font = theme::medium(11.5 * zoom.clamp(0.62, 1.5));
-            let left = rect.left() + 25.0 * z;
-            let max_width = (rect.right() - 6.0 * z - left).max(8.0);
+            let font = theme::medium(12.0 * zoom.clamp(0.62, 1.5));
+            let left = rect.left() + 17.0 * z;
+            let max_width = (rect.right() - 14.0 * z - left).max(8.0);
             let mut title = node.title.clone();
             let mut galley = painter.layout_no_wrap(title.clone(), font.clone(), theme::text_primary());
             while galley.size().x > max_width && title.chars().count() > 1 {
@@ -1349,7 +1349,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
     }
     ui.label(
         RichText::new(line)
-            .font(theme::mono(10.0))
+            .font(theme::mono(theme::FONT_MONO))
             .color(theme::text_muted()),
     );
     ui.add_space(2.0);

@@ -108,7 +108,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 Stream uses the Ember design system in a dark and a light theme. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
 
-The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_ember_style`). `src/theme.rs` holds the theme switch and reads the active palette for every panel, control and label. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it. Shots of both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
+The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_ember_style`). `src/theme.rs` holds the theme switch and reads the active palette for every panel, control and label. Interface text uses Inter and numbers use JetBrains Mono; both SIL OFL fonts are bundled in `assets/fonts/` with their licence files. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it. Shots of both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
 
 ## What it cannot do yet
 

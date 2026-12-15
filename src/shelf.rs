@@ -1211,8 +1211,8 @@ mod tests {
         let ctx = context();
         let row = click_cell(&ctx, entries, tool, 0.0);
         assert!(
-            row.rects.iter().any(|(_, rect)| rect.right() > 900.0),
-            "the Create shelf should overflow the viewport so the ScrollArea is exercised"
+            row.hidden > 0,
+            "the Create shelf should overflow 900 px so the more control is shown"
         );
         assert_eq!(row.clicked, Some(tool));
 
@@ -1285,8 +1285,8 @@ mod tests {
         let ctx = context();
         let row = click_cell(&ctx, entries, tool, 0.0);
         assert!(
-            row.rects.iter().any(|(_, rect)| rect.right() > 900.0),
-            "the Create shelf should overflow the viewport so the ScrollArea is exercised"
+            row.hidden > 0,
+            "the Create shelf should overflow 900 px so the more control is shown"
         );
         assert_eq!(row.clicked, Some(tool));
 

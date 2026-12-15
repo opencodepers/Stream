@@ -145,15 +145,21 @@ pub const SHAPE_M: u8 = metrics::RADIUS_MD;
 pub const SHAPE_XL: u8 = metrics::RADIUS_LG;
 
 /// Below this inspector width, parameter captions stack above their controls.
-pub const COMPACT_INSPECTOR_WIDTH: f32 = 360.0;
+pub const COMPACT_INSPECTOR_WIDTH: f32 = 220.0;
+
+/// Width of the Parameters pane in the dock.
+pub const PARAMS_WIDTH: f32 = 300.0;
+
+/// Width of the docs detail pane (DOP, COP, VOP, ...) in the dock.
+pub const DETAIL_WIDTH: f32 = 380.0;
 
 /// Rows of workstation chrome.
-pub const MENU_HEIGHT: f32 = 30.0;
-pub const SHELF_TABS_HEIGHT: f32 = 32.0;
-pub const SHELF_HEIGHT: f32 = 56.0;
-pub const TOOLBAR_HEIGHT: f32 = 36.0;
-pub const STATUS_HEIGHT: f32 = 28.0;
-pub const TIMELINE_HEIGHT: f32 = 108.0;
+pub const MENU_HEIGHT: f32 = 24.0;
+pub const SHELF_TABS_HEIGHT: f32 = 26.0;
+pub const SHELF_HEIGHT: f32 = 44.0;
+pub const TOOLBAR_HEIGHT: f32 = 28.0;
+pub const STATUS_HEIGHT: f32 = 24.0;
+pub const TIMELINE_HEIGHT: f32 = 84.0;
 
 /// Dense and comfortable row heights.
 pub const ROW_DENSE: f32 = metrics::ROW_DENSE;
@@ -161,18 +167,20 @@ pub const ROW_COMFORTABLE: f32 = metrics::ROW_COMFORTABLE;
 
 // ---- type scale -------------------------------------------------------------
 
-pub const FONT_DISPLAY: f32 = 28.0;
-pub const FONT_TITLE: f32 = 20.0;
-pub const FONT_HEADING: f32 = 15.0;
-pub const FONT_BODY: f32 = 13.0;
-pub const FONT_SMALL: f32 = 12.0;
+/// Dense workstation scale: panel titles 12, body 12, labels and captions 11.
+/// No interface text goes below 11 px.
+pub const FONT_DISPLAY: f32 = 24.0;
+pub const FONT_TITLE: f32 = 12.0;
+pub const FONT_HEADING: f32 = 12.0;
+pub const FONT_BODY: f32 = 12.0;
+pub const FONT_SMALL: f32 = 11.0;
 pub const FONT_CAPTION: f32 = 11.0;
-pub const FONT_MONO: f32 = 12.0;
+pub const FONT_MONO: f32 = 11.0;
 
-const MEDIUM_FAMILY: &str = "pretendard-medium";
-const SEMIBOLD_FAMILY: &str = "pretendard-semibold";
-const BOLD_FAMILY: &str = "pretendard-bold";
-const READOUT_FAMILY: &str = "pretendard-readout";
+const MEDIUM_FAMILY: &str = "inter-medium";
+const SEMIBOLD_FAMILY: &str = "inter-semibold";
+const BOLD_FAMILY: &str = "inter-bold";
+const READOUT_FAMILY: &str = "jetbrains-readout";
 
 pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -208,7 +216,7 @@ pub fn title_medium() -> FontId {
 }
 
 pub fn title_small() -> FontId {
-    medium(FONT_SMALL)
+    medium(FONT_BODY)
 }
 
 pub fn body_medium() -> FontId {
@@ -227,8 +235,9 @@ pub fn label_medium() -> FontId {
     medium(FONT_CAPTION)
 }
 
+/// Section headers: 11 px semibold with letter spacing.
 pub fn label_small() -> FontId {
-    medium(FONT_CAPTION)
+    semibold(FONT_CAPTION)
 }
 
 /// Small secondary readout used in chrome, not body copy.
@@ -353,19 +362,19 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, visuals);
 
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+        style.spacing.button_padding = egui::vec2(6.0, 2.0);
         style.spacing.interact_size = egui::vec2(metrics::TARGET_MIN, metrics::TARGET_MIN);
-        style.spacing.combo_width = 150.0;
-        style.spacing.slider_width = 150.0;
-        style.spacing.indent = 16.0;
-        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.combo_width = 130.0;
+        style.spacing.slider_width = 120.0;
+        style.spacing.indent = 12.0;
+        style.spacing.menu_margin = Margin::same(4);
         style
             .text_styles
             .insert(egui::TextStyle::Body, body_medium());
         style
             .text_styles
-            .insert(egui::TextStyle::Button, label_large());
+            .insert(egui::TextStyle::Button, medium(FONT_BODY));
         style
             .text_styles
             .insert(egui::TextStyle::Small, body_small());
@@ -378,6 +387,8 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
+/// Bundled Ember faces: Inter for interface text, JetBrains Mono for numbers
+/// and paths. Both are SIL OFL 1.1; the licence files sit next to the fonts.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut insert = |name: &str, bytes: &'static [u8]| {
@@ -386,36 +397,72 @@ fn install_fonts(ctx: &egui::Context) {
             std::sync::Arc::new(egui::FontData::from_static(bytes)),
         );
     };
-    insert("pretendard", crate::text::FONT_REGULAR);
-    insert("pretendard-medium-font", crate::text::FONT_MEDIUM);
-    insert("pretendard-semibold-font", crate::text::FONT_SEMIBOLD);
-    insert("pretendard-bold-font", crate::text::FONT_BOLD);
+    insert("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
+    insert(
+        "inter-medium-font",
+        include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    );
+    insert(
+        "inter-semibold-font",
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    );
+    insert(
+        "inter-bold-font",
+        include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    );
+    insert(
+        "jbmono",
+        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    );
+    insert(
+        "jbmono-medium",
+        include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+    );
 
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
-    proportional.insert(0, "pretendard".to_owned());
+    proportional.insert(0, "inter".to_owned());
+    proportional.push("jbmono".to_owned());
 
     fonts.families.insert(
         FontFamily::Name(MEDIUM_FAMILY.into()),
-        vec!["pretendard-medium-font".to_owned(), "pretendard".to_owned()],
+        vec![
+            "inter-medium-font".to_owned(),
+            "inter".to_owned(),
+            "jbmono".to_owned(),
+        ],
     );
     fonts.families.insert(
         FontFamily::Name(SEMIBOLD_FAMILY.into()),
         vec![
-            "pretendard-semibold-font".to_owned(),
-            "pretendard".to_owned(),
+            "inter-semibold-font".to_owned(),
+            "inter".to_owned(),
+            "jbmono".to_owned(),
         ],
     );
     fonts.families.insert(
         FontFamily::Name(BOLD_FAMILY.into()),
-        vec!["pretendard-bold-font".to_owned(), "pretendard".to_owned()],
+        vec![
+            "inter-bold-font".to_owned(),
+            "inter".to_owned(),
+            "jbmono".to_owned(),
+        ],
     );
     fonts.families.insert(
         FontFamily::Name(READOUT_FAMILY.into()),
-        vec!["pretendard-medium-font".to_owned(), "pretendard".to_owned()],
+        vec![
+            "jbmono-medium".to_owned(),
+            "jbmono".to_owned(),
+            "inter".to_owned(),
+        ],
     );
-    if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
-        family.insert(0, "pretendard-medium-font".to_owned());
-    }
+    fonts.families.insert(
+        FontFamily::Monospace,
+        vec![
+            "jbmono".to_owned(),
+            "jbmono-medium".to_owned(),
+            "inter".to_owned(),
+        ],
+    );
 
     ctx.set_fonts(fonts);
 }
@@ -434,7 +481,7 @@ pub fn button(ui: &mut egui::Ui, text: &str, kind: ButtonKind) -> egui::Response
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), label_large(), text_primary());
-    let size = egui::vec2((galley.size().x + 20.0).max(56.0), metrics::ROW_DENSE);
+    let size = egui::vec2((galley.size().x + 16.0).max(44.0), metrics::ROW_DENSE);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -491,10 +538,10 @@ pub fn text_button(ui: &mut egui::Ui, text: &str) -> bool {
     button(ui, text, ButtonKind::Text).clicked()
 }
 
-/// Ember toggle: a 30 x 18 track with a 12 px thumb inside a 24 px row.
+/// Ember toggle: a 26 x 14 track with a 10 px thumb inside a dense row.
 pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), metrics::TARGET_MIN),
+        egui::vec2(ui.available_width(), metrics::ROW_DENSE),
         egui::Sense::click(),
     );
     let mut changed = false;
@@ -504,8 +551,8 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     }
 
     let track = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 30.0, rect.center().y - 9.0),
-        egui::vec2(30.0, 18.0),
+        egui::pos2(rect.right() - 26.0, rect.center().y - 7.0),
+        egui::vec2(26.0, 14.0),
     );
     let t = ui
         .ctx()
@@ -513,7 +560,7 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     let painter = ui.painter().clone();
     painter.rect(
         track,
-        CornerRadius::same(9),
+        CornerRadius::same(7),
         mix(bg_border_mix(), accent(), t),
         Stroke::new(
             1.0,
@@ -527,10 +574,10 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     );
     painter.circle_filled(
         egui::pos2(
-            track.left() + 9.0 + (track.width() - 18.0) * t,
+            track.left() + 7.0 + (track.width() - 14.0) * t,
             track.center().y,
         ),
-        6.0,
+        5.0,
         mix(text_muted(), accent_text(), t),
     );
 
@@ -567,7 +614,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
             text_secondary()
         },
     );
-    let size = egui::vec2((galley.size().x + 16.0).max(44.0), metrics::TARGET_MIN);
+    let size = egui::vec2((galley.size().x + 12.0).max(36.0), metrics::ROW_DENSE);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -604,7 +651,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
         .clicked()
 }
 
-/// Segmented control: 28 px sunken track, 24 px raised active segment.
+/// Segmented control: dense sunken track, raised active segment.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     options: &[(T, &str)],
@@ -660,7 +707,7 @@ fn segment_sized(ui: &mut egui::Ui, text: &str, width: f32, selected: bool) -> b
             text_secondary()
         },
     );
-    let size = egui::vec2(width, 24.0);
+    let size = egui::vec2(width, 18.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let fill = if selected {
@@ -703,7 +750,7 @@ pub fn name_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Res
         .fill(bg_sunken())
         .stroke(Stroke::new(1.0, border_strong()))
         .corner_radius(CornerRadius::same(SHAPE_S))
-        .inner_margin(Margin::symmetric(10, 5))
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
@@ -723,7 +770,7 @@ pub fn text_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Res
         .fill(bg_sunken())
         .stroke(Stroke::new(1.0, border_strong()))
         .corner_radius(CornerRadius::same(SHAPE_S))
-        .inner_margin(Margin::symmetric(8, 4))
+        .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
@@ -739,7 +786,10 @@ pub fn text_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Res
 
 /// A compact number field with a real border and a tabular readout.
 pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
-    let width = 66.0;
+    number_field_sized(ui, value, speed, 54.0)
+}
+
+pub fn number_field_sized(ui: &mut egui::Ui, value: &mut f32, speed: f32, width: f32) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(width, metrics::ROW_DENSE), egui::Sense::hover());
     ui.painter().rect(
@@ -751,10 +801,10 @@ pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
     );
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+            .max_rect(rect.shrink2(Vec2::new(4.0, 1.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    inner.style_mut().override_font_id = Some(mono(FONT_MONO - 1.0));
+    inner.style_mut().override_font_id = Some(mono(FONT_MONO));
     inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
@@ -762,7 +812,7 @@ pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
     inner.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
     inner
         .add_sized(
-            [width - 12.0, 20.0],
+            [width - 8.0, 20.0],
             egui::DragValue::new(value)
                 .speed(speed)
                 .fixed_decimals(2)
@@ -771,19 +821,19 @@ pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
         .changed()
 }
 
-/// Section label in Ember's quiet caption style.
+/// Section header: 11 px semibold, upper case, with letter spacing.
 pub fn overline(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     ui.label(
-        RichText::new(text)
+        RichText::new(text.to_uppercase())
             .font(label_small())
+            .extra_letter_spacing(0.6)
             .color(text_muted()),
     );
-    ui.add_space(4.0);
 }
 
 pub fn divider(ui: &mut egui::Ui) {
-    ui.add_space(4.0);
+    ui.add_space(3.0);
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
     ui.painter()
@@ -818,11 +868,11 @@ fn menu_row(
         ui.painter()
             .rect_filled(rect, CornerRadius::same(SHAPE_S), bg_hover());
     }
-    let mut left = rect.left() + 8.0;
+    let mut left = rect.left() + 6.0;
     if let Some(icon) = icon {
         crate::icons::paint(
             ui.painter(),
-            Rect::from_center_size(egui::pos2(left + 8.0, rect.center().y), Vec2::splat(16.0)),
+            Rect::from_center_size(egui::pos2(left + 7.0, rect.center().y), Vec2::splat(14.0)),
             icon,
             if response.hovered() {
                 text_primary()
@@ -830,7 +880,7 @@ fn menu_row(
                 text_secondary()
             },
         );
-        left += 24.0;
+        left += 20.0;
     }
     ui.painter().text(
         egui::pos2(left, rect.center().y),
@@ -841,10 +891,10 @@ fn menu_row(
     );
     if !shortcut.is_empty() {
         ui.painter().text(
-            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::pos2(rect.right() - 6.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             shortcut,
-            micro(),
+            mono(FONT_CAPTION),
             text_muted(),
         );
     }
@@ -874,7 +924,7 @@ pub fn value_slider_sized(
 ) -> bool {
     let mut changed = false;
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, metrics::TARGET_MIN), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(width, metrics::ROW_DENSE), egui::Sense::click_and_drag());
     let painter = ui.painter().clone();
     if response.hovered() || response.dragged() {
         painter.rect_filled(
@@ -884,7 +934,7 @@ pub fn value_slider_sized(
         );
     }
 
-    let readout_width = 44.0;
+    let readout_width = 40.0;
     let rail = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 2.0, rect.center().y - 2.0),
         egui::pos2(rect.right() - readout_width, rect.center().y + 2.0),
@@ -921,10 +971,10 @@ pub fn value_slider_sized(
     );
     let center = egui::pos2(rail.left() + rail.width() * t, rail.center().y);
     if response.hovered() || response.dragged() {
-        painter.circle_filled(center, 8.0, accent.gamma_multiply(0.22));
+        painter.circle_filled(center, 7.0, accent.gamma_multiply(0.22));
     }
-    painter.circle_filled(center, 6.0, bg_surface());
-    painter.circle_stroke(center, 6.0, Stroke::new(1.0, accent));
+    painter.circle_filled(center, 5.0, bg_surface());
+    painter.circle_stroke(center, 5.0, Stroke::new(1.0, accent));
 
     painter.text(
         egui::pos2(rect.right(), rect.center().y),
