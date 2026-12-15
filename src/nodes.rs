@@ -5368,7 +5368,7 @@ pub fn params_ui_subset(
                                 "{error} · this node renders empty geometry"
                             ))
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                         );
                     }
                 }
@@ -5377,16 +5377,16 @@ pub fn params_ui_subset(
                         egui::RichText::new(crate::python::status_text())
                             .font(theme::body_small())
                             .color(if crate::python::available() {
-                                theme::ON_SURFACE_VARIANT
+                                theme::text_muted()
                             } else {
-                                theme::ERROR
+                                theme::down()
                             }),
                     );
                     if let Some(error) = crate::python::last_error() {
                         ui.label(
                             egui::RichText::new(error)
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                 }
@@ -5397,7 +5397,7 @@ pub fn params_ui_subset(
                                 "{error} · this node returns its input unchanged"
                             ))
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                         );
                     }
                 }
@@ -5408,7 +5408,7 @@ pub fn params_ui_subset(
                                 "{error} · this node returns its input unchanged"
                             ))
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                         );
                     } else if let Some(error) = crate::vex::last_error() {
                         ui.label(
@@ -5416,7 +5416,7 @@ pub fn params_ui_subset(
                                 "{error} · this node returns its input unchanged"
                             ))
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                         );
                     }
                 }
@@ -5442,7 +5442,7 @@ pub fn params_ui_subset(
                             ui.label(
                                 egui::RichText::new(axis)
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             let channel = anim::channel(index, component);
                             keyed |= key_editor(ui, anim, channel, frame, shown[component]);
@@ -5494,7 +5494,7 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
             ui.label(
                 egui::RichText::new(label.to_uppercase())
                     .font(theme::mono(8.5))
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.horizontal(|ui| add(ui)).inner
         })
@@ -5507,7 +5507,7 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
                 egui::Label::new(
                     egui::RichText::new(label)
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 ),
             );
             add(ui)
@@ -5537,26 +5537,26 @@ pub(crate) fn key_editor(
     ];
     let painter = ui.painter();
     if response.hovered() {
-        painter.circle_filled(center, 8.0, theme::PRIMARY.gamma_multiply(0.12));
+        painter.circle_filled(center, 8.0, theme::accent().gamma_multiply(0.12));
     }
     match (has_key, has_any) {
         (true, _) => {
             painter.add(egui::Shape::convex_polygon(
                 points,
-                theme::PRIMARY,
+                theme::accent(),
                 egui::Stroke::NONE,
             ));
         }
         (false, true) => {
             painter.add(egui::Shape::closed_line(
                 points,
-                egui::Stroke::new(1.4, theme::PRIMARY),
+                egui::Stroke::new(1.4, theme::accent()),
             ));
         }
         (false, false) => {
             painter.add(egui::Shape::closed_line(
                 points,
-                egui::Stroke::new(1.0, theme::OUTLINE.gamma_multiply(0.85)),
+                egui::Stroke::new(1.0, theme::border_strong().gamma_multiply(0.85)),
             ));
         }
     }

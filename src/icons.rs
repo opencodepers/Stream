@@ -147,11 +147,11 @@ pub fn icon_button_sized(
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
     let fill = if active {
-        theme::PRIMARY_CONTAINER
+        theme::accent_faint()
     } else if pressed {
-        theme::FILL_NORMAL
+        theme::bg_pressed()
     } else if hovered {
-        theme::FILL_SUBTLE
+        theme::bg_pressed()
     } else {
         Color32::TRANSPARENT
     };
@@ -165,11 +165,11 @@ pub fn icon_button_sized(
         Rect::from_center_size(rect.center(), Vec2::splat(icon_side)),
         icon,
         if active {
-            theme::PRIMARY
+            theme::accent()
         } else if hovered {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         },
     );
     response
@@ -197,7 +197,7 @@ pub fn tool_button(
     let mut galley = ui.painter().layout_no_wrap(
         shown.clone(),
         theme::regular(size),
-        theme::ON_SURFACE_VARIANT,
+        theme::text_muted(),
     );
     for smaller in [9.0, 8.5] {
         if galley.size().x <= max_label_width {
@@ -207,7 +207,7 @@ pub fn tool_button(
         galley = ui.painter().layout_no_wrap(
             shown.clone(),
             theme::regular(size),
-            theme::ON_SURFACE_VARIANT,
+            theme::text_muted(),
         );
     }
     if galley.size().x > max_label_width
@@ -218,7 +218,7 @@ pub fn tool_button(
         galley = ui.painter().layout_no_wrap(
             shown.clone(),
             theme::regular(size),
-            theme::ON_SURFACE_VARIANT,
+            theme::text_muted(),
         );
     }
     while galley.size().x > max_label_width && size > 7.5 {
@@ -226,7 +226,7 @@ pub fn tool_button(
         galley = ui.painter().layout_no_wrap(
             shown.clone(),
             theme::regular(size),
-            theme::ON_SURFACE_VARIANT,
+            theme::text_muted(),
         );
     }
     let width = (galley.size().x + 14.0).clamp(46.0, max_label_width + 14.0);
@@ -244,11 +244,11 @@ pub fn tool_button(
     let pressed = enabled && response.is_pointer_button_down_on();
 
     let fill = if active {
-        theme::PRIMARY_CONTAINER
+        theme::accent_faint()
     } else if pressed {
-        theme::FILL_NORMAL
+        theme::bg_pressed()
     } else if hovered {
-        theme::FILL_SUBTLE
+        theme::bg_pressed()
     } else {
         Color32::TRANSPARENT
     };
@@ -268,13 +268,13 @@ pub fn tool_button(
         ),
         icon,
         if active {
-            theme::PRIMARY
+            theme::accent()
         } else if hovered {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else if enabled {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         } else {
-            theme::ON_SURFACE_VARIANT.gamma_multiply(0.45)
+            theme::text_muted().gamma_multiply(0.45)
         },
     );
     ui.painter().galley(
@@ -284,13 +284,13 @@ pub fn tool_button(
         ),
         galley,
         if active {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else if hovered {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         } else if enabled {
-            theme::ON_SURFACE_VARIANT.gamma_multiply(0.86)
+            theme::text_muted().gamma_multiply(0.86)
         } else {
-            theme::ON_SURFACE_VARIANT.gamma_multiply(0.38)
+            theme::text_muted().gamma_multiply(0.38)
         },
     );
     if enabled {

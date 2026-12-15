@@ -1,68 +1,173 @@
-//! Wanted Design System — dark workstation theme.
+//! Stream's theme: Ember DS v1.0.0.
 //!
-//! One calibrated surface ladder, 6/8/12 px radius scale, Pretendard type
-//! scale and a small set of components. Dense Houdini-style chrome keeps the
-//! same visual language as the surfaces and documents the rest of the product.
+//! Every colour comes from `crate::ember_tokens` (`EmberPalette::DARK` and
+//! `EmberPalette::LIGHT`). This module adds the runtime theme switch, the
+//! Ember type scale and the small set of chrome components the editor uses.
+//! The design rules live in `docs/ember/designsystem.md`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, Vec2};
 
 pub use egui::epaint::Shadow;
 
-// ---- colour roles -----------------------------------------------------------
+use crate::ember_tokens::{self, EmberPalette, metrics};
 
-pub const PRIMARY: Color32 = Color32::from_rgb(0x4C, 0x8D, 0xFF);
-pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x66, 0x9F, 0xFF);
-pub const PRIMARY_PRESSED: Color32 = Color32::from_rgb(0x33, 0x78, 0xEE);
-pub const ON_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const PRIMARY_CONTAINER: Color32 = Color32::from_rgb(0x16, 0x2A, 0x47);
-pub const ON_PRIMARY_CONTAINER: Color32 = Color32::from_rgb(0x9C, 0xC6, 0xFF);
+// ---- theme switch -----------------------------------------------------------
 
-/// Wanted's semantic accents, used for key states and node families.
-pub const TERTIARY: Color32 = Color32::from_rgb(0xFF, 0xB1, 0x3C);
-pub const SUCCESS: Color32 = Color32::from_rgb(0x38, 0xD9, 0x8B);
+/// The editor starts in the dark theme.
+static DARK: AtomicBool = AtomicBool::new(true);
 
-pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x6B);
-pub const ON_ERROR: Color32 = Color32::from_rgb(0x2A, 0x0C, 0x0C);
-pub const ERROR_CONTAINER: Color32 = Color32::from_rgb(0x3B, 0x1E, 0x1E);
+pub fn dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
 
-// ---- dark surface ladder ----------------------------------------------------
+pub fn set_dark(on: bool) {
+    DARK.store(on, Ordering::Relaxed);
+}
 
-pub const SURFACE: Color32 = Color32::from_rgb(0x16, 0x17, 0x1B);
-pub const SURFACE_DIM: Color32 = Color32::from_rgb(0x10, 0x11, 0x14);
-pub const SURFACE_CONTAINER_LOWEST: Color32 = Color32::from_rgb(0x0C, 0x0D, 0x10);
-pub const SURFACE_CONTAINER_LOW: Color32 = Color32::from_rgb(0x1B, 0x1C, 0x21);
-pub const SURFACE_CONTAINER: Color32 = Color32::from_rgb(0x20, 0x21, 0x27);
-pub const SURFACE_CONTAINER_HIGH: Color32 = Color32::from_rgb(0x2A, 0x2C, 0x33);
+pub fn toggle() {
+    DARK.store(!dark(), Ordering::Relaxed);
+}
 
-pub const ON_SURFACE: Color32 = Color32::from_rgb(0xF3, 0xF4, 0xF6);
-pub const ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(0xA2, 0xA7, 0xB0);
-pub const OUTLINE: Color32 = Color32::from_rgb(0x7D, 0x83, 0x8E);
-pub const OUTLINE_VARIANT: Color32 = Color32::from_rgb(0x2B, 0x2D, 0x34);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x23, 0x25, 0x2B);
+/// The active palette. Every colour below reads this.
+pub fn palette() -> EmberPalette {
+    if dark() {
+        ember_tokens::DARK
+    } else {
+        ember_tokens::LIGHT
+    }
+}
 
-pub const FIELD_BG: Color32 = Color32::from_rgb(0x1D, 0x1F, 0x24);
-pub const FIELD_HOVER: Color32 = Color32::from_rgb(0x24, 0x26, 0x2C);
-pub const FILL_SUBTLE: Color32 = Color32::from_rgb(0x23, 0x25, 0x2B);
-pub const FILL_NORMAL: Color32 = Color32::from_rgb(0x2F, 0x32, 0x3A);
+// ---- colour tokens ----------------------------------------------------------
 
-// ---- shape tokens -----------------------------------------------------------
+pub fn bg_canvas() -> Color32 {
+    palette().bg_canvas
+}
+pub fn bg_surface() -> Color32 {
+    palette().bg_surface
+}
+pub fn bg_raised() -> Color32 {
+    palette().bg_raised
+}
+pub fn bg_overlay() -> Color32 {
+    palette().bg_overlay
+}
+pub fn bg_sunken() -> Color32 {
+    palette().bg_sunken
+}
+pub fn bg_hover() -> Color32 {
+    palette().bg_hover
+}
+pub fn border_subtle() -> Color32 {
+    palette().border_subtle
+}
+pub fn border_strong() -> Color32 {
+    palette().border_strong
+}
+pub fn text_primary() -> Color32 {
+    palette().text_primary
+}
+pub fn text_secondary() -> Color32 {
+    palette().text_secondary
+}
+pub fn text_muted() -> Color32 {
+    palette().text_muted
+}
+pub fn text_disabled() -> Color32 {
+    palette().text_disabled
+}
 
-pub const SHAPE_S: u8 = 6;
-pub const SHAPE_M: u8 = 8;
-pub const SHAPE_XL: u8 = 12;
+/// The one accent: focus, selection, active mode, playhead and primary action.
+pub fn accent() -> Color32 {
+    palette().accent_default
+}
+pub fn accent_text() -> Color32 {
+    palette().accent_text
+}
+pub fn accent_faint() -> Color32 {
+    palette().accent_faint
+}
+pub fn focus() -> Color32 {
+    palette().focus
+}
+pub fn selection() -> Color32 {
+    palette().selection
+}
+pub fn bg_pressed() -> Color32 {
+    palette().pressed
+}
+
+/// Hover shade of a filled accent control (accent mixed toward the surface).
+pub fn accent_hover() -> Color32 {
+    mix(accent(), bg_surface(), 0.12)
+}
+
+/// Pressed shade of a filled accent control.
+pub fn accent_pressed() -> Color32 {
+    mix(accent(), bg_surface(), 0.24)
+}
+
+// ---- semantic status pairs (text on matching faint) --------------------------
+
+pub fn up() -> Color32 {
+    palette().status_up_text
+}
+pub fn up_faint() -> Color32 {
+    palette().status_up_faint
+}
+pub fn down() -> Color32 {
+    palette().status_down_text
+}
+pub fn down_faint() -> Color32 {
+    palette().status_down_faint
+}
+pub fn warning() -> Color32 {
+    palette().status_warning_text
+}
+pub fn warning_faint() -> Color32 {
+    palette().status_warning_faint
+}
+pub fn info() -> Color32 {
+    palette().status_info_text
+}
+pub fn info_faint() -> Color32 {
+    palette().status_info_faint
+}
+
+// ---- shape and size tokens ---------------------------------------------------
+
+/// Radii: xs 2 (keyframes, bars), sm 4 (buttons, inputs, tabs), md 6 (nodes,
+/// menus), lg 8 (panels, dialogs).
+pub const SHAPE_XS: u8 = metrics::RADIUS_SM - 2;
+pub const SHAPE_S: u8 = metrics::RADIUS_SM;
+pub const SHAPE_M: u8 = metrics::RADIUS_MD;
+pub const SHAPE_XL: u8 = metrics::RADIUS_LG;
 
 /// Below this inspector width, parameter captions stack above their controls.
 pub const COMPACT_INSPECTOR_WIDTH: f32 = 360.0;
 
 /// Rows of workstation chrome.
-pub const MENU_HEIGHT: f32 = 34.0;
-pub const SHELF_TABS_HEIGHT: f32 = 34.0;
-pub const SHELF_HEIGHT: f32 = 58.0;
+pub const MENU_HEIGHT: f32 = 30.0;
+pub const SHELF_TABS_HEIGHT: f32 = 32.0;
+pub const SHELF_HEIGHT: f32 = 56.0;
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
 pub const STATUS_HEIGHT: f32 = 28.0;
 pub const TIMELINE_HEIGHT: f32 = 108.0;
 
+/// Dense and comfortable row heights.
+pub const ROW_DENSE: f32 = metrics::ROW_DENSE;
+pub const ROW_COMFORTABLE: f32 = metrics::ROW_COMFORTABLE;
+
 // ---- type scale -------------------------------------------------------------
+
+pub const FONT_DISPLAY: f32 = 28.0;
+pub const FONT_TITLE: f32 = 20.0;
+pub const FONT_HEADING: f32 = 15.0;
+pub const FONT_BODY: f32 = 13.0;
+pub const FONT_SMALL: f32 = 12.0;
+pub const FONT_CAPTION: f32 = 11.0;
+pub const FONT_MONO: f32 = 12.0;
 
 const MEDIUM_FAMILY: &str = "pretendard-medium";
 const SEMIBOLD_FAMILY: &str = "pretendard-semibold";
@@ -85,50 +190,54 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD_FAMILY.into()))
 }
 
-/// Wanted keeps numerals in Pretendard; this face is the tabular readout role.
+/// Numeric readout face (tabular figures).
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(READOUT_FAMILY.into()))
 }
 
+pub fn display() -> FontId {
+    semibold(FONT_DISPLAY)
+}
+
 pub fn headline_small() -> FontId {
-    semibold(17.0)
+    semibold(FONT_HEADING)
 }
 
 pub fn title_medium() -> FontId {
-    semibold(13.5)
+    semibold(FONT_HEADING)
 }
 
 pub fn title_small() -> FontId {
-    semibold(12.0)
+    medium(FONT_SMALL)
 }
 
 pub fn body_medium() -> FontId {
-    regular(12.0)
+    regular(FONT_BODY)
 }
 
 pub fn body_small() -> FontId {
-    regular(11.0)
+    regular(FONT_SMALL)
 }
 
 pub fn label_large() -> FontId {
-    medium(12.0)
+    medium(FONT_SMALL)
 }
 
 pub fn label_medium() -> FontId {
-    medium(11.0)
+    medium(FONT_CAPTION)
 }
 
 pub fn label_small() -> FontId {
-    medium(10.0)
+    medium(FONT_CAPTION)
 }
 
 /// Small secondary readout used in chrome, not body copy.
 pub fn micro() -> FontId {
-    medium(9.5)
+    medium(FONT_CAPTION)
 }
 
 pub fn readout() -> FontId {
-    medium(10.0)
+    mono(FONT_MONO)
 }
 
 // ---- helpers ----------------------------------------------------------------
@@ -174,74 +283,79 @@ pub fn elevation3() -> Shadow {
     }
 }
 
-/// Applies the Wanted dark palette, Pretendard type scale and spacing.
+/// Applies the active Ember palette, type scale and spacing to `ctx`.
 pub fn apply(ctx: &egui::Context) {
     install_fonts(ctx);
+    ctx.set_theme(if dark() {
+        egui::ThemePreference::Dark
+    } else {
+        egui::ThemePreference::Light
+    });
+    ember_tokens::apply_ember_style(ctx, dark());
 
-    // egui keeps separate light and dark styles and follows the operating
-    // system by default. Applying the dark visuals only to the *current* theme
-    // meant every popup menu used the light theme's white window fill while the
-    // labels kept Stream's near-white text, so dropdowns rendered white on
-    // white. Pin the app to the dark theme and install the same visuals for
-    // both slots so a Windows theme change cannot wash the menus out either.
-    ctx.set_theme(egui::ThemePreference::Dark);
-
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = SURFACE;
-    visuals.window_fill = SURFACE_CONTAINER;
-    visuals.extreme_bg_color = SURFACE_CONTAINER_LOWEST;
-    visuals.faint_bg_color = SURFACE_CONTAINER_LOW;
-    visuals.override_text_color = Some(ON_SURFACE);
-    visuals.error_fg_color = ERROR;
-    visuals.warn_fg_color = TERTIARY;
-    visuals.hyperlink_color = PRIMARY;
-    visuals.window_corner_radius = CornerRadius::same(SHAPE_XL);
-    visuals.menu_corner_radius = CornerRadius::same(SHAPE_XL);
+    // Install the same visuals in both egui theme slots so a Windows theme
+    // change cannot wash the menus out.
+    let current = if dark() {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    let mut visuals = ctx.style_of(current).visuals.clone();
+    visuals.override_text_color = Some(text_primary());
+    visuals.panel_fill = bg_surface();
+    visuals.window_fill = bg_overlay();
+    visuals.faint_bg_color = bg_raised();
+    visuals.extreme_bg_color = bg_sunken();
+    visuals.error_fg_color = down();
+    visuals.warn_fg_color = warning();
+    visuals.hyperlink_color = accent();
+    visuals.window_corner_radius = CornerRadius::same(SHAPE_M);
+    visuals.menu_corner_radius = CornerRadius::same(SHAPE_M);
     visuals.window_shadow = elevation3();
     visuals.popup_shadow = elevation2();
-    visuals.window_stroke = Stroke::new(1.0, OUTLINE_VARIANT);
-    visuals.selection.bg_fill = PRIMARY.gamma_multiply(0.28);
-    visuals.selection.stroke = Stroke::new(1.0, PRIMARY);
+    visuals.window_stroke = Stroke::new(1.0, border_strong());
+    visuals.selection.bg_fill = selection();
+    visuals.selection.stroke = Stroke::new(1.0, accent());
     visuals.slider_trailing_fill = true;
 
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE_VARIANT);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, ON_SURFACE_VARIANT);
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, border_subtle());
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_secondary());
     widgets.noninteractive.corner_radius = CornerRadius::same(SHAPE_S);
 
-    widgets.inactive.bg_fill = FIELD_BG;
-    widgets.inactive.weak_bg_fill = FIELD_BG;
-    widgets.inactive.bg_stroke = Stroke::new(1.0, OUTLINE_VARIANT);
-    widgets.inactive.fg_stroke = Stroke::new(1.0, ON_SURFACE);
+    widgets.inactive.bg_fill = bg_raised();
+    widgets.inactive.weak_bg_fill = bg_raised();
+    widgets.inactive.bg_stroke = Stroke::new(1.0, border_strong());
+    widgets.inactive.fg_stroke = Stroke::new(1.0, text_primary());
     widgets.inactive.corner_radius = CornerRadius::same(SHAPE_S);
 
-    widgets.hovered.bg_fill = FIELD_HOVER;
-    widgets.hovered.weak_bg_fill = FIELD_HOVER;
-    widgets.hovered.bg_stroke = Stroke::new(1.0, OUTLINE);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, ON_SURFACE);
+    widgets.hovered.bg_fill = bg_hover();
+    widgets.hovered.weak_bg_fill = bg_hover();
+    widgets.hovered.bg_stroke = Stroke::new(1.0, border_strong());
+    widgets.hovered.fg_stroke = Stroke::new(1.0, text_primary());
     widgets.hovered.corner_radius = CornerRadius::same(SHAPE_S);
 
-    widgets.active.bg_fill = PRIMARY;
-    widgets.active.weak_bg_fill = PRIMARY;
-    widgets.active.bg_stroke = Stroke::NONE;
-    widgets.active.fg_stroke = Stroke::new(1.0, ON_PRIMARY);
+    widgets.active.bg_fill = bg_pressed();
+    widgets.active.weak_bg_fill = bg_pressed();
+    widgets.active.bg_stroke = Stroke::new(1.0, accent());
+    widgets.active.fg_stroke = Stroke::new(1.0, text_primary());
     widgets.active.corner_radius = CornerRadius::same(SHAPE_S);
 
-    widgets.open.bg_fill = FILL_NORMAL;
-    widgets.open.weak_bg_fill = FILL_NORMAL;
-    widgets.open.bg_stroke = Stroke::new(1.0, OUTLINE_VARIANT);
-    widgets.open.fg_stroke = Stroke::new(1.0, ON_SURFACE);
+    widgets.open.bg_fill = bg_overlay();
+    widgets.open.weak_bg_fill = bg_overlay();
+    widgets.open.bg_stroke = Stroke::new(1.0, border_subtle());
+    widgets.open.fg_stroke = Stroke::new(1.0, text_primary());
     widgets.open.corner_radius = CornerRadius::same(SHAPE_S);
 
     ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
     ctx.set_visuals_of(egui::Theme::Light, visuals);
 
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
-        style.spacing.button_padding = egui::vec2(9.0, 4.0);
-        style.spacing.interact_size = egui::vec2(30.0, 26.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.interact_size = egui::vec2(metrics::TARGET_MIN, metrics::TARGET_MIN);
         style.spacing.combo_width = 150.0;
         style.spacing.slider_width = 150.0;
         style.spacing.indent = 16.0;
@@ -260,7 +374,7 @@ pub fn apply(ctx: &egui::Context) {
             .insert(egui::TextStyle::Heading, headline_small());
         style
             .text_styles
-            .insert(egui::TextStyle::Monospace, mono(11.0));
+            .insert(egui::TextStyle::Monospace, mono(FONT_MONO));
     });
 }
 
@@ -319,8 +433,8 @@ pub enum ButtonKind {
 pub fn button(ui: &mut egui::Ui, text: &str, kind: ButtonKind) -> egui::Response {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), label_large(), ON_SURFACE);
-    let size = egui::vec2((galley.size().x + 24.0).max(58.0), 28.0);
+        .layout_no_wrap(text.to_owned(), label_large(), text_primary());
+    let size = egui::vec2((galley.size().x + 20.0).max(56.0), metrics::ROW_DENSE);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -328,38 +442,35 @@ pub fn button(ui: &mut egui::Ui, text: &str, kind: ButtonKind) -> egui::Response
     let (fill, content, stroke) = match kind {
         ButtonKind::Filled => (
             if pressed {
-                PRIMARY_PRESSED
+                accent_pressed()
             } else if hovered {
-                PRIMARY_HOVER
+                accent_hover()
             } else {
-                PRIMARY
+                accent()
             },
-            ON_PRIMARY,
+            accent_text(),
             Stroke::NONE,
         ),
         ButtonKind::Outlined => (
-            state_fill(
-                if hovered {
-                    FIELD_HOVER
-                } else {
-                    Color32::TRANSPARENT
-                },
-                ON_SURFACE,
-                hovered,
-                pressed,
-            ),
-            ON_SURFACE,
-            Stroke::new(1.0, if hovered { OUTLINE } else { OUTLINE_VARIANT }),
+            if pressed {
+                bg_pressed()
+            } else if hovered {
+                bg_hover()
+            } else {
+                bg_raised()
+            },
+            text_primary(),
+            Stroke::new(1.0, border_strong()),
         ),
         ButtonKind::Text => (
             if pressed {
-                FILL_NORMAL
+                bg_pressed()
             } else if hovered {
-                FILL_SUBTLE
+                bg_hover()
             } else {
                 Color32::TRANSPARENT
             },
-            PRIMARY,
+            if hovered { text_primary() } else { text_secondary() },
             Stroke::NONE,
         ),
     };
@@ -380,10 +491,12 @@ pub fn text_button(ui: &mut egui::Ui, text: &str) -> bool {
     button(ui, text, ButtonKind::Text).clicked()
 }
 
-/// Wanted toggle: a 34 x 18 track with a 14 px thumb.
+/// Ember toggle: a 30 x 18 track with a 12 px thumb inside a 24 px row.
 pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), metrics::TARGET_MIN),
+        egui::Sense::click(),
+    );
     let mut changed = false;
     if response.clicked() {
         *value = !*value;
@@ -391,21 +504,21 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     }
 
     let track = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 34.0, rect.center().y - 9.0),
-        egui::vec2(34.0, 18.0),
+        egui::pos2(rect.right() - 30.0, rect.center().y - 9.0),
+        egui::vec2(30.0, 18.0),
     );
     let t = ui
         .ctx()
-        .animate_bool_with_time(response.id.with("switch_anim"), *value, 0.14);
+        .animate_bool_with_time(response.id.with("switch_anim"), *value, metrics::MOTION_BASE);
     let painter = ui.painter().clone();
     painter.rect(
         track,
         CornerRadius::same(9),
-        mix(FIELD_BG, PRIMARY, t),
+        mix(bg_border_mix(), accent(), t),
         Stroke::new(
             1.0,
             if response.hovered() && t < 0.5 {
-                OUTLINE
+                border_strong()
             } else {
                 Color32::TRANSPARENT
             },
@@ -418,7 +531,7 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
             track.center().y,
         ),
         6.0,
-        mix(ON_SURFACE_VARIANT, ON_PRIMARY, t),
+        mix(text_muted(), accent_text(), t),
     );
 
     if !label.is_empty() {
@@ -428,9 +541,9 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
             label,
             body_small(),
             if response.hovered() {
-                ON_SURFACE
+                text_primary()
             } else {
-                ON_SURFACE_VARIANT
+                text_secondary()
             },
         );
     }
@@ -438,35 +551,40 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
     changed
 }
 
-/// Wanted selectable chip with a 6 px radius.
+/// Off-track colour of a toggle.
+fn bg_border_mix() -> Color32 {
+    mix(bg_sunken(), border_strong(), 0.6)
+}
+
+/// Ember selectable chip: 4 px radius, accent-faint fill when selected.
 pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         label_medium(),
         if selected {
-            ON_PRIMARY_CONTAINER
+            text_primary()
         } else {
-            ON_SURFACE_VARIANT
+            text_secondary()
         },
     );
-    let size = egui::vec2((galley.size().x + 20.0).max(44.0), 24.0);
+    let size = egui::vec2((galley.size().x + 16.0).max(44.0), metrics::TARGET_MIN);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
 
     let (fill, content, stroke) = if selected {
         (
-            PRIMARY_CONTAINER,
-            ON_PRIMARY_CONTAINER,
-            Stroke::new(1.0, PRIMARY.gamma_multiply(0.55)),
+            accent_faint(),
+            text_primary(),
+            Stroke::new(1.0, accent()),
         )
     } else {
         (
-            state_fill(Color32::TRANSPARENT, ON_SURFACE, hovered, pressed),
+            state_fill(Color32::TRANSPARENT, text_primary(), hovered, pressed),
             if hovered {
-                ON_SURFACE
+                text_primary()
             } else {
-                ON_SURFACE_VARIANT
+                text_secondary()
             },
             Stroke::NONE,
         )
@@ -486,7 +604,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
         .clicked()
 }
 
-/// Segmented control: a field container with quiet Wanted pill cells.
+/// Segmented control: 28 px sunken track, 24 px raised active segment.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     options: &[(T, &str)],
@@ -497,19 +615,22 @@ pub fn segmented<T: Copy + PartialEq>(
         .iter()
         .map(|(_, label)| {
             ui.painter()
-                .layout_no_wrap((*label).to_owned(), font.clone(), ON_SURFACE)
+                .layout_no_wrap((*label).to_owned(), font.clone(), text_primary())
                 .size()
                 .x
-                + 20.0
+                + 16.0
         })
         .collect();
     let total = widths.iter().sum::<f32>() + options.len().saturating_sub(1) as f32 + 4.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, 26.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(total, metrics::ROW_DENSE),
+        egui::Sense::hover(),
+    );
     ui.painter().rect(
         rect,
-        CornerRadius::same(SHAPE_S + 1),
-        FIELD_BG,
-        Stroke::new(1.0, OUTLINE_VARIANT),
+        CornerRadius::same(SHAPE_S),
+        bg_sunken(),
+        Stroke::new(1.0, border_subtle()),
         egui::StrokeKind::Inside,
     );
     let mut child = ui.new_child(
@@ -517,7 +638,7 @@ pub fn segmented<T: Copy + PartialEq>(
             .max_rect(rect.shrink(2.0))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child.spacing_mut().item_spacing.x = 1.0;
+    child.spacing_mut().item_spacing.x = 2.0;
     let mut changed = false;
     for ((option, label), width) in options.iter().zip(widths) {
         let selected = *value == *option;
@@ -534,32 +655,41 @@ fn segment_sized(ui: &mut egui::Ui, text: &str, width: f32, selected: bool) -> b
         text.to_owned(),
         label_medium(),
         if selected {
-            ON_SURFACE
+            text_primary()
         } else {
-            ON_SURFACE_VARIANT
+            text_secondary()
         },
     );
-    let size = egui::vec2(width, 22.0);
+    let size = egui::vec2(width, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = response.hovered();
     let fill = if selected {
-        SURFACE_CONTAINER_HIGH
+        bg_overlay()
     } else if hovered {
-        FILL_SUBTLE
+        bg_hover()
     } else {
         Color32::TRANSPARENT
     };
     if fill != Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(SHAPE_S), fill);
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(SHAPE_S),
+            fill,
+            if selected {
+                Stroke::new(1.0, border_strong())
+            } else {
+                Stroke::NONE
+            },
+            egui::StrokeKind::Inside,
+        );
     }
     ui.painter().galley(
         rect.center() - galley.size() * 0.5,
         galley,
         if selected {
-            ON_SURFACE
+            text_primary()
         } else {
-            ON_SURFACE_VARIANT
+            text_secondary()
         },
     );
     response
@@ -570,8 +700,8 @@ fn segment_sized(ui: &mut egui::Ui, text: &str, width: f32, selected: bool) -> b
 /// Heavier field for the inspected node's name.
 pub fn name_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     egui::Frame::new()
-        .fill(FIELD_BG)
-        .stroke(Stroke::new(1.0, OUTLINE_VARIANT))
+        .fill(bg_sunken())
+        .stroke(Stroke::new(1.0, border_strong()))
         .corner_radius(CornerRadius::same(SHAPE_S))
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
@@ -587,13 +717,13 @@ pub fn name_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Res
         .inner
 }
 
-/// Compact Wanted text field.
+/// Compact text field: sunken fill, strong border.
 pub fn text_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     egui::Frame::new()
-        .fill(FIELD_BG)
-        .stroke(Stroke::new(1.0, OUTLINE_VARIANT))
+        .fill(bg_sunken())
+        .stroke(Stroke::new(1.0, border_strong()))
         .corner_radius(CornerRadius::same(SHAPE_S))
-        .inner_margin(Margin::symmetric(9, 5))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
@@ -607,23 +737,24 @@ pub fn text_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Res
         .inner
 }
 
-/// A compact numeric field with a real border and a tabular readout.
+/// A compact number field with a real border and a tabular readout.
 pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
     let width = 66.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 25.0), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, metrics::ROW_DENSE), egui::Sense::hover());
     ui.painter().rect(
         rect,
         CornerRadius::same(SHAPE_S),
-        FIELD_BG,
-        Stroke::new(1.0, OUTLINE_VARIANT),
+        bg_sunken(),
+        Stroke::new(1.0, border_strong()),
         egui::StrokeKind::Inside,
     );
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(7.0, 2.0)))
+            .max_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    inner.style_mut().override_font_id = Some(mono(10.5));
+    inner.style_mut().override_font_id = Some(mono(FONT_MONO - 1.0));
     inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
@@ -631,7 +762,7 @@ pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
     inner.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
     inner
         .add_sized(
-            [width - 14.0, 19.0],
+            [width - 12.0, 20.0],
             egui::DragValue::new(value)
                 .speed(speed)
                 .fixed_decimals(2)
@@ -640,33 +771,33 @@ pub fn number_field(ui: &mut egui::Ui, value: &mut f32, speed: f32) -> bool {
         .changed()
 }
 
-/// Section label in Wanted's quiet caption style.
+/// Section label in Ember's quiet caption style.
 pub fn overline(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(2.0);
+    ui.add_space(4.0);
     ui.label(
         RichText::new(text)
             .font(label_small())
-            .color(ON_SURFACE_VARIANT),
+            .color(text_muted()),
     );
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 pub fn divider(ui: &mut egui::Ui) {
-    ui.add_space(5.0);
+    ui.add_space(4.0);
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), BORDER_SUBTLE);
-    ui.add_space(5.0);
+        .rect_filled(rect, CornerRadius::same(0), border_subtle());
+    ui.add_space(4.0);
 }
 
-/// Raised menu surface at Wanted's 12 px menu radius.
+/// Raised menu surface: overlay fill, 6 px radius, overlay shadow.
 pub fn menu_surface<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(SURFACE_CONTAINER)
-        .stroke(Stroke::new(1.0, OUTLINE_VARIANT))
-        .corner_radius(CornerRadius::same(SHAPE_XL))
-        .inner_margin(Margin::same(6))
+        .fill(bg_overlay())
+        .stroke(Stroke::new(1.0, border_strong()))
+        .corner_radius(CornerRadius::same(SHAPE_M))
+        .inner_margin(Margin::same(4))
         .shadow(elevation2())
         .show(ui, add)
         .inner
@@ -679,39 +810,42 @@ fn menu_row(
     shortcut: &str,
 ) -> bool {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, metrics::ROW_DENSE),
+        egui::Sense::click(),
+    );
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(SHAPE_S), FILL_SUBTLE);
+            .rect_filled(rect, CornerRadius::same(SHAPE_S), bg_hover());
     }
-    let mut left = rect.left() + 9.0;
+    let mut left = rect.left() + 8.0;
     if let Some(icon) = icon {
         crate::icons::paint(
             ui.painter(),
-            Rect::from_center_size(egui::pos2(left + 7.0, rect.center().y), Vec2::splat(15.0)),
+            Rect::from_center_size(egui::pos2(left + 8.0, rect.center().y), Vec2::splat(16.0)),
             icon,
             if response.hovered() {
-                ON_SURFACE
+                text_primary()
             } else {
-                ON_SURFACE_VARIANT
+                text_secondary()
             },
         );
-        left += 22.0;
+        left += 24.0;
     }
     ui.painter().text(
         egui::pos2(left, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
         body_small(),
-        ON_SURFACE,
+        text_primary(),
     );
     if !shortcut.is_empty() {
         ui.painter().text(
-            egui::pos2(rect.right() - 9.0, rect.center().y),
+            egui::pos2(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             shortcut,
             micro(),
-            ON_SURFACE_VARIANT,
+            text_muted(),
         );
     }
     response
@@ -719,7 +853,7 @@ fn menu_row(
         .clicked()
 }
 
-/// Wanted menu row: 30 px, 6 px hover layer, 11 px label.
+/// Ember menu row: 28 px, 4 px hover layer, 12 px label.
 pub fn menu_item(ui: &mut egui::Ui, text: &str) -> bool {
     menu_row(ui, None, text, "")
 }
@@ -729,8 +863,8 @@ pub fn menu_item_shortcut(ui: &mut egui::Ui, text: &str, shortcut: &str) -> bool
     menu_row(ui, None, text, shortcut)
 }
 
-/// A Wanted slider with a 4 px rail and a round thumb. The numeric readout
-/// trails the rail; animated channels use the warning accent.
+/// Ember slider: 24 px hit height, 4 px track, 12 px bordered thumb and a
+/// tabular readout. Animated channels use the warning token.
 pub fn value_slider_sized(
     ui: &mut egui::Ui,
     value: &mut f32,
@@ -740,13 +874,13 @@ pub fn value_slider_sized(
 ) -> bool {
     let mut changed = false;
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, 26.0), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(width, metrics::TARGET_MIN), egui::Sense::click_and_drag());
     let painter = ui.painter().clone();
     if response.hovered() || response.dragged() {
         painter.rect_filled(
-            rect.expand2(Vec2::new(2.0, 0.0)),
+            rect,
             CornerRadius::same(SHAPE_S),
-            FILL_SUBTLE.gamma_multiply(0.55),
+            bg_hover().gamma_multiply(0.55),
         );
     }
 
@@ -755,7 +889,7 @@ pub fn value_slider_sized(
         egui::pos2(rect.left() + 2.0, rect.center().y - 2.0),
         egui::pos2(rect.right() - readout_width, rect.center().y + 2.0),
     );
-    let accent = if animated { TERTIARY } else { PRIMARY };
+    let accent = if animated { warning() } else { accent() };
     if response.dragged() || response.clicked() {
         if let Some(position) = ui.input(|input| input.pointer.interact_pos()) {
             if rail.width() > 1.0 {
@@ -776,7 +910,7 @@ pub fn value_slider_sized(
         0.0
     };
     let track = egui::Rect::from_center_size(rail.center(), Vec2::new(rail.width(), 4.0));
-    painter.rect_filled(track, CornerRadius::same(2), FILL_NORMAL);
+    painter.rect_filled(track, CornerRadius::same(2), bg_hover());
     painter.rect_filled(
         egui::Rect::from_min_max(
             track.min,
@@ -787,20 +921,17 @@ pub fn value_slider_sized(
     );
     let center = egui::pos2(rail.left() + rail.width() * t, rail.center().y);
     if response.hovered() || response.dragged() {
-        painter.circle_filled(center, 7.5, accent.gamma_multiply(0.22));
+        painter.circle_filled(center, 8.0, accent.gamma_multiply(0.22));
     }
-    painter.circle_filled(center, 5.5, ON_SURFACE);
+    painter.circle_filled(center, 6.0, bg_surface());
+    painter.circle_stroke(center, 6.0, Stroke::new(1.0, accent));
 
     painter.text(
         egui::pos2(rect.right(), rect.center().y),
         egui::Align2::RIGHT_CENTER,
         format!("{value:.2}"),
-        mono(10.0),
-        if animated {
-            TERTIARY
-        } else {
-            ON_SURFACE_VARIANT
-        },
+        mono(FONT_CAPTION),
+        if animated { warning() } else { text_muted() },
     );
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -834,7 +965,7 @@ impl TransportIcon {
 
 /// Square transport button. `filled` is the primary play/pause cell.
 pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::Response {
-    let size = if filled { 30.0 } else { 26.0 };
+    let size = metrics::ROW_DENSE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -842,18 +973,18 @@ pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::
 
     if filled {
         let fill = if pressed {
-            PRIMARY_PRESSED
+            accent_pressed()
         } else if hovered {
-            PRIMARY_HOVER
+            accent_hover()
         } else {
-            PRIMARY
+            accent()
         };
         painter.rect_filled(rect, CornerRadius::same(SHAPE_S), fill);
     } else {
         let fill = if pressed {
-            FILL_NORMAL
+            bg_pressed()
         } else if hovered {
-            FILL_SUBTLE
+            bg_hover()
         } else {
             Color32::TRANSPARENT
         };
@@ -867,22 +998,22 @@ pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::
         Rect::from_center_size(rect.center(), Vec2::splat(size * 0.6)),
         icon.icon(),
         if filled {
-            ON_PRIMARY
+            accent_text()
         } else if hovered {
-            ON_SURFACE
+            text_primary()
         } else {
-            ON_SURFACE_VARIANT
+            text_secondary()
         },
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Saturated family signal used by the node library rows.
+/// Node-family signal built from the semantic status tokens.
 pub fn category_accent(category: crate::nodes::Category) -> Color32 {
     match category {
-        crate::nodes::Category::Generator => PRIMARY,
-        crate::nodes::Category::Modifier => TERTIARY,
-        crate::nodes::Category::Combiner => SUCCESS,
+        crate::nodes::Category::Generator => info(),
+        crate::nodes::Category::Modifier => warning(),
+        crate::nodes::Category::Combiner => up(),
     }
 }
 
@@ -900,27 +1031,65 @@ mod tests {
         0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
     }
 
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
     #[test]
-    fn menus_are_dark_and_legible_whatever_the_os_theme() {
+    fn both_themes_settle_on_ember_tokens() {
+        super::set_dark(true);
         let ctx = egui::Context::default();
         super::apply(&ctx);
-
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             let style = ctx.style_of(theme);
-            assert!(style.visuals.dark_mode, "{theme:?} must stay dark");
-            assert_eq!(
-                style.visuals.window_fill,
-                super::SURFACE_CONTAINER,
-                "popup menus must use the dark container surface"
-            );
-            let background = luminance(style.visuals.window_fill);
-            let text = luminance(super::ON_SURFACE);
-            let contrast = (text.max(background) + 0.05) / (text.min(background) + 0.05);
-            assert!(
-                contrast >= 7.0,
-                "menu text contrast is only {contrast:.1}:1 on {theme:?}"
-            );
-            assert_eq!(style.visuals.override_text_color, Some(super::ON_SURFACE));
+            assert!(style.visuals.dark_mode, "{theme:?} uses the dark palette");
+            assert_eq!(style.visuals.window_fill, super::bg_overlay());
+            assert_eq!(style.visuals.panel_fill, super::bg_surface());
+            assert_eq!(style.visuals.extreme_bg_color, super::bg_sunken());
+            assert_eq!(style.visuals.override_text_color, Some(super::text_primary()));
         }
+        assert!(
+            contrast(super::text_primary(), super::bg_overlay()) >= 7.0,
+            "dark menu text must stay legible"
+        );
+
+        super::set_dark(false);
+        super::apply(&ctx);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(theme);
+            assert!(!style.visuals.dark_mode, "{theme:?} uses the light palette");
+            assert_eq!(style.visuals.window_fill, super::bg_overlay());
+            assert_eq!(style.visuals.panel_fill, super::bg_surface());
+        }
+        assert!(
+            contrast(super::text_primary(), super::bg_overlay()) >= 7.0,
+            "light menu text must stay legible"
+        );
+        super::set_dark(true);
+    }
+
+    #[test]
+    fn status_pairs_keep_contrast() {
+        super::set_dark(true);
+        for dark in [true, false] {
+            super::set_dark(dark);
+            for (text, faint, name) in [
+                (super::up(), super::up_faint(), "up"),
+                (super::down(), super::down_faint(), "down"),
+                (super::warning(), super::warning_faint(), "warning"),
+                (super::info(), super::info_faint(), "info"),
+            ] {
+                let ratio = contrast(text, faint);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} contrast is only {ratio:.1}:1 in {} theme",
+                    if dark { "dark" } else { "light" }
+                );
+            }
+            let muted = contrast(super::text_muted(), super::bg_surface());
+            assert!(muted >= 4.5, "muted text contrast is {muted:.1}:1");
+        }
+        super::set_dark(true);
     }
 }

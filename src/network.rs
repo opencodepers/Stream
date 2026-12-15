@@ -193,7 +193,7 @@ impl NetworkEditor {
         }
         self.last_node_count = node_count;
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
         self.draw_backdrop(&painter, rect);
 
         let mut mutated = false;
@@ -207,7 +207,7 @@ impl NetworkEditor {
             painter.rect_stroke(
                 rect.shrink(2.0),
                 CornerRadius::same(theme::SHAPE_S),
-                Stroke::new(1.5, theme::PRIMARY),
+                Stroke::new(1.5, theme::accent()),
                 StrokeKind::Inside,
             );
         }
@@ -534,7 +534,7 @@ impl NetworkEditor {
                     ],
                     false,
                     Color32::TRANSPARENT,
-                    Stroke::new(1.8, theme::PRIMARY),
+                    Stroke::new(1.8, theme::accent()),
                 ));
             }
         }
@@ -545,14 +545,14 @@ impl NetworkEditor {
                 Align2::CENTER_CENTER,
                 "Empty Network",
                 theme::semibold(16.0),
-                theme::ON_SURFACE_VARIANT.gamma_multiply(0.72),
+                theme::text_muted().gamma_multiply(0.72),
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 18.0),
                 Align2::CENTER_CENTER,
                 "Press Tab to Add Nodes",
                 theme::regular(12.0),
-                theme::ON_SURFACE_VARIANT.gamma_multiply(0.58),
+                theme::text_muted().gamma_multiply(0.58),
             );
         }
 
@@ -597,12 +597,12 @@ impl NetworkEditor {
             painter.rect_filled(
                 screen,
                 CornerRadius::same(theme::SHAPE_S),
-                theme::PRIMARY.gamma_multiply(0.05),
+                theme::accent().gamma_multiply(0.05),
             );
             painter.rect_stroke(
                 screen,
                 CornerRadius::same(theme::SHAPE_S),
-                Stroke::new(1.0, theme::PRIMARY.gamma_multiply(0.45)),
+                Stroke::new(1.0, theme::accent().gamma_multiply(0.45)),
                 StrokeKind::Inside,
             );
             let title = graph.boxes[index].title.clone();
@@ -611,7 +611,7 @@ impl NetworkEditor {
                 Align2::LEFT_CENTER,
                 &title,
                 theme::micro(),
-                theme::PRIMARY,
+                theme::accent(),
             );
 
             let close = Rect::from_center_size(
@@ -623,7 +623,7 @@ impl NetworkEditor {
                 Align2::CENTER_CENTER,
                 "×",
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
             if ui
                 .interact(
@@ -706,25 +706,25 @@ impl NetworkEditor {
             painter.rect_filled(
                 screen,
                 CornerRadius::same(theme::SHAPE_S),
-                theme::TERTIARY.gamma_multiply(0.14),
+                theme::warning().gamma_multiply(0.14),
             );
             painter.rect_stroke(
                 screen,
                 CornerRadius::same(theme::SHAPE_S),
-                Stroke::new(1.0, theme::TERTIARY.gamma_multiply(0.55)),
+                Stroke::new(1.0, theme::warning().gamma_multiply(0.55)),
                 StrokeKind::Inside,
             );
             painter.rect_filled(
                 header,
                 CornerRadius::same(theme::SHAPE_S),
-                theme::TERTIARY.gamma_multiply(0.24),
+                theme::warning().gamma_multiply(0.24),
             );
             painter.text(
                 header.left_center() + Vec2::new(6.0, 0.0),
                 Align2::LEFT_CENTER,
                 "note",
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
 
             let close = Rect::from_center_size(
@@ -736,7 +736,7 @@ impl NetworkEditor {
                 Align2::CENTER_CENTER,
                 "×",
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
             if ui
                 .interact(
@@ -781,7 +781,7 @@ impl NetworkEditor {
                     grip.right_bottom() - Vec2::new(9.0, 1.0),
                     grip.right_bottom() - Vec2::new(1.0, 9.0),
                 ],
-                Stroke::new(1.0, theme::TERTIARY.gamma_multiply(0.7)),
+                Stroke::new(1.0, theme::warning().gamma_multiply(0.7)),
             );
             let grip_response = ui.interact(
                 grip,
@@ -806,7 +806,7 @@ impl NetworkEditor {
                     .frame(egui::Frame::NONE)
                     .desired_width(body.width())
                     .font(theme::body_small())
-                    .text_color(theme::ON_SURFACE);
+                    .text_color(theme::text_primary());
                 let response = ui.put(body, editor);
                 if response.contains_pointer() || response.has_focus() {
                     *hovered_note = true;
@@ -825,7 +825,7 @@ impl NetworkEditor {
         if spacing < 7.0 {
             return;
         }
-        let dot = theme::OUTLINE_VARIANT.gamma_multiply(0.65);
+        let dot = theme::border_subtle().gamma_multiply(0.65);
         let offset = Vec2::new(self.pan.x % spacing, self.pan.y % spacing);
         let mut x = rect.left() + offset.x;
         while x < rect.right() {
@@ -877,9 +877,9 @@ impl NetworkEditor {
                     Stroke::new(
                         if highlighted { 1.8 } else { 1.1 } * self.zoom.clamp(0.6, 1.4),
                         if highlighted {
-                            theme::PRIMARY
+                            theme::accent()
                         } else {
-                            theme::OUTLINE.gamma_multiply(0.8)
+                            theme::border_strong().gamma_multiply(0.8)
                         },
                     ),
                 ));
@@ -906,16 +906,16 @@ impl NetworkEditor {
             rect,
             radius,
             if is_selected {
-                theme::SURFACE_CONTAINER_HIGH
+                theme::selection()
             } else {
-                theme::SURFACE_CONTAINER
+                theme::bg_raised()
             },
             Stroke::new(
                 if is_selected { 1.5 } else { 1.0 } * zoom.clamp(0.6, 1.5),
                 if is_selected {
-                    theme::PRIMARY
+                    theme::accent()
                 } else {
-                    theme::OUTLINE_VARIANT.gamma_multiply(1.15)
+                    theme::border_strong()
                 },
             ),
             StrokeKind::Inside,
@@ -928,12 +928,12 @@ impl NetworkEditor {
             Vec2::splat(6.0 * z),
         );
         if is_display {
-            painter.rect_filled(flag, CornerRadius::same(1), theme::PRIMARY);
+            painter.rect_filled(flag, CornerRadius::same(1), theme::accent());
         } else {
             painter.rect_stroke(
                 flag,
                 CornerRadius::same(1),
-                Stroke::new(1.0, theme::OUTLINE_VARIANT.gamma_multiply(1.4)),
+                Stroke::new(1.0, theme::border_subtle().gamma_multiply(1.4)),
                 StrokeKind::Inside,
             );
         }
@@ -944,7 +944,7 @@ impl NetworkEditor {
                 rect.left_bottom() + Vec2::splat(10.0 * z),
                 Vec2::splat(6.0 * z),
             );
-            painter.rect_filled(bypass, CornerRadius::same(1), theme::TERTIARY);
+            painter.rect_filled(bypass, CornerRadius::same(1), theme::warning());
         }
 
         // A Subnet shows how many nodes live inside its child network.
@@ -956,14 +956,14 @@ impl NetworkEditor {
             painter.rect_filled(
                 badge,
                 CornerRadius::same(theme::SHAPE_S),
-                theme::PRIMARY.gamma_multiply(0.22),
+                theme::accent().gamma_multiply(0.22),
             );
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
                 format!("{}", child.nodes().len()),
                 theme::micro(),
-                theme::PRIMARY,
+                theme::accent(),
             );
         }
 
@@ -978,7 +978,7 @@ impl NetworkEditor {
                     Pos2::new(center.x, center.y + r),
                     Pos2::new(center.x - r, center.y),
                 ],
-                theme::TERTIARY,
+                theme::warning(),
                 Stroke::NONE,
             ));
         }
@@ -993,13 +993,13 @@ impl NetworkEditor {
             };
             if error.is_some() {
                 let center = rect.right_bottom() + Vec2::new(-12.0, -12.0) * zoom.max(0.6);
-                painter.circle_filled(center, 7.0 * zoom.max(0.6), theme::ERROR_CONTAINER);
+                painter.circle_filled(center, 7.0 * zoom.max(0.6), theme::down_faint());
                 painter.text(
                     center,
                     Align2::CENTER_CENTER,
                     "!",
                     FontId::proportional(12.0 * zoom.clamp(0.62, 1.5)),
-                    theme::ON_ERROR,
+                    theme::down(),
                 );
             }
         }
@@ -1011,19 +1011,19 @@ impl NetworkEditor {
             let left = rect.left() + 25.0 * z;
             let max_width = (rect.right() - 6.0 * z - left).max(8.0);
             let mut title = node.title.clone();
-            let mut galley = painter.layout_no_wrap(title.clone(), font.clone(), theme::ON_SURFACE);
+            let mut galley = painter.layout_no_wrap(title.clone(), font.clone(), theme::text_primary());
             while galley.size().x > max_width && title.chars().count() > 1 {
                 title.pop();
                 galley = painter.layout_no_wrap(
                     format!("{}…", title.trim_end()),
                     font.clone(),
-                    theme::ON_SURFACE,
+                    theme::text_primary(),
                 );
             }
             painter.with_clip_rect(rect.shrink(1.0)).galley(
                 Pos2::new(left, rect.center().y - galley.size().y * 0.5),
                 galley,
-                theme::ON_SURFACE,
+                theme::text_primary(),
             );
         }
 
@@ -1035,7 +1035,7 @@ impl NetworkEditor {
             painter.circle_filled(
                 center,
                 PORT_RADIUS * zoom.max(0.6),
-                theme::SURFACE_CONTAINER_LOWEST,
+                theme::bg_sunken(),
             );
             painter.circle_stroke(
                 center,
@@ -1043,9 +1043,9 @@ impl NetworkEditor {
                 Stroke::new(
                     1.2,
                     if active {
-                        theme::PRIMARY
+                        theme::accent()
                     } else {
-                        theme::OUTLINE
+                        theme::border_strong()
                     },
                 ),
             );
@@ -1054,12 +1054,12 @@ impl NetworkEditor {
         painter.circle_filled(
             center,
             PORT_RADIUS * zoom.max(0.6),
-            theme::SURFACE_CONTAINER_LOWEST,
+            theme::bg_sunken(),
         );
         painter.circle_stroke(
             center,
             PORT_RADIUS * zoom.max(0.6),
-            Stroke::new(1.2, theme::OUTLINE),
+            Stroke::new(1.2, theme::border_strong()),
         );
     }
 
@@ -1234,7 +1234,7 @@ impl NetworkEditor {
                     ui.label(
                         RichText::new(&title)
                             .font(theme::title_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     theme::divider(ui);
                     let display_label = if is_display {
@@ -1307,7 +1307,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
     ui.label(
         RichText::new(format!("{}  ·  {}", node.title, node.kind.label()))
             .font(theme::semibold(12.5))
-            .color(theme::ON_SURFACE),
+            .color(theme::text_primary()),
     );
     ui.label(
         RichText::new(format!(
@@ -1316,7 +1316,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
             node.max_inputs()
         ))
         .font(theme::body_small())
-        .color(theme::ON_SURFACE_VARIANT),
+        .color(theme::text_muted()),
     );
 
     let keys: usize = node.anim.values().map(|curve| curve.keys.len()).sum();
@@ -1334,7 +1334,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
     ui.label(
         RichText::new(flags.join(" · "))
             .font(theme::micro())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
     let mut line = String::new();
     line.push_str(&format!("Channels: {}", node.anim.len()));
@@ -1350,7 +1350,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
     ui.label(
         RichText::new(line)
             .font(theme::mono(10.0))
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
     ui.add_space(2.0);
     ui.label(
@@ -1358,7 +1358,7 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
             "Double-click to set the display flag (or enter a Subnet). Right-click for the node menu.",
         )
         .font(theme::micro())
-        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.8)),
+        .color(theme::text_muted().gamma_multiply(0.8)),
     );
 }
 

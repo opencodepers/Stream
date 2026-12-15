@@ -396,7 +396,7 @@ impl Viewport {
                 Align2::LEFT_TOP,
                 view.label(),
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
         }
     }
@@ -758,8 +758,8 @@ impl Viewport {
     /// Draw the selected components over the shaded image.
     pub fn paint_selection(&self, painter: &egui::Painter, rect: egui::Rect, geometry: &Geometry) {
         let dot = |position: egui::Pos2, radius: f32| {
-            painter.circle_filled(position, radius, theme::PRIMARY);
-            painter.circle_stroke(position, radius, egui::Stroke::new(1.5, theme::SURFACE));
+            painter.circle_filled(position, radius, theme::accent());
+            painter.circle_stroke(position, radius, egui::Stroke::new(1.5, theme::bg_surface()));
         };
         match self.mode {
             ComponentMode::Object => {}
@@ -787,7 +787,7 @@ impl Viewport {
                     ) else {
                         continue;
                     };
-                    painter.line_segment([start, end], egui::Stroke::new(2.5, theme::PRIMARY));
+                    painter.line_segment([start, end], egui::Stroke::new(2.5, theme::accent()));
                     dot(start, 2.6);
                     dot(end, 2.6);
                 }
@@ -799,8 +799,8 @@ impl Viewport {
                     };
                     painter.add(egui::Shape::convex_polygon(
                         corners.to_vec(),
-                        theme::PRIMARY.gamma_multiply(0.32),
-                        egui::Stroke::new(1.5, theme::PRIMARY),
+                        theme::accent().gamma_multiply(0.32),
+                        egui::Stroke::new(1.5, theme::accent()),
                     ));
                 }
             }

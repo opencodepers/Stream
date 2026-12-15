@@ -24,6 +24,7 @@ mod cop_scenarios;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;
+mod ember_tokens;
 mod expr;
 mod fem;
 #[cfg(test)]
@@ -132,6 +133,8 @@ fn main() -> eframe::Result<()> {
     let mut top_bench = false;
     let mut top_cook: Option<String> = None;
     let mut ui_shot: Option<(String, std::path::PathBuf)> = None;
+    let mut ui_size: Option<(u32, u32)> = None;
+    let mut ui_light: Option<bool> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -202,6 +205,29 @@ fn main() -> eframe::Result<()> {
                     ui_shot = Some((what.clone(), std::path::PathBuf::from(path)));
                 }
                 index += 3;
+            }
+            "--theme" => {
+                ui_light = match args.get(index + 1).map(String::as_str) {
+                    Some("light") => Some(true),
+                    Some("dark") => Some(false),
+                    other => {
+                        eprintln!("--theme needs light or dark, got {other:?}");
+                        std::process::exit(1);
+                    }
+                };
+                index += 2;
+            }
+            "--size" => {
+                if let Some(value) = args.get(index + 1) {
+                    let parts: Vec<&str> = value.split('x').collect();
+                    if parts.len() == 2 {
+                        ui_size = Some((
+                            parts[0].parse().unwrap_or(1600),
+                            parts[1].parse().unwrap_or(900),
+                        ));
+                    }
+                }
+                index += 2;
             }
             "--mat-bench" => {
                 mat_bench = true;
@@ -496,7 +522,9 @@ fn main() -> eframe::Result<()> {
     if let Some((what, path)) = ui_shot {
         let mut app = app::App::docs(&what).unwrap_or_else(app::App::demo);
         uishot::set_docs_mode(true);
-        match uishot::shot(&mut app, &what, 1600, 900) {
+        theme::set_dark(!ui_light.unwrap_or(false));
+        let (width, height) = ui_size.unwrap_or((1600, 900));
+        match uishot::shot(&mut app, &what, width, height) {
             Ok(shot) => {
                 if let Err(error) = shot.write(&path) {
                     eprintln!("{error}");

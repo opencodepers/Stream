@@ -65,7 +65,7 @@ pub(crate) fn hda_editor(
         ui.label(
             RichText::new("Promote child parameters to make this Subnet a digital asset.")
                 .font(theme::body_small())
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
         );
         if theme::text_button(ui, "Create HDA Interface") {
             *hda = Some(HdaInterface {
@@ -133,7 +133,7 @@ pub(crate) fn hda_editor(
             ui.label(
                 RichText::new(parameter.type_label())
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             let mut rebind: Option<HdaBinding> = None;
             ui.menu_button(parameter.binding_label(child), |ui| {
@@ -186,7 +186,7 @@ pub(crate) fn hda_editor(
         ui.label(
             RichText::new("No promoted parameters yet.")
                 .font(theme::body_small())
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
         );
     }
     for (index, parameter) in interface.params.iter().enumerate() {
@@ -197,7 +197,7 @@ pub(crate) fn hda_editor(
             ui.label(
                 RichText::new(&parameter.label)
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 changed |= hda_value_row(ui, parameter, &mut values.0[index], anim, frame, index);
@@ -310,7 +310,7 @@ fn hda_value_row(
                 ui.label(
                     RichText::new(axis)
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             changed
@@ -348,7 +348,7 @@ fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> b
                 ui.label(
                     RichText::new(axis)
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             changed
@@ -394,7 +394,7 @@ impl TabViewer for PaneViewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Pane) {
         ui.painter()
-            .rect_filled(ui.max_rect(), CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(ui.max_rect(), CornerRadius::same(0), theme::bg_surface());
         self.pane(ui, tab);
     }
 
@@ -411,7 +411,7 @@ impl TabViewer for PaneViewer<'_> {
         ui.label(
             RichText::new("Panes")
                 .font(theme::label_small())
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
         );
         ui.add_space(2.0);
         for pane in Pane::ALL {
@@ -468,17 +468,17 @@ impl PaneViewer<'_> {
     fn scene_view(&mut self, ui: &mut egui::Ui) {
         let body = ui.max_rect();
         ui.painter()
-            .rect_filled(body, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(body, CornerRadius::same(0), theme::bg_surface());
         ui.allocate_rect(body, Sense::hover());
 
         let toolbar_rect =
             egui::Rect::from_min_size(body.min, Vec2::new(body.width(), theme::TOOLBAR_HEIGHT));
         ui.painter()
-            .rect_filled(toolbar_rect, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(toolbar_rect, CornerRadius::same(0), theme::bg_surface());
         ui.painter().hline(
             toolbar_rect.x_range(),
             toolbar_rect.bottom(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         self.scene_toolbar(ui, toolbar_rect);
 
@@ -608,25 +608,25 @@ impl PaneViewer<'_> {
                 painter.circle_filled(
                     radial.center,
                     86.0,
-                    theme::SURFACE_CONTAINER.gamma_multiply(0.94),
+                    theme::bg_overlay().gamma_multiply(0.96),
                 );
-                painter.circle_stroke(radial.center, 86.0, Stroke::new(1.0, theme::OUTLINE));
+                painter.circle_stroke(radial.center, 86.0, Stroke::new(1.0, theme::border_strong()));
                 for (index, tool) in RADIAL_TOOLS.iter().enumerate() {
                     let wedge = -std::f32::consts::FRAC_PI_2
                         + std::f32::consts::TAU * index as f32 / RADIAL_TOOLS.len() as f32;
                     let position = radial.center + Vec2::new(wedge.cos(), wedge.sin()) * 58.0;
                     let active = radial.highlighted == Some(index);
                     if active {
-                        painter.circle_filled(position, 21.0, theme::PRIMARY.gamma_multiply(0.3));
+                        painter.circle_filled(position, 21.0, theme::accent().gamma_multiply(0.3));
                     }
                     icons::paint(
                         painter,
                         egui::Rect::from_center_size(position, Vec2::splat(18.0)),
                         tool.icon(),
                         if active {
-                            theme::ON_SURFACE
+                            theme::text_primary()
                         } else {
-                            theme::ON_SURFACE_VARIANT
+                            theme::text_muted()
                         },
                     );
                     painter.text(
@@ -635,9 +635,9 @@ impl PaneViewer<'_> {
                         tool.label(),
                         theme::micro(),
                         if active {
-                            theme::ON_SURFACE
+                            theme::text_primary()
                         } else {
-                            theme::ON_SURFACE_VARIANT
+                            theme::text_muted()
                         },
                     );
                 }
@@ -737,12 +737,12 @@ impl PaneViewer<'_> {
                     painter.rect_filled(
                         area,
                         CornerRadius::same(0),
-                        theme::PRIMARY.gamma_multiply(0.12),
+                        theme::accent().gamma_multiply(0.12),
                     );
                     painter.rect_stroke(
                         area,
                         CornerRadius::same(0),
-                        Stroke::new(1.0, theme::PRIMARY),
+                        Stroke::new(1.0, theme::accent()),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -881,11 +881,7 @@ impl PaneViewer<'_> {
         };
         let pivot = geometry.bounds().center();
         let length = handle_length(&geometry);
-        let colors = [
-            Color32::from_rgb(226, 88, 78),
-            Color32::from_rgb(112, 190, 96),
-            Color32::from_rgb(88, 140, 226),
-        ];
+        let colors = [theme::down(), theme::up(), theme::info()];
         let painter = ui.painter();
         let Some(center) = self.viewport.screen_position(rect, pivot) else {
             return;
@@ -948,7 +944,7 @@ impl PaneViewer<'_> {
         painter.rect_stroke(
             egui::Rect::from_center_size(center, Vec2::splat(7.0)),
             CornerRadius::same(1),
-            Stroke::new(1.4, theme::ON_SURFACE_VARIANT),
+            Stroke::new(1.4, theme::text_muted()),
             egui::StrokeKind::Middle,
         );
     }
@@ -1214,11 +1210,11 @@ impl PaneViewer<'_> {
 
     fn scene_left_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
         ui.painter().vline(
             rect.right(),
             rect.y_range(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -1337,11 +1333,11 @@ impl PaneViewer<'_> {
 
     fn scene_right_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
         ui.painter().vline(
             rect.left(),
             rect.y_range(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -1474,7 +1470,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new("Viewport navigation")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             for line in [
                                 "Alt + LMB  tumble",
@@ -1494,7 +1490,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(line)
                                         .font(theme::body_small())
-                                        .color(theme::ON_SURFACE),
+                                        .color(theme::text_primary()),
                                 );
                             }
                             ui.add_space(5.0);
@@ -1598,7 +1594,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("Viewport navigation · Houdini keys")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                         for line in [
                             "Alt + LMB  tumble",
@@ -1618,7 +1614,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new(line)
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE),
+                                    .color(theme::text_primary()),
                             );
                         }
                         ui.add_space(4.0);
@@ -1627,7 +1623,7 @@ impl PaneViewer<'_> {
                                 "Houdini's view modifier is Space or Alt. Stream keeps Space for playback, so use Alt with the same view keys.",
                             )
                             .font(theme::micro())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                         ui.hyperlink_to(
                             "SideFX hotkey reference",
@@ -1664,7 +1660,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("Cameras")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                         if theme::menu_item(ui, "No cam") {
                             self.graph.active_camera = None;
@@ -1674,7 +1670,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new("No Camera SOPs in this network")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         for (id, title) in &cameras {
@@ -1785,7 +1781,7 @@ impl PaneViewer<'_> {
                 let (rule, _) = ui.allocate_exact_size(Vec2::new(7.0, 16.0), Sense::hover());
                 let line = egui::Rect::from_center_size(rule.center(), Vec2::new(1.0, 14.0));
                 ui.painter()
-                    .rect_filled(line, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+                    .rect_filled(line, CornerRadius::same(0), theme::border_subtle());
                 if icons::icon_button_sized(
                     ui,
                     Icon::Grid,
@@ -1933,7 +1929,7 @@ impl PaneViewer<'_> {
                             egui::Label::new(
                                 RichText::new(&path)
                                     .font(theme::mono(9.5))
-                                    .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.72)),
+                                    .color(theme::text_muted().gamma_multiply(0.72)),
                             )
                             .truncate(),
                         )
@@ -2015,7 +2011,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new("Add a named scalar that expressions can read.")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
 
@@ -2067,7 +2063,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(param_label(kind, *channel))
                                         .font(theme::body_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 if ui
                                     .add(egui::TextEdit::singleline(source).desired_width(150.0))
@@ -2084,7 +2080,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(error)
                                         .font(theme::micro())
-                                        .color(theme::ERROR),
+                                        .color(theme::down()),
                                 );
                             }
                         }
@@ -2098,7 +2094,7 @@ impl PaneViewer<'_> {
                                     "Use $F, $T and spare names, e.g. sin($F * 0.1) * 2.",
                                 )
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                             );
                         }
 
@@ -2126,7 +2122,7 @@ impl PaneViewer<'_> {
                                     frame
                                 ))
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                             );
                         }
                     });
@@ -2187,7 +2183,7 @@ impl PaneViewer<'_> {
                         self.timeline.frame, self.timeline.start, self.timeline.end
                     ))
                     .font(theme::mono(10.0))
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             });
         });
@@ -2227,7 +2223,7 @@ impl PaneViewer<'_> {
         let available = ui.available_rect_before_wrap().intersect(bounds);
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
 
         let label_w = 150.0_f32.min(rect.width() * 0.4);
         let header_h = 22.0;
@@ -2250,13 +2246,13 @@ impl PaneViewer<'_> {
         let mut tick = (range.start / step).ceil() * step;
         while tick <= range.end + 0.01 {
             let x = x_of(tick);
-            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::border_subtle()));
             painter.text(
                 egui::pos2(x, rect.top() + 4.0),
                 Align2::CENTER_TOP,
                 format!("{tick:.0}"),
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
             tick += step;
         }
@@ -2271,9 +2267,9 @@ impl PaneViewer<'_> {
                 Align2::LEFT_CENTER,
                 channel_label(kind, *channel),
                 theme::micro(),
-                theme::ON_SURFACE,
+                theme::text_primary(),
             );
-            painter.hline(chart.x_range(), y, Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.hline(chart.x_range(), y, Stroke::new(1.0, theme::border_subtle()));
             for key in &curve.keys {
                 let center = egui::pos2(x_of(key.frame), y);
                 let radius = 4.0;
@@ -2285,14 +2281,14 @@ impl PaneViewer<'_> {
                 ];
                 painter.add(egui::Shape::convex_polygon(
                     points,
-                    theme::PRIMARY,
+                    theme::accent(),
                     Stroke::NONE,
                 ));
             }
         }
 
         let playhead = x_of(frame);
-        painter.vline(playhead, chart.y_range(), Stroke::new(1.5, theme::ERROR));
+        painter.vline(playhead, chart.y_range(), Stroke::new(1.5, theme::down()));
 
         let pointer = response.interact_pointer_pos();
         if (response.clicked() || response.dragged())
@@ -2345,7 +2341,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new("uv attribute")
                         .font(theme::mono(10.0))
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -2367,23 +2363,23 @@ impl PaneViewer<'_> {
         let available = ui.available_rect_before_wrap().intersect(bounds);
         let (rect, _response) = ui.allocate_exact_size(available.size(), Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
 
         let side = (rect.width().min(rect.height()) - 48.0).max(24.0);
         let square = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));
-        painter.rect_filled(square, CornerRadius::same(2), theme::SURFACE_CONTAINER);
+        painter.rect_filled(square, CornerRadius::same(2), theme::bg_raised());
         painter.rect_stroke(
             square,
             CornerRadius::same(2),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
             egui::StrokeKind::Inside,
         );
         for index in 1..4 {
             let t = index as f32 / 4.0;
             let x = square.left() + square.width() * t;
             let y = square.top() + square.height() * t;
-            painter.vline(x, square.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
-            painter.hline(square.x_range(), y, Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.vline(x, square.y_range(), Stroke::new(1.0, theme::border_subtle()));
+            painter.hline(square.x_range(), y, Stroke::new(1.0, theme::border_subtle()));
         }
 
         let to_screen = |uv: Vec2| {
@@ -2408,13 +2404,13 @@ impl PaneViewer<'_> {
                 painter.add(egui::Shape::convex_polygon(
                     vec![pa, pb, pc],
                     Color32::from_rgba_unmultiplied(90, 130, 255, 10),
-                    Stroke::new(0.5, theme::PRIMARY.gamma_multiply(0.35)),
+                    Stroke::new(0.5, theme::accent().gamma_multiply(0.35)),
                 ));
             }
         }
         if plotted.len() <= 5000 {
             for point in &plotted {
-                painter.circle_filled(*point, 1.2, theme::PRIMARY);
+                painter.circle_filled(*point, 1.2, theme::accent());
             }
         }
         painter.text(
@@ -2422,7 +2418,7 @@ impl PaneViewer<'_> {
             Align2::LEFT_TOP,
             format!("{} UVs", uvs.len()),
             theme::micro(),
-            theme::ON_SURFACE_VARIANT,
+            theme::text_muted(),
         );
     }
 
@@ -2494,7 +2490,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("Bookmarks")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                     let mut recall = None;
@@ -2545,7 +2541,7 @@ impl PaneViewer<'_> {
             Align2::RIGHT_TOP,
             "Objects",
             theme::semibold(18.0),
-            theme::ON_SURFACE_VARIANT.gamma_multiply(0.28),
+            theme::text_muted().gamma_multiply(0.28),
         );
     }
 
@@ -2563,7 +2559,7 @@ impl PaneViewer<'_> {
                         self.timeline.frame, self.timeline.start, self.timeline.end
                     ))
                     .font(theme::mono(10.0))
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             });
         });
@@ -2605,7 +2601,7 @@ impl PaneViewer<'_> {
         let available = ui.available_rect_before_wrap().intersect(bounds);
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(0), theme::SURFACE_CONTAINER_LOW);
+        painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
 
         let chart = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 50.0, rect.top() + 44.0),
@@ -2636,7 +2632,7 @@ impl PaneViewer<'_> {
         painter.rect_filled(
             chart,
             CornerRadius::same(theme::SHAPE_S),
-            theme::SURFACE_CONTAINER,
+            theme::bg_raised(),
         );
         let grid = 4;
         for index in 0..=grid {
@@ -2648,9 +2644,9 @@ impl PaneViewer<'_> {
                 Stroke::new(
                     1.0,
                     if index == 0 || index == grid {
-                        theme::OUTLINE_VARIANT
+                        theme::border_subtle()
                     } else {
-                        theme::BORDER_SUBTLE
+                        theme::border_subtle()
                     },
                 ),
             );
@@ -2659,7 +2655,7 @@ impl PaneViewer<'_> {
                 Align2::RIGHT_CENTER,
                 format!("{:.2}", min_value + value_span * t),
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT.gamma_multiply(0.8),
+                theme::text_muted().gamma_multiply(0.8),
             );
         }
         let mut step = 24.0;
@@ -2670,23 +2666,23 @@ impl PaneViewer<'_> {
         while tick <= range.end + 0.01 {
             let t = ((tick - range.start) / time_span).clamp(0.0, 1.0);
             let x = chart.left() + chart.width() * t;
-            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::BORDER_SUBTLE));
+            painter.vline(x, chart.y_range(), Stroke::new(1.0, theme::border_subtle()));
             painter.text(
                 egui::pos2(x, chart.bottom() + 5.0),
                 Align2::CENTER_TOP,
                 format!("{tick:.0}"),
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT.gamma_multiply(0.75),
+                theme::text_muted().gamma_multiply(0.75),
             );
             tick += step;
         }
 
         let palette = [
-            theme::PRIMARY,
-            theme::TERTIARY,
-            theme::SUCCESS,
-            theme::ERROR,
-            theme::ON_SURFACE_VARIANT,
+            theme::accent(),
+            theme::warning(),
+            theme::up(),
+            theme::down(),
+            theme::text_muted(),
         ];
         for (index, (channel, curve)) in channels.iter().enumerate() {
             let color = palette[index % palette.len()];
@@ -2724,7 +2720,7 @@ impl PaneViewer<'_> {
                     if Some(*channel) == selected_channel {
                         color
                     } else {
-                        theme::SURFACE_CONTAINER_LOW
+                        theme::bg_sunken()
                     },
                     Stroke::new(1.2, color),
                 ));
@@ -2736,7 +2732,7 @@ impl PaneViewer<'_> {
         painter.vline(
             playhead_x,
             chart.y_range(),
-            Stroke::new(1.0, theme::ON_SURFACE),
+            Stroke::new(1.0, theme::text_primary()),
         );
 
         let legend = format!("{}   ·   {}", title, nodes::def(kind).label);
@@ -2745,7 +2741,7 @@ impl PaneViewer<'_> {
             Align2::LEFT_TOP,
             legend,
             theme::title_small(),
-            theme::ON_SURFACE,
+            theme::text_primary(),
         );
         let mut legend_x = rect.left() + 14.0;
         for (index, (channel, _)) in channels.iter().enumerate() {
@@ -2755,7 +2751,7 @@ impl PaneViewer<'_> {
                 .layout_no_wrap(
                     channel_label.clone(),
                     theme::micro(),
-                    theme::ON_SURFACE_VARIANT,
+                    theme::text_muted(),
                 )
                 .size()
                 .x;
@@ -2768,7 +2764,7 @@ impl PaneViewer<'_> {
                 Align2::LEFT_TOP,
                 channel_label,
                 theme::micro(),
-                theme::ON_SURFACE_VARIANT,
+                theme::text_muted(),
             );
             legend_x += width + 24.0;
         }
@@ -2793,7 +2789,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new("Detail view")
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -2803,11 +2799,11 @@ impl PaneViewer<'_> {
             Vec2::new(ui.available_width(), 34.0),
         );
         ui.painter()
-            .rect_filled(mode_bar, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(mode_bar, CornerRadius::same(0), theme::bg_surface());
         ui.painter().hline(
             mode_bar.x_range(),
             mode_bar.bottom(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -2834,7 +2830,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new(selected_label)
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             },
         );
@@ -2881,7 +2877,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new("Composite")
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -2901,7 +2897,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new("Motion FX")
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -2923,7 +2919,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new(format!("{} objects", self.graph.nodes().len()))
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -2944,7 +2940,7 @@ impl PaneViewer<'_> {
                             ui.painter().rect_filled(
                                 row,
                                 CornerRadius::same(theme::SHAPE_S),
-                                theme::FILL_SUBTLE,
+                                theme::bg_hover(),
                             );
                         }
                         icons::paint(
@@ -2954,21 +2950,21 @@ impl PaneViewer<'_> {
                                 Vec2::splat(15.0),
                             ),
                             Icon::Globe,
-                            theme::PRIMARY,
+                            theme::accent(),
                         );
                         ui.painter().text(
                             egui::pos2(row.left() + 26.0, row.center().y),
                             Align2::LEFT_CENTER,
                             "/obj",
                             theme::medium(11.5),
-                            theme::ON_SURFACE,
+                            theme::text_primary(),
                         );
                         ui.painter().text(
                             egui::pos2(row.right() - 10.0, row.center().y),
                             Align2::RIGHT_CENTER,
                             "SOP",
                             theme::micro(),
-                            theme::ON_SURFACE_VARIANT,
+                            theme::text_muted(),
                         );
                         if response.clicked() {
                             *self.selected = None;
@@ -2992,13 +2988,13 @@ impl PaneViewer<'_> {
                                 ui.painter().rect_filled(
                                     row,
                                     CornerRadius::same(theme::SHAPE_S),
-                                    theme::PRIMARY_CONTAINER,
+                                    theme::accent_faint(),
                                 );
                             } else if response.hovered() {
                                 ui.painter().rect_filled(
                                     row,
                                     CornerRadius::same(theme::SHAPE_S),
-                                    theme::FILL_SUBTLE,
+                                    theme::bg_hover(),
                                 );
                             }
                             icons::paint(
@@ -3016,9 +3012,9 @@ impl PaneViewer<'_> {
                                 &title,
                                 theme::body_small(),
                                 if is_selected {
-                                    theme::ON_SURFACE
+                                    theme::text_primary()
                                 } else {
-                                    theme::ON_SURFACE_VARIANT
+                                    theme::text_muted()
                                 },
                             );
                             if is_display {
@@ -3029,7 +3025,7 @@ impl PaneViewer<'_> {
                                 ui.painter().rect_filled(
                                     flag,
                                     CornerRadius::same(2),
-                                    theme::PRIMARY,
+                                    theme::accent(),
                                 );
                             }
                             if response.clicked() {
@@ -3046,12 +3042,12 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new("Empty Network")
                                         .font(theme::title_small())
-                                        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.7)),
+                                        .color(theme::text_muted().gamma_multiply(0.7)),
                                 );
                                 ui.label(
                                     RichText::new("Press Tab to Add Nodes")
                                         .font(theme::body_small())
-                                        .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.5)),
+                                        .color(theme::text_muted().gamma_multiply(0.5)),
                                 );
                             });
                         }
@@ -3071,7 +3067,7 @@ impl PaneViewer<'_> {
                 ui.label(
                     RichText::new("Materials")
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
         });
@@ -3097,12 +3093,12 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("Material Palette")
                                 .font(theme::title_small())
-                                .color(theme::ON_SURFACE),
+                                .color(theme::text_primary()),
                         );
                         ui.label(
                             RichText::new("Click a material to add a Color SOP")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
@@ -3115,9 +3111,9 @@ impl PaneViewer<'_> {
                                     rect,
                                     CornerRadius::same(theme::SHAPE_M),
                                     if hovered {
-                                        theme::SURFACE_CONTAINER
+                                        theme::bg_raised()
                                     } else {
-                                        theme::SURFACE_CONTAINER_LOW
+                                        theme::bg_canvas()
                                     },
                                 );
                                 let swatch = egui::Rect::from_center_size(
@@ -3136,14 +3132,14 @@ impl PaneViewer<'_> {
                                     Align2::CENTER_CENTER,
                                     name,
                                     theme::body_small(),
-                                    theme::ON_SURFACE,
+                                    theme::text_primary(),
                                 );
                                 ui.painter().text(
                                     egui::pos2(rect.center().x, rect.bottom() - 10.0),
                                     Align2::CENTER_CENTER,
                                     "Color SOP",
                                     theme::micro(),
-                                    theme::ON_SURFACE_VARIANT,
+                                    theme::text_muted(),
                                 );
                                 if response.clicked() {
                                     clicked = Some((name, color));
@@ -3253,7 +3249,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(format!("frame {frame:.0}"))
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some((title, kind, cache, resume)) = &setting {
@@ -3265,7 +3261,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(label)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -3290,14 +3286,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{count}"))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &state {
@@ -3306,7 +3302,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("The network cooked with no objects.")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                     None => empty_state(
@@ -3321,14 +3317,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("in order")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_dop {
                     ui.label(
                         RichText::new("Select a DOP Network operator to edit its chain.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -3352,7 +3348,7 @@ impl PaneViewer<'_> {
                             "No microsolver is on. Turn on Gravity, Ripple, Wire or Rigid Body.",
                         )
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                     );
                 }
             });
@@ -3413,7 +3409,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(format!("frame {frame:.0}"))
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some((title, name, cache, resume)) = &setting {
@@ -3427,7 +3423,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(label)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -3455,14 +3451,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{count}"))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &state {
@@ -3471,7 +3467,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("The network cooked with no particles.")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                     None => empty_state(
@@ -3486,14 +3482,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("in order")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_pop {
                     ui.label(
                         RichText::new("Select a POP Network operator to edit its chain.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -3517,7 +3513,7 @@ impl PaneViewer<'_> {
                             "No POP node is on. Turn on Birth, Emit velocity, Force or Age.",
                         )
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                     );
                 }
             });
@@ -3573,7 +3569,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(format!("frame {frame:.0}"))
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some((title, cache, resume)) = &setting {
@@ -3585,7 +3581,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(label)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -3615,14 +3611,14 @@ impl PaneViewer<'_> {
                             "{tets} tets · {nodes} nodes · {pinned} pinned · {substeps} substeps"
                         ))
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &state {
@@ -3631,7 +3627,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("The network cooked with no bodies.")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                     None => empty_state(
@@ -3646,14 +3642,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("in order")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_fem {
                     ui.label(
                         RichText::new("Select a FEM Network operator to edit its chain.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -3677,7 +3673,7 @@ impl PaneViewer<'_> {
                             "No FEM node is on. Turn on Tetrahedralize, Gravity, Elastic or Integrate.",
                         )
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                     );
                 }
             });
@@ -3716,7 +3712,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("VOP network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = match &report {
@@ -3734,7 +3730,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
@@ -3745,7 +3741,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{title} · bind {bind}"))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -3760,14 +3756,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("per point, from the last cook")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &report {
@@ -3782,14 +3778,14 @@ impl PaneViewer<'_> {
                                     output.samples.join("  ")
                                 ))
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE),
+                                .color(theme::text_primary()),
                             );
                         }
                         if report.outputs.is_empty() {
                             ui.label(
                                 RichText::new("The graph writes no attribute yet.")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                     }
@@ -3806,14 +3802,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes", graph.nodes.len()))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_vop {
                     ui.label(
                         RichText::new("Select a VOP Network operator to edit its graph.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -3848,7 +3844,7 @@ impl PaneViewer<'_> {
                                 node.output_kind().label()
                             ))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                     });
                 }
@@ -3859,7 +3855,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("type and parameters")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let selected_id = self.vop_selected;
@@ -3871,7 +3867,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{}  ·  out {}", node.kind, output.label()))
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     if let Some(kind) = node.kind_of() {
                         let names = kind.input_names();
@@ -3895,7 +3891,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(format!("{} ({})", names[slot], socket.label()))
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 egui::ComboBox::from_id_salt(("vop-in", selected_id, slot))
                                     .selected_text(match current {
@@ -3931,7 +3927,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -3975,7 +3971,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} is not a VOP node kind", node.kind))
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                     if ui.button("Delete node").clicked() {
@@ -3985,7 +3981,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("The graph is empty. Add a node below.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for (slot, source) in wires {
@@ -4032,7 +4028,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("attribute names, f@ or v@ or c@ for a forced type")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let entries: Vec<(u32, String)> = graph
@@ -4143,7 +4139,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("CHOP network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = match &report {
@@ -4164,14 +4160,14 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
                     ui.label(
                         RichText::new(title)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -4186,14 +4182,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("channels, from the last cook")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &report {
@@ -4209,14 +4205,14 @@ impl PaneViewer<'_> {
                                     output.samples.join("  ")
                                 ))
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE),
+                                .color(theme::text_primary()),
                             );
                         }
                         if report.outputs.is_empty() {
                             ui.label(
                                 RichText::new("The graph has no output channel.")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         // Every sample of the first channel, as numbers.
@@ -4234,7 +4230,7 @@ impl PaneViewer<'_> {
                                     numbers.join(" ")
                                 ))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                             );
                         }
                     }
@@ -4252,14 +4248,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_chop {
                     ui.label(
                         RichText::new("Select a CHOP Network operator to edit its graph.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -4290,7 +4286,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} · {}", wires, node.channel_name()))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                 }
@@ -4301,7 +4297,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("type, name and values")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let selected_id = self.chop_selected;
@@ -4314,14 +4310,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{}  ·  {}", node.kind, node.channel_name()))
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     if let Some(kind) = node.kind_of() {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Channel name")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             let mut name = node.name.clone();
                             if ui
@@ -4340,7 +4336,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new("Keyframes")
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 let mut text = node.text.clone();
                                 if ui
@@ -4375,7 +4371,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(names[slot])
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 egui::ComboBox::from_id_salt(("chop-in", selected_id, slot))
                                     .selected_text(match current {
@@ -4410,7 +4406,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -4454,7 +4450,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} is not a CHOP node kind", node.kind))
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                     if ui.button("Delete node").clicked() {
@@ -4464,7 +4460,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("The graph is empty. Add a node below.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for (slot, source) in wires {
@@ -4519,7 +4515,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("the node whose channels leave the network")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
@@ -4550,7 +4546,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("read with ch(\"name\") in a parameter expression")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let exports = chop::exports();
@@ -4558,7 +4554,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("No network has published a channel yet.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for entry in &exports {
@@ -4572,7 +4568,7 @@ impl PaneViewer<'_> {
                                 entry.node
                             ))
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                         );
                     }
                 }
@@ -4644,7 +4640,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("Material network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = format!(
@@ -4657,14 +4653,14 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
                     ui.label(
                         RichText::new(title)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -4679,7 +4675,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("a sphere shaded with this material")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(preview) = &preview {
@@ -4718,7 +4714,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
 
@@ -4729,14 +4725,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_mat {
                     ui.label(
                         RichText::new("Select a Material Network operator to edit its graph.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -4767,7 +4763,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} · {}", wires, node.label()))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                 }
@@ -4778,7 +4774,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("type, name, wires and values")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let selected_id = self.mat_selected;
@@ -4790,14 +4786,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{}  ·  {}", node.kind, node.label()))
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     if let Some(kind) = node.kind_of() {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Name")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             let mut name = node.name.clone();
                             if ui
@@ -4830,7 +4826,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(names[slot])
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 egui::ComboBox::from_id_salt(("mat-in", selected_id, slot))
                                     .selected_text(match current {
@@ -4865,7 +4861,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -4927,12 +4923,12 @@ impl PaneViewer<'_> {
                                     ui.label(
                                         RichText::new("Value at the preview point")
                                             .font(theme::label_small())
-                                            .color(theme::ON_SURFACE_VARIANT),
+                                            .color(theme::text_muted()),
                                     );
                                     ui.label(
                                         RichText::new(text)
                                             .font(theme::body_small())
-                                            .color(theme::ON_SURFACE),
+                                            .color(theme::text_primary()),
                                     );
                                 });
                             }
@@ -4941,7 +4937,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} is not a shading node kind", node.kind))
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                     if ui.button("Delete node").clicked() {
@@ -4951,7 +4947,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("The graph is empty. Add a node below.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for (slot, source) in wires {
@@ -5003,7 +4999,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("the node that answers the surface")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
@@ -5061,7 +5057,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("TOP network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = match &cook {
@@ -5079,14 +5075,14 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
                     ui.label(
                         RichText::new(title)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -5100,7 +5096,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("Select a TOP Network operator to see its work items.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 ui.horizontal(|ui| {
@@ -5109,8 +5105,8 @@ impl PaneViewer<'_> {
                         let counts = cook.counts();
                         for (index, state) in top::State::ALL.iter().enumerate() {
                             let color = match state {
-                                top::State::Failed => theme::ERROR,
-                                _ => theme::ON_SURFACE_VARIANT,
+                                top::State::Failed => theme::down(),
+                                _ => theme::text_muted(),
                             };
                             ui.label(
                                 RichText::new(format!("{} {}", state.name(), counts[index]))
@@ -5124,7 +5120,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("cache {cache}"))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     if ui.button("Cook").clicked() && is_top {
                         match top::cook(&graph, &top::Options::run(&cache)) {
@@ -5157,7 +5153,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(&self.top_message)
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 });
@@ -5174,9 +5170,9 @@ impl PaneViewer<'_> {
                             item.index
                         );
                         let color = match item.state {
-                            top::State::Failed => theme::ERROR,
-                            top::State::Cached => theme::ON_SURFACE_VARIANT,
-                            _ => theme::ON_SURFACE,
+                            top::State::Failed => theme::down(),
+                            top::State::Cached => theme::text_muted(),
+                            _ => theme::text_primary(),
                         };
                         if ui
                             .selectable_label(
@@ -5195,7 +5191,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("state, frame, attributes and files")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                     if let Some(item) = cook.item(self.top_selected) {
@@ -5210,20 +5206,20 @@ impl PaneViewer<'_> {
                                 item.index
                             ))
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                         );
                         if let Some(exit) = item.exit {
                             ui.label(
                                 RichText::new(format!("exit code {exit}"))
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         if !item.log.is_empty() {
                             ui.label(
                                 RichText::new(&item.log)
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         ui.label(
@@ -5236,19 +5232,19 @@ impl PaneViewer<'_> {
                                     .join(" ")
                             ))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                         for (name, value) in &item.attributes {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(name)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 ui.label(
                                     RichText::new(value.as_text())
                                         .font(theme::body_small())
-                                        .color(theme::ON_SURFACE),
+                                        .color(theme::text_primary()),
                                 );
                             });
                         }
@@ -5256,14 +5252,14 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new(file)
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                     } else {
                         ui.label(
                             RichText::new("no item selected")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 }
@@ -5275,7 +5271,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes · output {output}", graph.nodes.len()))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 for node in &graph.nodes {
@@ -5303,7 +5299,7 @@ impl PaneViewer<'_> {
                                 self.top_node == node.id,
                                 RichText::new(format!("{}  {}", node.id, node.label()))
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE),
+                                    .color(theme::text_primary()),
                             )
                             .clicked()
                         {
@@ -5312,7 +5308,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{wires}{tag}"))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                 }
@@ -5329,7 +5325,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new(kind.name())
                                     .font(theme::medium(12.0))
-                                    .color(theme::ON_SURFACE),
+                                    .color(theme::text_primary()),
                             );
                         });
                         let mut working = node.clone();
@@ -5338,7 +5334,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new("Name")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             if ui
                                 .add(
@@ -5370,7 +5366,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 if ui
                                     .add(
@@ -5392,7 +5388,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -5524,7 +5520,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("COP network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = match &report {
@@ -5542,14 +5538,14 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
                     ui.label(
                         RichText::new(title)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -5575,7 +5571,7 @@ impl PaneViewer<'_> {
                                 planes
                             ))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                     }
                 });
@@ -5583,7 +5579,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &image {
@@ -5648,13 +5644,13 @@ impl PaneViewer<'_> {
                                     }
                                 ))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE),
+                                .color(theme::text_primary()),
                             );
                         } else {
                             ui.label(
                                 RichText::new("hover the picture to read a pixel")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                     }
@@ -5672,7 +5668,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("min, max and mean of every plane")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                     for plane in &report.planes {
@@ -5682,14 +5678,14 @@ impl PaneViewer<'_> {
                                 plane.name, plane.min, plane.max, plane.mean
                             ))
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                         );
                     }
                     for write in &report.writes {
                         ui.label(
                             RichText::new(format!("wrote {write}"))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 }
@@ -5701,14 +5697,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_cop {
                     ui.label(
                         RichText::new("Select a COP Network operator to edit its graph.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -5739,7 +5735,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} · {}", wires, node.label()))
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                 }
@@ -5750,7 +5746,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("type, name, path and values")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let selected_id = self.cop_selected;
@@ -5763,14 +5759,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{}  ·  {}", node.kind, node.label()))
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     if let Some(kind) = node.kind_of() {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Name")
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                             let mut name = node.name.clone();
                             if ui
@@ -5789,7 +5785,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 let mut current = node.text.clone();
                                 let hint = if kind == cop::CopKind::Subnet {
@@ -5829,7 +5825,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(names[slot])
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 egui::ComboBox::from_id_salt(("cop-in", selected_id, slot))
                                     .selected_text(match current {
@@ -5864,7 +5860,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -5908,7 +5904,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} is not a COP node kind", node.kind))
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                     if ui.button("Delete node").clicked() {
@@ -5918,7 +5914,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("The graph is empty. Add a node below.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for (slot, source) in wires {
@@ -5974,7 +5970,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("the node whose picture leaves the network")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
@@ -6036,7 +6032,7 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new("LOP network")
                     .font(theme::medium(12.0))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(6.0);
             let summary = match &report {
@@ -6053,14 +6049,14 @@ impl PaneViewer<'_> {
             ui.label(
                 RichText::new(summary)
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(title) = &title {
                     ui.label(
                         RichText::new(title)
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -6075,14 +6071,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("the composed prims, strongest opinion first")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if let Some(error) = &error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
-                            .color(theme::ERROR),
+                            .color(theme::down()),
                     );
                 }
                 match &report {
@@ -6092,7 +6088,7 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new("The stage has no prims yet.")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         for (index, prim) in report.summaries.iter().enumerate() {
@@ -6122,21 +6118,21 @@ impl PaneViewer<'_> {
                             ui.label(
                                 RichText::new(format!("{} ({})", prim.path, prim.kind))
                                     .font(theme::label_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         });
                         if prim.attributes.is_empty() {
                             ui.label(
                                 RichText::new("This prim carries no attributes.")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         for (name, value) in &prim.attributes {
                             ui.label(
                                 RichText::new(format!("{name} = {value}"))
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE),
+                                    .color(theme::text_primary()),
                             );
                         }
                     }
@@ -6149,14 +6145,14 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(format!("{} nodes · output {}", graph.nodes.len(), output))
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 if !is_lop {
                     ui.label(
                         RichText::new("Select a LOP Network operator to edit its graph.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     return;
                 }
@@ -6192,7 +6188,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(wires)
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                 }
@@ -6203,7 +6199,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("type and parameters")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let selected_id = self.lop_selected;
@@ -6215,7 +6211,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new(node.kind.clone())
                             .font(theme::medium(12.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                     if let Some(kind) = node.kind_of() {
                         let string_fields: [(usize, &str, String); 3] = [
@@ -6232,7 +6228,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 if has_choice {
                                     let options = [
@@ -6267,7 +6263,7 @@ impl PaneViewer<'_> {
                                             "nested graph"
                                         })
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                     );
                                 } else {
                                     let mut text = current.clone();
@@ -6293,7 +6289,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new("Token value")
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 let mut text = node.value.clone();
                                 if ui
@@ -6327,7 +6323,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(names[slot])
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 egui::ComboBox::from_id_salt(("lop-in", selected_id, slot))
                                     .selected_text(match current {
@@ -6362,7 +6358,7 @@ impl PaneViewer<'_> {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
@@ -6406,7 +6402,7 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new(format!("{} is not a LOP node kind", node.kind))
                                 .font(theme::body_small())
-                                .color(theme::ERROR),
+                                .color(theme::down()),
                         );
                     }
                     if ui.button("Delete node").clicked() {
@@ -6416,7 +6412,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("The graph is empty. Add a node below.")
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
                 for (slot, source) in wires {
@@ -6472,7 +6468,7 @@ impl PaneViewer<'_> {
                     ui.label(
                         RichText::new("the stage that leaves the network")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
@@ -6504,14 +6500,14 @@ impl PaneViewer<'_> {
                         ui.label(
                             RichText::new("the text written to .usda")
                                 .font(theme::label_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     });
                     let head: Vec<&str> = report.flat_text.lines().take(40).collect();
                     ui.label(
                         RichText::new(head.join("\n"))
                             .font(theme::mono(11.0))
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                 }
             });
@@ -6543,7 +6539,7 @@ fn tet_table(ui: &mut egui::Ui, state: &fem::FemState) {
                 ui.label(
                     RichText::new(header)
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             ui.end_row();
@@ -6565,7 +6561,7 @@ fn tet_table(ui: &mut egui::Ui, state: &fem::FemState) {
                     ui.label(
                         RichText::new(cell)
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                 }
                 ui.end_row();
@@ -6583,7 +6579,7 @@ fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
                 ui.label(
                     RichText::new(header)
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             ui.end_row();
@@ -6602,7 +6598,7 @@ fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
                     ui.label(
                         RichText::new(cell)
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                 }
                 ui.end_row();
@@ -6620,7 +6616,7 @@ fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
                 ui.label(
                     RichText::new(header)
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             ui.end_row();
@@ -6644,7 +6640,7 @@ fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
                     ui.label(
                         RichText::new(cell)
                             .font(theme::body_small())
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                 }
                 ui.end_row();
@@ -6658,11 +6654,11 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, theme::TOOLBAR_HEIGHT), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+        .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        Stroke::new(1.0, theme::border_subtle()),
     );
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -6682,7 +6678,7 @@ pub(crate) fn disabled_icon(ui: &mut egui::Ui, icon: Icon, tooltip: &str) {
         ui.painter(),
         egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
         icon,
-        theme::ON_SURFACE_VARIANT.gamma_multiply(0.34),
+        theme::text_muted().gamma_multiply(0.34),
     );
     response.on_hover_text(tooltip);
 }
@@ -6691,7 +6687,7 @@ fn rail_rule(ui: &mut egui::Ui) {
     ui.add_space(5.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 1.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+        .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
     ui.add_space(5.0);
 }
 
@@ -6700,11 +6696,11 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
         rect,
         CornerRadius::same(theme::SHAPE_M),
         if interactive {
-            theme::SURFACE_CONTAINER_LOW
+            theme::bg_hover()
         } else {
-            theme::SURFACE_CONTAINER
+            theme::bg_raised()
         },
-        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
@@ -6712,7 +6708,7 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
         Align2::LEFT_CENTER,
         text,
         theme::body_small(),
-        theme::ON_SURFACE,
+        theme::text_primary(),
     );
     icons::paint(
         ui.painter(),
@@ -6721,7 +6717,7 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
             Vec2::splat(12.0),
         ),
         Icon::ChevronDown,
-        theme::ON_SURFACE_VARIANT,
+        theme::text_muted(),
     );
 }
 
@@ -6743,18 +6739,18 @@ fn path_pill(
         rect,
         CornerRadius::same(theme::SHAPE_M),
         if hovered {
-            theme::FIELD_HOVER
+            theme::bg_hover()
         } else {
-            theme::FIELD_BG
+            theme::bg_sunken()
         },
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     icons::paint(
         ui.painter(),
         egui::Rect::from_center_size(rect.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(14.0)),
         Icon::Tree,
-        theme::ON_SURFACE_VARIANT,
+        theme::text_muted(),
     );
     let text = truncate_middle(&label, 30);
     ui.painter().text(
@@ -6762,7 +6758,7 @@ fn path_pill(
         Align2::LEFT_CENTER,
         text,
         theme::mono(10.0),
-        theme::ON_SURFACE,
+        theme::text_primary(),
     );
     icons::paint(
         ui.painter(),
@@ -6771,7 +6767,7 @@ fn path_pill(
             Vec2::splat(12.0),
         ),
         Icon::ChevronDown,
-        theme::ON_SURFACE_VARIANT,
+        theme::text_muted(),
     );
     let response = response.on_hover_text(label);
     egui::Popup::menu(&response)
@@ -6790,7 +6786,7 @@ fn node_finder(ui: &mut egui::Ui, graph: &mut Graph, selected: &mut Option<NodeI
     ui.label(
         RichText::new("Operators")
             .font(theme::label_small())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
     ui.add_space(2.0);
     ui.add(
@@ -6833,7 +6829,7 @@ fn node_finder(ui: &mut egui::Ui, graph: &mut Graph, selected: &mut Option<NodeI
                 "No matching operators"
             })
             .font(theme::body_small())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
         );
     }
 }
@@ -6844,11 +6840,11 @@ fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
         Vec2::new(ui.available_width(), 32.0),
     );
     ui.painter()
-        .rect_filled(row, CornerRadius::same(0), theme::SURFACE);
+        .rect_filled(row, CornerRadius::same(0), theme::bg_surface());
     ui.painter().hline(
         row.x_range(),
         row.bottom(),
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        Stroke::new(1.0, theme::border_subtle()),
     );
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -6861,7 +6857,7 @@ fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
                 ui.label(
                     RichText::new("Add Operator")
                         .font(theme::label_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
                 egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
                     for kind in NodeKind::all() {
@@ -6969,12 +6965,12 @@ fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
                 ui.label(
                     RichText::new("Network")
                         .font(theme::label_medium())
-                        .color(theme::ON_SURFACE),
+                        .color(theme::text_primary()),
                 );
                 ui.label(
                     RichText::new("Tab or right-click adds an operator. Drag output ports into inputs to connect. Double-click sets display.")
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -6999,17 +6995,17 @@ fn pane_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = Stroke::NONE;
-        widgets.hovered.weak_bg_fill = theme::FILL_SUBTLE;
-        widgets.hovered.bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.weak_bg_fill = theme::bg_hover();
+        widgets.hovered.bg_fill = theme::bg_hover();
         widgets.hovered.bg_stroke = Stroke::NONE;
-        widgets.active.weak_bg_fill = theme::FILL_NORMAL;
-        widgets.active.bg_fill = theme::FILL_NORMAL;
+        widgets.active.weak_bg_fill = theme::bg_pressed();
+        widgets.active.bg_fill = theme::bg_pressed();
         widgets.active.bg_stroke = Stroke::NONE;
         ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
         ui.menu_button(
             RichText::new(label)
                 .font(theme::body_small())
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 add(ui)
@@ -7103,7 +7099,7 @@ fn empty_state(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let painter = ui.painter_at(rect);
-    let color = theme::ON_SURFACE_VARIANT.gamma_multiply(0.9);
+    let color = theme::text_muted().gamma_multiply(0.9);
     let glyph = if title.contains("Network") || title.contains("Operator") {
         Icon::Group
     } else if title.contains("Composite") || title.contains("Motion") {
@@ -7122,7 +7118,7 @@ fn empty_state(ui: &mut egui::Ui, title: &str, subtitle: &str) {
             Vec2::splat(24.0),
         ),
         glyph,
-        theme::ON_SURFACE_VARIANT.gamma_multiply(0.4),
+        theme::text_muted().gamma_multiply(0.4),
     );
     if subtitle.is_empty() {
         painter.text(
@@ -7154,7 +7150,7 @@ fn spreadsheet_header(ui: &mut egui::Ui, title: &str) {
     ui.label(
         RichText::new(title)
             .font(theme::label_small())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
 }
 
@@ -7162,7 +7158,7 @@ fn spreadsheet_value(ui: &mut egui::Ui, value: &str) {
     ui.label(
         RichText::new(value)
             .font(theme::mono(9.5))
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
 }
 
@@ -7256,7 +7252,7 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 geometry.point_count()
                             ))
                             .font(theme::micro())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                     }
                 });
@@ -7338,7 +7334,7 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                         ui.label(
                             RichText::new(format!("Showing {shown} of {corner_count} vertices",))
                                 .font(theme::micro())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 });
@@ -7392,7 +7388,7 @@ fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
                         ui.label(
                             RichText::new(format!("Showing {shown} of {} edges", edges.len()))
                                 .font(theme::micro())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 });
@@ -7417,7 +7413,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ui.label(
                                     RichText::new(title)
                                         .font(theme::label_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                             }
                             ui.end_row();
@@ -7432,7 +7428,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                     ui.label(
                                         RichText::new(value)
                                             .font(theme::mono(9.5))
-                                            .color(theme::ON_SURFACE_VARIANT),
+                                            .color(theme::text_muted()),
                                     );
                                 }
                                 ui.end_row();
@@ -7446,7 +7442,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 geometry.tri_count()
                             ))
                             .font(theme::micro())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                         );
                     }
                 });
@@ -7463,7 +7459,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
             ui.label(
                 RichText::new("Geometry Detail")
                     .font(theme::title_small())
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(8.0);
             let attribute_names = geometry.attributes.names();
@@ -7471,14 +7467,14 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                 ui.label(
                     RichText::new(format!("Attributes  {}", attribute_names.join(", ")))
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             for (name, members) in &geometry.groups.points {
                 ui.label(
                     RichText::new(format!("Group  {name}  ·  {} points", members.len()))
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             let vertex_attributes = geometry.vertex_attributes.names();
@@ -7489,7 +7485,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         vertex_attributes.join(", ")
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             for (name, members) in &geometry.vertex_groups.corners {
@@ -7499,14 +7495,14 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         members.len()
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             for (name, members) in &geometry.edge_groups.edges {
                 ui.label(
                     RichText::new(format!("Edge group  {name}  ·  {} edges", members.len()))
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 );
             }
             let prim_attributes = geometry.prim_attributes.names();
@@ -7517,7 +7513,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         prim_attributes.join(", ")
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             let detail_attributes = geometry.detail_attributes.names();
@@ -7528,7 +7524,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         detail_attributes.join(", ")
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             for (name, members) in &geometry.prim_groups {
@@ -7538,7 +7534,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         members.len()
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             for (name, value) in [
@@ -7578,13 +7574,13 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                         egui::Label::new(
                             RichText::new(name)
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         ),
                     );
                     ui.label(
                         RichText::new(value)
                             .font(theme::mono(10.0))
-                            .color(theme::ON_SURFACE),
+                            .color(theme::text_primary()),
                     );
                 });
                 ui.add_space(4.0);
@@ -7618,12 +7614,12 @@ fn channel_label(kind: NodeKind, channel: u32) -> String {
 fn axis_gizmo(ui: &egui::Ui, rect: egui::Rect) {
     let center = rect.left_bottom() + Vec2::new(30.0, -32.0);
     let painter = ui.painter_at(rect);
-    painter.circle_filled(center, 22.0, theme::SURFACE_CONTAINER_LOW);
-    painter.circle_stroke(center, 22.0, Stroke::new(1.0, theme::BORDER_SUBTLE));
+    painter.circle_filled(center, 22.0, theme::bg_raised());
+    painter.circle_stroke(center, 22.0, Stroke::new(1.0, theme::border_subtle()));
     let axes = [
-        (Vec2::new(13.5, 5.5), theme::ERROR, "X"),
-        (Vec2::new(0.0, -14.5), theme::SUCCESS, "Y"),
-        (Vec2::new(-10.5, 8.5), theme::PRIMARY, "Z"),
+        (Vec2::new(13.5, 5.5), theme::down(), "X"),
+        (Vec2::new(0.0, -14.5), theme::up(), "Y"),
+        (Vec2::new(-10.5, 8.5), theme::accent(), "Z"),
     ];
     for (vector, color, label) in axes {
         let end = center + vector;

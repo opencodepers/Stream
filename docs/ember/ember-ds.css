@@ -1,0 +1,65 @@
+/* Ember DS 1.0.0 — generated from tokens.json. No gradients; borders before shadows. */
+:root {
+  --space-0: 0px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --size-target: 24px;
+  --size-row-dense: 28px;
+  --size-row-comfortable: 36px;
+  --size-control-dense: 28px;
+  --size-control-comfortable: 32px;
+  --size-panel-min: 200px;
+  --size-panel-max: 480px;
+}
+.light, :root {
+  --color-bg-canvas: oklch(0.9641 0.0041 91.45);
+  --color-bg-surface: oklch(1.0000 0.0000 89.88);
+  --color-bg-raised: oklch(0.9823 0.0029 84.56);
+  --color-bg-overlay: oklch(1.0000 0.0000 89.88);
+  --color-bg-sunken: oklch(0.9307 0.0055 95.10);
+  --color-bg-hover: oklch(0.9488 0.0054 95.10);
+  --color-border-subtle: oklch(0.8883 0.0084 91.49);
+  --color-border-strong: oklch(0.7790 0.0100 93.60);
+  --color-text-primary: oklch(0.2299 0.0065 258.36);
+  --color-text-secondary: oklch(0.3804 0.0158 255.61);
+  --color-text-muted: oklch(0.4461 0.0193 254.04);
+  --color-text-disabled: oklch(0.5038 0.0201 256.34);
+  --color-accent-default: oklch(0.2299 0.0065 258.36);
+  --color-accent-text: oklch(1.0000 0.0000 89.88);
+  --color-accent-faint: oklch(0.9307 0.0055 95.10);
+  --color-status-up: oklch(0.4923 0.1112 155.02);
+  --color-status-down: oklch(0.5161 0.1649 21.03);
+  --color-status-warning: oklch(0.4849 0.1003 74.30);
+  --color-status-info: oklch(0.4829 0.1156 255.13);
+}
+.dark {
+  --color-bg-canvas: oklch(0.1820 0.0044 264.46);
+  --color-bg-surface: oklch(0.2126 0.0067 258.37);
+  --color-bg-raised: oklch(0.2421 0.0089 255.59);
+  --color-bg-overlay: oklch(0.2718 0.0102 260.70);
+  --color-bg-sunken: oklch(0.1588 0.0045 264.44);
+  --color-bg-hover: oklch(0.3037 0.0122 258.37);
+  --color-border-subtle: oklch(0.2997 0.0123 258.37);
+  --color-border-strong: oklch(0.3921 0.0172 258.37);
+  --color-text-primary: oklch(0.9640 0.0029 264.54);
+  --color-text-secondary: oklch(0.8346 0.0094 258.34);
+  --color-text-muted: oklch(0.7549 0.0133 255.52);
+  --color-text-disabled: oklch(0.6935 0.0167 257.22);
+  --color-accent-default: oklch(0.9210 0.0075 260.73);
+  --color-accent-text: oklch(0.1820 0.0044 264.46);
+  --color-accent-faint: oklch(0.2804 0.0119 264.36);
+  --color-status-up: oklch(0.7544 0.1269 155.33);
+  --color-status-down: oklch(0.7195 0.1401 17.92);
+  --color-status-warning: oklch(0.8005 0.1111 78.25);
+  --color-status-info: oklch(0.7258 0.1058 255.54);
+}

@@ -228,6 +228,7 @@ enum Action {
     RepeatTool,
     DisplayOptions,
     ToggleLoop,
+    ToggleTheme,
     OpenPane(Pane),
     ResetLayout,
 }
@@ -1095,6 +1096,14 @@ impl App {
             }
             Action::DisplayOptions => self.display_options = !self.display_options,
             Action::ToggleLoop => self.loop_playback = !self.loop_playback,
+            Action::ToggleTheme => {
+                theme::toggle();
+                theme::apply(ctx);
+                self.notify(
+                    ctx,
+                    format!("{} theme", if theme::dark() { "Dark" } else { "Light" }),
+                );
+            }
             Action::FrameGeometry => {
                 self.reframe();
                 self.notify(ctx, "Framed the display geometry");
@@ -1165,6 +1174,14 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if ctx.memory(|memory| memory.focused().is_some()) {
             return false;
+        }
+        // Ctrl+Shift+T switches between the dark and the light Ember theme.
+        if ctx.input(|input| {
+            input.modifiers.command
+                && input.modifiers.shift
+                && input.key_pressed(egui::Key::T)
+        }) {
+            return self.apply(ctx, Action::ToggleTheme);
         }
         let mut mutated = false;
         let (
@@ -1507,7 +1524,7 @@ impl App {
         egui::Window::new(
             RichText::new("Display options")
                 .font(theme::headline_small())
-                .color(theme::ON_SURFACE),
+                .color(theme::text_primary()),
         )
         .id(egui::Id::unique("display-options"))
         .open(&mut open)
@@ -1517,15 +1534,15 @@ impl App {
         .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 56.0))
         .frame(
             egui::Frame::new()
-                .fill(theme::SURFACE_CONTAINER)
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(14)),
+                .fill(theme::bg_overlay())
+                .corner_radius(egui::CornerRadius::same(theme::SHAPE_XL))
+                .inner_margin(egui::Margin::same(16)),
         )
         .show(ctx, |ui| {
             ui.label(
                 RichText::new("View")
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.checkbox(&mut self.viewport.wireframe, "Wireframe");
             ui.checkbox(&mut self.viewport.grid, "Ground grid");
@@ -1534,7 +1551,7 @@ impl App {
             ui.label(
                 RichText::new("Playback")
                     .font(theme::label_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             ui.checkbox(&mut self.loop_playback, "Loop playback");
             ui.horizontal(|ui| {
@@ -1587,7 +1604,7 @@ impl App {
         egui::Window::new(
             RichText::new("Parameters")
                 .font(theme::headline_small())
-                .color(theme::ON_SURFACE),
+                .color(theme::text_primary()),
         )
         .id(egui::Id::unique("floating-parameters"))
         .open(&mut open)
@@ -1603,8 +1620,8 @@ impl App {
         ))
         .frame(
             egui::Frame::new()
-                .fill(theme::SURFACE_CONTAINER)
-                .corner_radius(egui::CornerRadius::same(10))
+                .fill(theme::bg_overlay())
+                .corner_radius(egui::CornerRadius::same(theme::SHAPE_XL))
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ctx, |ui| mutated |= self.floating_parameters_body(ui));
@@ -1619,7 +1636,7 @@ impl App {
             ui.label(
                 RichText::new("No operator selected")
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
             );
             return false;
         };
@@ -1652,7 +1669,7 @@ impl App {
         ui.label(
             RichText::new(&path)
                 .font(theme::mono(9.5))
-                .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.72)),
+                .color(theme::text_muted().gamma_multiply(0.72)),
         );
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -1766,12 +1783,12 @@ impl App {
             ui.label(
                 RichText::new("Stream")
                     .font(theme::semibold(12.5))
-                    .color(theme::ON_SURFACE),
+                    .color(theme::text_primary()),
             );
             ui.add_space(7.0);
             let (brand_rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
             ui.painter()
-                .rect_filled(brand_rule, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+                .rect_filled(brand_rule, CornerRadius::same(0), theme::border_subtle());
             ui.add_space(6.0);
 
             top_menu(ui, "File", |ui| {
@@ -1941,6 +1958,16 @@ impl App {
                     action = Some(Action::RepeatTool);
                     ui.close();
                 }
+                theme::divider(ui);
+                let theme_label = if theme::dark() {
+                    "Switch to light theme"
+                } else {
+                    "Switch to dark theme"
+                };
+                if theme::menu_item_shortcut(ui, theme_label, "Ctrl Shift T") {
+                    action = Some(Action::ToggleTheme);
+                    ui.close();
+                }
             });
             top_menu(ui, "Assets", |ui| {
                 if theme::menu_item_shortcut(ui, "Add File SOP", "") {
@@ -1989,7 +2016,7 @@ impl App {
                     ui.label(
                         RichText::new("Panes")
                             .font(theme::label_small())
-                            .color(theme::ON_SURFACE_VARIANT),
+                            .color(theme::text_muted()),
                     );
                     ui.add_space(2.0);
                     for pane in Pane::ALL {
@@ -2100,7 +2127,7 @@ impl App {
                                     ui.label(
                                         RichText::new("Contexts")
                                             .font(theme::label_small())
-                                            .color(theme::ON_SURFACE_VARIANT),
+                                            .color(theme::text_muted()),
                                     );
                                     for (index, label) in shelf::CONTEXTS.iter().enumerate() {
                                         if theme::menu_item(ui, label) {
@@ -2146,11 +2173,11 @@ impl App {
     fn timeline_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
         let rect = ui.max_rect();
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(0), theme::SURFACE);
+            .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
         ui.painter().hline(
             rect.x_range(),
             rect.top(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
 
         let key_frames = self.key_frames();
@@ -2255,7 +2282,7 @@ impl App {
                             if keys == 1 { "" } else { "s" }
                         ))
                         .font(theme::micro())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                     );
                 });
             },
@@ -2323,7 +2350,7 @@ impl App {
         ui.painter().hline(
             rect.x_range(),
             rect.top(),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -2334,7 +2361,7 @@ impl App {
                 egui::Label::new(
                     RichText::new(&self.hint)
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 )
                 .truncate(),
             );
@@ -2343,7 +2370,7 @@ impl App {
                 ui.label(
                     RichText::new(crate::python::short_status())
                         .font(theme::body_small())
-                        .color(theme::ON_SURFACE_VARIANT),
+                        .color(theme::text_muted()),
                 )
                 .on_hover_text(crate::python::status_text());
                 ui.add_space(8.0);
@@ -2356,7 +2383,7 @@ impl App {
                             if count == 1 { "" } else { "s" }
                         ))
                         .font(theme::body_small())
-                        .color(theme::PRIMARY),
+                        .color(theme::accent()),
                     );
                     ui.add_space(4.0);
                 }
@@ -2387,14 +2414,14 @@ impl App {
         egui::Window::new(
             RichText::new(self.prompt.mode.title())
                 .font(theme::headline_small())
-                .color(theme::ON_SURFACE),
+                .color(theme::text_primary()),
         )
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
             egui::Frame::new()
-                .fill(theme::SURFACE_CONTAINER)
+                .fill(theme::bg_overlay())
                 .corner_radius(CornerRadius::same(theme::SHAPE_XL))
                 .inner_margin(Margin::same(24))
                 .shadow(theme::elevation3()),
@@ -2409,7 +2436,7 @@ impl App {
                     "Path relative to the working directory"
                 })
                 .font(theme::body_medium())
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
             );
             ui.add_space(8.0);
             theme::text_field(ui, &mut self.prompt.path, self.prompt.mode.hint());
@@ -2454,7 +2481,7 @@ impl App {
                         ui.label(
                             RichText::new("more samples give a cleaner still")
                                 .font(theme::body_small())
-                                .color(theme::ON_SURFACE_VARIANT),
+                                .color(theme::text_muted()),
                         );
                     }
                 });
@@ -2482,7 +2509,7 @@ impl App {
                             ui.label(
                                 RichText::new("No PNG or PPM files in this folder")
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE_VARIANT),
+                                    .color(theme::text_muted()),
                             );
                         }
                         for file in files {
@@ -2502,7 +2529,7 @@ impl App {
                         crate::import::FORMAT_HINT
                     ))
                     .font(theme::body_small())
-                    .color(theme::ON_SURFACE_VARIANT),
+                    .color(theme::text_muted()),
                 );
             }
             if let Some(error) = &self.prompt.error {
@@ -2510,7 +2537,7 @@ impl App {
                 ui.label(
                     RichText::new(error)
                         .font(theme::body_small())
-                        .color(theme::ERROR),
+                        .color(theme::down()),
                 );
             }
             ui.add_space(18.0);
@@ -2971,8 +2998,8 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme::SURFACE_CONTAINER_HIGH)
-                    .stroke(Stroke::new(2.0, theme::PRIMARY))
+                    .fill(theme::bg_overlay())
+                    .stroke(Stroke::new(2.0, theme::accent()))
                     .corner_radius(CornerRadius::same(theme::SHAPE_XL))
                     .inner_margin(Margin::same(22))
                     .shadow(theme::elevation3())
@@ -2986,12 +3013,12 @@ impl App {
                                 ui.label(
                                     RichText::new("Drop to import")
                                         .font(theme::title_small())
-                                        .color(theme::ON_SURFACE),
+                                        .color(theme::text_primary()),
                                 );
                                 ui.label(
                                     RichText::new(crate::import::FORMAT_HINT)
                                         .font(theme::body_small())
-                                        .color(theme::ON_SURFACE_VARIANT),
+                                        .color(theme::text_muted()),
                                 );
                             });
                         });
@@ -3013,8 +3040,8 @@ impl App {
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -118.0))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(theme::SURFACE_CONTAINER)
-                    .stroke(Stroke::new(1.0, theme::OUTLINE_VARIANT))
+                    .fill(theme::bg_overlay())
+                    .stroke(Stroke::new(1.0, theme::border_subtle()))
                     .corner_radius(CornerRadius::same(theme::SHAPE_M))
                     .inner_margin(Margin::symmetric(14, 10))
                     .shadow(theme::elevation2())
@@ -3025,11 +3052,11 @@ impl App {
                             let (mark, _) =
                                 ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
                             ui.painter()
-                                .rect_filled(mark, CornerRadius::same(2), theme::PRIMARY);
+                                .rect_filled(mark, CornerRadius::same(2), theme::accent());
                             ui.label(
                                 RichText::new(text)
                                     .font(theme::body_small())
-                                    .color(theme::ON_SURFACE),
+                                    .color(theme::text_primary()),
                             );
                         });
                     });
@@ -3082,7 +3109,7 @@ fn help_contents(ui: &mut egui::Ui) {
         ui.label(
             RichText::new("Stream")
                 .font(theme::bold(15.0))
-                .color(theme::ON_SURFACE),
+                .color(theme::text_primary()),
         );
     });
     ui.label(
@@ -3090,7 +3117,7 @@ fn help_contents(ui: &mut egui::Ui) {
             "A procedural SOP workspace. The layout and viewport keys follow Houdini; the visual system follows Wanted.",
         )
         .font(theme::body_small())
-        .color(theme::ON_SURFACE_VARIANT),
+        .color(theme::text_muted()),
     );
     theme::divider(ui);
     help_section(
@@ -3138,12 +3165,12 @@ fn help_section(ui: &mut egui::Ui, title: &str, text: &str) {
     ui.label(
         RichText::new(title)
             .font(theme::label_medium())
-            .color(theme::ON_SURFACE),
+            .color(theme::text_primary()),
     );
     ui.label(
         RichText::new(text)
             .font(theme::body_small())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
     ui.add_space(7.0);
 }
@@ -3155,17 +3182,17 @@ fn top_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = Stroke::NONE;
-        widgets.hovered.weak_bg_fill = theme::FILL_SUBTLE;
-        widgets.hovered.bg_fill = theme::FILL_SUBTLE;
+        widgets.hovered.weak_bg_fill = theme::bg_hover();
+        widgets.hovered.bg_fill = theme::bg_hover();
         widgets.hovered.bg_stroke = Stroke::NONE;
-        widgets.active.weak_bg_fill = theme::FILL_NORMAL;
-        widgets.active.bg_fill = theme::FILL_NORMAL;
+        widgets.active.weak_bg_fill = theme::bg_pressed();
+        widgets.active.bg_fill = theme::bg_pressed();
         widgets.active.bg_stroke = Stroke::NONE;
         ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
         ui.menu_button(
             RichText::new(label)
                 .font(theme::regular(12.0))
-                .color(theme::ON_SURFACE_VARIANT),
+                .color(theme::text_muted()),
             |ui| {
                 ui.set_width(250.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -3199,9 +3226,9 @@ fn shelf_tab_button(
             theme::regular(size)
         },
         if active {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         },
     );
     let padding = if compact { 9.0 } else { 12.0 };
@@ -3212,16 +3239,16 @@ fn shelf_tab_button(
         ui.painter().rect_filled(
             rect.shrink2(Vec2::new(1.0, 2.0)),
             CornerRadius::same(theme::SHAPE_S),
-            theme::FILL_SUBTLE,
+            theme::bg_hover(),
         );
     }
     ui.painter().galley(
         rect.center() - galley.size() * 0.5,
         galley,
         if active {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         },
     );
     if active {
@@ -3230,7 +3257,7 @@ fn shelf_tab_button(
             egui::pos2(rect.right() - padding * 0.5, rect.bottom()),
         );
         ui.painter()
-            .rect_filled(underline, CornerRadius::same(1), theme::PRIMARY);
+            .rect_filled(underline, CornerRadius::same(1), theme::accent());
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -3239,7 +3266,7 @@ fn tab_divider(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+        .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
     ui.add_space(6.0);
 }
 
@@ -3251,11 +3278,11 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
         rect,
         CornerRadius::same(theme::SHAPE_M),
         if hovered {
-            theme::FIELD_HOVER
+            theme::bg_hover()
         } else {
-            theme::FIELD_BG
+            theme::bg_sunken()
         },
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
@@ -3263,7 +3290,7 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
         Align2::LEFT_CENTER,
         label,
         theme::body_small(),
-        theme::ON_SURFACE,
+        theme::text_primary(),
     );
     icons::paint(
         ui.painter(),
@@ -3272,7 +3299,7 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
             Vec2::splat(12.0),
         ),
         Icon::ChevronDown,
-        theme::ON_SURFACE_VARIANT,
+        theme::text_muted(),
     );
     egui::Popup::menu(&response).show(|ui| {
         ui.set_width(170.0);
@@ -3320,13 +3347,13 @@ fn timeline_ruler(
     painter.rect(
         rect,
         CornerRadius::same(theme::SHAPE_M),
-        theme::SURFACE_CONTAINER_LOW,
-        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        theme::bg_canvas(),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     let plot = rect.shrink2(Vec2::new(14.0, 0.0));
     let rail_y = rect.top() + 37.0;
-    painter.hline(plot.x_range(), rail_y, Stroke::new(1.0, theme::FILL_NORMAL));
+    painter.hline(plot.x_range(), rail_y, Stroke::new(1.0, theme::bg_hover()));
 
     let span = (timeline.end - timeline.start).max(1.0);
     let mut step = 24.0;
@@ -3341,14 +3368,14 @@ fn timeline_ruler(
         painter.vline(
             x,
             egui::Rangef::new(rail_y - 3.0, rail_y + 3.0),
-            Stroke::new(1.0, theme::OUTLINE_VARIANT),
+            Stroke::new(1.0, theme::border_subtle()),
         );
         painter.text(
             egui::pos2(x, rect.bottom() - 6.0),
             Align2::CENTER_BOTTOM,
             format!("{tick:.0}"),
             theme::micro(),
-            theme::ON_SURFACE_VARIANT.gamma_multiply(0.78),
+            theme::text_muted().gamma_multiply(0.78),
         );
         tick += step;
     }
@@ -3369,9 +3396,9 @@ fn timeline_ruler(
                 center + Vec2::new(-radius, 0.0),
             ],
             if *selected {
-                theme::TERTIARY
+                theme::warning()
             } else {
-                theme::ON_SURFACE_VARIANT.gamma_multiply(0.6)
+                theme::text_muted().gamma_multiply(0.6)
             },
             Stroke::NONE,
         ));
@@ -3382,13 +3409,13 @@ fn timeline_ruler(
     painter.vline(
         head_x,
         egui::Rangef::new(rail_y - 12.0, rect.bottom() - 2.0),
-        Stroke::new(1.5, theme::PRIMARY),
+        Stroke::new(1.5, theme::accent()),
     );
-    painter.circle_filled(egui::pos2(head_x, rail_y), 4.5, theme::PRIMARY);
-    painter.circle_filled(egui::pos2(head_x, rail_y), 2.0, theme::ON_PRIMARY);
+    painter.circle_filled(egui::pos2(head_x, rail_y), 4.5, theme::accent());
+    painter.circle_filled(egui::pos2(head_x, rail_y), 2.0, theme::accent_text());
 
     let label = format!("{:.0}", timeline.frame);
-    let galley = painter.layout_no_wrap(label, theme::readout(), theme::ON_PRIMARY);
+    let galley = painter.layout_no_wrap(label, theme::readout(), theme::accent_text());
     let bubble = egui::Rect::from_center_size(
         egui::pos2(
             head_x.clamp(rect.left() + 24.0, rect.right() - 24.0),
@@ -3396,11 +3423,11 @@ fn timeline_ruler(
         ),
         galley.size() + Vec2::new(14.0, 6.0),
     );
-    painter.rect_filled(bubble, CornerRadius::same(theme::SHAPE_S), theme::PRIMARY);
+    painter.rect_filled(bubble, CornerRadius::same(theme::SHAPE_S), theme::accent());
     painter.galley(
         bubble.center() - galley.size() * 0.5,
         galley,
-        theme::ON_PRIMARY,
+        theme::accent_text(),
     );
     result
 }
@@ -3422,8 +3449,8 @@ fn number_field(
     ui.painter().rect(
         rect,
         CornerRadius::same(theme::SHAPE_M),
-        theme::FIELD_BG,
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        theme::bg_sunken(),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     let mut inner = ui.new_child(
@@ -3452,7 +3479,7 @@ fn timeline_label(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::label_small())
-            .color(theme::ON_SURFACE_VARIANT),
+            .color(theme::text_muted()),
     );
     ui.add_space(4.0);
 }
@@ -3461,7 +3488,7 @@ fn vertical_rule(ui: &mut egui::Ui, height: f32) {
     ui.add_space(5.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), theme::OUTLINE_VARIANT);
+        .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
     ui.add_space(5.0);
 }
 
@@ -3483,8 +3510,8 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
     ui.painter().rect(
         track,
         CornerRadius::same(8),
-        theme::mix(theme::FIELD_BG, theme::PRIMARY, t),
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        theme::mix(theme::bg_sunken(), theme::accent(), t),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     ui.painter().circle_filled(
@@ -3493,7 +3520,7 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
             track.center().y,
         ),
         5.0,
-        theme::mix(theme::ON_SURFACE_VARIANT, theme::ON_PRIMARY, t),
+        theme::mix(theme::text_muted(), theme::accent_text(), t),
     );
     ui.painter().text(
         egui::pos2(rect.left(), rect.center().y),
@@ -3501,9 +3528,9 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
         label,
         theme::body_small(),
         if hovered {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         },
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3517,11 +3544,11 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
         rect,
         CornerRadius::same(theme::SHAPE_S),
         if hovered {
-            theme::FIELD_HOVER
+            theme::bg_hover()
         } else {
-            theme::FIELD_BG
+            theme::bg_sunken()
         },
-        Stroke::new(1.0, theme::OUTLINE_VARIANT),
+        Stroke::new(1.0, theme::border_subtle()),
         egui::StrokeKind::Inside,
     );
     icons::paint(
@@ -3529,9 +3556,9 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
         egui::Rect::from_center_size(rect.left_center() + Vec2::new(13.0, 0.0), Vec2::splat(14.0)),
         icon,
         if hovered {
-            theme::ON_SURFACE
+            theme::text_primary()
         } else {
-            theme::ON_SURFACE_VARIANT
+            theme::text_muted()
         },
     );
     ui.painter().text(
@@ -3539,7 +3566,7 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
         Align2::LEFT_CENTER,
         text,
         theme::label_medium(),
-        theme::ON_SURFACE,
+        theme::text_primary(),
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3586,7 +3613,7 @@ pub(crate) fn shelf_tool_row(
                     ui.label(
                         RichText::new(shelf::context_header(index))
                             .font(theme::micro())
-                            .color(theme::ON_SURFACE_VARIANT.gamma_multiply(0.65)),
+                            .color(theme::text_muted().gamma_multiply(0.65)),
                     );
                     ui.add_space(4.0);
                 }
@@ -3719,9 +3746,9 @@ fn build_docs_dock(detail: Option<Pane>, params: f32) -> DockState<Pane> {
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.dock_area_padding = None;
-    dock.tab_bar.bg_fill = theme::SURFACE_DIM;
-    dock.tab_bar.height = 34.0;
-    dock.tab_bar.hline_color = theme::OUTLINE_VARIANT;
+    dock.tab_bar.bg_fill = theme::bg_raised();
+    dock.tab_bar.height = 32.0;
+    dock.tab_bar.hline_color = theme::border_subtle();
     dock.tab_bar.corner_radius = CornerRadius::same(0);
     dock.tab_bar.inner_margin = Margin::symmetric(6, 0);
 
@@ -3734,51 +3761,51 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
         sw: 0,
         se: 0,
     };
-    dock.tab.active.bg_fill = theme::SURFACE;
-    dock.tab.active.text_color = theme::ON_SURFACE;
+    dock.tab.active.bg_fill = theme::bg_surface();
+    dock.tab.active.text_color = theme::text_primary();
     dock.tab.active.outline_color = Color32::TRANSPARENT;
     dock.tab.active.corner_radius = active_radius;
-    dock.tab.focused.bg_fill = theme::SURFACE;
-    dock.tab.focused.text_color = theme::ON_SURFACE;
+    dock.tab.focused.bg_fill = theme::bg_surface();
+    dock.tab.focused.text_color = theme::text_primary();
     dock.tab.focused.outline_color = Color32::TRANSPARENT;
     dock.tab.focused.corner_radius = active_radius;
     dock.tab.inactive.bg_fill = Color32::TRANSPARENT;
-    dock.tab.inactive.text_color = theme::ON_SURFACE_VARIANT;
+    dock.tab.inactive.text_color = theme::text_muted();
     dock.tab.inactive.outline_color = Color32::TRANSPARENT;
     dock.tab.inactive.corner_radius = active_radius;
-    dock.tab.hovered.bg_fill = theme::FILL_SUBTLE;
-    dock.tab.hovered.text_color = theme::ON_SURFACE;
+    dock.tab.hovered.bg_fill = theme::bg_hover();
+    dock.tab.hovered.text_color = theme::text_primary();
     dock.tab.hovered.outline_color = Color32::TRANSPARENT;
     dock.tab.hovered.corner_radius = active_radius;
     dock.tab.inactive_with_kb_focus.bg_fill = Color32::TRANSPARENT;
-    dock.tab.inactive_with_kb_focus.text_color = theme::ON_SURFACE_VARIANT;
+    dock.tab.inactive_with_kb_focus.text_color = theme::text_muted();
     dock.tab.inactive_with_kb_focus.corner_radius = active_radius;
-    dock.tab.active_with_kb_focus.bg_fill = theme::SURFACE;
-    dock.tab.active_with_kb_focus.text_color = theme::ON_SURFACE;
+    dock.tab.active_with_kb_focus.bg_fill = theme::bg_surface();
+    dock.tab.active_with_kb_focus.text_color = theme::text_primary();
     dock.tab.active_with_kb_focus.corner_radius = active_radius;
-    dock.tab.tab_body.bg_fill = theme::SURFACE;
+    dock.tab.tab_body.bg_fill = theme::bg_surface();
     dock.tab.tab_body.stroke = Stroke::NONE;
     dock.tab.tab_body.corner_radius = CornerRadius::same(0);
     dock.tab.tab_body.inner_margin = Margin::same(0);
 
-    dock.buttons.close_tab_color = theme::ON_SURFACE_VARIANT;
-    dock.buttons.close_tab_active_color = theme::ON_SURFACE;
+    dock.buttons.close_tab_color = theme::text_muted();
+    dock.buttons.close_tab_active_color = theme::text_primary();
     dock.buttons.close_tab_bg_fill = Color32::TRANSPARENT;
-    dock.buttons.add_tab_color = theme::ON_SURFACE_VARIANT;
-    dock.buttons.add_tab_active_color = theme::PRIMARY;
+    dock.buttons.add_tab_color = theme::text_muted();
+    dock.buttons.add_tab_active_color = theme::accent();
     dock.buttons.add_tab_bg_fill = Color32::TRANSPARENT;
     dock.buttons.add_tab_border_color = Color32::TRANSPARENT;
-    dock.buttons.close_all_tabs_color = theme::ON_SURFACE_VARIANT;
+    dock.buttons.close_all_tabs_color = theme::text_muted();
     dock.buttons.close_all_tabs_bg_fill = Color32::TRANSPARENT;
     dock.buttons.close_all_tabs_border_color = Color32::TRANSPARENT;
 
     dock.separator.width = 1.0;
     dock.separator.extra_interact_width = 4.0;
-    dock.separator.color_idle = theme::OUTLINE_VARIANT;
-    dock.separator.color_hovered = theme::OUTLINE;
-    dock.separator.color_dragged = theme::PRIMARY;
+    dock.separator.color_idle = theme::border_subtle();
+    dock.separator.color_hovered = theme::border_strong();
+    dock.separator.color_dragged = theme::accent();
 
-    dock.main_surface_border_stroke = Stroke::new(1.0, theme::OUTLINE_VARIANT);
+    dock.main_surface_border_stroke = Stroke::new(1.0, theme::border_subtle());
     dock.main_surface_border_rounding = CornerRadius::same(0);
     dock
 }
@@ -4606,7 +4633,7 @@ impl App {
             .exact_size(theme::MENU_HEIGHT)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::bg_surface())
                     .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
@@ -4620,8 +4647,8 @@ impl App {
             .exact_size(theme::SHELF_TABS_HEIGHT)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE_CONTAINER_LOW)
-                    .inner_margin(Margin::symmetric(10, 3)),
+                    .fill(theme::bg_raised())
+                    .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
                 self.shelf_tabs(ui);
@@ -4632,7 +4659,7 @@ impl App {
             .exact_size(theme::SHELF_HEIGHT)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::bg_surface())
                     .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
@@ -4643,7 +4670,7 @@ impl App {
             .exact_size(theme::STATUS_HEIGHT)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::bg_surface())
                     .inner_margin(Margin::symmetric(10, 2)),
             )
             .show(ui, |ui| {
@@ -4655,7 +4682,7 @@ impl App {
             .exact_size(theme::TIMELINE_HEIGHT)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::bg_surface())
                     .inner_margin(Margin::same(0)),
             )
             .show(ui, |ui| {
@@ -4679,7 +4706,7 @@ impl App {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
-                        .fill(theme::SURFACE)
+                        .fill(theme::bg_surface())
                         .inner_margin(Margin::same(0)),
                 )
                 .show(ui, |ui| {

@@ -104,6 +104,12 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 - LOP: a 10 node graph and a flatten of 100 prims.
 - Every network shot in `docs/shots/` is 1600x900.
 
+## Theme
+
+Stream uses the Ember design system in a dark and a light theme. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
+
+The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_ember_style`). `src/theme.rs` holds the theme switch and reads the active palette for every panel, control and label. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it. Shots of both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
+
 ## What it cannot do yet
 
 No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture.
@@ -134,7 +140,7 @@ Take a still of a scene:
 ./target/release/stream --shot scene.json --frame 24 --out shot.png --size 1600x900
 ```
 
-Other flags that exist: `--ui-shot <name> <png>`, `--lop-bench`.
+Other flags that exist: `--ui-shot <name> <png>` (add `--size WxH` and `--theme dark|light`), `--lop-bench`.
 
 ## Drive it from a script
 

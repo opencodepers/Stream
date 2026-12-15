@@ -48,6 +48,8 @@ mod dop;
 #[cfg(test)]
 #[path = "../src/dop_scenarios.rs"]
 mod dop_scenarios;
+#[path = "../src/ember_tokens.rs"]
+mod ember_tokens;
 #[path = "../src/expr.rs"]
 mod expr;
 #[path = "../src/fem.rs"]
