@@ -494,8 +494,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if let Some((what, path)) = ui_shot {
-        let mut app = app::App::demo();
-        match uishot::shot(&mut app, &what, 1440, 900) {
+        let mut app = app::App::docs(&what).unwrap_or_else(app::App::demo);
+        uishot::set_docs_mode(true);
+        match uishot::shot(&mut app, &what, 1600, 900) {
             Ok(shot) => {
                 if let Err(error) = shot.write(&path) {
                     eprintln!("{error}");

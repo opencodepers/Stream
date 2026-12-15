@@ -1832,6 +1832,23 @@ impl PaneViewer<'_> {
     // ---- parameters --------------------------------------------------------
 
     fn parameters(&mut self, ui: &mut egui::Ui) {
+        /// The docs shots keep the short settings of a network operator and
+        /// let the network pane show the graph instead.
+        fn docs_param_keep(kind: NodeKind) -> Option<&'static [usize]> {
+            match kind {
+                NodeKind::DopNetwork => Some(&[1, 2, 6, 7]),
+                NodeKind::PopNetwork => Some(&[3, 8, 11, 14]),
+                NodeKind::FemNetwork => Some(&[3, 5, 13, 18]),
+                NodeKind::VopNetwork => Some(&[0, 1, 2]),
+                NodeKind::ChopNetwork => Some(&[0, 1, 2, 3]),
+                NodeKind::LopNetwork => Some(&[0]),
+                NodeKind::CopNetwork => Some(&[0, 1, 2]),
+                NodeKind::MatNetwork => Some(&[0]),
+                NodeKind::TopNetwork => Some(&[0, 2]),
+                _ => None,
+            }
+        }
+
         pane_toolbar(ui, |ui| {
             disabled_icon(ui, Icon::ChevronLeft, "Previous operator");
             disabled_icon(ui, Icon::ChevronRight, "Next operator");
@@ -1936,7 +1953,22 @@ impl PaneViewer<'_> {
                             });
                         });
                         ui.style_mut().override_font_id = Some(theme::mono(10.5));
-                        changed |= nodes::params_ui(ui, kind, &mut params, &mut anim, frame);
+                        changed |= if crate::uishot::docs_mode() {
+                            if let Some(keep) = docs_param_keep(kind) {
+                                nodes::params_ui_subset(
+                                    ui,
+                                    kind,
+                                    &mut params,
+                                    &mut anim,
+                                    frame,
+                                    Some(keep),
+                                )
+                            } else {
+                                nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
+                            }
+                        } else {
+                            nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
+                        };
 
                         theme::divider(ui);
                         ui.horizontal(|ui| {

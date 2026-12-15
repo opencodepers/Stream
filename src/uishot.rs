@@ -10,6 +10,7 @@
 //! display and in the test suite.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 use egui::epaint::Primitive;
@@ -17,6 +18,19 @@ use egui::{Color32, Pos2, Rect, TextureId, Vec2};
 
 use crate::app::App;
 use crate::theme;
+
+/// Set by `--ui-shot`. A network operator's serialized graph is one long
+/// field, so the docs shots keep the short settings in the side pane and let
+/// the network pane show the graph.
+static DOCS: AtomicBool = AtomicBool::new(false);
+
+pub fn docs_mode() -> bool {
+    DOCS.load(Ordering::Relaxed)
+}
+
+pub fn set_docs_mode(on: bool) {
+    DOCS.store(on, Ordering::Relaxed);
+}
 
 /// One rendered screenshot: eight bits per channel, four channels, row major.
 #[derive(Clone)]

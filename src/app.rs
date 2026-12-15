@@ -429,6 +429,10 @@ pub struct App {
     /// Their titles, shown as the network breadcrumb.
     subnet_labels: Vec<String>,
     last_tool: Option<ShelfTool>,
+    /// A TOP cook prepared for a docs shot, so the TOP pane opens on real items.
+    top_shot_cook: Option<crate::top::Cook>,
+    /// A docs scene draws the whole workspace, not one pane.
+    docs_shot: bool,
 }
 
 /// Walk from the root into the Subnet child network at `path`.
@@ -522,6 +526,27 @@ fn redo_step(
     true
 }
 
+/// Add a node with a readable title, used only by the docs scenes.
+fn docs_add(graph: &mut Graph, title: &str, kind: NodeKind, pos: [f32; 2]) -> NodeId {
+    let id = graph.add_node(kind, pos);
+    if let Some(node) = graph.node_mut(id) {
+        node.title = title.to_string();
+    }
+    id
+}
+
+fn docs_connect(graph: &mut Graph, source: NodeId, dest: NodeId) {
+    graph.connect(source, dest, 0);
+}
+
+fn docs_set(graph: &mut Graph, id: NodeId, index: usize, value: Value) {
+    if let Some(node) = graph.node_mut(id)
+        && index < node.params.0.len()
+    {
+        node.params.0[index] = value;
+    }
+}
+
 impl App {
     fn base() -> Self {
         Self {
@@ -559,6 +584,8 @@ impl App {
             subnet_path: Vec::new(),
             subnet_labels: Vec::new(),
             last_tool: None,
+            top_shot_cook: None,
+            docs_shot: false,
         }
     }
 
@@ -3673,6 +3700,22 @@ fn build_main_dock() -> DockState<Pane> {
     state
 }
 
+/// Docs layout: scene view over the network on the left, parameters over the
+/// network's own detail pane on the right. The network keeps enough height for
+/// the node cards to stay readable.
+fn build_docs_dock(detail: Option<Pane>, params: f32) -> DockState<Pane> {
+    let mut state = DockState::new(vec![Pane::SceneView]);
+    let surface = state.main_surface_mut();
+    let [left, right] = surface.split_right(NodeIndex::root(), 0.66, vec![Pane::Parameters]);
+    if let Some(detail) = detail {
+        let [_, lower] = surface.split_below(right, params, vec![detail]);
+        let _ = surface.set_active_tab(lower, 0);
+    }
+    let [_, network] = surface.split_below(left, 0.58, vec![Pane::Network]);
+    let _ = surface.set_active_tab(network, 0);
+    state
+}
+
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let mut dock = egui_dock::Style::from_egui(style);
     dock.dock_area_padding = None;
@@ -3788,7 +3831,7 @@ impl App {
             mat_preview_key: 0,
             top_selected: 0,
             top_node: 0,
-            top_cook: None,
+            top_cook: self.top_shot_cook.clone(),
             top_message: String::new(),
         }
     }
@@ -3921,6 +3964,368 @@ impl App {
         app
     }
 
+    /// A small, deterministic working session for the documentation shots.
+    /// Every graph has three connected operators; the viewport shows their
+    /// result and the dock gives the network and its detail pane real room.
+    pub fn docs(what: &str) -> Option<Self> {
+        if !matches!(
+            what,
+            "sop" | "dop" | "pop" | "fem" | "vop" | "chop" | "lop" | "cop" | "mat" | "top"
+        ) {
+            return None;
+        }
+        let mut app = Self::base();
+        app.docs_shot = true;
+        app.workspace_tab = WorkspaceTab::Main;
+        app.timeline = Playback {
+            start: 1.0,
+            end: 240.0,
+            fps: 24.0,
+            frame: 24.0,
+        };
+        app.graph = Graph::new();
+        app.graph.set_frame(24.0);
+        app.selected = None;
+        app.playing = false;
+        app.network.fit = true;
+        app.viewport = Viewport::default();
+        app.hint.clear();
+
+        let detail = match what {
+            "sop" => {
+                // A dense box, twisted and painted, with the paint node selected.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, block, 1, Value::Int(32));
+                let twist = docs_add(&mut app.graph, "twist", NodeKind::Twist, [250.0, 0.0]);
+                docs_set(&mut app.graph, twist, 0, Value::Float(70.0));
+                let paint = docs_add(&mut app.graph, "paint", NodeKind::Color, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    paint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.12, 0.48, 0.64)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    paint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.96, 0.62, 0.22)),
+                );
+                docs_connect(&mut app.graph, block, twist);
+                docs_connect(&mut app.graph, twist, paint);
+                app.graph.set_display(Some(paint));
+                app.selected = Some(paint);
+                None
+            }
+            "dop" => {
+                // A box lifted over the floor, dropped by a rigid-body solve.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    block,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.2, 1.2, 1.2)),
+                );
+                docs_set(&mut app.graph, block, 1, Value::Int(12));
+                let lift = docs_add(&mut app.graph, "lift", NodeKind::Transform, [250.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    lift,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 2.2, 0.0)),
+                );
+                let sim = docs_add(&mut app.graph, "sim", NodeKind::DopNetwork, [500.0, 0.0]);
+                docs_set(&mut app.graph, sim, crate::dop::P_FRAME, Value::Int(24));
+                docs_connect(&mut app.graph, block, lift);
+                docs_connect(&mut app.graph, lift, sim);
+                app.graph.set_display(Some(sim));
+                app.selected = Some(sim);
+                Some(Pane::DopNetwork)
+            }
+            "pop" => {
+                // A grid emitter feeding a particle solve.
+                let emitter = docs_add(&mut app.graph, "emitter", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    emitter,
+                    0,
+                    Value::Vec3(glam::Vec3::new(3.0, 0.0, 3.0)),
+                );
+                docs_set(&mut app.graph, emitter, 1, Value::Int(18));
+                let spray = docs_add(&mut app.graph, "spray", NodeKind::PopNetwork, [250.0, 0.0]);
+                docs_set(&mut app.graph, spray, crate::pop::P_FRAME, Value::Int(24));
+                docs_set(&mut app.graph, spray, 3, Value::Float(60.0));
+                docs_set(&mut app.graph, spray, 8, Value::Float(0.045));
+                docs_set(&mut app.graph, spray, 11, Value::Float(1.8));
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    14,
+                    Value::Vec3(glam::Vec3::new(0.0, -4.0, 0.0)),
+                );
+                let place = docs_add(&mut app.graph, "place", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    place,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.25, 0.0)),
+                );
+                docs_connect(&mut app.graph, emitter, spray);
+                docs_connect(&mut app.graph, spray, place);
+                app.graph.set_display(Some(place));
+                app.selected = Some(spray);
+                Some(Pane::PopNetwork)
+            }
+            "fem" => {
+                // A falling cube that deforms when it meets the floor.
+                let cube = docs_add(&mut app.graph, "cube", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    cube,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.35, 1.35, 1.35)),
+                );
+                docs_set(&mut app.graph, cube, 1, Value::Int(10));
+                let jelly = docs_add(&mut app.graph, "jelly", NodeKind::FemNetwork, [250.0, 0.0]);
+                docs_set(&mut app.graph, jelly, crate::fem::P_FRAME, Value::Int(24));
+                docs_set(&mut app.graph, jelly, 3, Value::Int(4));
+                docs_set(&mut app.graph, jelly, 13, Value::Float(160.0));
+                let settle = docs_add(&mut app.graph, "settle", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    settle,
+                    1,
+                    Value::Vec3(glam::Vec3::new(0.0, 12.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, cube, jelly);
+                docs_connect(&mut app.graph, jelly, settle);
+                app.graph.set_display(Some(settle));
+                app.selected = Some(jelly);
+                Some(Pane::FemNetwork)
+            }
+            "vop" => {
+                // The default noise-to-ramp kernel paints a torus through Cd.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
+                let kernel = docs_add(&mut app.graph, "kernel", NodeKind::VopNetwork, [250.0, 0.0]);
+                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tilt,
+                    1,
+                    Value::Vec3(glam::Vec3::new(22.0, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, ring, kernel);
+                docs_connect(&mut app.graph, kernel, tilt);
+                app.graph.set_display(Some(tilt));
+                app.selected = Some(kernel);
+                Some(Pane::VopNetwork)
+            }
+            "chop" => {
+                // The default wave and lag channels sit beside a real surface.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
+                let motion = docs_add(&mut app.graph, "motion", NodeKind::ChopNetwork, [250.0, 0.0]);
+                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tilt,
+                    1,
+                    Value::Vec3(glam::Vec3::new(14.0, 0.0, 0.0)),
+                );
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [750.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.2, 0.5, 0.68)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.95, 0.72, 0.4)),
+                );
+                docs_connect(&mut app.graph, ring, motion);
+                docs_connect(&mut app.graph, motion, tilt);
+                docs_connect(&mut app.graph, tilt, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(motion);
+                Some(Pane::ChopNetwork)
+            }
+            "lop" => {
+                // A stage with a floor and a transformed block, painted for the viewport.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    block,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.4, 1.4, 1.4)),
+                );
+                docs_set(&mut app.graph, block, 1, Value::Int(12));
+                let stage = docs_add(&mut app.graph, "stage", NodeKind::LopNetwork, [250.0, 0.0]);
+                let mut lop = crate::lop::Graph::default_graph();
+                lop.nodes[1].name = "/root/geo/floor".to_string();
+                lop.nodes[1].attribute = "Cube".to_string();
+                lop.nodes[1].values = vec![0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.1, 3.0];
+                lop.nodes[2].kind = "Xform".to_string();
+                lop.nodes[2].name = "/root/geo/block".to_string();
+                lop.nodes[2].attribute = "Cube".to_string();
+                lop.nodes[2].values = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6, 0.6, 0.6];
+                lop.nodes.push(crate::lop::LopNode {
+                    id: 4,
+                    kind: "Transform".to_string(),
+                    name: "/root/geo/block".to_string(),
+                    path: String::new(),
+                    attribute: String::new(),
+                    value: String::new(),
+                    inputs: vec![Some(3)],
+                    values: vec![0.0, -0.3, 0.0, 0.0, 25.0, 0.0, 1.0, 1.0, 1.0],
+                });
+                lop.nodes.push(crate::lop::LopNode {
+                    id: 5,
+                    kind: "Merge".to_string(),
+                    name: String::new(),
+                    path: String::new(),
+                    attribute: String::new(),
+                    value: String::new(),
+                    inputs: vec![Some(2), Some(4)],
+                    values: vec![],
+                });
+                lop.output = Some(5);
+                docs_set(&mut app.graph, stage, crate::lop::P_GRAPH, Value::Text(lop.to_text()));
+                let clay = docs_add(&mut app.graph, "clay", NodeKind::Color, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    clay,
+                    0,
+                    Value::Color(glam::Vec3::new(0.18, 0.52, 0.62)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    clay,
+                    1,
+                    Value::Color(glam::Vec3::new(0.95, 0.66, 0.3)),
+                );
+                docs_connect(&mut app.graph, block, stage);
+                docs_connect(&mut app.graph, stage, clay);
+                app.graph.set_display(Some(clay));
+                app.selected = Some(clay);
+                Some(Pane::LopNetwork)
+            }
+            "cop" => {
+                // The COP preview is the picture; the paint node gives the viewport colour.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.2));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.4));
+                let plate = docs_add(&mut app.graph, "plate", NodeKind::CopNetwork, [250.0, 0.0]);
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.16, 0.46, 0.66)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.96, 0.7, 0.36)),
+                );
+                docs_connect(&mut app.graph, ring, plate);
+                docs_connect(&mut app.graph, plate, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(plate);
+                Some(Pane::CopNetwork)
+            }
+            "mat" => {
+                // The default checker and principled material preview on a sphere.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.2));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.4));
+                let brass = docs_add(&mut app.graph, "brass", NodeKind::MatNetwork, [250.0, 0.0]);
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.72, 0.42, 0.16)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.98, 0.82, 0.5)),
+                );
+                docs_connect(&mut app.graph, ring, brass);
+                docs_connect(&mut app.graph, brass, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(brass);
+                Some(Pane::MatNetwork)
+            }
+            "top" => {
+                // The default file/command graph cooks real work items.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.2));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.4));
+                let schedule = docs_add(&mut app.graph, "schedule", NodeKind::TopNetwork, [250.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    schedule,
+                    crate::top::P_CACHE,
+                    Value::Text("target/docs-top".to_string()),
+                );
+                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tilt,
+                    1,
+                    Value::Vec3(glam::Vec3::new(16.0, 0.0, 0.0)),
+                );
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [750.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.22, 0.52, 0.66)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.96, 0.74, 0.42)),
+                );
+                docs_connect(&mut app.graph, ring, schedule);
+                docs_connect(&mut app.graph, schedule, tilt);
+                docs_connect(&mut app.graph, tilt, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(schedule);
+                Some(Pane::TopNetwork)
+            }
+            _ => unreachable!(),
+        };
+
+        // The COP preview is a 220 px square in the detail pane, so that shot
+        // gives the detail pane the height it needs to show the whole picture.
+        app.main_dock = build_docs_dock(detail, if what == "cop" { 0.42 } else { 0.58 });
+        app.graph.set_frame(24.0);
+        if let Some(geometry) = app.graph.evaluate() {
+            app.viewport.camera.frame(&geometry);
+        }
+        if what == "top" {
+            if let Some(id) = app.network_node(NodeKind::TopNetwork) {
+                if let Some(node) = app.graph.node(id) {
+                    let graph = crate::top::graph_from_values(&node.params);
+                    let cache = node.params.string(crate::top::P_CACHE).to_string();
+                    app.top_shot_cook = crate::top::cook(&graph, &crate::top::Options::run(&cache)).ok();
+                }
+            }
+        }
+        Some(app)
+    }
+
     pub fn network_node(&self, kind: NodeKind) -> Option<NodeId> {
         self.graph
             .nodes()
@@ -3929,6 +4334,10 @@ impl App {
     }
 
     pub fn shot_ui(&mut self, what: &str, ui: &mut egui::Ui) {
+        if self.docs_shot {
+            self.workspace(ui);
+            return;
+        }
         if what == "main" {
             self.workspace_tab = WorkspaceTab::Main;
             self.workspace(ui);
@@ -4012,7 +4421,7 @@ impl App {
     }
 
     pub fn shot_scene(&mut self, width: u32, height: u32) -> Option<Vec<u8>> {
-        self.graph.set_frame(1.0);
+        self.graph.set_frame(self.timeline.frame);
         let geometry = self.graph.evaluate()?;
         // camera
         let aspect = width as f32 / height.max(1) as f32;
@@ -4036,14 +4445,13 @@ impl App {
                 ortho: false,
             }
         } else {
-            let mut camera = crate::viewport::Camera::default();
-            camera.home(Some(&geometry));
+            let camera = &self.viewport.camera;
             crate::render::RenderCamera {
                 eye: camera.eye(),
                 target: camera.target,
                 up: glam::Vec3::Y,
                 fov_y: camera.fov_y,
-                ortho: false,
+                ortho: camera.ortho,
             }
         };
         let lights = self.demo_shot_lights();

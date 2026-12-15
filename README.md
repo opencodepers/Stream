@@ -18,7 +18,7 @@ Builds geometry. Generators (box, sphere, grid, torus, tube, cone, circle, line,
 
 Cannot do: volumes, polygon soup repair, or instancing beyond copy-to-points.
 
-![SOP network: a box bent by a Rig SOP with the Color output selected](docs/shots/sop.png)
+![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
 ### DOP (Dynamic Operators)
 
@@ -26,7 +26,7 @@ A rigid-body and particle simulation network. Objects fall under gravity, collid
 
 Cannot do: soft bodies, fluids, cloth, or a real solver farm.
 
-![DOP network: one rigid body under gravity, mass 1.00, speed 0.41](docs/shots/dop.png)
+![DOP network: a box dropped by a rigid-body solve, at rest at frame 24](docs/shots/dop.png)
 
 ### POP (Particle Operators)
 
@@ -34,7 +34,7 @@ A particle system. Birth, emit velocity, forces (gravity, wind, drag) and collis
 
 Cannot do: POP groups driven by VEX, or POP networks inside DOPs as full solvers.
 
-![POP network: one particle, birth rate 24, emit speed 2.00, gravity -9.80](docs/shots/pop.png)
+![POP network: a grid emitter and its particle solve at frame 24](docs/shots/pop.png)
 
 ### FEM (Finite Elements)
 
@@ -42,7 +42,7 @@ Tetrahedralizes a mesh, then applies pin, gravity, elastic and integrate solvers
 
 Cannot do: fracture, plasticity, or tet mesh import from an external mesher.
 
-![FEM network: 384 tets, 125 nodes, 0 pinned, 7 substeps](docs/shots/fem.png)
+![FEM network: a falling cube deformed by the solve at frame 24](docs/shots/fem.png)
 
 ### VOP (VEX Operators)
 
@@ -50,7 +50,7 @@ A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise
 
 Cannot do: arbitrary VEX snippets beyond the node set, or VEX in every context.
 
-![VOP network: a compiled kernel with an attribute write](docs/shots/vop.png)
+![VOP network: the default noise and ramp kernel writing Cd on a torus](docs/shots/vop.png)
 
 ### CHOP (Channel Operators)
 
@@ -58,7 +58,7 @@ Builds channels (wave, noise, audio, LFO, math, filter, lag, resample) and expor
 
 Cannot do: CHOPs that drive SOP geometry directly, or MIDI input.
 
-![CHOP network: a wave feeding a filter, exported to CSV](docs/shots/chop.png)
+![CHOP network: the default wave and lag channels beside the viewport result](docs/shots/chop.png)
 
 ### LOP (Lighting Operators)
 
@@ -66,7 +66,7 @@ A USD stage description. Primitives, lights, cameras, materials and variants are
 
 Cannot do: binary USD, variants beyond simple ones, or a full Solaris-style context.
 
-![LOP network: a stage with a camera, light and mesh](docs/shots/lop.png)
+![LOP network: a stage with a floor and a transformed block, with the flattened prims](docs/shots/lop.png)
 
 ### COP (Compositing Operators)
 
@@ -74,7 +74,7 @@ An image network. Generators, filters, transforms, blends and colour corrections
 
 Cannot do: GPU COPs, deep images, or time-dependent compositing beyond frames.
 
-![COP network: a generated image through a filter](docs/shots/cop.png)
+![COP network: the generated image, its node graph and the viewport result](docs/shots/cop.png)
 
 ### MAT (Material Operators)
 
@@ -82,7 +82,7 @@ Compiles a material description (principled BSDF, texture, emission, alpha) to a
 
 Cannot do: node-based shader graphs beyond the fixed slots, or OSL.
 
-![MAT network: a principled material with a texture](docs/shots/mat.png)
+![Material Network: the default checker and principled material preview](docs/shots/mat.png)
 
 ### TOP (Task Operators)
 
@@ -90,7 +90,7 @@ A small task graph. Each node makes work items that cook in order, with caching 
 
 Cannot do: PDG Python, a farm, or scheduler integration.
 
-![TOP network: a wedge writing one file per value](docs/shots/top.png)
+![TOP network: the file and command graph cooked into work items](docs/shots/top.png)
 
 ## What it does today
 
@@ -102,7 +102,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.
 - LOP: a 10 node graph and a flatten of 100 prims.
-- Every shot in `docs/shots/` is 1440x900 and under 500 KB.
+- Every network shot in `docs/shots/` is 1600x900.
 
 ## What it cannot do yet
 
@@ -131,7 +131,7 @@ Open a scene file:
 Take a still of a scene:
 
 ```sh
-./target/release/stream --shot scene.json --frame 24 --out shot.png --size 1440x900
+./target/release/stream --shot scene.json --frame 24 --out shot.png --size 1600x900
 ```
 
 Other flags that exist: `--ui-shot <name> <png>`, `--lop-bench`.
@@ -169,7 +169,7 @@ stream info scene.json
 Render a still:
 
 ```sh
-stream shot scene.json --frame 24 --out shot.png --size 1440x900
+stream shot scene.json --frame 24 --out shot.png --size 1600x900
 ```
 
 ### MCP
