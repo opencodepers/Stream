@@ -923,10 +923,8 @@ impl NetworkEditor {
 
         // Display marker: corner chip filled copper on the node feeding the viewport.
         let z = zoom.max(0.6);
-        let flag = Rect::from_center_size(
-            rect.left_top() + Vec2::splat(9.0 * z),
-            Vec2::splat(5.0 * z),
-        );
+        let flag =
+            Rect::from_center_size(rect.left_top() + Vec2::splat(9.0 * z), Vec2::splat(5.0 * z));
         if is_display {
             painter.rect_filled(flag, CornerRadius::same(1), theme::accent());
         } else {
@@ -1011,7 +1009,8 @@ impl NetworkEditor {
             let left = rect.left() + 17.0 * z;
             let max_width = (rect.right() - 14.0 * z - left).max(8.0);
             let mut title = node.title.clone();
-            let mut galley = painter.layout_no_wrap(title.clone(), font.clone(), theme::text_primary());
+            let mut galley =
+                painter.layout_no_wrap(title.clone(), font.clone(), theme::text_primary());
             while galley.size().x > max_width && title.chars().count() > 1 {
                 title.pop();
                 galley = painter.layout_no_wrap(
@@ -1032,11 +1031,7 @@ impl NetworkEditor {
         for slot in 0..slots {
             let center = self.input_port(rect, slot, slots);
             let active = hovered_port == Some((id, slot));
-            painter.circle_filled(
-                center,
-                PORT_RADIUS * zoom.max(0.6),
-                theme::bg_sunken(),
-            );
+            painter.circle_filled(center, PORT_RADIUS * zoom.max(0.6), theme::bg_sunken());
             painter.circle_stroke(
                 center,
                 PORT_RADIUS * zoom.max(0.6),
@@ -1051,11 +1046,7 @@ impl NetworkEditor {
             );
         }
         let center = self.output_port(rect);
-        painter.circle_filled(
-            center,
-            PORT_RADIUS * zoom.max(0.6),
-            theme::bg_sunken(),
-        );
+        painter.circle_filled(center, PORT_RADIUS * zoom.max(0.6), theme::bg_sunken());
         painter.circle_stroke(
             center,
             PORT_RADIUS * zoom.max(0.6),

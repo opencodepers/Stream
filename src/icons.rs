@@ -186,7 +186,11 @@ const TOOL_LABEL_SIZE: f32 = 11.0;
 /// falls back to its first word ("Geometry Light" -> "Geometry"), which the
 /// hover text still spells out in full. A word cut with "…" reads as broken,
 /// so it is never used.
-fn tool_caption(painter: &egui::Painter, label: &str, max_label_width: f32) -> std::sync::Arc<egui::Galley> {
+fn tool_caption(
+    painter: &egui::Painter,
+    label: &str,
+    max_label_width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let font = theme::regular(TOOL_LABEL_SIZE);
     let mut shown = label.to_owned();
     let mut galley = painter.layout_no_wrap(shown.clone(), font.clone(), theme::text_muted());

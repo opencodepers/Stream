@@ -122,7 +122,11 @@ pub fn apply_ember_style(ctx: &egui::Context, dark: bool) {
     style.spacing.window_margin = Margin::same(metrics::SPACE_3 as i8);
     style.animation_time = metrics::MOTION_FAST;
 
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     v.panel_fill = p.bg_surface;
     v.window_fill = p.bg_overlay;
     v.faint_bg_color = p.bg_raised;

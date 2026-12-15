@@ -610,7 +610,11 @@ impl PaneViewer<'_> {
                     86.0,
                     theme::bg_overlay().gamma_multiply(0.96),
                 );
-                painter.circle_stroke(radial.center, 86.0, Stroke::new(1.0, theme::border_strong()));
+                painter.circle_stroke(
+                    radial.center,
+                    86.0,
+                    Stroke::new(1.0, theme::border_strong()),
+                );
                 for (index, tool) in RADIAL_TOOLS.iter().enumerate() {
                     let wedge = -std::f32::consts::FRAC_PI_2
                         + std::f32::consts::TAU * index as f32 / RADIAL_TOOLS.len() as f32;
@@ -2370,8 +2374,16 @@ impl PaneViewer<'_> {
             let t = index as f32 / 4.0;
             let x = square.left() + square.width() * t;
             let y = square.top() + square.height() * t;
-            painter.vline(x, square.y_range(), Stroke::new(1.0, theme::border_subtle()));
-            painter.hline(square.x_range(), y, Stroke::new(1.0, theme::border_subtle()));
+            painter.vline(
+                x,
+                square.y_range(),
+                Stroke::new(1.0, theme::border_subtle()),
+            );
+            painter.hline(
+                square.x_range(),
+                y,
+                Stroke::new(1.0, theme::border_subtle()),
+            );
         }
 
         let to_screen = |uv: Vec2| {
@@ -2740,11 +2752,7 @@ impl PaneViewer<'_> {
             let channel_label = channel_label(kind, *channel);
             let color = palette[index % palette.len()];
             let width = painter
-                .layout_no_wrap(
-                    channel_label.clone(),
-                    theme::micro(),
-                    theme::text_muted(),
-                )
+                .layout_no_wrap(channel_label.clone(), theme::micro(), theme::text_muted())
                 .size()
                 .x;
             if legend_x + width > rect.right() - 16.0 {
@@ -6635,11 +6643,7 @@ fn toolbar_text(ui: &mut egui::Ui, summary: &str, meta: Option<&str>) {
     if show_meta {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(meta) = meta {
-                ui.label(
-                    RichText::new(meta)
-                        .font(font)
-                        .color(theme::text_muted()),
-                );
+                ui.label(RichText::new(meta).font(font).color(theme::text_muted()));
             }
         });
     }
@@ -6685,10 +6689,7 @@ fn paint_pill(ui: &egui::Ui, rect: egui::Rect, text: &str, interactive: bool) {
     );
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(9.0, 0.0),
-            Vec2::splat(11.0),
-        ),
+        egui::Rect::from_center_size(rect.right_center() - Vec2::new(9.0, 0.0), Vec2::splat(11.0)),
         Icon::ChevronDown,
         theme::text_muted(),
     );
@@ -6735,10 +6736,7 @@ fn path_pill(
     );
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(9.0, 0.0),
-            Vec2::splat(11.0),
-        ),
+        egui::Rect::from_center_size(rect.right_center() - Vec2::new(9.0, 0.0), Vec2::splat(11.0)),
         Icon::ChevronDown,
         theme::text_muted(),
     );

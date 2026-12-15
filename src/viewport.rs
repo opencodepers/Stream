@@ -759,7 +759,11 @@ impl Viewport {
     pub fn paint_selection(&self, painter: &egui::Painter, rect: egui::Rect, geometry: &Geometry) {
         let dot = |position: egui::Pos2, radius: f32| {
             painter.circle_filled(position, radius, theme::accent());
-            painter.circle_stroke(position, radius, egui::Stroke::new(1.5, theme::bg_surface()));
+            painter.circle_stroke(
+                position,
+                radius,
+                egui::Stroke::new(1.5, theme::bg_surface()),
+            );
         };
         match self.mode {
             ComponentMode::Object => {}

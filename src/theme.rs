@@ -517,7 +517,11 @@ pub fn button(ui: &mut egui::Ui, text: &str, kind: ButtonKind) -> egui::Response
             } else {
                 Color32::TRANSPARENT
             },
-            if hovered { text_primary() } else { text_secondary() },
+            if hovered {
+                text_primary()
+            } else {
+                text_secondary()
+            },
             Stroke::NONE,
         ),
     };
@@ -554,9 +558,11 @@ pub fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> bool {
         egui::pos2(rect.right() - 26.0, rect.center().y - 7.0),
         egui::vec2(26.0, 14.0),
     );
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("switch_anim"), *value, metrics::MOTION_BASE);
+    let t = ui.ctx().animate_bool_with_time(
+        response.id.with("switch_anim"),
+        *value,
+        metrics::MOTION_BASE,
+    );
     let painter = ui.painter().clone();
     painter.rect(
         track,
@@ -620,11 +626,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     let pressed = response.is_pointer_button_down_on();
 
     let (fill, content, stroke) = if selected {
-        (
-            accent_faint(),
-            text_primary(),
-            Stroke::new(1.0, accent()),
-        )
+        (accent_faint(), text_primary(), Stroke::new(1.0, accent()))
     } else {
         (
             state_fill(Color32::TRANSPARENT, text_primary(), hovered, pressed),
@@ -669,10 +671,8 @@ pub fn segmented<T: Copy + PartialEq>(
         })
         .collect();
     let total = widths.iter().sum::<f32>() + options.len().saturating_sub(1) as f32 + 4.0;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(total, metrics::ROW_DENSE),
-        egui::Sense::hover(),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(total, metrics::ROW_DENSE), egui::Sense::hover());
     ui.painter().rect(
         rect,
         CornerRadius::same(SHAPE_S),
@@ -860,10 +860,8 @@ fn menu_row(
     shortcut: &str,
 ) -> bool {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, metrics::ROW_DENSE),
-        egui::Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, metrics::ROW_DENSE), egui::Sense::click());
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(SHAPE_S), bg_hover());
@@ -923,8 +921,10 @@ pub fn value_slider_sized(
     animated: bool,
 ) -> bool {
     let mut changed = false;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, metrics::ROW_DENSE), egui::Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, metrics::ROW_DENSE),
+        egui::Sense::click_and_drag(),
+    );
     let painter = ui.painter().clone();
     if response.hovered() || response.dragged() {
         painter.rect_filled(
@@ -1097,7 +1097,10 @@ mod tests {
             assert_eq!(style.visuals.window_fill, super::bg_overlay());
             assert_eq!(style.visuals.panel_fill, super::bg_surface());
             assert_eq!(style.visuals.extreme_bg_color, super::bg_sunken());
-            assert_eq!(style.visuals.override_text_color, Some(super::text_primary()));
+            assert_eq!(
+                style.visuals.override_text_color,
+                Some(super::text_primary())
+            );
         }
         assert!(
             contrast(super::text_primary(), super::bg_overlay()) >= 7.0,

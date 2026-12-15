@@ -416,7 +416,7 @@ pub struct App {
     workspace_tab: WorkspaceTab,
     active_tool: ViewportTool,
     spreadsheet_mode: SpreadsheetMode,
-    
+
     range_memory: Option<(f32, f32)>,
     display_options: bool,
     /// Houdini's P: a floating parameter pane for the selected operator.
@@ -1179,9 +1179,7 @@ impl App {
         }
         // Ctrl+Shift+T switches between the dark and the light Ember theme.
         if ctx.input(|input| {
-            input.modifiers.command
-                && input.modifiers.shift
-                && input.key_pressed(egui::Key::T)
+            input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::T)
         }) {
             return self.apply(ctx, Action::ToggleTheme);
         }
@@ -2066,7 +2064,12 @@ impl App {
             })
             .collect();
         for (index, label) in shelf::CONTEXTS.iter().enumerate() {
-            widths.push(shelf_tab_width(ui, label, self.context_tab == Some(index), true));
+            widths.push(shelf_tab_width(
+                ui,
+                label,
+                self.context_tab == Some(index),
+                true,
+            ));
         }
         let total: f32 = widths.iter().sum::<f32>() + TAB_DIVIDER + 24.0;
         let overflow = total > available;
@@ -2127,13 +2130,8 @@ impl App {
                 }
             }
             if !overflow {
-                let plus = icons::icon_button_sized(
-                    ui,
-                    Icon::Plus,
-                    22.0,
-                    false,
-                    "Network contexts",
-                );
+                let plus =
+                    icons::icon_button_sized(ui, Icon::Plus, 22.0, false, "Network contexts");
                 egui::Popup::menu(&plus).show(|ui| {
                     ui.set_width(160.0);
                     ui.label(
@@ -2151,8 +2149,13 @@ impl App {
                     }
                 });
             } else {
-                let more =
-                    icons::icon_button_sized(ui, Icon::ChevronRight, 22.0, false, "More shelves and contexts");
+                let more = icons::icon_button_sized(
+                    ui,
+                    Icon::ChevronRight,
+                    22.0,
+                    false,
+                    "More shelves and contexts",
+                );
                 egui::Popup::menu(&more).show(|ui| {
                     ui.set_width(180.0);
                     ui.label(
@@ -2281,8 +2284,14 @@ impl App {
                     frame_changed = true;
                 }
                 ui.add_space(4.0);
-                if icons::icon_button_sized(ui, Icon::Loop, 22.0, self.loop_playback, "Loop playback")
-                    .clicked()
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Loop,
+                    22.0,
+                    self.loop_playback,
+                    "Loop playback",
+                )
+                .clicked()
                 {
                     self.loop_playback = !self.loop_playback;
                 }
@@ -3275,12 +3284,7 @@ fn shelf_tab_width(ui: &egui::Ui, label: &str, active: bool, compact: bool) -> f
     galley.size().x + if compact { 16.0 } else { 20.0 }
 }
 
-fn shelf_tab_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    active: bool,
-    compact: bool,
-) -> egui::Response {
+fn shelf_tab_button(ui: &mut egui::Ui, label: &str, active: bool, compact: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         shelf_tab_font(active),
@@ -3292,10 +3296,8 @@ fn shelf_tab_button(
     );
     let padding = if compact { 8.0 } else { 10.0 };
     let width = galley.size().x + padding * 2.0;
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, SHELF_TAB_HEIGHT),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, SHELF_TAB_HEIGHT), Sense::click());
     let hovered = response.hovered();
     if hovered && !active {
         ui.painter().rect_filled(
@@ -3681,9 +3683,8 @@ pub(crate) fn shelf_tool_row(
         .iter()
         .map(|tool| icons::tool_cell_width(ui, tool.label, max_label_width))
         .collect();
-    let full: f32 = header_width
-        + widths.iter().sum::<f32>()
-        + spacing * tools.len().saturating_sub(1) as f32;
+    let full: f32 =
+        header_width + widths.iter().sum::<f32>() + spacing * tools.len().saturating_sub(1) as f32;
     let mut show = tools.len();
     if full > available {
         let budget = (available - more_width - spacing).max(8.0);
@@ -4289,7 +4290,12 @@ impl App {
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
                 docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
                 docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
-                let motion = docs_add(&mut app.graph, "motion", NodeKind::ChopNetwork, [250.0, 0.0]);
+                let motion = docs_add(
+                    &mut app.graph,
+                    "motion",
+                    NodeKind::ChopNetwork,
+                    [250.0, 0.0],
+                );
                 let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -4357,7 +4363,12 @@ impl App {
                     values: vec![],
                 });
                 lop.output = Some(5);
-                docs_set(&mut app.graph, stage, crate::lop::P_GRAPH, Value::Text(lop.to_text()));
+                docs_set(
+                    &mut app.graph,
+                    stage,
+                    crate::lop::P_GRAPH,
+                    Value::Text(lop.to_text()),
+                );
                 let clay = docs_add(&mut app.graph, "clay", NodeKind::Color, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -4432,7 +4443,12 @@ impl App {
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
                 docs_set(&mut app.graph, ring, 0, Value::Float(1.2));
                 docs_set(&mut app.graph, ring, 1, Value::Float(0.4));
-                let schedule = docs_add(&mut app.graph, "schedule", NodeKind::TopNetwork, [250.0, 0.0]);
+                let schedule = docs_add(
+                    &mut app.graph,
+                    "schedule",
+                    NodeKind::TopNetwork,
+                    [250.0, 0.0],
+                );
                 docs_set(
                     &mut app.graph,
                     schedule,
@@ -4481,7 +4497,8 @@ impl App {
                 if let Some(node) = app.graph.node(id) {
                     let graph = crate::top::graph_from_values(&node.params);
                     let cache = node.params.string(crate::top::P_CACHE).to_string();
-                    app.top_shot_cook = crate::top::cook(&graph, &crate::top::Options::run(&cache)).ok();
+                    app.top_shot_cook =
+                        crate::top::cook(&graph, &crate::top::Options::run(&cache)).ok();
                 }
             }
         }
