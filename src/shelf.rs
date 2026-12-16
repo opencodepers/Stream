@@ -438,8 +438,16 @@ const POLYGONS: [ShelfTool; 12] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const DEFORM: [ShelfTool; 9] = [
+const DEFORM: [ShelfTool; 17] = [
     tool("Vellum", Icon::Shaded, NodeKind::Vellum),
+    tool("Cloth Grid", Icon::Grid, NodeKind::ClothGrid),
+    tool("Cloth Pin", Icon::Magnet, NodeKind::ClothPin),
+    tool("Cloth Solve", Icon::Shaded, NodeKind::ClothSolve),
+    tool("Wind", Icon::Curve, NodeKind::Wind),
+    tool("Fluid Source", Icon::Box, NodeKind::FluidSource),
+    tool("Fluid Solve", Icon::Sphere, NodeKind::FluidSolve),
+    tool("Fluid to Points", Icon::Group, NodeKind::FluidToPoints),
+    tool("Fluid Surface", Icon::Shaded, NodeKind::FluidSurface),
     tool("FEM", Icon::Shaded, NodeKind::Fem),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
     tool("Bend", Icon::Curve, NodeKind::Bend),
@@ -565,7 +573,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 242] = [
+const NEW: [ShelfTool; 250] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -891,6 +899,14 @@ const NEW: [ShelfTool; 242] = [
         Icon::Group,
         NodeKind::ScatterOnHeightfield,
     ),
+    tool("Fluid Source", Icon::Box, NodeKind::FluidSource),
+    tool("Fluid Solve", Icon::Sphere, NodeKind::FluidSolve),
+    tool("Fluid to Points", Icon::Group, NodeKind::FluidToPoints),
+    tool("Fluid Surface", Icon::Shaded, NodeKind::FluidSurface),
+    tool("Cloth Grid", Icon::Grid, NodeKind::ClothGrid),
+    tool("Cloth Pin", Icon::Magnet, NodeKind::ClothPin),
+    tool("Cloth Solve", Icon::Shaded, NodeKind::ClothSolve),
+    tool("Wind", Icon::Curve, NodeKind::Wind),
     tool("Ocean", Icon::Scale, NodeKind::Ocean),
     tool("Hair Guides", Icon::Curve, NodeKind::Hair),
     tool("Wire", Icon::Line, NodeKind::Wire),
@@ -1183,6 +1199,14 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::HeightfieldSlump => Icon::Spray,
         NodeKind::HeightfieldToMesh => Icon::Grid,
         NodeKind::ScatterOnHeightfield => Icon::Group,
+        NodeKind::FluidSource => Icon::Box,
+        NodeKind::FluidSolve => Icon::Sphere,
+        NodeKind::FluidToPoints => Icon::Group,
+        NodeKind::FluidSurface => Icon::Shaded,
+        NodeKind::ClothGrid => Icon::Grid,
+        NodeKind::ClothPin => Icon::Magnet,
+        NodeKind::ClothSolve => Icon::Shaded,
+        NodeKind::Wind => Icon::Curve,
         NodeKind::Ocean => Icon::Scale,
         NodeKind::Hair => Icon::Curve,
         NodeKind::Wire => Icon::Line,

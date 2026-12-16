@@ -1,0 +1,207 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "cloth_grid",
+      "kind": "ClothGrid",
+      "params": [
+        {"Float": 2.8},
+        {"Float": 2.8},
+        {"Int": 25},
+        {"Int": 25},
+        {"Vec3": [0.0, 1.76, 0.0]}
+      ],
+      "pos": [0.0, 0.0]
+    },
+    {
+      "title": "cloth_pin",
+      "kind": "ClothPin",
+      "params": [
+        {"Enum": 2},
+        {"Text": "pin"}
+      ],
+      "pos": [240.0, 0.0]
+    },
+    {
+      "title": "wind",
+      "kind": "Wind",
+      "params": [
+        {"Vec3": [0.9, 0.0, 0.5]},
+        {"Float": 1.1},
+        {"Float": 2.0},
+        {"Float": 1.4},
+        {"Int": 7}
+      ],
+      "pos": [240.0, 160.0]
+    },
+    {
+      "title": "cloth_solve",
+      "kind": "ClothSolve",
+      "params": [
+        {"Float": 36.0},
+        {"Float": -9.8},
+        {"Float": 0.85},
+        {"Int": 10},
+        {"Float": 0.025},
+        {"Int": 2},
+        {"Float": 24.0},
+        {"Bool": false},
+        {"Int": 1},
+        {"Int": 60},
+        {"Float": 0.0},
+        {"Vec3": [0.0, 0.85, 0.0]},
+        {"Float": 0.85},
+        {"Float": 0.5},
+        {"Text": "stream_cloth"},
+        {"Bool": false},
+        {"Bool": false}
+      ],
+      "pos": [480.0, 0.0]
+    },
+    {
+      "title": "cloth_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.35, 0.02, 0.025]},
+        {"Color": [0.72, 0.045, 0.035]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [720.0, 0.0]
+    },
+    {
+      "title": "sphere",
+      "kind": "Sphere",
+      "params": [
+        {"Float": 0.85},
+        {"Int": 28}
+      ],
+      "pos": [240.0, 320.0]
+    },
+    {
+      "title": "sphere_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.09, 0.10, 0.12]},
+        {"Color": [0.26, 0.28, 0.32]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [480.0, 320.0]
+    },
+    {
+      "title": "sphere_t",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, 0.85, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [720.0, 320.0]
+    },
+    {
+      "title": "floor",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [5.4, 0.12, 5.4]},
+        {"Int": 1}
+      ],
+      "pos": [0.0, 480.0]
+    },
+    {
+      "title": "floor_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.055, 0.065, 0.08]},
+        {"Color": [0.13, 0.15, 0.18]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [240.0, 480.0]
+    },
+    {
+      "title": "floor_t",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, -0.06, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [480.0, 480.0]
+    },
+    {
+      "title": "cloth_and_sphere",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [960.0, 120.0]
+    },
+    {
+      "title": "final",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [1200.0, 240.0]
+    },
+    {
+      "title": "camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [4.1, 2.95, 4.7]},
+        {"Vec3": [0.0, 0.72, 0.0]},
+        {"Float": 38.0},
+        {"Float": 36.0},
+        {"Bool": false}
+      ],
+      "pos": [1440.0, 0.0]
+    },
+    {
+      "title": "key",
+      "kind": "Light",
+      "params": [
+        {"Enum": 2},
+        {"Color": [1.0, 0.95, 0.88]},
+        {"Float": 2.2},
+        {"Vec3": [3.0, 6.0, 4.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1680.0, 0.0]
+    },
+    {
+      "title": "fill",
+      "kind": "Light",
+      "params": [
+        {"Enum": 4},
+        {"Color": [0.62, 0.72, 0.90]},
+        {"Float": 0.8},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [0.0, -1.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1680.0, 160.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 3, "slot": 0},
+    {"from": 2, "to": 3, "slot": 1},
+    {"from": 3, "to": 4, "slot": 0},
+    {"from": 5, "to": 6, "slot": 0},
+    {"from": 6, "to": 7, "slot": 0},
+    {"from": 8, "to": 9, "slot": 0},
+    {"from": 9, "to": 10, "slot": 0},
+    {"from": 4, "to": 11, "slot": 0},
+    {"from": 7, "to": 11, "slot": 1},
+    {"from": 11, "to": 12, "slot": 0},
+    {"from": 10, "to": 12, "slot": 1}
+  ],
+  "display": 12,
+  "active_camera": 13,
+  "playback": {"start": 1.0, "end": 60.0, "fps": 24.0, "frame": 36.0}
+}

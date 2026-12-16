@@ -18,11 +18,15 @@ Builds geometry. Generators (box, sphere, grid, torus, tube, cone, circle, line,
 
 Terrain nodes build and erode heightfields: Heightfield Noise (Perlin, Simplex, Worley), Heightfield Pattern (cone, ridge, island falloff, ramp), Heightfield Blur, Heightfield Adjust, Mask by Slope, Mask by Height, Mask by Curvature, Hydraulic Erosion, Thermal Erosion, Slump, Heightfield to Mesh and Scatter on Heightfield. Scatter feeds Copy to Points to place trees on flat ground and rocks on steep slopes.
 
-Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, or interactive heightfield sculpting.
+Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind build position-based cloth with pin sets, wind with simple noise, and collision against a ground plane and a sphere. Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface build an SPH fluid with a box container, viscosity, surface tension and an isosurface mesh. Both solvers are deterministic for a seed, follow the frame range, and write and resume per-frame cache files for playback.
+
+Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
 ![Terrain: a noise heightfield after hydraulic erosion, turned into a mesh, with trees scattered on gentle slopes and rocks on steep ones](docs/shots/terrain/slope_scatter.png)
+
+![Cloth: a pinned cloth draped over a sphere and the ground](docs/shots/sim/cloth_drape.png)
 
 ### DOP (Dynamic Operators)
 
@@ -99,9 +103,9 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 ## What it does today
 
 - 314 parity audit rows, 146 Done and 168 Missing.
-- 760 tests passing.
+- 782 tests passing.
 - 20 panes.
-- 153 shelf tools across 14 tabs, plus the New shelf with all 542 node kinds.
+- 161 shelf tools across 14 tabs, plus the New shelf with all 550 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.
@@ -116,7 +120,7 @@ The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_emb
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush.
+No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
 
 ## Install and run
 

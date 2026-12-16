@@ -38,6 +38,8 @@ mod chop;
 #[cfg(test)]
 #[path = "../src/chop_scenarios.rs"]
 mod chop_scenarios;
+#[path = "../src/cloth.rs"]
+mod cloth;
 #[path = "../src/cop.rs"]
 mod cop;
 #[cfg(test)]
@@ -57,6 +59,8 @@ mod fem;
 #[cfg(test)]
 #[path = "../src/fem_scenarios.rs"]
 mod fem_scenarios;
+#[path = "../src/fluid.rs"]
+mod fluid;
 #[path = "../src/geometry.rs"]
 mod geometry;
 #[path = "../src/graph.rs"]

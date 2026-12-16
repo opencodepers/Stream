@@ -1,0 +1,150 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "fluid_source",
+      "kind": "FluidSource",
+      "params": [
+        {"Vec3": [1.5, 1.4, 1.5]},
+        {"Vec3": [0.0, 2.0, 0.0]},
+        {"Int": 5},
+        {"Int": 2}
+      ],
+      "pos": [0.0, 0.0]
+    },
+    {
+      "title": "fluid_solve",
+      "kind": "FluidSolve",
+      "params": [
+        {"Float": 24.0},
+        {"Int": 1000},
+        {"Vec3": [3.0, 3.2, 3.0]},
+        {"Float": -9.8},
+        {"Float": 0.06},
+        {"Float": 0.22},
+        {"Int": 2},
+        {"Bool": false},
+        {"Int": 1},
+        {"Int": 40},
+        {"Float": 24.0},
+        {"Int": 5},
+        {"Int": 3},
+        {"Text": "stream_fluid"},
+        {"Bool": false},
+        {"Bool": false}
+      ],
+      "pos": [240.0, 0.0]
+    },
+    {
+      "title": "fluid_points",
+      "kind": "FluidToPoints",
+      "params": [
+        {"Float": 1.0},
+        {"Bool": true}
+      ],
+      "pos": [480.0, 0.0]
+    },
+    {
+      "title": "fluid_surface",
+      "kind": "FluidSurface",
+      "params": [
+        {"Int": 28},
+        {"Float": 0.30},
+        {"Float": 0.085}
+      ],
+      "pos": [720.0, 0.0]
+    },
+    {
+      "title": "floor",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [3.4, 0.12, 3.4]},
+        {"Int": 1}
+      ],
+      "pos": [480.0, 220.0]
+    },
+    {
+      "title": "floor_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.055, 0.065, 0.08]},
+        {"Color": [0.13, 0.15, 0.18]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [720.0, 220.0]
+    },
+    {
+      "title": "floor_t",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, -0.06, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [960.0, 220.0]
+    },
+    {
+      "title": "final",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [1200.0, 80.0]
+    },
+    {
+      "title": "camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [3.1, 2.4, 3.7]},
+        {"Vec3": [0.0, 0.5, 0.0]},
+        {"Float": 38.0},
+        {"Float": 38.0},
+        {"Bool": false}
+      ],
+      "pos": [1440.0, 0.0]
+    },
+    {
+      "title": "key",
+      "kind": "Light",
+      "params": [
+        {"Enum": 2},
+        {"Color": [1.0, 0.95, 0.88]},
+        {"Float": 2.0},
+        {"Vec3": [3.0, 6.0, 4.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1680.0, 0.0]
+    },
+    {
+      "title": "fill",
+      "kind": "Light",
+      "params": [
+        {"Enum": 4},
+        {"Color": [0.62, 0.72, 0.90]},
+        {"Float": 0.8},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [0.0, -1.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1680.0, 160.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 2, "to": 3, "slot": 0},
+    {"from": 4, "to": 5, "slot": 0},
+    {"from": 5, "to": 6, "slot": 0},
+    {"from": 3, "to": 7, "slot": 0},
+    {"from": 6, "to": 7, "slot": 1}
+  ],
+  "display": 7,
+  "active_camera": 8,
+  "playback": {"start": 1.0, "end": 40.0, "fps": 24.0, "frame": 14.0}
+}

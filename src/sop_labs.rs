@@ -2027,11 +2027,15 @@ pub fn volume(geo: &Geometry, resolution: u32, radius: f32, threshold: f32) -> G
                             threshold,
                         );
                     } else if crossings.len() == 4 {
+                        // The edge walk visits the quad in the order 0, 1, 3, 2.
+                        // Split along 0-3 so the two triangles share an interior
+                        // diagonal and meet the neighbouring tets along the quad
+                        // boundary.
                         add_volume_triangle(
                             &mut out,
                             crossings[0],
                             crossings[1],
-                            crossings[2],
+                            crossings[3],
                             &samples,
                             radius,
                             threshold,
@@ -2039,8 +2043,8 @@ pub fn volume(geo: &Geometry, resolution: u32, radius: f32, threshold: f32) -> G
                         add_volume_triangle(
                             &mut out,
                             crossings[0],
-                            crossings[2],
                             crossings[3],
+                            crossings[2],
                             &samples,
                             radius,
                             threshold,

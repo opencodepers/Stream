@@ -64,16 +64,17 @@ sed -n '/pub enum Pane/,/^}/p' src/app.rs | grep -c '^    [A-Z]'
 sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 ```
 
-Result at audit time: 242 primary node entries + 300 presets = **542 node
-kinds**. Camera and Light are scene objects, so **538 are geometry SOPs**.
+Result at audit time: 250 primary node entries + 300 presets = **550 node
+kinds**. Camera and Light are scene objects, so **546 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
-pair in `src/sop_labs.rs`, and the heightfield node family in
-`src/heightfield.rs`; **72 VEX functions**; **16 expression functions**;
+pair in `src/sop_labs.rs`, the heightfield node family in
+`src/heightfield.rs`, and the fluid and cloth solvers in `src/fluid.rs` and
+`src/cloth.rs`; **72 VEX functions**; **16 expression functions**;
 **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
 COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **760 tests**.
+graphs, channel graphs, USD stages and image graphs); **782 tests**.
 
 ---
 
@@ -132,15 +133,15 @@ POP node library beyond those six nodes yet.
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | DOP network context | Separate DOP graph with objects and data | One DOP Network SOP node with two inputs: objects keep a transform, mass, velocity and lifetime, the fixed chain Spawn, Gravity, Wind, Ripple, Wire, Rigid Body, Lifetime runs in order, and the whole state of a frame is saved and resumed (`src/dop.rs`, `tests/dop/*.json`, `docs/DOP.md`) | Done | - |
-| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`) | Done | - |
+| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`); Fluid Solve and Cloth Solve write and resume `fluid.NNNN.fluid` and `cloth.NNNN.cloth` state files with a matching bake and resume check (`src/fluid.rs`, `src/cloth.rs`) | Done | - |
 | RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`) | Done | - |
 | RBD constraints | Pin, spring, glue, angular, hard | None | Missing | L |
-| Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`) | Done | - |
-| Vellum constraints | Stitch, plastic, attach, collide | Pins only | Missing | L |
+| Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`); Cloth Grid, Cloth Pin, Cloth Solve and Wind add position-based cloth with pin sets, wind with noise, and ground and sphere collisions (`src/cloth.rs`) | Done | - |
+| Vellum constraints | Stitch, plastic, attach, collide | Pins, wind and ground and sphere collision; no stitch, plastic or attach | Missing | L |
 | Wire solver | Cable with pinned ends and gravity | Verlet cable with pinned ends (`sop_labs.rs`) | Done | - |
 | Wire constraints and collision | Elasticity, plasticity, collider objects | Elasticity, plasticity with permanent rest length, floor, sphere collider, and collider points with `radius` or `pscale` from a second input (`src/sop_labs.rs`, `tests/sim/wire_*.json`) | Done | - |
-| FLIP fluid | Particle-grid fluid with pressure and walls | Particle-grid fluid with walls (`src/sim.rs`) | Done | - |
-| FLIP extras | Whitewater, foam, spray, surface tension, viscosity | None | Missing | L |
+| FLIP fluid | Particle-grid fluid with pressure and walls | Particle-grid fluid with walls (`src/sim.rs`); Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface add an SPH solver with a box container, gravity, viscosity, surface tension and an isosurface mesh (`src/fluid.rs`) | Done | - |
+| FLIP extras | Whitewater, foam, spray, surface tension, viscosity | Viscosity and surface tension in the SPH solver; no whitewater, foam or spray | Missing | L |
 | Pyro solver | Grid smoke with buoyancy and pressure | Density, buoyancy, dissipation, Jacobi pressure (`src/sim.rs`) | Done | - |
 | Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | None | Missing | XL |
 | POP network context | Particle stream with an ordered POP chain and cached state | One POP Network SOP node with two inputs: a particle stream with id, position, velocity, age, life, group and its own attributes, the fixed chain Birth, Emit Velocity, Force, Collision, Age, Group, and `pop.NNNN.pop` state that resumes (`src/pop.rs`, `tests/pop/*.json`, `docs/POP.md`) | Done | - |
@@ -590,7 +591,9 @@ The five largest gaps in plain terms:
    exist as their own SOP node and graph, not as VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.
-4. The standalone solvers are single SOPs with no constraints. The DOP network
+4. Most standalone solvers are single SOPs with no constraints; the new cloth
+   solver has structural and bend constraints and pin sets, and the new fluid
+   solver is SPH particles with a surface mesh. The DOP network
    has no constraints, no gas fields, one solver per object kind and no VEX
    microsolver, and the POP network has six nodes and no VEX or particle
    collision.

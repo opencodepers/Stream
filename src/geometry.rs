@@ -85,6 +85,15 @@ pub struct Geometry {
     /// Heightfield payload when this geometry came from a terrain node.
     #[serde(default)]
     pub heightfield: Option<crate::heightfield::Heightfield>,
+    /// Fluid state payload from a Fluid Solve node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid: Option<crate::fluid::FluidState>,
+    /// Emitter box payload from a Fluid Source node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid_source: Option<crate::fluid::FluidSource>,
+    /// Wind payload from a Wind node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::cloth::Wind>,
 }
 
 impl Geometry {
@@ -108,6 +117,9 @@ impl Geometry {
             detail_attributes: Attributes::default(),
             prim_groups: std::collections::BTreeMap::new(),
             heightfield: None,
+            fluid: None,
+            fluid_source: None,
+            wind: None,
         }
     }
 

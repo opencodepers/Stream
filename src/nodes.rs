@@ -306,6 +306,22 @@ pub enum NodeKind {
     HeightfieldToMesh,
     /// Scatter points on a heightfield by a slope, height or curvature mask.
     ScatterOnHeightfield,
+    /// Emitter box for a fluid solve.
+    FluidSource,
+    /// SPH fluid solver with container, viscosity and surface tension.
+    FluidSolve,
+    /// Convert fluid particles into readable water points.
+    FluidToPoints,
+    /// Mesh water points with a density isosurface.
+    FluidSurface,
+    /// A flat cloth grid in the XZ plane.
+    ClothGrid,
+    /// Mark a pin set on cloth points.
+    ClothPin,
+    /// Position-based cloth solver with wind and collisions.
+    ClothSolve,
+    /// Constant plus noise wind for cloth.
+    Wind,
     Ocean,
     Hair,
     Wire,
@@ -356,7 +372,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 242] = [
+    pub const PRIMARY: [NodeKind; 250] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -582,6 +598,14 @@ impl NodeKind {
         NodeKind::HeightfieldSlump,
         NodeKind::HeightfieldToMesh,
         NodeKind::ScatterOnHeightfield,
+        NodeKind::FluidSource,
+        NodeKind::FluidSolve,
+        NodeKind::FluidToPoints,
+        NodeKind::FluidSurface,
+        NodeKind::ClothGrid,
+        NodeKind::ClothPin,
+        NodeKind::ClothSolve,
+        NodeKind::Wind,
         NodeKind::Ocean,
         NodeKind::Hair,
         NodeKind::Wire,
@@ -601,7 +625,7 @@ impl NodeKind {
         NodeKind::ObjLight,
     ];
 
-    /// Every node kind: the 242 primary kinds and the breadth batch.
+    /// Every node kind: the 250 primary kinds and the breadth batch.
     pub fn all() -> &'static [NodeKind] {
         static ALL: OnceLock<Vec<NodeKind>> = OnceLock::new();
         ALL.get_or_init(|| {
@@ -851,6 +875,14 @@ impl NodeKind {
             NodeKind::HeightfieldSlump => "Heightfield Slump",
             NodeKind::HeightfieldToMesh => "Heightfield to Mesh",
             NodeKind::ScatterOnHeightfield => "Scatter on Heightfield",
+            NodeKind::FluidSource => "Fluid Source",
+            NodeKind::FluidSolve => "Fluid Solve",
+            NodeKind::FluidToPoints => "Fluid to Points",
+            NodeKind::FluidSurface => "Fluid Surface",
+            NodeKind::ClothGrid => "Cloth Grid",
+            NodeKind::ClothPin => "Cloth Pin",
+            NodeKind::ClothSolve => "Cloth Solve",
+            NodeKind::Wind => "Wind",
             NodeKind::Ocean => "Ocean",
             NodeKind::Hair => "Hair Guides",
             NodeKind::Wire => "Wire",
@@ -993,7 +1025,10 @@ impl NodeKind {
             | NodeKind::Ocean
             | NodeKind::BezierSurface
             | NodeKind::Mpm
-            | NodeKind::Crowd => Category::Generator,
+            | NodeKind::Crowd
+            | NodeKind::FluidSource
+            | NodeKind::ClothGrid
+            | NodeKind::Wind => Category::Generator,
             NodeKind::Curve => Category::Generator,
             NodeKind::Topology
             | NodeKind::Repair
@@ -1345,6 +1380,8 @@ pub fn follows_frame(kind: NodeKind) -> bool {
             | NodeKind::Mpm
             | NodeKind::Fem
             | NodeKind::Crowd
+            | NodeKind::FluidSolve
+            | NodeKind::ClothSolve
     )
 }
 
@@ -1437,6 +1474,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
+        NodeKind::ClothSolve => 2,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
@@ -3041,6 +3079,48 @@ fn eval_scatter_heightfield(inputs: &[Option<&Geometry>], p: &Values) -> Geometr
         p.iv(5).max(0) as u32,
         p.f(6),
     )
+}
+
+fn eval_fluid_source(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::fluid::source_geometry(p)
+}
+
+fn eval_fluid_solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let source = primary(inputs).and_then(|geometry| geometry.fluid_source.clone());
+    let config = crate::fluid::FluidConfig::from_values(p);
+    let cache = p.string(13);
+    let resume = p.bv(14);
+    let write = p.bv(15);
+    match crate::fluid::cook(&config, source.as_ref(), p.f(0), cache, resume, write) {
+        Ok(result) => {
+            crate::fluid::solve_geometry(&result.state, result.resumed_from, result.stepped)
+        }
+        Err(_) => Geometry::new(),
+    }
+}
+
+fn eval_fluid_to_points(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::fluid::to_points_geometry(primary(inputs), p.f(0), p.bv(1))
+}
+
+fn eval_fluid_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::fluid::surface_geometry(primary(inputs), p.iv(0).max(8) as u32, p.f(1), p.f(2))
+}
+
+fn eval_cloth_grid(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::cloth::grid_geometry(p)
+}
+
+fn eval_cloth_pin(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::cloth::pin_geometry(primary(inputs), p.ev(0), p.string(1))
+}
+
+fn eval_cloth_solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::cloth::solve(inputs, p)
+}
+
+fn eval_wind(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::cloth::wind_geometry(p)
 }
 
 fn eval_ocean(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5505,6 +5585,128 @@ for point in geo.points():
             eval: eval_scatter_heightfield,
         },
         NodeDef {
+            kind: NodeKind::FluidSource,
+            label: "Fluid Source",
+            category: Category::Generator,
+            params: vec![
+                vector("Box size", Vec3::new(1.4, 1.2, 1.4)),
+                vector("Center", Vec3::new(0.0, 1.7, 0.0)),
+                int("Preview points", 5, 1, 12),
+                int("Seed", 2, 0, 9999),
+            ],
+            eval: eval_fluid_source,
+        },
+        NodeDef {
+            kind: NodeKind::FluidSolve,
+            label: "Fluid Solve",
+            category: Category::Modifier,
+            params: vec![
+                float("Frame", 24.0, 0.0, 10000.0),
+                int("Particle count", 700, 8, 4096),
+                vector("Container size", Vec3::new(3.2, 3.2, 3.2)),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Viscosity", 0.06, 0.0, 1.0),
+                float("Surface tension", 0.25, 0.0, 5.0),
+                int("Substeps", 2, 1, 4),
+                boolean("Manual Time", false),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 36, 1, 10000),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Seed", 5, 0, 9999),
+                int("Pressure iterations", 3, 1, 8),
+                text("Cache path", "stream_fluid"),
+                boolean("Resume", false),
+                boolean("Write", false),
+            ],
+            eval: eval_fluid_solve,
+        },
+        NodeDef {
+            kind: NodeKind::FluidToPoints,
+            label: "Fluid to Points",
+            category: Category::Modifier,
+            params: vec![
+                float("Radius scale", 1.0, 0.1, 10.0),
+                boolean("Speed color", true),
+            ],
+            eval: eval_fluid_to_points,
+        },
+        NodeDef {
+            kind: NodeKind::FluidSurface,
+            label: "Fluid Surface",
+            category: Category::Modifier,
+            params: vec![
+                int("Resolution", 26, 8, 48),
+                float("Blob radius", 0.32, 0.001, 100.0),
+                float("Threshold", 0.12, 0.001, 10.0),
+            ],
+            eval: eval_fluid_surface,
+        },
+        NodeDef {
+            kind: NodeKind::ClothGrid,
+            label: "Cloth Grid",
+            category: Category::Generator,
+            params: vec![
+                float("Width", 2.4, 0.05, 100.0),
+                float("Depth", 2.4, 0.05, 100.0),
+                int("Columns", 24, 2, 128),
+                int("Rows", 24, 2, 128),
+                vector("Center", Vec3::new(0.0, 1.9, 0.0)),
+            ],
+            eval: eval_cloth_grid,
+        },
+        NodeDef {
+            kind: NodeKind::ClothPin,
+            label: "Cloth Pin",
+            category: Category::Modifier,
+            params: vec![
+                choice(
+                    "Pin set",
+                    0,
+                    &["Corners", "Border", "Centre", "Row", "Column"],
+                ),
+                text("Group", "pin"),
+            ],
+            eval: eval_cloth_pin,
+        },
+        NodeDef {
+            kind: NodeKind::ClothSolve,
+            label: "Cloth Solve",
+            category: Category::Modifier,
+            params: vec![
+                float("Frame", 30.0, 0.0, 10000.0),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Stiffness", 0.9, 0.02, 1.0),
+                int("Iterations", 8, 1, 32),
+                float("Damping", 0.03, 0.0, 0.99),
+                int("Substeps", 2, 1, 4),
+                float("FPS", 24.0, 1.0, 240.0),
+                boolean("Manual Time", false),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 48, 1, 10000),
+                float("Ground", 0.0, -100.0, 100.0),
+                vector("Sphere center", Vec3::new(0.0, 0.8, 0.0)),
+                float("Sphere radius", 0.8, 0.0, 100.0),
+                float("Friction", 0.35, 0.0, 1.0),
+                text("Cache path", "stream_cloth"),
+                boolean("Resume", false),
+                boolean("Write", false),
+            ],
+            eval: eval_cloth_solve,
+        },
+        NodeDef {
+            kind: NodeKind::Wind,
+            label: "Wind",
+            category: Category::Generator,
+            params: vec![
+                vector("Wind force", Vec3::new(1.2, 0.0, 0.6)),
+                float("Turbulence", 0.8, 0.0, 20.0),
+                float("Noise scale", 1.6, 0.01, 20.0),
+                float("Noise speed", 1.2, 0.0, 20.0),
+                int("Seed", 7, 0, 9999),
+            ],
+            eval: eval_wind,
+        },
+        NodeDef {
             kind: NodeKind::Ocean,
             label: "Ocean",
             category: Category::Generator,
@@ -6589,17 +6791,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_542_kinds_and_538_geometry_sops() {
+    fn the_library_has_550_kinds_and_546_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 542);
-        assert_eq!(NodeKind::PRIMARY.len(), 242);
+        assert_eq!(all.len(), 550);
+        assert_eq!(NodeKind::PRIMARY.len(), 250);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            538
+            546
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 542, "node labels must be unique");
+        assert_eq!(labels.len(), 550, "node labels must be unique");
     }
 
     #[test]

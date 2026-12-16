@@ -18,6 +18,7 @@ mod cache;
 mod chop;
 #[cfg(test)]
 mod chop_scenarios;
+mod cloth;
 mod cop;
 #[cfg(test)]
 mod cop_scenarios;
@@ -29,6 +30,7 @@ mod expr;
 mod fem;
 #[cfg(test)]
 mod fem_scenarios;
+mod fluid;
 mod geometry;
 mod graph;
 mod hda;
