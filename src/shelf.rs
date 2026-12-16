@@ -494,8 +494,52 @@ const GUIDES: [ShelfTool; 4] = [
     tool("Null", Icon::Null, NodeKind::Null),
 ];
 
-const TERRAIN: [ShelfTool; 7] = [
+const TERRAIN: [ShelfTool; 19] = [
     tool("Heightfield", Icon::Polyhedron, NodeKind::Heightfield),
+    tool("Heightfield Noise", Icon::Spray, NodeKind::HeightfieldNoise),
+    tool(
+        "Heightfield Pattern",
+        Icon::Polyhedron,
+        NodeKind::HeightfieldPattern,
+    ),
+    tool("Heightfield Blur", Icon::Shaded, NodeKind::HeightfieldBlur),
+    tool(
+        "Heightfield Adjust",
+        Icon::Scale,
+        NodeKind::HeightfieldAdjust,
+    ),
+    tool("Mask by Slope", Icon::Tree, NodeKind::HeightfieldMaskSlope),
+    tool(
+        "Mask by Height",
+        Icon::Tree,
+        NodeKind::HeightfieldMaskHeight,
+    ),
+    tool(
+        "Mask by Curvature",
+        Icon::Tree,
+        NodeKind::HeightfieldMaskCurvature,
+    ),
+    tool(
+        "Hydraulic Erosion",
+        Icon::Spray,
+        NodeKind::HeightfieldHydraulicErosion,
+    ),
+    tool(
+        "Thermal Erosion",
+        Icon::Spray,
+        NodeKind::HeightfieldThermalErosion,
+    ),
+    tool("Slump", Icon::Spray, NodeKind::HeightfieldSlump),
+    tool(
+        "Heightfield to Mesh",
+        Icon::Grid,
+        NodeKind::HeightfieldToMesh,
+    ),
+    tool(
+        "Scatter on Heightfield",
+        Icon::Group,
+        NodeKind::ScatterOnHeightfield,
+    ),
     tool("Erode", Icon::Spray, NodeKind::Erode),
     tool("Mountain", Icon::Polyhedron, NodeKind::Mountain),
     tool("Noise", Icon::Spray, NodeKind::Noise),
@@ -521,7 +565,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 230] = [
+const NEW: [ShelfTool; 242] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -799,6 +843,54 @@ const NEW: [ShelfTool; 230] = [
     tool("UV Pack", Icon::Grid, NodeKind::UvPack),
     tool("Heightfield", Icon::Polyhedron, NodeKind::Heightfield),
     tool("Erode", Icon::Spray, NodeKind::Erode),
+    tool("Heightfield Noise", Icon::Spray, NodeKind::HeightfieldNoise),
+    tool(
+        "Heightfield Pattern",
+        Icon::Polyhedron,
+        NodeKind::HeightfieldPattern,
+    ),
+    tool("Heightfield Blur", Icon::Shaded, NodeKind::HeightfieldBlur),
+    tool(
+        "Heightfield Adjust",
+        Icon::Scale,
+        NodeKind::HeightfieldAdjust,
+    ),
+    tool(
+        "Heightfield Mask by Slope",
+        Icon::Tree,
+        NodeKind::HeightfieldMaskSlope,
+    ),
+    tool(
+        "Heightfield Mask by Height",
+        Icon::Tree,
+        NodeKind::HeightfieldMaskHeight,
+    ),
+    tool(
+        "Heightfield Mask by Curvature",
+        Icon::Tree,
+        NodeKind::HeightfieldMaskCurvature,
+    ),
+    tool(
+        "Heightfield Hydraulic Erosion",
+        Icon::Spray,
+        NodeKind::HeightfieldHydraulicErosion,
+    ),
+    tool(
+        "Heightfield Thermal Erosion",
+        Icon::Spray,
+        NodeKind::HeightfieldThermalErosion,
+    ),
+    tool("Heightfield Slump", Icon::Spray, NodeKind::HeightfieldSlump),
+    tool(
+        "Heightfield to Mesh",
+        Icon::Grid,
+        NodeKind::HeightfieldToMesh,
+    ),
+    tool(
+        "Scatter on Heightfield",
+        Icon::Group,
+        NodeKind::ScatterOnHeightfield,
+    ),
     tool("Ocean", Icon::Scale, NodeKind::Ocean),
     tool("Hair Guides", Icon::Curve, NodeKind::Hair),
     tool("Wire", Icon::Line, NodeKind::Wire),
@@ -1079,6 +1171,18 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::UvPack => Icon::Grid,
         NodeKind::Heightfield => Icon::Polyhedron,
         NodeKind::Erode => Icon::Spray,
+        NodeKind::HeightfieldNoise => Icon::Spray,
+        NodeKind::HeightfieldPattern => Icon::Polyhedron,
+        NodeKind::HeightfieldBlur => Icon::Shaded,
+        NodeKind::HeightfieldAdjust => Icon::Scale,
+        NodeKind::HeightfieldMaskSlope => Icon::Tree,
+        NodeKind::HeightfieldMaskHeight => Icon::Tree,
+        NodeKind::HeightfieldMaskCurvature => Icon::Tree,
+        NodeKind::HeightfieldHydraulicErosion => Icon::Spray,
+        NodeKind::HeightfieldThermalErosion => Icon::Spray,
+        NodeKind::HeightfieldSlump => Icon::Spray,
+        NodeKind::HeightfieldToMesh => Icon::Grid,
+        NodeKind::ScatterOnHeightfield => Icon::Group,
         NodeKind::Ocean => Icon::Scale,
         NodeKind::Hair => Icon::Curve,
         NodeKind::Wire => Icon::Line,

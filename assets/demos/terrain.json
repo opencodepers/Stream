@@ -1,0 +1,241 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "terrain_noise",
+      "kind": "HeightfieldNoise",
+      "params": [
+        {"Enum": 0},
+        {"Int": 97},
+        {"Float": 12.0},
+        {"Float": 1.0},
+        {"Float": 0.5},
+        {"Int": 4},
+        {"Float": 2.0},
+        {"Float": 0.5},
+        {"Int": 11},
+        {"Vec3": [0.0, 0.0, 0.0]}
+      ],
+      "pos": [0.0, 0.0]
+    },
+    {
+      "title": "hydraulic",
+      "kind": "HeightfieldHydraulicErosion",
+      "params": [
+        {"Int": 12000},
+        {"Int": 32},
+        {"Float": 0.08},
+        {"Float": 4.0},
+        {"Float": 0.2},
+        {"Float": 0.5},
+        {"Float": 0.01},
+        {"Float": 4.0},
+        {"Float": 3.0},
+        {"Int": 5}
+      ],
+      "pos": [240.0, 0.0]
+    },
+    {
+      "title": "terrain_mesh",
+      "kind": "HeightfieldToMesh",
+      "params": [{"Int": 0}],
+      "pos": [480.0, 0.0]
+    },
+    {
+      "title": "slope_mask",
+      "kind": "HeightfieldMaskSlope",
+      "params": [{"Text": "mask"}, {"Bool": true}],
+      "pos": [480.0, 140.0]
+    },
+    {
+      "title": "tree_scatter",
+      "kind": "ScatterOnHeightfield",
+      "params": [
+        {"Enum": 3},
+        {"Float": 0.88},
+        {"Float": 1.0},
+        {"Int": 90},
+        {"Float": 0.45},
+        {"Int": 7},
+        {"Float": 1.0},
+        {"Text": "mask"}
+      ],
+      "pos": [720.0, 140.0]
+    },
+    {
+      "title": "trunk",
+      "kind": "Tube",
+      "params": [
+        {"Float": 0.035},
+        {"Float": 0.28},
+        {"Int": 6},
+        {"Bool": true}
+      ],
+      "pos": [0.0, 300.0]
+    },
+    {
+      "title": "trunk_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.24, 0.15, 0.08]},
+        {"Color": [0.36, 0.24, 0.14]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [220.0, 300.0]
+    },
+    {
+      "title": "trunk_t",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, 0.14, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [440.0, 300.0]
+    },
+    {
+      "title": "foliage",
+      "kind": "Cone",
+      "params": [
+        {"Float": 0.16},
+        {"Float": 0.55},
+        {"Int": 8},
+        {"Bool": true}
+      ],
+      "pos": [0.0, 420.0]
+    },
+    {
+      "title": "foliage_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.06, 0.25, 0.09]},
+        {"Color": [0.20, 0.45, 0.14]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [220.0, 420.0]
+    },
+    {
+      "title": "foliage_t",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, 0.5, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [440.0, 420.0]
+    },
+    {
+      "title": "tree",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [680.0, 360.0]
+    },
+    {
+      "title": "plants",
+      "kind": "CopyToPoints",
+      "params": [
+        {"Bool": true},
+        {"Bool": true},
+        {"Float": 1.0}
+      ],
+      "pos": [920.0, 200.0]
+    },
+    {
+      "title": "rock",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [0.26, 0.16, 0.2]},
+        {"Int": 2}
+      ],
+      "pos": [0.0, 560.0]
+    },
+    {
+      "title": "rock_color",
+      "kind": "Color",
+      "params": [
+        {"Color": [0.34, 0.33, 0.32]},
+        {"Color": [0.55, 0.54, 0.52]},
+        {"Enum": 0},
+        {"Enum": 1}
+      ],
+      "pos": [240.0, 560.0]
+    },
+    {
+      "title": "rock_scatter",
+      "kind": "ScatterOnHeightfield",
+      "params": [
+        {"Enum": 0},
+        {"Float": 0.18},
+        {"Float": 1.0},
+        {"Int": 45},
+        {"Float": 0.5},
+        {"Int": 13},
+        {"Float": 1.0},
+        {"Text": "mask"}
+      ],
+      "pos": [720.0, 300.0]
+    },
+    {
+      "title": "rocks",
+      "kind": "CopyToPoints",
+      "params": [
+        {"Bool": true},
+        {"Bool": true},
+        {"Float": 1.0}
+      ],
+      "pos": [960.0, 420.0]
+    },
+    {
+      "title": "terrain_with_trees",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [1200.0, 120.0]
+    },
+    {
+      "title": "final",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [1440.0, 260.0]
+    },
+    {
+      "title": "camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [9.0, 7.5, 10.5]},
+        {"Vec3": [0.0, 0.4, 0.0]},
+        {"Float": 34.0},
+        {"Float": 36.0},
+        {"Bool": false}
+      ],
+      "pos": [1680.0, 0.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 1, "to": 3, "slot": 0},
+    {"from": 3, "to": 4, "slot": 0},
+    {"from": 5, "to": 6, "slot": 0},
+    {"from": 6, "to": 7, "slot": 0},
+    {"from": 8, "to": 9, "slot": 0},
+    {"from": 9, "to": 10, "slot": 0},
+    {"from": 7, "to": 11, "slot": 0},
+    {"from": 10, "to": 11, "slot": 1},
+    {"from": 11, "to": 12, "slot": 0},
+    {"from": 4, "to": 12, "slot": 1},
+    {"from": 13, "to": 14, "slot": 0},
+    {"from": 14, "to": 16, "slot": 0},
+    {"from": 15, "to": 16, "slot": 1},
+    {"from": 2, "to": 17, "slot": 0},
+    {"from": 12, "to": 17, "slot": 1},
+    {"from": 17, "to": 18, "slot": 0},
+    {"from": 16, "to": 18, "slot": 1}
+  ],
+  "display": 18,
+  "active_camera": 19
+}

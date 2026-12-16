@@ -1,0 +1,64 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "terrain_noise",
+      "kind": "HeightfieldNoise",
+      "params": [
+        {"Enum": 0},
+        {"Int": 97},
+        {"Float": 12.0},
+        {"Float": 1.0},
+        {"Float": 0.5},
+        {"Int": 4},
+        {"Float": 2.0},
+        {"Float": 0.5},
+        {"Int": 11},
+        {"Vec3": [0.0, 0.0, 0.0]}
+      ],
+      "pos": [0.0, 0.0]
+    },
+    {
+      "title": "hydraulic",
+      "kind": "HeightfieldHydraulicErosion",
+      "params": [
+        {"Int": 12000},
+        {"Int": 32},
+        {"Float": 0.08},
+        {"Float": 4.0},
+        {"Float": 0.2},
+        {"Float": 0.5},
+        {"Float": 0.01},
+        {"Float": 4.0},
+        {"Float": 3.0},
+        {"Int": 5}
+      ],
+      "pos": [240.0, 0.0]
+    },
+    {
+      "title": "terrain_mesh",
+      "kind": "HeightfieldToMesh",
+      "params": [{"Int": 0}],
+      "pos": [480.0, 0.0]
+    },
+    {
+      "title": "camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [9.0, 7.5, 10.5]},
+        {"Vec3": [0.0, 0.4, 0.0]},
+        {"Float": 34.0},
+        {"Float": 36.0},
+        {"Bool": false}
+      ],
+      "pos": [720.0, 0.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0}
+  ],
+  "display": 2,
+  "active_camera": 3
+}

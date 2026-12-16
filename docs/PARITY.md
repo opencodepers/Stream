@@ -64,15 +64,16 @@ sed -n '/pub enum Pane/,/^}/p' src/app.rs | grep -c '^    [A-Z]'
 sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 ```
 
-Result at audit time: 230 primary node entries + 300 presets = **530 node
-kinds**. Camera and Light are scene objects, so **521 are geometry SOPs**.
+Result at audit time: 242 primary node entries + 300 presets = **542 node
+kinds**. Camera and Light are scene objects, so **538 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
-pair in `src/sop_labs.rs`; **72 VEX functions**; **16 expression functions**;
+pair in `src/sop_labs.rs`, and the heightfield node family in
+`src/heightfield.rs`; **72 VEX functions**; **16 expression functions**;
 **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
 COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **300 tests**.
+graphs, channel graphs, USD stages and image graphs); **760 tests**.
 
 ---
 
@@ -101,7 +102,8 @@ triangle meshes.
 | Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
 | Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
 | Terrain heightfield | Noise heightfield and thermal erosion | `sop_labs.rs` | Done | - |
-| Heightfield layers, masks and sculpt | Layered heightfields with masks and sculpting | None | Missing | M |
+| Heightfield layers, masks and scatter | Layered heightfields with masks and scatter | Noise, pattern, blur, adjust, slope/height/curvature masks, hydraulic, thermal and slump erosion, heightfield to mesh and scatter (`src/heightfield.rs`) | Done | - |
+| Heightfield sculpting | Interactive heightfield paint and sculpt brushes | None | Missing | M |
 | Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
 | Hair and fur | Grooming, guides, dynamics | Ribbon guide generation only (`sop_labs.rs`) | Missing | L |
 | UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `geometry.rs`, `sop_ops.rs`, `sop_labs.rs` | Done | - |
@@ -557,7 +559,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 
 | Area | Done | Missing |
 | --- | --- | --- |
-| SOPs | 15 | 14 |
+| SOPs | 16 | 14 |
 | DOPs and simulation | 17 | 16 |
 | VEX | 16 | 8 |
 | Python and expressions | 6 | 14 |
@@ -571,9 +573,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **145** | **168** |
+| **Total** | **146** | **168** |
 
-Total rows: **313**. Done: **145**. Missing: **168**.
+Total rows: **314**. Done: **146**. Missing: **168**.
 
 The five largest gaps in plain terms:
 

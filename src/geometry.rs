@@ -82,6 +82,9 @@ pub struct Geometry {
     /// Named primitive groups, keyed by triangle index.
     #[serde(default)]
     pub prim_groups: std::collections::BTreeMap<String, Vec<u32>>,
+    /// Heightfield payload when this geometry came from a terrain node.
+    #[serde(default)]
+    pub heightfield: Option<crate::heightfield::Heightfield>,
 }
 
 impl Geometry {
@@ -104,6 +107,7 @@ impl Geometry {
             prim_attributes: Attributes::default(),
             detail_attributes: Attributes::default(),
             prim_groups: std::collections::BTreeMap::new(),
+            heightfield: None,
         }
     }
 

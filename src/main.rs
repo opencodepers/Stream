@@ -33,6 +33,7 @@ mod geometry;
 mod graph;
 mod hda;
 mod headless;
+mod heightfield;
 mod icons;
 mod imageio;
 mod import;

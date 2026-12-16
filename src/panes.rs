@@ -537,7 +537,8 @@ impl PaneViewer<'_> {
             .take(4)
             .collect();
 
-        let scene_geometry = scene_geometry(self.graph, frame);
+        let display_geometry = scene_geometry(self.graph, frame);
+        let scene_geometry = heightfield_preview(self.graph, *self.selected, display_geometry);
         // A new display geometry drops the component selection, as in Houdini.
         let selection_stale = match (&self.viewport.picked_geometry, &scene_geometry) {
             (Some(picked), Some(geometry)) => !Arc::ptr_eq(picked, geometry),
@@ -3174,6 +3175,31 @@ impl PaneViewer<'_> {
 /// Cameras and lights are guides, not display geometry. Compose their gizmos
 /// alongside the displayed model so adding one never hides it, and omit the
 /// active camera while looking through its own lens.
+/// A selected heightfield node previews its own grid with height-based
+/// shading, even while another node is the display node.
+fn heightfield_preview(
+    graph: &mut Graph,
+    selected: Option<crate::graph::NodeId>,
+    current: Option<Arc<Geometry>>,
+) -> Option<Arc<Geometry>> {
+    let Some(id) = selected else {
+        return current;
+    };
+    if graph.display == Some(id) {
+        return current;
+    }
+    let Some(kind) = graph.node(id).map(|node| node.kind) else {
+        return current;
+    };
+    if !kind.is_heightfield() {
+        return current;
+    }
+    match graph.evaluate_node(id) {
+        Some(geometry) if geometry.heightfield.is_some() && !geometry.is_empty() => Some(geometry),
+        _ => current,
+    }
+}
+
 fn scene_geometry(graph: &mut Graph, frame: f32) -> Option<Arc<Geometry>> {
     let mut scene = graph.evaluate().as_deref().cloned().unwrap_or_default();
     for id in graph.nodes() {
@@ -7652,6 +7678,40 @@ mod tests {
         assert!(lit.point_count() > torus_points);
         assert_eq!(graph.active_camera, Some(camera));
         assert_eq!(light, graph.nodes()[2]);
+    }
+
+    #[test]
+    fn a_selected_heightfield_previews_with_height_shading() {
+        let mut graph = Graph::new();
+        let noise = graph.add_node(NodeKind::HeightfieldNoise, [0.0, 0.0]);
+        let mesh = graph.add_node(NodeKind::HeightfieldToMesh, [220.0, 0.0]);
+        graph.connect(noise, mesh, 0);
+        graph.set_display(Some(mesh));
+        let display = scene_geometry(&mut graph, 1.0).expect("display mesh");
+        let preview = heightfield_preview(&mut graph, Some(noise), Some(Arc::clone(&display)))
+            .expect("heightfield preview");
+        assert!(preview.heightfield.is_some());
+        assert_eq!(preview.point_count(), 65 * 65);
+        let lowest = preview
+            .colors
+            .iter()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .copied()
+            .unwrap();
+        let highest = preview
+            .colors
+            .iter()
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .copied()
+            .unwrap();
+        assert_ne!(lowest, highest, "height preview colours must vary");
+        let unchanged = heightfield_preview(&mut graph, Some(mesh), Some(Arc::clone(&display)))
+            .expect("mesh stays selected");
+        assert!(Arc::ptr_eq(&unchanged, &display));
+        assert!(
+            heightfield_preview(&mut graph, None, Some(Arc::clone(&display)))
+                .is_some_and(|geometry| Arc::ptr_eq(&geometry, &display))
+        );
     }
 
     #[test]

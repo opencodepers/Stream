@@ -65,6 +65,8 @@ mod graph;
 mod hda;
 #[path = "../src/headless.rs"]
 mod headless;
+#[path = "../src/heightfield.rs"]
+mod heightfield;
 #[path = "../src/icons.rs"]
 mod icons;
 #[path = "../src/imageio.rs"]

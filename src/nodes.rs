@@ -282,6 +282,30 @@ pub enum NodeKind {
     UvPack,
     Heightfield,
     Erode,
+    /// A fractal noise heightfield with Perlin, Simplex or Worley patterns.
+    HeightfieldNoise,
+    /// A base terrain shape: cone, ridge, island falloff or ramp.
+    HeightfieldPattern,
+    /// A separable box blur on a heightfield.
+    HeightfieldBlur,
+    /// Remap, scale, offset, invert and clamp a heightfield.
+    HeightfieldAdjust,
+    /// Write a slope mask attribute on a heightfield.
+    HeightfieldMaskSlope,
+    /// Write a height mask attribute on a heightfield.
+    HeightfieldMaskHeight,
+    /// Write a curvature mask attribute on a heightfield.
+    HeightfieldMaskCurvature,
+    /// Droplet hydraulic erosion on a heightfield.
+    HeightfieldHydraulicErosion,
+    /// Talus-angle thermal erosion on a heightfield.
+    HeightfieldThermalErosion,
+    /// Talus-angle mass wasting on a heightfield.
+    HeightfieldSlump,
+    /// Convert a heightfield to a triangle mesh with optional LOD reduction.
+    HeightfieldToMesh,
+    /// Scatter points on a heightfield by a slope, height or curvature mask.
+    ScatterOnHeightfield,
     Ocean,
     Hair,
     Wire,
@@ -332,7 +356,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 230] = [
+    pub const PRIMARY: [NodeKind; 242] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -546,6 +570,18 @@ impl NodeKind {
         NodeKind::UvPack,
         NodeKind::Heightfield,
         NodeKind::Erode,
+        NodeKind::HeightfieldNoise,
+        NodeKind::HeightfieldPattern,
+        NodeKind::HeightfieldBlur,
+        NodeKind::HeightfieldAdjust,
+        NodeKind::HeightfieldMaskSlope,
+        NodeKind::HeightfieldMaskHeight,
+        NodeKind::HeightfieldMaskCurvature,
+        NodeKind::HeightfieldHydraulicErosion,
+        NodeKind::HeightfieldThermalErosion,
+        NodeKind::HeightfieldSlump,
+        NodeKind::HeightfieldToMesh,
+        NodeKind::ScatterOnHeightfield,
         NodeKind::Ocean,
         NodeKind::Hair,
         NodeKind::Wire,
@@ -565,7 +601,7 @@ impl NodeKind {
         NodeKind::ObjLight,
     ];
 
-    /// Every node kind: the 207 primary kinds and the breadth batch.
+    /// Every node kind: the 242 primary kinds and the breadth batch.
     pub fn all() -> &'static [NodeKind] {
         static ALL: OnceLock<Vec<NodeKind>> = OnceLock::new();
         ALL.get_or_init(|| {
@@ -803,6 +839,18 @@ impl NodeKind {
             NodeKind::UvPack => "UV Pack",
             NodeKind::Heightfield => "Heightfield",
             NodeKind::Erode => "Erode",
+            NodeKind::HeightfieldNoise => "Heightfield Noise",
+            NodeKind::HeightfieldPattern => "Heightfield Pattern",
+            NodeKind::HeightfieldBlur => "Heightfield Blur",
+            NodeKind::HeightfieldAdjust => "Heightfield Adjust",
+            NodeKind::HeightfieldMaskSlope => "Heightfield Mask by Slope",
+            NodeKind::HeightfieldMaskHeight => "Heightfield Mask by Height",
+            NodeKind::HeightfieldMaskCurvature => "Heightfield Mask by Curvature",
+            NodeKind::HeightfieldHydraulicErosion => "Heightfield Hydraulic Erosion",
+            NodeKind::HeightfieldThermalErosion => "Heightfield Thermal Erosion",
+            NodeKind::HeightfieldSlump => "Heightfield Slump",
+            NodeKind::HeightfieldToMesh => "Heightfield to Mesh",
+            NodeKind::ScatterOnHeightfield => "Scatter on Heightfield",
             NodeKind::Ocean => "Ocean",
             NodeKind::Hair => "Hair Guides",
             NodeKind::Wire => "Wire",
@@ -832,6 +880,25 @@ impl NodeKind {
         matches!(
             self,
             NodeKind::Camera | NodeKind::Light | NodeKind::ObjCam | NodeKind::ObjLight
+        )
+    }
+
+    /// True for nodes that output a heightfield grid.
+    pub fn is_heightfield(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Heightfield
+                | NodeKind::HeightfieldNoise
+                | NodeKind::HeightfieldPattern
+                | NodeKind::HeightfieldBlur
+                | NodeKind::HeightfieldAdjust
+                | NodeKind::HeightfieldMaskSlope
+                | NodeKind::HeightfieldMaskHeight
+                | NodeKind::HeightfieldMaskCurvature
+                | NodeKind::HeightfieldHydraulicErosion
+                | NodeKind::HeightfieldThermalErosion
+                | NodeKind::HeightfieldSlump
+                | NodeKind::HeightfieldToMesh
         )
     }
 
@@ -921,6 +988,8 @@ impl NodeKind {
             | NodeKind::Boolean => Category::Combiner,
             NodeKind::SubnetInput
             | NodeKind::Heightfield
+            | NodeKind::HeightfieldNoise
+            | NodeKind::HeightfieldPattern
             | NodeKind::Ocean
             | NodeKind::BezierSurface
             | NodeKind::Mpm
@@ -931,6 +1000,16 @@ impl NodeKind {
             | NodeKind::CatmullClark
             | NodeKind::UvPack
             | NodeKind::Erode
+            | NodeKind::HeightfieldBlur
+            | NodeKind::HeightfieldAdjust
+            | NodeKind::HeightfieldMaskSlope
+            | NodeKind::HeightfieldMaskHeight
+            | NodeKind::HeightfieldMaskCurvature
+            | NodeKind::HeightfieldHydraulicErosion
+            | NodeKind::HeightfieldThermalErosion
+            | NodeKind::HeightfieldSlump
+            | NodeKind::HeightfieldToMesh
+            | NodeKind::ScatterOnHeightfield
             | NodeKind::Hair
             | NodeKind::Wire
             | NodeKind::AttributeConvert
@@ -2442,6 +2521,8 @@ fn eval_merge(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let parts: Vec<&Geometry> = (0..count).filter_map(|index| slot(inputs, index)).collect();
     if parts.is_empty() {
         Geometry::new()
+    } else if parts.len() > 1 && parts.iter().all(|part| part.heightfield.is_some()) {
+        crate::heightfield::merge_layers(&parts).unwrap_or_else(|| Geometry::merged(&parts))
     } else {
         Geometry::merged(&parts)
     }
@@ -2757,16 +2838,27 @@ fn eval_uv_pack(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     )
 }
 
+fn field_input(inputs: &[Option<&Geometry>]) -> Option<crate::heightfield::Heightfield> {
+    primary(inputs).and_then(|geometry| geometry.heightfield.clone())
+}
+
 fn eval_heightfield(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::sop_labs::heightfield(
-        p.f(0),
-        p.iv(1).max(1) as u32,
+    let size = p.f(0).max(0.01);
+    let resolution = p.iv(1).max(1) as u32;
+    let mut geometry = crate::sop_labs::heightfield(
+        size,
+        resolution,
         p.f(2),
         p.f(3),
         p.iv(4).max(1) as u32,
         p.iv(5).max(0) as u32,
         p.bv(6),
-    )
+    );
+    let samples = resolution.min(256) + 1;
+    let mut field = crate::heightfield::Heightfield::new(samples, glam::Vec2::splat(size), 1.0);
+    field.heights = geometry.positions.iter().map(|point| point.y).collect();
+    geometry.heightfield = Some(field);
+    geometry
 }
 
 fn eval_erode(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2774,6 +2866,181 @@ fn eval_erode(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     crate::sop_labs::erode(geometry, p.iv(0).max(1) as u32, p.f(1), p.f(2))
+}
+
+fn eval_heightfield_noise(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let offset = p.v(9);
+    let field = crate::heightfield::noise_field(
+        p.iv(1).max(2) as u32,
+        glam::Vec2::splat(p.f(2).max(0.001)),
+        p.f(3),
+        crate::heightfield::NoisePattern::from_index(p.ev(0)),
+        p.f(4),
+        p.iv(5).max(1) as u32,
+        p.f(6),
+        p.f(7),
+        p.iv(8).max(0) as u32,
+        glam::Vec2::new(offset.x, offset.z),
+    );
+    field.to_geometry(0)
+}
+
+fn eval_heightfield_pattern(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let center = p.v(4);
+    let field = crate::heightfield::shape_field(
+        p.iv(1).max(2) as u32,
+        glam::Vec2::splat(p.f(2).max(0.001)),
+        p.f(3),
+        crate::heightfield::ShapeKind::from_index(p.ev(0)),
+        glam::Vec2::new(center.x, center.z),
+        p.f(5),
+        p.f(6),
+        p.f(7),
+    );
+    field.to_geometry(0)
+}
+
+fn eval_heightfield_blur(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    crate::heightfield::blur(&field, p.iv(0).max(1) as u32, p.iv(1).max(1) as u32, p.f(2))
+        .to_geometry(0)
+}
+
+fn eval_heightfield_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    crate::heightfield::adjust(
+        &field,
+        p.f(0),
+        p.f(1),
+        p.f(2),
+        p.f(3),
+        p.f(4),
+        p.f(5),
+        p.f(6),
+        p.f(7),
+        p.bv(8),
+    )
+    .to_geometry(0)
+}
+
+fn eval_heightfield_mask_slope(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    let mut mask = field.slope_mask();
+    if p.bv(1) {
+        for value in &mut mask {
+            *value = 1.0 - *value;
+        }
+    }
+    field.geometry_with_mask(p.string(0), &mask)
+}
+
+fn eval_heightfield_mask_height(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    let mut mask = field.height_mask(p.f(0), p.f(1));
+    if p.bv(2) {
+        for value in &mut mask {
+            *value = 1.0 - *value;
+        }
+    }
+    field.geometry_with_mask(p.string(3), &mask)
+}
+
+fn eval_heightfield_mask_curvature(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    let mut mask = field.curvature_mask(p.f(0));
+    if p.bv(1) {
+        for value in &mut mask {
+            *value = 1.0 - *value;
+        }
+    }
+    field.geometry_with_mask(p.string(2), &mask)
+}
+
+fn eval_heightfield_hydraulic(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    crate::heightfield::hydraulic_erode(
+        &field,
+        p.iv(0).max(1) as u32,
+        p.iv(1).max(1) as u32,
+        p.f(2),
+        p.f(3),
+        p.f(4),
+        p.f(5),
+        p.f(6),
+        p.f(7),
+        p.f(8),
+        p.iv(9).max(0) as u32,
+    )
+    .to_geometry(0)
+}
+
+fn eval_heightfield_thermal(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    crate::heightfield::thermal_erode(&field, p.f(0), p.iv(1).max(1) as u32, p.f(2)).to_geometry(0)
+}
+
+fn eval_heightfield_slump(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    crate::heightfield::slump(&field, p.f(0), p.iv(1).max(1) as u32, p.f(2)).to_geometry(0)
+}
+
+fn eval_heightfield_to_mesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(field) = field_input(inputs) else {
+        return Geometry::new();
+    };
+    field.to_geometry(p.iv(0).max(0) as u32)
+}
+
+fn eval_scatter_heightfield(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let Some(field) = geometry.heightfield.clone() else {
+        return Geometry::new();
+    };
+    let mask = match p.ev(0) {
+        1 => {
+            let (low, high) = field.range();
+            let span = (high - low).max(1e-6);
+            field
+                .heights
+                .iter()
+                .map(|height| ((height - low) / span).clamp(0.0, 1.0))
+                .collect()
+        }
+        2 => field.curvature_mask(4.0),
+        3 => match geometry.attributes.floats.get(p.string(7)) {
+            Some(values) if values.len() == field.sample_count() => values.clone(),
+            _ => return Geometry::new(),
+        },
+        _ => field.slope_mask(),
+    };
+    crate::heightfield::scatter_points(
+        &field,
+        &mask,
+        p.f(1),
+        p.f(2),
+        p.iv(3).max(1) as usize,
+        p.f(4),
+        p.iv(5).max(0) as u32,
+        p.f(6),
+    )
 }
 
 fn eval_ocean(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5079,6 +5346,165 @@ for point in geo.points():
             eval: eval_erode,
         },
         NodeDef {
+            kind: NodeKind::HeightfieldNoise,
+            label: "Heightfield Noise",
+            category: Category::Generator,
+            params: vec![
+                choice("Pattern", 0, &["Perlin", "Simplex", "Worley"]),
+                int("Resolution", 65, 2, 1024),
+                float("World size", 10.0, 0.1, 200.0),
+                float("Height scale", 1.0, 0.0, 100.0),
+                float("Frequency", 1.0, 0.001, 20.0),
+                int("Octaves", 4, 1, 8),
+                float("Lacunarity", 2.0, 1.0, 4.0),
+                float("Gain", 0.5, 0.0, 1.0),
+                int("Seed", 1, 0, 9999),
+                vec2("Offset", glam::Vec2::ZERO),
+            ],
+            eval: eval_heightfield_noise,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldPattern,
+            label: "Heightfield Pattern",
+            category: Category::Generator,
+            params: vec![
+                choice("Shape", 0, &["Cone", "Ridge", "Island", "Ramp"]),
+                int("Resolution", 65, 2, 1024),
+                float("World size", 10.0, 0.1, 200.0),
+                float("Height scale", 1.0, 0.0, 100.0),
+                vec2("Center", glam::Vec2::ZERO),
+                float("Radius", 4.0, 0.01, 100.0),
+                float("Falloff", 1.0, 0.1, 4.0),
+                float("Angle", 0.0, -180.0, 180.0),
+            ],
+            eval: eval_heightfield_pattern,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldBlur,
+            label: "Heightfield Blur",
+            category: Category::Modifier,
+            params: vec![
+                int("Radius", 2, 1, 64),
+                int("Iterations", 1, 1, 32),
+                float("Strength", 0.6, 0.0, 1.0),
+            ],
+            eval: eval_heightfield_blur,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldAdjust,
+            label: "Heightfield Adjust",
+            category: Category::Modifier,
+            params: vec![
+                float("From min", 0.0, -1000.0, 1000.0),
+                float("From max", 1.0, -1000.0, 1000.0),
+                float("To min", 0.0, -1000.0, 1000.0),
+                float("To max", 1.0, -1000.0, 1000.0),
+                float("Multiply", 1.0, -100.0, 100.0),
+                float("Add", 0.0, -100.0, 100.0),
+                float("Clamp min", 0.0, -1000.0, 1000.0),
+                float("Clamp max", 1.0, -1000.0, 1000.0),
+                boolean("Invert", false),
+            ],
+            eval: eval_heightfield_adjust,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldMaskSlope,
+            label: "Heightfield Mask by Slope",
+            category: Category::Modifier,
+            params: vec![text("Attribute", "mask"), boolean("Invert", false)],
+            eval: eval_heightfield_mask_slope,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldMaskHeight,
+            label: "Heightfield Mask by Height",
+            category: Category::Modifier,
+            params: vec![
+                float("Min height", 0.0, -1000.0, 1000.0),
+                float("Max height", 1.0, -1000.0, 1000.0),
+                boolean("Invert", false),
+                text("Attribute", "mask"),
+            ],
+            eval: eval_heightfield_mask_height,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldMaskCurvature,
+            label: "Heightfield Mask by Curvature",
+            category: Category::Modifier,
+            params: vec![
+                float("Scale", 1.0, 0.0, 100.0),
+                boolean("Invert", false),
+                text("Attribute", "mask"),
+            ],
+            eval: eval_heightfield_mask_curvature,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldHydraulicErosion,
+            label: "Heightfield Hydraulic Erosion",
+            category: Category::Modifier,
+            params: vec![
+                int("Particles", 20000, 1, 500_000),
+                int("Max steps", 32, 1, 256),
+                float("Inertia", 0.05, 0.0, 1.0),
+                float("Sediment capacity", 4.0, 0.0, 50.0),
+                float("Erode rate", 0.3, 0.0, 1.0),
+                float("Deposit rate", 0.3, 0.0, 1.0),
+                float("Evaporation", 0.01, 0.0, 1.0),
+                float("Gravity", 4.0, 0.0, 50.0),
+                float("Brush radius", 3.0, 0.5, 16.0),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_heightfield_hydraulic,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldThermalErosion,
+            label: "Heightfield Thermal Erosion",
+            category: Category::Modifier,
+            params: vec![
+                float("Talus angle", 35.0, 0.1, 89.0),
+                int("Iterations", 32, 1, 512),
+                float("Rate", 0.5, 0.0, 1.0),
+            ],
+            eval: eval_heightfield_thermal,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldSlump,
+            label: "Heightfield Slump",
+            category: Category::Modifier,
+            params: vec![
+                float("Talus angle", 30.0, 0.1, 89.0),
+                int("Iterations", 48, 1, 512),
+                float("Rate", 0.5, 0.0, 1.0),
+            ],
+            eval: eval_heightfield_slump,
+        },
+        NodeDef {
+            kind: NodeKind::HeightfieldToMesh,
+            label: "Heightfield to Mesh",
+            category: Category::Modifier,
+            params: vec![int("Resolution reduction", 0, 0, 4)],
+            eval: eval_heightfield_to_mesh,
+        },
+        NodeDef {
+            kind: NodeKind::ScatterOnHeightfield,
+            label: "Scatter on Heightfield",
+            category: Category::Modifier,
+            params: vec![
+                choice(
+                    "Density mask",
+                    0,
+                    &["Slope", "Height", "Curvature", "Attribute"],
+                ),
+                float("Min mask", 0.0, 0.0, 1.0),
+                float("Max mask", 1.0, 0.0, 1.0),
+                int("Count", 400, 1, 100_000),
+                float("Min spacing", 0.2, 0.0, 100.0),
+                int("Seed", 1, 0, 9999),
+                float("Point scale", 1.0, 0.01, 100.0),
+                text("Attribute", "mask"),
+            ],
+            eval: eval_scatter_heightfield,
+        },
+        NodeDef {
             kind: NodeKind::Ocean,
             label: "Ocean",
             category: Category::Generator,
@@ -6163,17 +6589,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_523_kinds_and_521_geometry_sops() {
+    fn the_library_has_542_kinds_and_538_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 530);
-        assert_eq!(NodeKind::PRIMARY.len(), 230);
+        assert_eq!(all.len(), 542);
+        assert_eq!(NodeKind::PRIMARY.len(), 242);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            526
+            538
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 530, "node labels must be unique");
+        assert_eq!(labels.len(), 542, "node labels must be unique");
     }
 
     #[test]
