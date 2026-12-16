@@ -322,6 +322,16 @@ pub enum NodeKind {
     ClothSolve,
     /// Constant plus noise wind for cloth.
     Wind,
+    /// Voronoi fracture of an input mesh into pieces.
+    Fracture,
+    /// One point at every fractured piece centroid.
+    FracturePoints,
+    /// Impulse-based rigid body solver for fractured pieces.
+    RbdSolve,
+    /// Ground plane collider for the RBD solver.
+    CollisionGround,
+    /// Glue bonds between neighbouring fractured pieces.
+    Glue,
     Ocean,
     Hair,
     Wire,
@@ -372,7 +382,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 250] = [
+    pub const PRIMARY: [NodeKind; 255] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -606,6 +616,11 @@ impl NodeKind {
         NodeKind::ClothPin,
         NodeKind::ClothSolve,
         NodeKind::Wind,
+        NodeKind::Fracture,
+        NodeKind::FracturePoints,
+        NodeKind::RbdSolve,
+        NodeKind::CollisionGround,
+        NodeKind::Glue,
         NodeKind::Ocean,
         NodeKind::Hair,
         NodeKind::Wire,
@@ -883,6 +898,11 @@ impl NodeKind {
             NodeKind::ClothPin => "Cloth Pin",
             NodeKind::ClothSolve => "Cloth Solve",
             NodeKind::Wind => "Wind",
+            NodeKind::Fracture => "Fracture",
+            NodeKind::FracturePoints => "Fracture Points",
+            NodeKind::RbdSolve => "RBD Solve",
+            NodeKind::CollisionGround => "Collision Ground",
+            NodeKind::Glue => "Glue",
             NodeKind::Ocean => "Ocean",
             NodeKind::Hair => "Hair Guides",
             NodeKind::Wire => "Wire",
@@ -1028,7 +1048,8 @@ impl NodeKind {
             | NodeKind::Crowd
             | NodeKind::FluidSource
             | NodeKind::ClothGrid
-            | NodeKind::Wind => Category::Generator,
+            | NodeKind::Wind
+            | NodeKind::CollisionGround => Category::Generator,
             NodeKind::Curve => Category::Generator,
             NodeKind::Topology
             | NodeKind::Repair
@@ -1050,7 +1071,11 @@ impl NodeKind {
             | NodeKind::AttributeConvert
             | NodeKind::Volume
             | NodeKind::Fem
-            | NodeKind::Rig => Category::Modifier,
+            | NodeKind::Rig
+            | NodeKind::Fracture
+            | NodeKind::FracturePoints
+            | NodeKind::RbdSolve
+            | NodeKind::Glue => Category::Modifier,
             NodeKind::Loft | NodeKind::Skin | NodeKind::Join => Category::Combiner,
             NodeKind::GroupTransfer | NodeKind::AttributeInterpolate => Category::Combiner,
             NodeKind::Revolve
@@ -1382,6 +1407,7 @@ pub fn follows_frame(kind: NodeKind) -> bool {
             | NodeKind::Crowd
             | NodeKind::FluidSolve
             | NodeKind::ClothSolve
+            | NodeKind::RbdSolve
     )
 }
 
@@ -1474,7 +1500,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
-        NodeKind::ClothSolve => 2,
+        NodeKind::ClothSolve | NodeKind::RbdSolve => 2,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
@@ -3121,6 +3147,26 @@ fn eval_cloth_solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 
 fn eval_wind(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::cloth::wind_geometry(p)
+}
+
+fn eval_fracture(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::fracture::fracture_geometry(primary(inputs), p)
+}
+
+fn eval_fracture_points(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::fracture::centroids_geometry(primary(inputs), p)
+}
+
+fn eval_rbd_solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigid::solve(inputs, p)
+}
+
+fn eval_collision_ground(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigid::ground_geometry(p)
+}
+
+fn eval_glue(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigid::glue_geometry(primary(inputs), p)
 }
 
 fn eval_ocean(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5707,6 +5753,80 @@ for point in geo.points():
             eval: eval_wind,
         },
         NodeDef {
+            kind: NodeKind::Fracture,
+            label: "Fracture",
+            category: Category::Modifier,
+            params: vec![
+                int("Piece count", 12, 1, 128),
+                int("Seed", 3, 0, 9999),
+                float("Jitter", 0.35, 0.0, 1.0),
+                float("Clustering", 0.35, 0.0, 1.0),
+                vector("Impact point", Vec3::ZERO),
+                float("Impact radius", 0.8, 0.0, 100.0),
+                float("Impact bias", 0.0, 0.0, 1.0),
+                float("Min piece volume", 0.0002, 0.0, 100.0),
+                boolean("Color pieces", true),
+            ],
+            eval: eval_fracture,
+        },
+        NodeDef {
+            kind: NodeKind::FracturePoints,
+            label: "Fracture Points",
+            category: Category::Modifier,
+            params: vec![
+                float("Radius scale", 1.0, 0.05, 10.0),
+                boolean("Color by piece", true),
+            ],
+            eval: eval_fracture_points,
+        },
+        NodeDef {
+            kind: NodeKind::Glue,
+            label: "Glue",
+            category: Category::Modifier,
+            params: vec![
+                float("Break impulse", 3.0, 0.0, 1000.0),
+                float("Bond radius", 0.12, 0.001, 100.0),
+            ],
+            eval: eval_glue,
+        },
+        NodeDef {
+            kind: NodeKind::CollisionGround,
+            label: "Collision Ground",
+            category: Category::Generator,
+            params: vec![
+                float("Height", 0.0, -100.0, 100.0),
+                float("Friction", 0.45, 0.0, 1.0),
+                float("Restitution", 0.2, 0.0, 1.0),
+                boolean("Preview", true),
+            ],
+            eval: eval_collision_ground,
+        },
+        NodeDef {
+            kind: NodeKind::RbdSolve,
+            label: "RBD Solve",
+            category: Category::Modifier,
+            params: vec![
+                float("Frame", 24.0, 0.0, 10000.0),
+                float("Gravity", -9.8, -100.0, 100.0),
+                float("Ground", 0.0, -100.0, 100.0),
+                vector("Sphere center", Vec3::new(0.0, 0.8, 0.0)),
+                float("Sphere radius", 0.0, 0.0, 100.0),
+                float("Restitution", 0.2, 0.0, 1.0),
+                float("Friction", 0.45, 0.0, 1.0),
+                boolean("Manual Time", false),
+                float("Damping", 0.08, 0.0, 0.99),
+                int("Substeps", 3, 1, 4),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 60, 1, 10000),
+                int("Seed", 5, 0, 9999),
+                text("Cache path", "stream_rbd"),
+                boolean("Resume", false),
+                boolean("Write", false),
+            ],
+            eval: eval_rbd_solve,
+        },
+        NodeDef {
             kind: NodeKind::Ocean,
             label: "Ocean",
             category: Category::Generator,
@@ -6791,17 +6911,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_550_kinds_and_546_geometry_sops() {
+    fn the_library_has_555_kinds_and_551_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 550);
-        assert_eq!(NodeKind::PRIMARY.len(), 250);
+        assert_eq!(all.len(), 555);
+        assert_eq!(NodeKind::PRIMARY.len(), 255);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            546
+            551
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 550, "node labels must be unique");
+        assert_eq!(labels.len(), 555, "node labels must be unique");
     }
 
     #[test]

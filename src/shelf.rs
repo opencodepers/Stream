@@ -438,12 +438,17 @@ const POLYGONS: [ShelfTool; 12] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const DEFORM: [ShelfTool; 17] = [
+const DEFORM: [ShelfTool; 22] = [
     tool("Vellum", Icon::Shaded, NodeKind::Vellum),
     tool("Cloth Grid", Icon::Grid, NodeKind::ClothGrid),
     tool("Cloth Pin", Icon::Magnet, NodeKind::ClothPin),
     tool("Cloth Solve", Icon::Shaded, NodeKind::ClothSolve),
     tool("Wind", Icon::Curve, NodeKind::Wind),
+    tool("Fracture", Icon::Polyhedron, NodeKind::Fracture),
+    tool("Fracture Points", Icon::Group, NodeKind::FracturePoints),
+    tool("Glue", Icon::Magnet, NodeKind::Glue),
+    tool("RBD Solve", Icon::Shaded, NodeKind::RbdSolve),
+    tool("Collision Ground", Icon::Box, NodeKind::CollisionGround),
     tool("Fluid Source", Icon::Box, NodeKind::FluidSource),
     tool("Fluid Solve", Icon::Sphere, NodeKind::FluidSolve),
     tool("Fluid to Points", Icon::Group, NodeKind::FluidToPoints),
@@ -573,7 +578,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 250] = [
+const NEW: [ShelfTool; 255] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -907,6 +912,11 @@ const NEW: [ShelfTool; 250] = [
     tool("Cloth Pin", Icon::Magnet, NodeKind::ClothPin),
     tool("Cloth Solve", Icon::Shaded, NodeKind::ClothSolve),
     tool("Wind", Icon::Curve, NodeKind::Wind),
+    tool("Fracture", Icon::Polyhedron, NodeKind::Fracture),
+    tool("Fracture Points", Icon::Group, NodeKind::FracturePoints),
+    tool("Glue", Icon::Magnet, NodeKind::Glue),
+    tool("RBD Solve", Icon::Shaded, NodeKind::RbdSolve),
+    tool("Collision Ground", Icon::Box, NodeKind::CollisionGround),
     tool("Ocean", Icon::Scale, NodeKind::Ocean),
     tool("Hair Guides", Icon::Curve, NodeKind::Hair),
     tool("Wire", Icon::Line, NodeKind::Wire),
@@ -1207,6 +1217,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::ClothPin => Icon::Magnet,
         NodeKind::ClothSolve => Icon::Shaded,
         NodeKind::Wind => Icon::Curve,
+        NodeKind::Fracture => Icon::Polyhedron,
+        NodeKind::FracturePoints => Icon::Group,
+        NodeKind::Glue => Icon::Magnet,
+        NodeKind::RbdSolve => Icon::Shaded,
+        NodeKind::CollisionGround => Icon::Box,
         NodeKind::Ocean => Icon::Scale,
         NodeKind::Hair => Icon::Curve,
         NodeKind::Wire => Icon::Line,

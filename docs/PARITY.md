@@ -64,24 +64,25 @@ sed -n '/pub enum Pane/,/^}/p' src/app.rs | grep -c '^    [A-Z]'
 sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 ```
 
-Result at audit time: 250 primary node entries + 300 presets = **550 node
-kinds**. Camera and Light are scene objects, so **546 are geometry SOPs**.
+Result at audit time: 255 primary node entries + 300 presets = **555 node
+kinds**. Camera and Light are scene objects, so **551 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
 pair in `src/sop_labs.rs`, the heightfield node family in
-`src/heightfield.rs`, and the fluid and cloth solvers in `src/fluid.rs` and
-`src/cloth.rs`; **72 VEX functions**; **16 expression functions**;
+`src/heightfield.rs`, the fluid and cloth solvers in `src/fluid.rs` and
+`src/cloth.rs`, and the fracture and rigid body solvers in `src/fracture.rs`
+and `src/rigid.rs`; **72 VEX functions**; **16 expression functions**;
 **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
 COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **782 tests**.
+graphs, channel graphs, USD stages and image graphs); **808 tests**.
 
 ---
 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 230 primary kinds plus 300 breadth names, all
+and agent geometry. Stream: 255 primary kinds plus 300 breadth names, all
 triangle meshes.
 
 | Item | Houdini | Stream | Status | Size |
@@ -133,9 +134,10 @@ POP node library beyond those six nodes yet.
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | DOP network context | Separate DOP graph with objects and data | One DOP Network SOP node with two inputs: objects keep a transform, mass, velocity and lifetime, the fixed chain Spawn, Gravity, Wind, Ripple, Wire, Rigid Body, Lifetime runs in order, and the whole state of a frame is saved and resumed (`src/dop.rs`, `tests/dop/*.json`, `docs/DOP.md`) | Done | - |
-| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`); Fluid Solve and Cloth Solve write and resume `fluid.NNNN.fluid` and `cloth.NNNN.cloth` state files with a matching bake and resume check (`src/fluid.rs`, `src/cloth.rs`) | Done | - |
-| RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`) | Done | - |
-| RBD constraints | Pin, spring, glue, angular, hard | None | Missing | L |
+| Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`); Fluid Solve and Cloth Solve write and resume `fluid.NNNN.fluid` and `cloth.NNNN.cloth` state files with a matching bake and resume check (`src/fluid.rs`, `src/cloth.rs`); RBD Solve writes and resumes `rigid.NNNN.rbd` state files the same way (`src/rigid.rs`) | Done | - |
+| RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`); Fracture, Glue, RBD Solve and Collision Ground add fractured pieces with mass from volume, vertex contacts against a ground plane and a sphere, piece bounding sphere contacts, restitution, friction, damping and cached `rigid.NNNN.rbd` state (`src/fracture.rs`, `src/rigid.rs`) | Done | - |
+| Voronoi fracture | Voronoi fracture of a closed mesh into pieces with glue | Fracture clips an input mesh into seeded Voronoi cells with jitter, clustering, impact-point bias and a minimum piece volume, and writes one point group per piece plus a `piece` id and `centroid` attribute; Fracture Points puts one point at each centroid (`src/fracture.rs`) | Done | - |
+| RBD constraints | Pin, spring, glue, angular, hard | Glue bonds between neighbouring pieces hold as one cluster until a contact impulse passes the break threshold; no pin, spring, angular or hard constraints | Missing | L |
 | Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`); Cloth Grid, Cloth Pin, Cloth Solve and Wind add position-based cloth with pin sets, wind with noise, and ground and sphere collisions (`src/cloth.rs`) | Done | - |
 | Vellum constraints | Stitch, plastic, attach, collide | Pins, wind and ground and sphere collision; no stitch, plastic or attach | Missing | L |
 | Wire solver | Cable with pinned ends and gravity | Verlet cable with pinned ends (`sop_labs.rs`) | Done | - |
@@ -561,7 +563,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | Area | Done | Missing |
 | --- | --- | --- |
 | SOPs | 16 | 14 |
-| DOPs and simulation | 17 | 16 |
+| DOPs and simulation | 18 | 16 |
 | VEX | 16 | 8 |
 | Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
@@ -574,9 +576,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **146** | **168** |
+| **Total** | **147** | **168** |
 
-Total rows: **314**. Done: **146**. Missing: **168**.
+Total rows: **315**. Done: **147**. Missing: **168**.
 
 The five largest gaps in plain terms:
 
@@ -591,9 +593,10 @@ The five largest gaps in plain terms:
    exist as their own SOP node and graph, not as VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.
-4. Most standalone solvers are single SOPs with no constraints; the new cloth
-   solver has structural and bend constraints and pin sets, and the new fluid
-   solver is SPH particles with a surface mesh. The DOP network
+4. Most standalone solvers are single SOPs with no constraints; the cloth
+   solver has structural and bend constraints and pin sets, the fluid solver is
+   SPH particles with a surface mesh, and the rigid solver has fractured pieces
+   with glue bonds, a ground plane and a sphere collider. The DOP network
    has no constraints, no gas fields, one solver per object kind and no VEX
    microsolver, and the POP network has six nodes and no VEX or particle
    collision.

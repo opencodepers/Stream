@@ -61,6 +61,8 @@ mod fem;
 mod fem_scenarios;
 #[path = "../src/fluid.rs"]
 mod fluid;
+#[path = "../src/fracture.rs"]
+mod fracture;
 #[path = "../src/geometry.rs"]
 mod geometry;
 #[path = "../src/graph.rs"]
@@ -108,6 +110,8 @@ mod pop_scenarios;
 mod python;
 #[path = "../src/render.rs"]
 mod render;
+#[path = "../src/rigid.rs"]
+mod rigid;
 #[path = "../src/shader.rs"]
 mod shader;
 #[path = "../src/shelf.rs"]

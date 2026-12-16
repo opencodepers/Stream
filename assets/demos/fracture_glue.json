@@ -1,0 +1,146 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "wall",
+      "kind": "Box",
+      "params": [
+        {"Vec3": [1.8, 2.0, 0.7]},
+        {"Int": 1}
+      ],
+      "pos": [0.0, 0.0]
+    },
+    {
+      "title": "raise",
+      "kind": "Transform",
+      "params": [
+        {"Vec3": [0.0, 1.7, 0.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [1.0, 1.0, 1.0]},
+        {"Float": 1.0}
+      ],
+      "pos": [200.0, 0.0]
+    },
+    {
+      "title": "fracture",
+      "kind": "Fracture",
+      "params": [
+        {"Int": 20},
+        {"Int": 7},
+        {"Float": 0.35},
+        {"Float": 0.45},
+        {"Vec3": [0.0, 0.95, 0.3]},
+        {"Float": 0.9},
+        {"Float": 0.4},
+        {"Float": 0.003},
+        {"Bool": true}
+      ],
+      "pos": [400.0, 0.0]
+    },
+    {
+      "title": "glue",
+      "kind": "Glue",
+      "params": [
+        {"Float": 4.5},
+        {"Float": 0.22}
+      ],
+      "pos": [620.0, 0.0]
+    },
+    {
+      "title": "rbd_solve",
+      "kind": "RbdSolve",
+      "params": [
+        {"Float": 24.0},
+        {"Float": -9.8},
+        {"Float": 0.0},
+        {"Vec3": [0.0, 0.8, 0.0]},
+        {"Float": 0.0},
+        {"Float": 0.25},
+        {"Float": 0.5},
+        {"Bool": false},
+        {"Float": 0.08},
+        {"Int": 4},
+        {"Float": 24.0},
+        {"Int": 1},
+        {"Int": 70},
+        {"Int": 7},
+        {"Text": "stream_glue"},
+        {"Bool": false},
+        {"Bool": false}
+      ],
+      "pos": [840.0, 0.0]
+    },
+    {
+      "title": "ground",
+      "kind": "CollisionGround",
+      "params": [
+        {"Float": 0.0},
+        {"Float": 0.5},
+        {"Float": 0.25},
+        {"Bool": true}
+      ],
+      "pos": [840.0, 200.0]
+    },
+    {
+      "title": "final",
+      "kind": "Merge",
+      "params": [{"Int": 2}],
+      "pos": [1100.0, 80.0]
+    },
+    {
+      "title": "camera",
+      "kind": "Camera",
+      "params": [
+        {"Vec3": [4.8, 3.5, 5.6]},
+        {"Vec3": [0.0, 1.0, 0.0]},
+        {"Float": 38.0},
+        {"Float": 38.0},
+        {"Bool": false}
+      ],
+      "pos": [1360.0, 0.0]
+    },
+    {
+      "title": "key",
+      "kind": "Light",
+      "params": [
+        {"Enum": 2},
+        {"Color": [1.0, 0.95, 0.88]},
+        {"Float": 2.0},
+        {"Vec3": [3.0, 6.0, 4.0]},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1600.0, 0.0]
+    },
+    {
+      "title": "fill",
+      "kind": "Light",
+      "params": [
+        {"Enum": 4},
+        {"Color": [0.62, 0.72, 0.90]},
+        {"Float": 0.8},
+        {"Vec3": [0.0, 0.0, 0.0]},
+        {"Vec3": [0.0, -1.0, 0.0]},
+        {"Float": 35.0},
+        {"Float": 1.5},
+        {"Float": 1.0}
+      ],
+      "pos": [1600.0, 160.0]
+    }
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "slot": 0},
+    {"from": 1, "to": 2, "slot": 0},
+    {"from": 2, "to": 3, "slot": 0},
+    {"from": 3, "to": 4, "slot": 0},
+    {"from": 5, "to": 4, "slot": 1},
+    {"from": 4, "to": 6, "slot": 0},
+    {"from": 5, "to": 6, "slot": 1}
+  ],
+  "display": 6,
+  "active_camera": 7,
+  "playback": {"start": 1.0, "end": 70.0, "fps": 24.0, "frame": 12.0}
+}

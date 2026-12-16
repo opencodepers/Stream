@@ -20,13 +20,17 @@ Terrain nodes build and erode heightfields: Heightfield Noise (Perlin, Simplex, 
 
 Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind build position-based cloth with pin sets, wind with simple noise, and collision against a ground plane and a sphere. Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface build an SPH fluid with a box container, viscosity, surface tension and an isosurface mesh. Both solvers are deterministic for a seed, follow the frame range, and write and resume per-frame cache files for playback.
 
-Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam.
+Fracture and rigid body nodes: Fracture cuts a closed mesh into seeded Voronoi pieces with jitter, clustering, an optional impact-point bias and a minimum piece volume. Each piece has a point group, a piece id and a centroid, and Fracture Points puts one point at each centroid. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse passes the break threshold. Both follow the frame range and write and resume per-frame cache files.
+
+Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or fracture constraints other than glue.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
 ![Terrain: a noise heightfield after hydraulic erosion, turned into a mesh, with trees scattered on gentle slopes and rocks on steep ones](docs/shots/terrain/slope_scatter.png)
 
 ![Cloth: a pinned cloth draped over a sphere and the ground](docs/shots/sim/cloth_drape.png)
+
+![Fracture: a fractured wall breaking apart over the ground](docs/shots/fracture/mid_break.png)
 
 ### DOP (Dynamic Operators)
 
@@ -102,10 +106,10 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 314 parity audit rows, 146 Done and 168 Missing.
-- 782 tests passing.
+- 315 parity audit rows, 147 Done and 168 Missing.
+- 808 tests passing.
 - 20 panes.
-- 161 shelf tools across 14 tabs, plus the New shelf with all 550 node kinds.
+- 166 shelf tools across 14 tabs, plus the New shelf with all 555 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.

@@ -31,6 +31,7 @@ mod fem;
 #[cfg(test)]
 mod fem_scenarios;
 mod fluid;
+mod fracture;
 mod geometry;
 mod graph;
 mod hda;
@@ -56,6 +57,7 @@ mod pop;
 mod pop_scenarios;
 mod python;
 mod render;
+mod rigid;
 mod shader;
 mod shelf;
 mod sim;

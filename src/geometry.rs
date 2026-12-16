@@ -94,6 +94,15 @@ pub struct Geometry {
     /// Wind payload from a Wind node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<crate::cloth::Wind>,
+    /// Fracture layout payload from a Fracture node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture: Option<crate::fracture::FractureInfo>,
+    /// Glue bonds payload from a Glue node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glue: Option<crate::rigid::GlueInfo>,
+    /// Ground plane payload from a Collision Ground node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<crate::rigid::GroundPlane>,
 }
 
 impl Geometry {
@@ -120,6 +129,9 @@ impl Geometry {
             fluid: None,
             fluid_source: None,
             wind: None,
+            fracture: None,
+            glue: None,
+            ground: None,
         }
     }
 
