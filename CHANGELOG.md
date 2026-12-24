@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.3.1] - 2026-12-24
+
+### Added
+
+- Terrain: heightfield nodes for noise and pattern generation, blur, adjust,
+  masks by slope, height and curvature, hydraulic and thermal erosion, slump,
+  heightfield to mesh and scatter on heightfield. Slopes are masked so trees sit
+  on flat ground and rocks on steep ground. Demo scenes are
+  `assets/demos/terrain.json` and `assets/demos/terrain_eroded.json`;
+  screenshots are in `docs/shots/terrain/` (`eroded.png` and
+  `slope_scatter.png`).
+- Fluid and cloth simulation: SPH fluid nodes (Fluid Source, Fluid Solve, Fluid
+  to Points, Fluid Surface) with a box container, viscosity, surface tension and
+  an isosurface mesh; pinned cloth nodes (Cloth Grid, Cloth Pin, Cloth Solve,
+  Wind) with wind noise and ground and sphere collisions. Both follow the frame
+  range and write and resume per-frame cache files. Demo scenes are
+  `assets/demos/fluid.json` and `assets/demos/cloth.json`; screenshots are in
+  `docs/shots/sim/` (`fluid_splash.png` and `cloth_drape.png`).
+- Fracture and rigid bodies: Fracture cuts a closed mesh into seeded Voronoi
+  pieces with jitter, clustering, impact bias and a minimum piece volume. Glue
+  holds the pieces until a contact impulse breaks the bond. RBD Solve gives the
+  pieces mass from volume, gravity, ground and sphere contacts, friction,
+  restitution and damping, follows the frame range and writes and resumes
+  per-frame cache files. Demo scenes are `assets/demos/fracture.json` and
+  `assets/demos/fracture_glue.json`; screenshots are in
+  `docs/shots/fracture/` (`before_break.png`, `mid_break.png` and `pile.png`).
+
+### Changed
+
+- Dependencies: `eframe` and `egui` 0.38.0 to 0.38.1. This is a lockfile-only
+  patch update and does not change user-visible behaviour.
+- Test count on `main`: 808 tests pass.
+
 ## [0.3.0] - 2026-12-15
 
 - Ember design system with a dark and a light theme. Press `Ctrl+Shift+T`, or
