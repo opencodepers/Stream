@@ -8,7 +8,8 @@ use wasm_bindgen::prelude::*;
 
 thread_local! {
     static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
-    static PICKED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static PICKED: RefCell<Vec<(PickedFile, String, String)>> = const { RefCell::new(Vec::new()) };
+    static REPAINT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(start)]
@@ -24,11 +25,21 @@ pub fn start() -> Result<(), JsValue> {
     RUNNER.with(|slot| *slot.borrow_mut() = Some(runner.clone()));
 
     wasm_bindgen_futures::spawn_local(async move {
+        let mut options = eframe::WebOptions::default();
+        // Use wgpu's WebGL2 backend in the browser. Leave WebGPU out so the
+        // build runs on every WebGL2 browser.
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            setup.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::GL;
+        }
         let result = runner
             .start(
                 canvas,
-                eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(crate::app::App::new(cc, None, None)))),
+                options,
+                Box::new(|cc| {
+                    REPAINT.with(|slot| *slot.borrow_mut() = Some(cc.egui_ctx.clone()));
+                    Ok(Box::new(crate::app::App::new(cc, None, None)))
+                }),
             )
             .await;
         if let Err(error) = result {
@@ -38,8 +49,24 @@ pub fn start() -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Open the browser file picker. The chosen text file is queued for the app.
+/// What the app should do with a file the browser picker returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickedFile {
+    Scene,
+    Asset,
+}
+
+/// Open the browser file picker for a scene JSON file.
 pub fn pick_text_file(accept: &str) {
+    pick_file_for(PickedFile::Scene, accept);
+}
+
+/// Open the browser file picker for an asset file.
+pub fn pick_asset_file(accept: &str) {
+    pick_file_for(PickedFile::Asset, accept);
+}
+
+fn pick_file_for(kind: PickedFile, accept: &str) {
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -75,7 +102,12 @@ pub fn pick_text_file(accept: &str) {
             if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await
                 && let Some(text) = value.as_string()
             {
-                PICKED.with(|slot| slot.borrow_mut().push((name, text)));
+                PICKED.with(|slot| slot.borrow_mut().push((kind, name, text)));
+                REPAINT.with(|slot| {
+                    if let Some(ctx) = slot.borrow().as_ref() {
+                        ctx.request_repaint();
+                    }
+                });
             }
         });
     });
@@ -85,7 +117,7 @@ pub fn pick_text_file(accept: &str) {
 }
 
 /// Take every file the browser picker has returned since the last call.
-pub fn take_picked() -> Vec<(String, String)> {
+pub fn take_picked() -> Vec<(PickedFile, String, String)> {
     PICKED.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
 
@@ -103,9 +135,7 @@ pub fn download(name: &str, mime: &str, bytes: &[u8]) {
     let options = web_sys::BlobPropertyBag::new();
     let mut options = options;
     options.type_(mime);
-    let Ok(blob) =
-        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
-    else {
+    let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options) else {
         return;
     };
     let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {

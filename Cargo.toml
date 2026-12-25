@@ -37,7 +37,7 @@ wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3.107", features = ["Blob", "BlobPropertyBag", "console", "Document", "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Url", "Window"] }
 
-[build-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
 winresource = "0.1.34"
 
 [profile.release]

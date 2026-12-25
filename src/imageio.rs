@@ -113,9 +113,7 @@ pub fn read_exr(path: &std::path::Path) -> Result<(u32, u32, Vec<[f32; 3]>), Str
 /// EXR input needs the native EXR crate.
 #[cfg(target_arch = "wasm32")]
 #[allow(dead_code)]
-pub fn read_exr(
-    _path: &std::path::Path,
-) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
+pub fn read_exr(_path: &std::path::Path) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
     Err("EXR is not available in the browser build".to_string())
 }
 

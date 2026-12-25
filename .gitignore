@@ -2,6 +2,7 @@
 /target/
 /dist/
 /dist-test/
+/dist-web/
 
 # Release archives and the shipped Windows build. These are release assets, not
 # source; CI builds them from a tag. See docs/RELEASING.md.

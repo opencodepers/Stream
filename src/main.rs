@@ -35,6 +35,7 @@ mod fracture;
 mod geometry;
 mod graph;
 mod hda;
+#[cfg(not(target_arch = "wasm32"))]
 mod headless;
 mod heightfield;
 mod icons;
@@ -579,6 +580,7 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_python_script(
     script_path: &std::path::Path,
     scene_path: Option<&std::path::Path>,
@@ -616,6 +618,7 @@ fn run_python_script(
 
 /// A DOP network: 120 frames of four falling bodies, then the same run with a
 /// state file written every frame.
+#[cfg(not(target_arch = "wasm32"))]
 fn dop_benchmark() {
     use crate::dop::{MicroSolver, Network, ObjectKind, RigidSettings};
     use glam::Vec3;
@@ -710,6 +713,7 @@ fn dop_benchmark() {
 /// A POP cook: a 64 x 64 birth source, 240 particles per second, 60 frames,
 /// then the same run with a collision box, then with the state written each
 /// frame.
+#[cfg(not(target_arch = "wasm32"))]
 fn pop_benchmark() {
     use crate::pop::{Birth, Collision, CollisionMode, EmitMode, Force, GroupFilter, Network};
     use glam::Vec3;
@@ -812,6 +816,7 @@ fn pop_benchmark() {
 }
 
 /// Cook a LOP graph from a file, flatten it and write the `.usda`.
+#[cfg(not(target_arch = "wasm32"))]
 fn flatten_graph_file(graph_path: &str, out_path: &str) -> Result<crate::lop::Report, String> {
     let text = std::fs::read_to_string(graph_path)
         .map_err(|error| format!("cannot read {graph_path}: {error}"))?;
@@ -820,6 +825,7 @@ fn flatten_graph_file(graph_path: &str, out_path: &str) -> Result<crate::lop::Re
 }
 
 /// A ten node LOP graph, then a flatten of a hundred prims.
+#[cfg(not(target_arch = "wasm32"))]
 fn lop_benchmark() {
     use crate::lop::{self, AttrValue, Graph, Layer, LopKind, LopNode, Prim, Stage};
     let node =
@@ -945,6 +951,7 @@ fn lop_benchmark() {
 }
 
 /// The two lights the demos and the bench use: a warm key and a cool fill.
+#[cfg(not(target_arch = "wasm32"))]
 fn demo_lights() -> [crate::shader::Light; 2] {
     [
         crate::shader::Light::new(
@@ -962,6 +969,7 @@ fn demo_lights() -> [crate::shader::Light; 2] {
 
 /// Time a 1,000 item TOP cook with ten nodes, and a dependency sort over the
 /// same items, three runs each.
+#[cfg(not(target_arch = "wasm32"))]
 fn top_benchmark() {
     let cache = std::path::PathBuf::from("target/tmp/top_bench");
     let graph = crate::top::bench_graph();
@@ -996,6 +1004,7 @@ fn top_benchmark() {
 }
 
 /// Cook a TOP graph from a file, run every item and report the list.
+#[cfg(not(target_arch = "wasm32"))]
 fn top_cook_file(path: &str) -> Result<(), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))?;
@@ -1046,6 +1055,7 @@ fn top_cook_file(path: &str) -> Result<(), String> {
 
 /// Shade the SOP geometry Stream already makes: a grid, a box and a sphere,
 /// each with its own material, and write the frame as a PNG.
+#[cfg(not(target_arch = "wasm32"))]
 fn mat_render_sop(path: &str) -> Result<(), String> {
     use crate::graph::Graph as SceneGraph;
     use crate::matrender::{self, Camera};
@@ -1140,6 +1150,7 @@ fn mat_render_sop(path: &str) -> Result<(), String> {
 /// A LOP stage with three prims and two materials, shaded the way the stage
 /// says: each prim uses the material its `material:binding` names, and a prim
 /// with no binding uses the default.
+#[cfg(not(target_arch = "wasm32"))]
 fn mat_render_stage(path: &str) -> Result<(), String> {
     use crate::lop::{self, LopKind, LopNode};
     use crate::matrender::{self, Camera};
@@ -1264,6 +1275,7 @@ fn mat_render_stage(path: &str) -> Result<(), String> {
 
 /// One quad at 512x512 with one Principled surface, three runs, then a 50,000
 /// triangle mesh at the same size.
+#[cfg(not(target_arch = "wasm32"))]
 fn mat_benchmark() {
     use crate::matrender::{self, Camera};
     use crate::shader::{self, SurfaceShader};
@@ -1322,6 +1334,7 @@ fn mat_benchmark() {
 
 /// A ten node COP graph at 1024x1024, then a radius 20 blur at the same size.
 /// Three runs of each, so the numbers are not one lucky pass.
+#[cfg(not(target_arch = "wasm32"))]
 fn cop_benchmark() {
     use crate::cop::{self, CopKind, CopNode, Graph, Settings};
     let node =
@@ -1442,6 +1455,7 @@ fn cop_benchmark() {
 
 /// A ten node CHOP graph with four channels at 240 samples, cooked at 100
 /// frames.
+#[cfg(not(target_arch = "wasm32"))]
 fn chop_benchmark() {
     use crate::chop::{self, Channel, ChopKind, ChopNode, Graph};
     let node = |id: u32, name: &str, kind: ChopKind, inputs: Vec<Option<u32>>, values: Vec<f32>| {
@@ -1564,6 +1578,7 @@ fn chop_benchmark() {
 
 /// A VOP graph over 100,000 points: the default two node graph, then an eight
 /// node graph with two outputs.
+#[cfg(not(target_arch = "wasm32"))]
 fn vop_benchmark() {
     use crate::vop::{self, Class, Graph, Settings, VopKind, VopNode, VopOutput};
     let mut geometry = crate::geometry::Geometry::with_capacity(100_000, 0);
@@ -1696,6 +1711,7 @@ fn vop_benchmark() {
 
 /// A FEM run: the tet build for a box and a sphere, a settling cook, and the
 /// same cook with the state written each frame.
+#[cfg(not(target_arch = "wasm32"))]
 fn fem_benchmark() {
     use crate::fem::{self, Network};
     use glam::Vec3;
@@ -1824,6 +1840,7 @@ fn fem_benchmark() {
 
 /// A ripple cook, cache write and cache read, and a VEX point pass over the
 /// same grid. The VEX pass is a speed reference, not the same algorithm.
+#[cfg(not(target_arch = "wasm32"))]
 fn sim_benchmark() {
     use crate::nodes::{Value, Values};
     let params = Values(vec![
@@ -1879,6 +1896,7 @@ fn sim_benchmark() {
 }
 
 /// The hundred-thousand-point Python and VEX comparison.
+#[cfg(not(target_arch = "wasm32"))]
 fn python_benchmark() {
     use glam::Vec3;
     const COUNT: usize = 100_000;
@@ -1930,6 +1948,7 @@ for point in geo.points():
 
 /// A reproducible micro-benchmark for the VEX interpreter: one million points,
 /// a noise displacement and a colour write. Run with `--vex-bench` in release.
+#[cfg(not(target_arch = "wasm32"))]
 fn vex_benchmark() {
     use glam::Vec3;
     const SIDE: usize = 1000;
@@ -1979,6 +1998,7 @@ fn vex_benchmark() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_cook(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut frame = 1.0f32;
@@ -2017,6 +2037,7 @@ fn cli_cook(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_export(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut frame = 1.0f32;
@@ -2084,6 +2105,7 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_node_by_path(graph: &crate::graph::Graph, path: &str) -> Option<crate::graph::NodeId> {
     let name = path.rsplit('/').next().unwrap_or(path);
     graph.nodes().into_iter().find(|&id| {
@@ -2094,6 +2116,7 @@ fn find_node_by_path(graph: &crate::graph::Graph, path: &str) -> Option<crate::g
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut node_path = None;
@@ -2174,6 +2197,7 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_info(args: &[String]) -> Result<(), String> {
     let file = args
         .get(1)
@@ -2249,6 +2273,7 @@ fn cli_info(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_shot(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut frame = 1.0f32;
@@ -2297,6 +2322,7 @@ fn cli_shot(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_mcp() -> Result<(), String> {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();

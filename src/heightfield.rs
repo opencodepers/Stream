@@ -344,30 +344,41 @@ fn parallel_rows<T: Send + Default + Clone>(
     fill: impl Fn(usize, &mut [T]) + Sync,
 ) -> Vec<T> {
     let mut out = vec![T::default(); rows * cols];
-    let threads = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, 8)
-        .min(rows.max(1));
-    if threads <= 1 || rows * cols < 4096 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser build has no threads: fill every row on the main thread.
         for (row, slots) in out.chunks_mut(cols).enumerate() {
             fill(row, slots);
         }
-        return out;
+        out
     }
-    let rows_per = rows.div_ceil(threads);
-    let fill = &fill;
-    std::thread::scope(|scope| {
-        for (chunk_index, chunk) in out.chunks_mut(rows_per * cols).enumerate() {
-            let start = chunk_index * rows_per;
-            scope.spawn(move || {
-                for (offset, slots) in chunk.chunks_mut(cols).enumerate() {
-                    fill(start + offset, slots);
-                }
-            });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(rows.max(1));
+        if threads <= 1 || rows * cols < 4096 {
+            for (row, slots) in out.chunks_mut(cols).enumerate() {
+                fill(row, slots);
+            }
+            return out;
         }
-    });
-    out
+        let rows_per = rows.div_ceil(threads);
+        let fill = &fill;
+        std::thread::scope(|scope| {
+            for (chunk_index, chunk) in out.chunks_mut(rows_per * cols).enumerate() {
+                let start = chunk_index * rows_per;
+                scope.spawn(move || {
+                    for (offset, slots) in chunk.chunks_mut(cols).enumerate() {
+                        fill(start + offset, slots);
+                    }
+                });
+            }
+        });
+        out
+    }
 }
 
 // ---- noise --------------------------------------------------------------------

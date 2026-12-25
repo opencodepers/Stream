@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stream — procedural 3D in the browser</title>
+  <meta name="theme-color" content="#08090b">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #08090b; }
+    #stream-canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+    #stream-loading {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: #d8dde6; font: 500 15px/1.4 system-ui, sans-serif; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stream-canvas" tabindex="0"></canvas>
+  <div id="stream-loading">Loading Stream…</div>
+  <script type="module">
+    import init from './stream.js';
+    const loading = document.getElementById('stream-loading');
+    init().then(() => loading.remove()).catch((error) => {
+      console.error(error);
+      loading.textContent = 'Stream failed to start: ' + error;
+    });
+  </script>
+</body>
+</html>

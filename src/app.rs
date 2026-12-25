@@ -1056,7 +1056,15 @@ impl App {
             Action::Export => self.prompt.open_as(PromptMode::Export),
             Action::ExportUsd => self.prompt.open_as(PromptMode::ExportUsd),
             Action::SaveAsset => self.prompt.open_as(PromptMode::SaveAsset),
-            Action::LoadAsset => self.prompt.open_as(PromptMode::LoadAsset),
+            Action::LoadAsset => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web::pick_asset_file(".streamhda,.json,application/json");
+                    self.notify(ctx, "Choose a subnet asset file");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.prompt.open_as(PromptMode::LoadAsset);
+            }
             Action::Render => self.prompt.open_as(PromptMode::Render),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Undo => self.undo(ctx),
@@ -2503,6 +2511,8 @@ impl App {
             ui.label(
                 RichText::new(if self.prompt.mode == PromptMode::Import {
                     "Model path, or drag a file into the window"
+                } else if cfg!(target_arch = "wasm32") {
+                    "File name for the browser download"
                 } else {
                     "Path relative to the working directory"
                 })
@@ -2639,7 +2649,12 @@ impl App {
         }
     }
 
-    fn apply_scene_text(&mut self, ctx: &egui::Context, source: &str, text: &str) -> Result<(), String> {
+    fn apply_scene_text(
+        &mut self,
+        ctx: &egui::Context,
+        source: &str,
+        text: &str,
+    ) -> Result<(), String> {
         let (graph, playback) = Graph::from_scene_json(text)?;
         self.graph = graph;
         self.timeline = playback;
@@ -2655,6 +2670,36 @@ impl App {
         self.reframe();
         self.prompt.open = false;
         self.notify(ctx, format!("Opened scene from {source}"));
+        Ok(())
+    }
+
+    fn apply_asset_text(
+        &mut self,
+        ctx: &egui::Context,
+        source: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let title = std::path::Path::new(source)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(|stem| stem.replace(['_', '-'], " "))
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "Subnet Asset".to_string());
+        let pos = self
+            .selected
+            .and_then(|id| self.active_graph().node(id))
+            .map(|node| [node.pos[0] + 40.0, node.pos[1] + 40.0])
+            .unwrap_or([40.0, 40.0]);
+        let before = self.graph.clone();
+        let previous = self.selected;
+        let id = self
+            .active_graph_mut()
+            .import_subnet_asset(text, &title, pos)?;
+        self.active_graph_mut().set_display(Some(id));
+        self.selected = Some(id);
+        self.record(before, previous, self.timeline);
+        self.prompt.open = false;
+        self.notify(ctx, format!("Loaded subnet asset {title}"));
         Ok(())
     }
 
@@ -2776,7 +2821,10 @@ impl App {
                     self.prompt.open = false;
                     self.notify(
                         ctx,
-                        format!("Exported {} points as download {name}", geometry.point_count()),
+                        format!(
+                            "Exported {} points as download {name}",
+                            geometry.point_count()
+                        ),
                     );
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2806,17 +2854,36 @@ impl App {
                 let exported = self.active_graph().export_subnet_asset(id);
                 match exported {
                     Ok(text) => {
-                        if let Some(parent) = std::path::Path::new(&path).parent()
-                            && !parent.as_os_str().is_empty()
+                        #[cfg(target_arch = "wasm32")]
                         {
-                            let _ = std::fs::create_dir_all(parent);
+                            let name = std::path::Path::new(&path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or("asset.streamhda")
+                                .to_string();
+                            crate::web::download(
+                                &name,
+                                "application/octet-stream",
+                                text.as_bytes(),
+                            );
+                            self.prompt.open = false;
+                            self.notify(ctx, format!("Saved subnet asset as download {name}"));
                         }
-                        match std::fs::write(&path, text) {
-                            Ok(()) => {
-                                self.prompt.open = false;
-                                self.notify(ctx, format!("Saved subnet asset to {path}"));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            if let Some(parent) = std::path::Path::new(&path).parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                let _ = std::fs::create_dir_all(parent);
                             }
-                            Err(error) => self.prompt.error = Some(error.to_string()),
+                            match std::fs::write(&path, text) {
+                                Ok(()) => {
+                                    self.prompt.open = false;
+                                    self.notify(ctx, format!("Saved subnet asset to {path}"));
+                                }
+                                Err(error) => self.prompt.error = Some(error.to_string()),
+                            }
                         }
                     }
                     Err(error) => self.prompt.error = Some(error),
@@ -2830,31 +2897,8 @@ impl App {
                         return;
                     }
                 };
-                let title = std::path::Path::new(&path)
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .map(|stem| stem.replace(['_', '-'], " "))
-                    .filter(|stem| !stem.trim().is_empty())
-                    .unwrap_or_else(|| "Subnet Asset".to_string());
-                let pos = self
-                    .selected
-                    .and_then(|id| self.active_graph().node(id))
-                    .map(|node| [node.pos[0] + 40.0, node.pos[1] + 40.0])
-                    .unwrap_or([40.0, 40.0]);
-                let before = self.graph.clone();
-                let previous = self.selected;
-                let imported = self
-                    .active_graph_mut()
-                    .import_subnet_asset(&text, &title, pos);
-                match imported {
-                    Ok(id) => {
-                        self.active_graph_mut().set_display(Some(id));
-                        self.selected = Some(id);
-                        self.record(before, previous, self.timeline);
-                        self.prompt.open = false;
-                        self.notify(ctx, format!("Loaded subnet asset {title}"));
-                    }
-                    Err(error) => self.prompt.error = Some(error),
+                if let Err(error) = self.apply_asset_text(ctx, &path, &text) {
+                    self.prompt.error = Some(error);
                 }
             }
             PromptMode::Render => {
@@ -4008,8 +4052,12 @@ impl eframe::App for App {
         #[cfg(target_arch = "wasm32")]
         {
             let ctx = ui.ctx().clone();
-            for (name, text) in crate::web::take_picked() {
-                if let Err(error) = self.apply_scene_text(&ctx, &name, &text) {
+            for (kind, name, text) in crate::web::take_picked() {
+                let result = match kind {
+                    crate::web::PickedFile::Asset => self.apply_asset_text(&ctx, &name, &text),
+                    crate::web::PickedFile::Scene => self.apply_scene_text(&ctx, &name, &text),
+                };
+                if let Err(error) = result {
                     self.notify(&ctx, format!("Could not open {name}: {error}"));
                 }
             }

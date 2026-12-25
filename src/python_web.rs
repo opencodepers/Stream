@@ -78,6 +78,10 @@ pub fn run_sop(_script: &str, _geometry: &Geometry) -> Result<Geometry, String> 
     Err(status_text())
 }
 
-pub fn eval_expression(_source: &str, _frame: f32, _spare: &[(String, f32)]) -> Result<f64, String> {
+pub fn eval_expression(
+    _source: &str,
+    _frame: f32,
+    _spare: &[(String, f32)],
+) -> Result<f64, String> {
     Err(status_text())
 }
