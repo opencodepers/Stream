@@ -1,0 +1,123 @@
+//! Browser entry point: mount the Stream app on the page canvas, open files
+//! with the browser file picker and save files as browser downloads.
+
+use std::cell::RefCell;
+
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+
+thread_local! {
+    static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
+    static PICKED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[wasm_bindgen(start)]
+pub fn start() -> Result<(), JsValue> {
+    let window = web_sys::window().ok_or("no window")?;
+    let document = window.document().ok_or("no document")?;
+    let canvas = document
+        .get_element_by_id("stream-canvas")
+        .ok_or("the page has no #stream-canvas element")?
+        .dyn_into::<web_sys::HtmlCanvasElement>()?;
+
+    let runner = eframe::WebRunner::new();
+    RUNNER.with(|slot| *slot.borrow_mut() = Some(runner.clone()));
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = runner
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| Ok(Box::new(crate::app::App::new(cc, None, None)))),
+            )
+            .await;
+        if let Err(error) = result {
+            web_sys::console::error_1(&error);
+        }
+    });
+    Ok(())
+}
+
+/// Open the browser file picker. The chosen text file is queued for the app.
+pub fn pick_text_file(accept: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let Ok(element) = document.create_element("input") else {
+        return;
+    };
+    let Ok(input) = element.dyn_into::<web_sys::HtmlInputElement>() else {
+        return;
+    };
+    input.set_type("file");
+    input.set_accept(accept);
+    input.set_id("stream-file-input");
+    input.style().set_property("display", "none").ok();
+    if let Some(body) = document.body() {
+        let _ = body.append_child(&input);
+    }
+
+    let picker = input.clone();
+    let on_change = Closure::<dyn FnMut()>::new(move || {
+        let input = picker.clone();
+        let Some(files) = input.files() else {
+            return;
+        };
+        let Some(file) = files.get(0) else {
+            return;
+        };
+        let name = file.name();
+        let promise = file.text();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await
+                && let Some(text) = value.as_string()
+            {
+                PICKED.with(|slot| slot.borrow_mut().push((name, text)));
+            }
+        });
+    });
+    input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    on_change.forget();
+    input.click();
+}
+
+/// Take every file the browser picker has returned since the last call.
+pub fn take_picked() -> Vec<(String, String)> {
+    PICKED.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+}
+
+/// Save bytes through the browser download flow.
+pub fn download(name: &str, mime: &str, bytes: &[u8]) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let array = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::new();
+    parts.push(&array.buffer());
+    let options = web_sys::BlobPropertyBag::new();
+    let mut options = options;
+    options.type_(mime);
+    let Ok(blob) =
+        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+    else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+        return;
+    };
+    let Ok(element) = document.create_element("a") else {
+        return;
+    };
+    if let Ok(anchor) = element.dyn_into::<web_sys::HtmlAnchorElement>() {
+        anchor.set_href(&url);
+        anchor.set_download(name);
+        anchor.click();
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+}

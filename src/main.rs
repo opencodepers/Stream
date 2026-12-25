@@ -55,6 +55,10 @@ mod png;
 mod pop;
 #[cfg(test)]
 mod pop_scenarios;
+#[cfg(not(target_arch = "wasm32"))]
+mod python;
+#[cfg(target_arch = "wasm32")]
+#[path = "python_web.rs"]
 mod python;
 mod render;
 mod rigid;
@@ -81,9 +85,16 @@ mod uishot;
 mod vex;
 mod viewport;
 mod vop;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+/// The browser starts through the `#[wasm_bindgen(start)]` hook in `web.rs`.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
 #[cfg(test)]
 mod vop_scenarios;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     python::init();
     let args: Vec<String> = std::env::args().skip(1).collect();

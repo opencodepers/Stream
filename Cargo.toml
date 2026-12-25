@@ -18,15 +18,24 @@ egui_dock = "0.23.0"
 glam = { version = "0.34.3", features = ["serde"] }
 lyon = "1.0"
 miniz_oxide = "0.9"
-exr = "1.74"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "exr"] }
 noise = "0.9.0"
-openusd = "0.9.0"
 petgraph = "0.8.3"
-pyo3 = { version = "0.23", features = ["auto-initialize", "abi3-py38"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 ttf-parser = "0.25"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+exr = "1.74"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "exr"] }
+openusd = "0.9.0"
+pyo3 = { version = "0.23", features = ["auto-initialize", "abi3-py38"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3.107", features = ["Blob", "BlobPropertyBag", "console", "Document", "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Url", "Window"] }
 
 [build-dependencies]
 winresource = "0.1.34"

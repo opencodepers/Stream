@@ -33,6 +33,7 @@ pub fn write_jpeg(
 }
 
 /// Write a half-float RGB EXR from linear float colour.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_exr(
     path: &std::path::Path,
     width: u32,
@@ -69,7 +70,20 @@ pub fn read_jpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> 
     Ok((rgb.width(), rgb.height(), rgb.into_raw()))
 }
 
+/// EXR output needs the native EXR crate.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub fn write_exr(
+    _path: &std::path::Path,
+    _width: u32,
+    _height: u32,
+    _rgb: &[Vec3],
+) -> Result<(), String> {
+    Err("EXR is not available in the browser build".to_string())
+}
+
 /// Read an EXR into RGB f32.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 pub fn read_exr(path: &std::path::Path) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
     use exr::prelude::*;
@@ -96,7 +110,16 @@ pub fn read_exr(path: &std::path::Path) -> Result<(u32, u32, Vec<[f32; 3]>), Str
     Ok((width, height, out))
 }
 
-#[cfg(test)]
+/// EXR input needs the native EXR crate.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub fn read_exr(
+    _path: &std::path::Path,
+) -> Result<(u32, u32, Vec<[f32; 3]>), String> {
+    Err("EXR is not available in the browser build".to_string())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use glam::Vec3;

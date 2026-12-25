@@ -665,6 +665,7 @@ fn parse_attribute(line: &str) -> Option<(&str, String, &str)> {
 }
 
 /// Write one layer as binary `.usdc`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn to_usdc(layer: &Layer) -> Result<Vec<u8>, String> {
     let text = to_usda(layer);
     let data = openusd::usda::parse(&text)
@@ -676,12 +677,25 @@ pub fn to_usdc(layer: &Layer) -> Result<Vec<u8>, String> {
 }
 
 /// Read binary `.usdc` bytes into one layer.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_usdc(bytes: &[u8]) -> Result<Layer, String> {
     let data = openusd::usdc::CrateData::open(bytes.to_vec(), true)
         .map_err(|error| format!("cannot read usdc: {error}"))?;
     let text = openusd::usda::TextWriter::write_to_string(&data)
         .map_err(|error| format!("cannot write usda from usdc: {error}"))?;
     parse_usda(&text)
+}
+
+/// Binary USD needs the native OpenUSD crate; the browser reads and writes ASCII only.
+#[cfg(target_arch = "wasm32")]
+pub fn to_usdc(_layer: &Layer) -> Result<Vec<u8>, String> {
+    Err("binary USD is not available in the browser build".to_string())
+}
+
+/// Binary USD needs the native OpenUSD crate; the browser reads and writes ASCII only.
+#[cfg(target_arch = "wasm32")]
+pub fn parse_usdc(_bytes: &[u8]) -> Result<Layer, String> {
+    Err("binary USD is not available in the browser build".to_string())
 }
 
 /// Read a `.usda` file from disk into a stage of one layer.

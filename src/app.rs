@@ -1043,7 +1043,15 @@ impl App {
                 mutated = true;
             }
             Action::Save => self.prompt.open_as(PromptMode::Save),
-            Action::Load => self.prompt.open_as(PromptMode::Load),
+            Action::Load => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web::pick_text_file(".json,application/json");
+                    self.notify(ctx, "Choose a scene JSON file");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.prompt.open_as(PromptMode::Load);
+            }
             Action::Import => self.prompt.open_as(PromptMode::Import),
             Action::Export => self.prompt.open_as(PromptMode::Export),
             Action::ExportUsd => self.prompt.open_as(PromptMode::ExportUsd),
@@ -1306,6 +1314,9 @@ impl App {
             } else if s {
                 self.prompt.open_as(PromptMode::Save);
             } else if o {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::pick_text_file(".json,application/json");
+                #[cfg(not(target_arch = "wasm32"))]
                 self.prompt.open_as(PromptMode::Load);
             } else if i {
                 self.prompt.open_as(PromptMode::Import);
@@ -2628,6 +2639,25 @@ impl App {
         }
     }
 
+    fn apply_scene_text(&mut self, ctx: &egui::Context, source: &str, text: &str) -> Result<(), String> {
+        let (graph, playback) = Graph::from_scene_json(text)?;
+        self.graph = graph;
+        self.timeline = playback;
+        self.playing = false;
+        self.selected = None;
+        self.subnet_path.clear();
+        self.subnet_labels.clear();
+        self.graph.active_camera = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.graph.set_frame(self.timeline.frame);
+        self.hint = "Open network · select an operator to edit".to_string();
+        self.reframe();
+        self.prompt.open = false;
+        self.notify(ctx, format!("Opened scene from {source}"));
+        Ok(())
+    }
+
     fn finish_prompt(&mut self, ctx: &egui::Context) {
         let path = self.prompt.path.trim().to_string();
         if path.is_empty() {
@@ -2637,35 +2667,35 @@ impl App {
 
         match self.prompt.mode {
             PromptMode::Save => match self.graph.to_scene_json(&self.timeline) {
-                Ok(text) => match std::fs::write(&path, text) {
-                    Ok(()) => {
+                Ok(text) => {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let name = std::path::Path::new(&path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("scene.json")
+                            .to_string();
+                        crate::web::download(&name, "application/json", text.as_bytes());
                         self.prompt.open = false;
-                        self.notify(ctx, format!("Saved scene to {path}"));
+                        self.notify(ctx, format!("Saved scene as download {name}"));
                     }
-                    Err(error) => self.prompt.error = Some(error.to_string()),
-                },
+                    #[cfg(not(target_arch = "wasm32"))]
+                    match std::fs::write(&path, text) {
+                        Ok(()) => {
+                            self.prompt.open = false;
+                            self.notify(ctx, format!("Saved scene to {path}"));
+                        }
+                        Err(error) => self.prompt.error = Some(error.to_string()),
+                    }
+                }
                 Err(error) => self.prompt.error = Some(error),
             },
             PromptMode::Load => match std::fs::read_to_string(&path) {
-                Ok(text) => match Graph::from_scene_json(&text) {
-                    Ok((graph, playback)) => {
-                        self.graph = graph;
-                        self.timeline = playback;
-                        self.playing = false;
-                        self.selected = None;
-                        self.subnet_path.clear();
-                        self.subnet_labels.clear();
-                        self.graph.active_camera = None;
-                        self.undo.clear();
-                        self.redo.clear();
-                        self.graph.set_frame(self.timeline.frame);
-                        self.hint = "Open network · select an operator to edit".to_string();
-                        self.reframe();
-                        self.prompt.open = false;
-                        self.notify(ctx, format!("Opened scene from {path}"));
+                Ok(text) => {
+                    if let Err(error) = self.apply_scene_text(ctx, &path, &text) {
+                        self.prompt.error = Some(error);
                     }
-                    Err(error) => self.prompt.error = Some(error),
-                },
+                }
                 Err(error) => self.prompt.error = Some(error.to_string()),
             },
             PromptMode::Import => {
@@ -2734,20 +2764,38 @@ impl App {
                     nodes::to_obj(&geometry, &name)
                 };
 
-                if let Some(parent) = std::path::Path::new(&path).parent() {
-                    if !parent.as_os_str().is_empty() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export.txt")
+                        .to_string();
+                    let mime = if usd { "text/plain" } else { "text/plain" };
+                    crate::web::download(&name, mime, text.as_bytes());
+                    self.prompt.open = false;
+                    self.notify(
+                        ctx,
+                        format!("Exported {} points as download {name}", geometry.point_count()),
+                    );
                 }
-                match std::fs::write(&path, text) {
-                    Ok(()) => {
-                        self.prompt.open = false;
-                        self.notify(
-                            ctx,
-                            format!("Exported {} points to {path}", geometry.point_count()),
-                        );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Some(parent) = std::path::Path::new(&path).parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                     }
-                    Err(error) => self.prompt.error = Some(error.to_string()),
+                    match std::fs::write(&path, text) {
+                        Ok(()) => {
+                            self.prompt.open = false;
+                            self.notify(
+                                ctx,
+                                format!("Exported {} points to {path}", geometry.point_count()),
+                            );
+                        }
+                        Err(error) => self.prompt.error = Some(error.to_string()),
+                    }
                 }
             }
             PromptMode::SaveAsset => {
@@ -3957,6 +4005,15 @@ impl eframe::App for App {
                 .layout(Layout::top_down(Align::Min)),
             |ui| self.workspace(ui),
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ctx = ui.ctx().clone();
+            for (name, text) in crate::web::take_picked() {
+                if let Err(error) = self.apply_scene_text(&ctx, &name, &text) {
+                    self.notify(&ctx, format!("Could not open {name}: {error}"));
+                }
+            }
+        }
         self.display_options_window(ui.ctx());
         self.capture(ui.ctx());
         self.drop_overlay(ui.ctx());
@@ -4003,7 +4060,11 @@ impl App {
     pub fn demo() -> Self {
         let mut app = Self::base();
         // Load the hero scene so the viewport and parameters panes have real geometry.
-        if let Ok(text) = std::fs::read_to_string("assets/demos/hero.json")
+        #[cfg(target_arch = "wasm32")]
+        let hero = Some(include_str!("../assets/demos/hero.json").to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        let hero = std::fs::read_to_string("assets/demos/hero.json").ok();
+        if let Some(text) = hero
             && let Ok((graph, playback)) = Graph::from_scene_json(&text)
         {
             app.selected = graph.display;

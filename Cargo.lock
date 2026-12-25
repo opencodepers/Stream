@@ -2758,6 +2758,7 @@ dependencies = [
  "exr",
  "glam",
  "image",
+ "js-sys",
  "lyon",
  "miniz_oxide 0.9.1",
  "naga 31.0.1",
@@ -2768,6 +2769,9 @@ dependencies = [
  "serde",
  "serde_json",
  "ttf-parser",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "winresource",
 ]
 
