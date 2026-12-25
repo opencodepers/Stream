@@ -28,7 +28,7 @@ ttf-parser = "0.25"
 exr = "1.74"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "exr"] }
 openusd = "0.9.0"
-pyo3 = { version = "0.23", features = ["auto-initialize", "abi3-py38"] }
+pyo3 = { version = "0.29", features = ["auto-initialize", "abi3-py38"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
