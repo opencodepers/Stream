@@ -39,6 +39,34 @@ Wasm layout (raw 20.8 MB): code section 10.14 MB, data section 9.61 MB, name sec
 
 What could not be measured: GPU frame time and VRAM (no GPU; SwiftShader only), process RSS breakdown, and frame rate on real hardware. Wasm compile time is not separated from module startup and first-frame time. The default scene has no mesh, so orbit numbers show UI and viewport cost only, not geometry cooking or upload.
 
+## After the size fix (same method, live site)
+
+Measured again on 2026-12-25 after commit `751646f` deployed to the live site, 3 fresh runs in the same headless Chromium setup.
+
+| Item | Before | After |
+| --- | --- | --- |
+| `stream_bg.wasm` raw size | 20,801,006 B (20.8 MB) | 6,471,589 B (6.47 MB) |
+| `stream_bg.wasm` on the wire (gzip) | 9,544,071 B (9.54 MB) | 2,739,238 B (2.74 MB) |
+| Total bytes transferred | 9,575,167–9,575,195 B (9.58 MB) | 2,766,491–2,766,518 B (2.77 MB) |
+| `stream.js` on the wire (gzip) | 24,405 B | 24,368 B |
+| First paint / first contentful paint | 76–164 ms | 84–196 ms |
+| Wasm fetch time | 148–186 ms | 69–123 ms |
+| Editor usable (first WebGL draw) | 613, 662, 848 ms; median 662 ms | 761, 715, 838 ms; median 761 ms |
+| Wasm linear memory | 21,692,416 B (20.69 MiB) | 12,517,376 B (11.94 MiB) |
+| JS heap after load | about 2.9 MB | about 2.9 MB |
+| Idle redraws in 3 s | 0 | 0 |
+| Orbit fps (SwiftShader) | median 3.36 fps | median 3.48 fps |
+
+The download is 71% smaller (6.8 MB less on the wire), and wasm memory is 42% smaller. The editor-usable time did not drop on this VM: the fast link only saved about 40 ms on the wasm fetch, and `opt-level = "z"` trades code speed for size, so startup after the wasm arrives moved from about 370–504 ms to 444–525 ms. A real slower connection saves much more time on the download than this VM does. Run-to-run variance is about ±100 ms.
+
+What changed:
+
+- Bundled fonts were subset in place to printable ASCII, Latin-1, and the non-ASCII characters used in the source and demo scenes (`· – — • … ← → ✓ × ö`). The ten font files went from 8,535,656 B to 336,148 B. `tools/subset-fonts.py` rebuilds the subsets.
+- `Cargo.toml`: removed the `default_fonts` feature from eframe and egui (this also drops `epaint_default_fonts` from `Cargo.lock`), and set `opt-level = "z"`, `lto = "fat"`, `panic = "abort"` on the release profile (`codegen-units = 1` and `strip = true` were already on). `src/theme.rs` clears the default font families.
+- `tools/build-web.sh` runs `wasm-opt -Oz` when it is in PATH; `.github/workflows/pages.yml` installs Binaryen 134.a and runs the same script.
+- Screenshots of the built site are in `docs/shots/web/1440x900.png` and `docs/shots/web/1280x800.png`. The 1280x800 shot is byte-identical to the old one; the 1440x900 shot now shows the live empty scene.
+- `cargo check --locked --all-targets` and `cargo test --locked --all-targets` pass (400 bin unit tests and the integration tests). The test run needs a writable `TMPDIR` because `cop_scenarios` writes to a fixed name in the temp directory.
+
 ## Top 5 problems, ranked by user impact
 
 1. **Large download and compile: 20.8 MB wasm, 9.54 MB compressed, on every cold load.**
