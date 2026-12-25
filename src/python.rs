@@ -119,8 +119,8 @@ pub fn init() {
                 error: Some("disabled by STREAM_NO_PYTHON".to_string()),
             };
         }
-        pyo3::prepare_freethreaded_python();
-        Python::with_gil(|py| match load_hou(py) {
+        Python::initialize();
+        Python::attach(|py| match load_hou(py) {
             Ok(module) => {
                 if let Ok(sys) = py.import("sys") {
                     if let Ok(modules) = sys.getattr("modules") {
@@ -242,7 +242,7 @@ pub fn run_sop(script: &str, geometry: &Geometry) -> Result<Geometry, String> {
     }
     let context = current_context();
     let _guard = lock_hou();
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let module = module(py).map_err(python_error)?;
         let state = PyDict::new(py);
         state
@@ -466,7 +466,7 @@ fn extract_vec3(value: &Bound<'_, PyAny>) -> PyResult<Vec3> {
 }
 
 fn read_column(value: &Bound<'_, PyAny>) -> PyResult<Column> {
-    let table = value.downcast::<PyDict>()?;
+    let table = value.cast::<PyDict>()?;
     let kind: String = table
         .get_item("kind")?
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("attribute has no kind"))?
@@ -474,7 +474,7 @@ fn read_column(value: &Bound<'_, PyAny>) -> PyResult<Column> {
     let values = table
         .get_item("values")?
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("attribute has no values"))?;
-    let items = values.downcast::<PyList>()?;
+    let items = values.cast::<PyList>()?;
     match kind.as_str() {
         "vector" => {
             let mut out = Vec::with_capacity(items.len());
@@ -485,17 +485,17 @@ fn read_column(value: &Bound<'_, PyAny>) -> PyResult<Column> {
         }
         "array" => {
             let first = items.get_item(0)?;
-            let first_row = first.downcast::<PyList>()?;
+            let first_row = first.cast::<PyList>()?;
             let is_vector = first_row.len() > 0
-                && (first_row.get_item(0)?.downcast::<PyList>().is_ok()
+                && (first_row.get_item(0)?.cast::<PyList>().is_ok()
                     || first_row
                         .get_item(0)?
-                        .downcast::<pyo3::types::PyTuple>()
+                        .cast::<pyo3::types::PyTuple>()
                         .is_ok());
             if is_vector {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
-                    let row = item.downcast::<PyList>()?;
+                    let row = item.cast::<PyList>()?;
                     let mut vectors = Vec::with_capacity(row.len());
                     for value in row {
                         vectors.push(extract_vec3(&value)?);
@@ -532,10 +532,10 @@ fn geometry_from_py(
     data: &Bound<'_, PyAny>,
     input: &Geometry,
 ) -> Result<Geometry, String> {
-    let data = data.downcast::<PyDict>().map_err(|e| e.to_string())?;
+    let data = data.cast::<PyDict>().map_err(|e| e.to_string())?;
     let mut out = input.clone();
     if let Some(positions) = data.get_item("positions").map_err(|e| e.to_string())? {
-        let items = positions.downcast::<PyList>().map_err(|e| e.to_string())?;
+        let items = positions.cast::<PyList>().map_err(|e| e.to_string())?;
         let mut values = Vec::with_capacity(items.len());
         for item in items {
             values.push(extract_vec3(&item).map_err(|e| e.to_string())?);
@@ -543,7 +543,7 @@ fn geometry_from_py(
         out.positions = values;
     }
     if let Some(indices) = data.get_item("indices").map_err(|e| e.to_string())? {
-        out.indices = indices.extract().map_err(|e| e.to_string())?;
+        out.indices = indices.extract::<Vec<u32>>().map_err(|e| e.to_string())?;
     }
     out.colors.resize(out.positions.len(), Vec3::ONE);
     out.normals.resize(out.positions.len(), Vec3::Y);
@@ -556,12 +556,12 @@ fn geometry_from_py(
         .get_item("attrs")
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Python returned no attributes".to_string())?;
-    let attrs = attrs.downcast::<PyDict>().map_err(|e| e.to_string())?;
+    let attrs = attrs.cast::<PyDict>().map_err(|e| e.to_string())?;
     for (owner, table) in attrs.iter() {
-        let owner: String = owner.extract().map_err(|e| e.to_string())?;
-        let table = table.downcast::<PyDict>().map_err(|e| e.to_string())?;
+        let owner = owner.extract::<String>().map_err(|e| e.to_string())?;
+        let table = table.cast::<PyDict>().map_err(|e| e.to_string())?;
         for (name, value) in table.iter() {
-            let name: String = name.extract().map_err(|e| e.to_string())?;
+            let name = name.extract::<String>().map_err(|e| e.to_string())?;
             let column = read_column(&value).map_err(|e| e.to_string())?;
             match owner.as_str() {
                 "point" => match column {
@@ -636,7 +636,7 @@ pub fn eval_expression(source: &str, frame: f32, spare: &[(String, f32)]) -> Res
         return Err(status_text());
     }
     let _guard = lock_hou();
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let module = module(py).map_err(python_error)?;
         let values = PyDict::new(py);
         for (name, value) in spare {
