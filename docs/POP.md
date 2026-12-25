@@ -26,6 +26,7 @@ Parameters, in sheet order:
 | Collision | on/off, mode (Kill, Slide), bounce, friction, group filter |
 | Age | on/off, kill at end of life, group filter |
 | Group | on/off, from, to |
+| Wrangle | on/off, VEXpression, group filter |
 | Cache | Cache path, Resume, Write, Frame |
 
 ## Particles and state
@@ -82,6 +83,11 @@ The chain runs in this order every frame:
 6. **Age** adds `dt` to the age, then removes every accepted particle with
    `age >= life`.
 7. **Group** sets the group of every accepted particle to `to`.
+8. **Wrangle** runs a VEX snippet over every accepted particle. The particle
+   stream is exposed as point geometry: `@P`, `@v`, `@N`, `@Cd`, `@age`,
+   `@life`, `@group`, `@mass` and `@radius` can be read and written. Edits go
+   back to the accepted particles; a compile or runtime error leaves the
+   particles unchanged and is shown in the POP pane.
 
 Every node except Birth and Emit Velocity has a **group filter** (All, Group 0,
 Group 1). Birth can put particles in Group 0, Group 1, or alternate by id.
@@ -130,7 +136,7 @@ the lower dock:
 
 ## Tests
 
-Eleven unit tests in `src/pop.rs` and one scenario runner in
+Twelve unit tests in `src/pop.rs` and one scenario runner in
 `src/pop_scenarios.rs` cover birth rate, emit modes, gravity and wind, kill and
 slide collision, age, both group features, the resume, the bridge and a
 damaged state file. The runner reads every `tests/pop/*.json` file, so adding a
@@ -153,9 +159,11 @@ particle count, not with the source size.
 
 ## What the POP network still cannot do
 
-- Six POP nodes only. There are no streams, events, instances, sprites, curve
-  or volume rendering, no split, no drag, no turbulence and no pop replicate.
-- No VEX or Python POP node, so a particle cannot be edited by a snippet.
+- Seven POP nodes only. There are no streams, events, instances, sprites,
+  curve or volume rendering, no split, no drag, no turbulence and no pop
+  replicate.
+- The POP Wrangle runs VEX over particles; there is no VOP network in POPs and
+  no Python POP node.
 - Particles do not collide with each other, and they do not collide with the
   DOP objects.
 - No per-particle groups beyond one index 0 or 1, and no named group set.

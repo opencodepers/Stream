@@ -4264,12 +4264,15 @@ impl App {
     pub fn docs(what: &str) -> Option<Self> {
         if !matches!(
             what,
-            "sop" | "dop" | "pop" | "fem" | "vop" | "chop" | "lop" | "cop" | "mat" | "top"
+            "sop" | "dop" | "pop" | "pop-wrangle" | "fem" | "vop" | "chop" | "lop" | "cop"
+                | "mat" | "top"
         ) {
             return None;
         }
         let mut app = Self::base();
-        app.docs_shot = true;
+        // The POP Wrangle docs shot renders the POP Network pane on its own,
+        // so its particle table and the Wrangle parameters are both in view.
+        app.docs_shot = what != "pop-wrangle";
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
             start: 1.0,
@@ -4336,8 +4339,11 @@ impl App {
                 app.selected = Some(sim);
                 Some(Pane::DopNetwork)
             }
-            "pop" => {
-                // A grid emitter feeding a particle solve.
+            "pop" | "pop-wrangle" => {
+                // A grid emitter feeding a particle solve. The second shot turns
+                // on the POP Wrangle and gives the particles a visible wave and
+                // a new colour through a VEX snippet.
+                let wrangle = what == "pop-wrangle";
                 let emitter = docs_add(&mut app.graph, "emitter", NodeKind::Grid, [0.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -4348,15 +4354,31 @@ impl App {
                 docs_set(&mut app.graph, emitter, 1, Value::Int(18));
                 let spray = docs_add(&mut app.graph, "spray", NodeKind::PopNetwork, [250.0, 0.0]);
                 docs_set(&mut app.graph, spray, crate::pop::P_FRAME, Value::Int(24));
-                docs_set(&mut app.graph, spray, 3, Value::Float(60.0));
+                docs_set(&mut app.graph, spray, 3, Value::Float(if wrangle { 10.0 } else { 60.0 }));
+                docs_set(&mut app.graph, spray, 4, Value::Float(if wrangle { 5.0 } else { 1.0 }));
                 docs_set(&mut app.graph, spray, 8, Value::Float(0.045));
-                docs_set(&mut app.graph, spray, 11, Value::Float(1.8));
+                docs_set(&mut app.graph, spray, 11, Value::Float(if wrangle { 1.0 } else { 1.8 }));
                 docs_set(
                     &mut app.graph,
                     spray,
                     14,
-                    Value::Vec3(glam::Vec3::new(0.0, -4.0, 0.0)),
+                    Value::Vec3(glam::Vec3::new(0.0, if wrangle { 0.0 } else { -4.0 }, 0.0)),
                 );
+                if wrangle {
+                    // Keep the chain short so the Wrangle section is in view.
+                    docs_set(&mut app.graph, spray, crate::pop::P_FORCE_ON, Value::Bool(false));
+                    docs_set(&mut app.graph, spray, crate::pop::P_AGE_ON, Value::Bool(false));
+                    docs_set(&mut app.graph, spray, crate::pop::P_WRANGLE_ON, Value::Bool(true));
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_WRANGLE_CODE,
+                        Value::Text(
+                            "@P.y += sin(@P.x * 2.0) * 0.8; @v = @v * 0.96; @Cd = {0.35, 0.78, 1.0};"
+                                .to_string(),
+                        ),
+                    );
+                }
                 let place = docs_add(&mut app.graph, "place", NodeKind::Transform, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -4857,7 +4879,7 @@ impl App {
             "composite" => Some(Pane::CompositeView),
             "motionfx" => Some(Pane::MotionFxView),
             "dop" => Some(Pane::DopNetwork),
-            "pop" => Some(Pane::PopNetwork),
+            "pop" | "pop-wrangle" => Some(Pane::PopNetwork),
             "fem" => Some(Pane::FemNetwork),
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),

@@ -191,7 +191,7 @@ tests in `src/vex/tests.rs`.
 | User functions | `function` definitions | Typed parameters, defaults, multiple functions, recursion (`src/vex/eval.rs`) | Done | - |
 | String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
 | Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
-| VEX in POPs | POP Wrangle and VOP | None; the POP chain has no wrangle node | Missing | L |
+| VEX in POPs | POP Wrangle and VOP | A POP Wrangle node in the chain runs a VEX snippet over every particle with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`, and a group filter (`src/pop.rs`, `docs/POP.md`); a VOP network POP node is still missing | Missing | L |
 | VEX in DOPs | Geometry and gas field wrangles | None; the DOP chain has no wrangle microsolver | Missing | L |
 | VEX in CHOPs | VEX CHOP | None | Missing | L |
 | VEX in COPs | VEX generator and filter | None | Missing | L |

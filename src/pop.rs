@@ -4,8 +4,8 @@
 //! The network is one SOP node with two inputs. Input 0 is the birth source
 //! (surface points or a volume), input 1 is the collision geometry. The chain
 //! runs in a fixed order every frame: Birth, Emit Velocity, Force, Collision,
-//! Age, Group. The whole state of a frame is one JSON file, so a later cook
-//! reads it back and continues from there.
+//! Age, Group, Wrangle. The whole state of a frame is one JSON file, so a later
+//! cook reads it back and continues from there.
 //!
 //! A particle has its own position, velocity, age, life, id, group, mass,
 //! radius, colour and the source normal and velocity it was born with. The
@@ -24,6 +24,7 @@ use crate::nodes::{Value, Values};
 thread_local! {
     static LAST_STATE: RefCell<Option<PopState>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static WRANGLE_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// The state of the most recent POP cook, for the POP Network pane.
@@ -188,6 +189,13 @@ pub struct Group {
     pub to: u8,
 }
 
+/// A VEX snippet that runs once over every accepted particle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wrangle {
+    pub code: String,
+    pub group: GroupFilter,
+}
+
 /// One node in the chain. The chain runs in this order every frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopNode {
@@ -197,6 +205,7 @@ pub enum PopNode {
     Collision(Collision),
     Age(Age),
     Group(Group),
+    Wrangle(Wrangle),
 }
 
 impl PopNode {
@@ -208,6 +217,7 @@ impl PopNode {
             PopNode::Collision(_) => "Collision",
             PopNode::Age(_) => "Age",
             PopNode::Group(_) => "Group",
+            PopNode::Wrangle(_) => "Wrangle",
         }
     }
 
@@ -219,6 +229,7 @@ impl PopNode {
             PopNode::Collision(_) => "Collision",
             PopNode::Age(_) => "Age",
             PopNode::Group(_) => "Group",
+            PopNode::Wrangle(_) => "Wrangle",
         }
     }
 
@@ -231,6 +242,7 @@ impl PopNode {
             PopNode::Collision(_) => &COLLISION_PARAMS,
             PopNode::Age(_) => &AGE_PARAMS,
             PopNode::Group(_) => &GROUP_PARAMS,
+            PopNode::Wrangle(_) => &WRANGLE_PARAMS,
         }
     }
 }
@@ -269,6 +281,9 @@ pub const P_CACHE: usize = 29;
 pub const P_RESUME: usize = 30;
 pub const P_WRITE: usize = 31;
 pub const P_FRAME: usize = 32;
+pub const P_WRANGLE_ON: usize = 33;
+pub const P_WRANGLE_CODE: usize = 34;
+pub const P_WRANGLE_GROUP: usize = 35;
 
 pub const BIRTH_PARAMS: [usize; 7] = [
     P_BIRTH_ON,
@@ -290,6 +305,7 @@ pub const COLLISION_PARAMS: [usize; 5] = [
 ];
 pub const AGE_PARAMS: [usize; 3] = [P_AGE_ON, P_AGE_KILL, P_AGE_GROUP];
 pub const GROUP_PARAMS: [usize; 3] = [P_GROUP_ON, P_GROUP_FROM, P_GROUP_TO];
+pub const WRANGLE_PARAMS: [usize; 3] = [P_WRANGLE_ON, P_WRANGLE_CODE, P_WRANGLE_GROUP];
 
 // ---- the network --------------------------------------------------------------
 
@@ -373,6 +389,12 @@ impl Network {
                 to: values.iv(P_GROUP_TO).clamp(0, 1) as u8,
             }));
         }
+        if values.bv(P_WRANGLE_ON) {
+            nodes.push(PopNode::Wrangle(Wrangle {
+                code: values.string(P_WRANGLE_CODE).to_string(),
+                group: GroupFilter::from_index(values.iv(P_WRANGLE_GROUP)),
+            }));
+        }
         Self {
             name: values.string(P_NAME).to_string(),
             fps: values.f(P_FPS).clamp(1.0, 240.0),
@@ -392,7 +414,7 @@ impl Network {
     }
 
     /// Advance the stream one frame. The chain runs in creation order: Birth,
-    /// Emit Velocity, Force, Collision, Age, Group.
+    /// Emit Velocity, Force, Collision, Age, Group, Wrangle.
     pub fn step(&self, state: &mut PopState, frame: i32, source: &Geometry, collision: &Geometry) {
         let dt = self.dt();
         if let Some(PopNode::Birth(settings)) = self.node("Birth") {
@@ -442,7 +464,86 @@ impl Network {
                 }
             }
         }
+        if let Some(PopNode::Wrangle(settings)) = self.node("Wrangle") {
+            self.wrangle(state, frame, settings);
+        }
         state.frame = frame;
+    }
+
+    /// Run the Wrangle snippet over the particle stream as point geometry.
+    /// The particle fields and attributes are exposed as `@P`, `@v`, `@N`,
+    /// `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`; accepted
+    /// particles get their edits back. A compile or runtime error leaves the
+    /// particles unchanged and is reported to the POP pane.
+    fn wrangle(&self, state: &mut PopState, frame: i32, settings: &Wrangle) {
+        WRANGLE_ERROR.with(|slot| *slot.borrow_mut() = None);
+        if settings.code.trim().is_empty() || state.particles.is_empty() {
+            return;
+        }
+        let geometry = state_to_geometry(state);
+        crate::vex::set_frame(frame as f32);
+        let result = match crate::vex::run_mode(
+            &settings.code,
+            &geometry,
+            crate::vex::RunMode::Points,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                WRANGLE_ERROR.with(|slot| {
+                    *slot.borrow_mut() = Some(format!("Wrangle: {error}"));
+                });
+                return;
+            }
+        };
+        let count = state.particles.len().min(result.point_count());
+        for (index, particle) in state.particles.iter_mut().enumerate().take(count) {
+            if !settings.group.accepts(particle.group) {
+                continue;
+            }
+            let position = result.positions[index];
+            if position.is_finite() {
+                particle.position = position;
+            }
+            if let Some(color) = result.colors.get(index).filter(|color| color.is_finite()) {
+                particle.color = *color;
+            }
+            if let Some(normal) = result.normals.get(index).filter(|normal| normal.is_finite()) {
+                particle.normal = *normal;
+            }
+            if let Some(velocity) = result
+                .attributes
+                .vectors
+                .get("v")
+                .and_then(|values| values.get(index))
+                .filter(|velocity| velocity.is_finite())
+            {
+                particle.velocity = *velocity;
+            }
+            let float = |name: &str| {
+                result
+                    .attributes
+                    .floats
+                    .get(name)
+                    .and_then(|values| values.get(index))
+                    .copied()
+                    .filter(|value| value.is_finite())
+            };
+            if let Some(age) = float("age") {
+                particle.age = age.max(0.0);
+            }
+            if let Some(life) = float("life") {
+                particle.life = life.max(0.01);
+            }
+            if let Some(group) = float("group") {
+                particle.group = u8::from(group >= 0.5);
+            }
+            if let Some(mass) = float("mass") {
+                particle.mass = mass.max(0.0);
+            }
+            if let Some(radius) = float("radius") {
+                particle.radius = radius.max(0.0);
+            }
+        }
     }
 
     fn birth(&self, state: &mut PopState, settings: &Birth, dt: f32, source: &Geometry) {
@@ -806,10 +907,14 @@ pub fn evaluate(inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
     let source = inputs.first().and_then(|input| *input).unwrap_or(&empty);
     let collision = inputs.get(1).and_then(|input| *input).unwrap_or(&empty);
     let target = values.iv(P_FRAME).max(1);
+    WRANGLE_ERROR.with(|slot| *slot.borrow_mut() = None);
     match cook(&network, source, collision, target) {
         Ok(cook) => {
             LAST_STATE.with(|state| *state.borrow_mut() = Some(cook.state.clone()));
             clear_last_error();
+            if let Some(error) = WRANGLE_ERROR.with(|slot| slot.borrow().clone()) {
+                record_error(&error);
+            }
             let mut geometry = state_to_geometry(&cook.state);
             geometry.detail_attributes.floats.insert(
                 "pop_resumed".to_string(),
@@ -863,6 +968,9 @@ mod tests {
             Value::Bool(false),
             Value::Bool(false),
             Value::Int(40),
+            Value::Bool(false),
+            Value::Text(String::new()),
+            Value::Int(0),
         ]);
         for (index, value) in overrides {
             values.0[*index] = value.clone();
@@ -1055,6 +1163,60 @@ mod tests {
                 .positions
                 .iter()
                 .all(|position| position.is_finite())
+        );
+    }
+
+    #[test]
+    fn a_wrangle_snippet_edits_the_particles() {
+        let code = "@P.y += 10; @v = {0, 2, 0}; @Cd = {1, 0, 0}; @life = 5;";
+        let network = Network::from_values(&values(&[
+            (P_GRAVITY, Value::Vec3(Vec3::ZERO)),
+            (P_EMIT_SPEED, Value::Float(0.0)),
+            (P_WRANGLE_ON, Value::Bool(true)),
+            (P_WRANGLE_CODE, Value::Text(code.to_string())),
+        ]));
+        let state = cook(&network, &source_grid(), &Geometry::new(), 2)
+            .expect("cook")
+            .state;
+        assert!(!state.particles.is_empty(), "the wrangle test needs particles");
+        for particle in &state.particles {
+            assert!(
+                particle.position.y > 11.9,
+                "the wrangle moves P: {} ({:?})",
+                particle.position.y,
+                WRANGLE_ERROR.with(|error| error.borrow().clone())
+            );
+            assert!((particle.velocity.y - 2.0).abs() < 1e-4);
+            assert!(particle.color.x > 0.99 && particle.color.y < 0.01);
+            assert!((particle.life - 5.0).abs() < 1e-4);
+        }
+
+        // The group filter leaves the other group untouched.
+        let filtered = Network::from_values(&values(&[
+            (P_BIRTH_GROUP, Value::Int(2)),
+            (P_EMIT_SPEED, Value::Float(0.0)),
+            (P_GRAVITY, Value::Vec3(Vec3::ZERO)),
+            (P_AGE_ON, Value::Bool(false)),
+            (P_WRANGLE_ON, Value::Bool(true)),
+            (P_WRANGLE_CODE, Value::Text("@P.y = 99;".to_string())),
+            (P_WRANGLE_GROUP, Value::Int(1)),
+        ]));
+        let filtered = cook(&filtered, &source_grid(), &Geometry::new(), 2)
+            .expect("filtered cook")
+            .state;
+        assert!(
+            filtered
+                .particles
+                .iter()
+                .filter(|particle| particle.group == 0)
+                .all(|particle| particle.position.y > 98.9)
+        );
+        assert!(
+            filtered
+                .particles
+                .iter()
+                .filter(|particle| particle.group == 1)
+                .all(|particle| particle.position.y < 3.0)
         );
     }
 

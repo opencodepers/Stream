@@ -89,6 +89,25 @@ The headless test `panes::tests::per_frame_prep_bench` (`cargo test --locked --b
 
 Over the 60 frames the after path reports 1 graph evaluation + 59 memo hits, 1 scene build, 1 mesh build and 59 mesh hits.
 
+## Final live check (after the caching and MSAA work)
+
+Measured once more on 2026-12-25 against the live site after commit `16db173` deployed, same method, 3 fresh runs:
+
+| Item | Before caching/MSAA | Live today |
+| --- | --- | --- |
+| `stream_bg.wasm` raw size | 6,471,589 B | 6,475,663 B |
+| `stream_bg.wasm` on the wire (gzip) | 2,739,238 B | 2,741,986 B |
+| Total bytes transferred | 2,766,491–2,766,518 B | 2,769,234–2,769,240 B |
+| `stream.js` on the wire (gzip) | 24,368 B | 24,073 B |
+| First paint / first contentful paint | 84–196 ms | 108–156 ms |
+| Editor usable (first WebGL draw) | 761, 715, 838 ms; median 761 ms | 1,096.6, 681.5, 781.0 ms; median 781 ms |
+| Wasm linear memory | 12,517,376 B (11.94 MiB) | 12,517,376 B (11.94 MiB) |
+| Idle redraws in 3 s | 0 | 0 |
+| Orbit fps (SwiftShader) | 3.00, 3.36, 4.49; median 3.48 fps | 2.86, 2.95, 3.47; median 2.95 fps |
+| Console errors | none | none (one egui Deprecated API warning) |
+
+The site serves the new build: the file sizes are back to the size-fix numbers plus about 4 KB of code. Editor-usable time and orbit fps did not improve on this VM. The startup spread is ±200 ms run to run, and the live default scene is the empty grid network, so the orbit test cannot show the geometry or buffer cache (it has no mesh), and 2x MSAA does not separate from 4x in SwiftShader noise. The prep work is measured by the headless test above. Screenshots of the live site remain in `docs/shots/web/1440x900.png` and `docs/shots/web/1280x800.png`.
+
 ## Top 5 problems, ranked by user impact
 
 1. **Large download and compile: 20.8 MB wasm, 9.54 MB compressed, on every cold load.**
