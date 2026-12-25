@@ -26,8 +26,9 @@ Parameters, in sheet order:
 | Collision | on/off, mode (Kill, Slide), bounce, friction, group filter |
 | Age | on/off, kill at end of life, group filter |
 | Group | on/off, from, to |
-| Wrangle | on/off, VEXpression, group filter |
 | Cache | Cache path, Resume, Write, Frame |
+| Wrangle | on/off, VEXpression, group filter |
+| VOP | on/off, graph (edited in the POP pane), group filter |
 
 ## Particles and state
 
@@ -88,6 +89,10 @@ The chain runs in this order every frame:
    `@life`, `@group`, `@mass` and `@radius` can be read and written. Edits go
    back to the accepted particles; a compile or runtime error leaves the
    particles unchanged and is shown in the POP pane.
+9. **VOP** compiles its node network to VEX and runs that snippet through the
+   same particle path as the Wrangle. Edits go back to the accepted particles;
+   a graph error, VEX error or runtime error leaves the particles unchanged and
+   is shown in the POP pane with the same `Wrangle:` prefix as the Wrangle.
 
 Every node except Birth and Emit Velocity has a **group filter** (All, Group 0,
 Group 1). Birth can put particles in Group 0, Group 1, or alternate by id.
@@ -123,6 +128,34 @@ The node returns one point per particle. The attributes are:
 So a POP result is ordinary SOP geometry: it renders, it goes through a File
 Cache per frame, and every point knows its id and age.
 
+## The VOP network in the chain
+
+The VOP node is a small node graph stored as JSON in the `VOP graph` text
+parameter of the POP Network node, so it saves and loads with the scene. Its
+nodes are in `src/pop_vop.rs`:
+
+| Node | Inputs | Output | Values |
+| --- | --- | --- | --- |
+| P, v, N, Cd | none | vector | reads `@P`, `@v`, `@N`, `@Cd` |
+| age, life, mass | none | float | reads `@age`, `@life`, `@mass` |
+| Math | a, b (float or vector) | float or vector | Add, Subtract, Multiply, Divide |
+| Noise | p (vector, optional; `@P` when open) | float | Frequency, Amplitude, Offset X, Y, Z |
+| Mix | a, b (vector), t (float) | vector | none |
+| Ramp | t (float) | vector (colour) | Stop 0-3, Colour 0-3 |
+| Output P, Output v, Output N, Output Cd | value (vector) | writes back | none |
+
+Noise is VEX `noise()` at `p * frequency + offset`, times amplitude, in 0 to 1.
+Math works on floats and vectors; a disconnected input is 0. Mix is
+`lerp(a, b, clamp(t, 0, 1))`. Ramp interpolates the four stops and colours.
+Every link is typed (float or vector), and a wire that does not fit or would
+make a loop is refused. Each node becomes one local VEX variable and each
+output node becomes `@P = ...`, `@v = ...`, `@N = ...` or `@Cd = ...`.
+
+The default graph is P into Noise into Ramp into Output Cd, so turning the VOP
+node on changes the particle colours at once. The tests build a second graph:
+P into Noise, Math adds the noise to P, Mix blends that sum with the input P
+by the same noise, and P is written back; a Ramp also writes Cd.
+
 ## The pane
 
 The **POP Network** pane (`Pane::PopNetwork`), beside the DOP Network tab in
@@ -132,15 +165,21 @@ the lower dock:
 - the frame number and the selected network's title and cache,
 - the particle count and a table of id, group, age, life, speed and position,
 - each POP node in chain order with only the parameters it owns, using the
-  same parameter widgets as the Parameters pane.
+  same parameter widgets as the Parameters pane,
+- for the VOP node, the graph editor: the node list with wires, the selected
+  node's input menus and values, a delete button, an add node menu for all
+  fifteen node types, and the write-back outputs.
 
 ## Tests
 
-Twelve unit tests in `src/pop.rs` and one scenario runner in
-`src/pop_scenarios.rs` cover birth rate, emit modes, gravity and wind, kill and
-slide collision, age, both group features, the resume, the bridge and a
-damaged state file. The runner reads every `tests/pop/*.json` file, so adding a
-case is adding a file.
+Fifteen unit tests in `src/pop.rs`, three in `src/pop_vop.rs` and one scenario
+runner in `src/pop_scenarios.rs` cover birth rate, emit modes, gravity and
+wind, kill and slide collision, age, both group features, the resume, the
+bridge, a damaged state file, the Wrangle, and the VOP network. The VOP tests
+check that a network moves particles the expected way, matches the same VEX
+through the Wrangle, reports the same error text, and saves and reloads with
+the scene. The runner reads every `tests/pop/*.json` file, so adding a case is
+adding a file.
 
 ## Measured numbers
 
@@ -159,11 +198,12 @@ particle count, not with the source size.
 
 ## What the POP network still cannot do
 
-- Seven POP nodes only. There are no streams, events, instances, sprites,
+- Eight POP nodes only. There are no streams, events, instances, sprites,
   curve or volume rendering, no split, no drag, no turbulence and no pop
   replicate.
-- The POP Wrangle runs VEX over particles; there is no VOP network in POPs and
-  no Python POP node.
+- The POP Wrangle and POP VOP run VEX over particles; there is no Python POP
+  node. The VOP network has fifteen node types only, no subnetwork and no
+  Constant node.
 - Particles do not collide with each other, and they do not collide with the
   DOP objects.
 - No per-particle groups beyond one index 0 or 1, and no named group set.

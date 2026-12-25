@@ -147,7 +147,7 @@ POP node library beyond those six nodes yet.
 | Pyro solver | Grid smoke with buoyancy and pressure | Density, buoyancy, dissipation, Jacobi pressure (`src/sim.rs`) | Done | - |
 | Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | None | Missing | XL |
 | POP network context | Particle stream with an ordered POP chain and cached state | One POP Network SOP node with two inputs: a particle stream with id, position, velocity, age, life, group and its own attributes, the fixed chain Birth, Emit Velocity, Force, Collision, Age, Group, and `pop.NNNN.pop` state that resumes (`src/pop.rs`, `tests/pop/*.json`, `docs/POP.md`) | Done | - |
-| POP node library | About 70 POP nodes | Birth, Emit Velocity, Force, Collision, Age and Group, with a group filter on five of them; no streams, events, instances, sprites, drag, turbulence, VEX or per-point birth probability (`src/pop.rs`) | Missing | XL |
+| POP node library | About 70 POP nodes | Birth, Emit Velocity, Force, Collision, Age, Group, Wrangle and VOP, with a group filter on five of them; no streams, events, instances, sprites, drag, turbulence, Python POP or per-point birth probability (`src/pop.rs`, `src/pop_vop.rs`) | Missing | XL |
 | MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
 | MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
 | FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |
@@ -191,13 +191,13 @@ tests in `src/vex/tests.rs`.
 | User functions | `function` definitions | Typed parameters, defaults, multiple functions, recursion (`src/vex/eval.rs`) | Done | - |
 | String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
 | Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
-| VEX in POPs | POP Wrangle and VOP | A POP Wrangle node in the chain runs a VEX snippet over every particle with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`, and a group filter (`src/pop.rs`, `docs/POP.md`); a VOP network POP node is still missing | Missing | L |
-| VEX in DOPs | Geometry and gas field wrangles | None; the DOP chain has no wrangle microsolver | Missing | L |
-| VEX in CHOPs | VEX CHOP | None | Missing | L |
-| VEX in COPs | VEX generator and filter | None | Missing | L |
-| CVEX context | Snippet and fur CVEX | None | Missing | L |
-| VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`) | Done | - |
-| VOP node library | About 500 VOP and VEX nodes | 18 nodes: Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos and Pow. No wrangle, texture, geometry, volume or shading VOP, and no VEX code generation (`src/vop.rs`) | Missing | XL |
+| VEX in POPs | POP Wrangle and VOP | A POP Wrangle node runs a VEX snippet over particles with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`; a POP VOP node holds a JSON graph with P, v, N, Cd, age, life and mass input nodes, Math, Noise, Mix and Ramp nodes and output nodes for P, v, N and Cd. The VOP graph compiles to VEX and runs through the same particle path as the Wrangle, with the same result and the same error text. Both have a group filter (`src/pop.rs`, `src/pop_vop.rs`, `docs/POP.md`) | Done | - |
+| VEX in DOPs | Geometry and gas field wrangles | Missing: the DOP chain has no VEX microsolver and no gas field wrangle | Missing | L |
+| VEX in CHOPs | VEX CHOP | Missing: there is no VEX CHOP node or channel snippet | Missing | L |
+| VEX in COPs | VEX generator and filter | Missing: there is no VEX generator or VEX filter COP | Missing | L |
+| CVEX context | Snippet and fur CVEX | Missing: there is no CVEX snippet context and no fur CVEX | Missing | L |
+| VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
+| VOP node library | About 500 VOP and VEX nodes | 18 VOP SOP nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos, Pow) evaluated directly, and 15 POP VOP nodes (P, v, N, Cd, age, life, mass, Math, Noise, Mix, Ramp, Output P, Output v, Output N, Output Cd) compiled to VEX. No wrangle, texture, geometry, volume or shading VOP, no subnetwork, and the VOP SOP graph does not compile to VEX (`src/vop.rs`, `src/pop_vop.rs`) | Missing | XL |
 | VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
 | Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
@@ -578,7 +578,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | File formats | 15 | 10 |
 | **Total** | **147** | **168** |
 
-Total rows: **315**. Done: **147**. Missing: **168**.
+Total rows: **315**. Done: **148**. Missing: **167**.
 
 The five largest gaps in plain terms:
 
@@ -588,9 +588,10 @@ The five largest gaps in plain terms:
    stages, image graphs, shading graphs or work item lists, not as separate
    graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
-   strings, geometry queries, geometry creation and four SOP run modes, but no
-   compiled code, no POP/DOP/CHOP/COP/CVEX contexts and no shaders. VOP networks
-   exist as their own SOP node and graph, not as VEX code.
+   strings, geometry queries, geometry creation and four SOP run modes, plus
+   POP Wrangle and a POP VOP network that compiles to VEX. Still missing: VEX
+   for DOPs, CHOPs, COPs and CVEX, compiled code and shaders. The VOP Network
+   SOP still evaluates its graph directly, not as VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
@@ -598,8 +599,8 @@ The five largest gaps in plain terms:
    SPH particles with a surface mesh, and the rigid solver has fractured pieces
    with glue bonds, a ground plane and a sphere collider. The DOP network
    has no constraints, no gas fields, one solver per object kind and no VEX
-   microsolver, and the POP network has six nodes and no VEX or particle
-   collision.
+   microsolver, and the POP network has eight nodes, a VEX Wrangle and a VOP
+   network, but no particle collision.
 5. Materials are a graph of 17 nodes that run per pixel, but there is no
    texture sampling inside a shader, no MaterialX, no IOR glass, no subsurface,
    no layers and no Karma-class renderer; output is still PNG only.

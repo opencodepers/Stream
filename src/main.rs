@@ -56,6 +56,7 @@ mod png;
 mod pop;
 #[cfg(test)]
 mod pop_scenarios;
+mod pop_vop;
 #[cfg(not(target_arch = "wasm32"))]
 mod python;
 #[cfg(target_arch = "wasm32")]

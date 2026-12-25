@@ -4,7 +4,7 @@
 //! The network is one SOP node with two inputs. Input 0 is the birth source
 //! (surface points or a volume), input 1 is the collision geometry. The chain
 //! runs in a fixed order every frame: Birth, Emit Velocity, Force, Collision,
-//! Age, Group, Wrangle. The whole state of a frame is one JSON file, so a later
+//! Age, Group, Wrangle, VOP. The whole state of a frame is one JSON file, so a later
 //! cook reads it back and continues from there.
 //!
 //! A particle has its own position, velocity, age, life, id, group, mass,
@@ -196,6 +196,14 @@ pub struct Wrangle {
     pub group: GroupFilter,
 }
 
+/// A VOP network that compiles to VEX and runs once over every accepted
+/// particle. `graph` is the JSON text of the network.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vop {
+    pub graph: String,
+    pub group: GroupFilter,
+}
+
 /// One node in the chain. The chain runs in this order every frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopNode {
@@ -206,6 +214,7 @@ pub enum PopNode {
     Age(Age),
     Group(Group),
     Wrangle(Wrangle),
+    Vop(Vop),
 }
 
 impl PopNode {
@@ -218,6 +227,7 @@ impl PopNode {
             PopNode::Age(_) => "Age",
             PopNode::Group(_) => "Group",
             PopNode::Wrangle(_) => "Wrangle",
+            PopNode::Vop(_) => "VOP",
         }
     }
 
@@ -230,6 +240,7 @@ impl PopNode {
             PopNode::Age(_) => "Age",
             PopNode::Group(_) => "Group",
             PopNode::Wrangle(_) => "Wrangle",
+            PopNode::Vop(_) => "Vop",
         }
     }
 
@@ -243,6 +254,7 @@ impl PopNode {
             PopNode::Age(_) => &AGE_PARAMS,
             PopNode::Group(_) => &GROUP_PARAMS,
             PopNode::Wrangle(_) => &WRANGLE_PARAMS,
+            PopNode::Vop(_) => &VOP_PARAMS,
         }
     }
 }
@@ -284,6 +296,9 @@ pub const P_FRAME: usize = 32;
 pub const P_WRANGLE_ON: usize = 33;
 pub const P_WRANGLE_CODE: usize = 34;
 pub const P_WRANGLE_GROUP: usize = 35;
+pub const P_VOP_ON: usize = 36;
+pub const P_VOP_GRAPH: usize = 37;
+pub const P_VOP_GROUP: usize = 38;
 
 pub const BIRTH_PARAMS: [usize; 7] = [
     P_BIRTH_ON,
@@ -306,6 +321,10 @@ pub const COLLISION_PARAMS: [usize; 5] = [
 pub const AGE_PARAMS: [usize; 3] = [P_AGE_ON, P_AGE_KILL, P_AGE_GROUP];
 pub const GROUP_PARAMS: [usize; 3] = [P_GROUP_ON, P_GROUP_FROM, P_GROUP_TO];
 pub const WRANGLE_PARAMS: [usize; 3] = [P_WRANGLE_ON, P_WRANGLE_CODE, P_WRANGLE_GROUP];
+pub const VOP_PARAMS: [usize; 3] = [P_VOP_ON, P_VOP_GRAPH, P_VOP_GROUP];
+/// The VOP parameters the POP pane shows beside the graph editor; the graph
+/// text itself is edited by the editor.
+pub const VOP_UI_PARAMS: [usize; 2] = [P_VOP_ON, P_VOP_GROUP];
 
 // ---- the network --------------------------------------------------------------
 
@@ -395,6 +414,12 @@ impl Network {
                 group: GroupFilter::from_index(values.iv(P_WRANGLE_GROUP)),
             }));
         }
+        if values.bv(P_VOP_ON) {
+            nodes.push(PopNode::Vop(Vop {
+                graph: values.string(P_VOP_GRAPH).to_string(),
+                group: GroupFilter::from_index(values.iv(P_VOP_GROUP)),
+            }));
+        }
         Self {
             name: values.string(P_NAME).to_string(),
             fps: values.f(P_FPS).clamp(1.0, 240.0),
@@ -414,7 +439,7 @@ impl Network {
     }
 
     /// Advance the stream one frame. The chain runs in creation order: Birth,
-    /// Emit Velocity, Force, Collision, Age, Group, Wrangle.
+    /// Emit Velocity, Force, Collision, Age, Group, Wrangle, VOP.
     pub fn step(&self, state: &mut PopState, frame: i32, source: &Geometry, collision: &Geometry) {
         let dt = self.dt();
         if let Some(PopNode::Birth(settings)) = self.node("Birth") {
@@ -467,6 +492,9 @@ impl Network {
         if let Some(PopNode::Wrangle(settings)) = self.node("Wrangle") {
             self.wrangle(state, frame, settings);
         }
+        if let Some(PopNode::Vop(settings)) = self.node("Vop") {
+            self.vop(state, frame, settings);
+        }
         state.frame = frame;
     }
 
@@ -476,17 +504,43 @@ impl Network {
     /// particles get their edits back. A compile or runtime error leaves the
     /// particles unchanged and is reported to the POP pane.
     fn wrangle(&self, state: &mut PopState, frame: i32, settings: &Wrangle) {
+        self.run_particle_vex(state, frame, &settings.code, settings.group);
+    }
+
+    /// Compile the VOP network to VEX and run it through the same particle
+    /// path as the Wrangle. A graph error, VEX error or runtime error leaves
+    /// the particles unchanged and is reported to the POP pane.
+    fn vop(&self, state: &mut PopState, frame: i32, settings: &Vop) {
         WRANGLE_ERROR.with(|slot| *slot.borrow_mut() = None);
-        if settings.code.trim().is_empty() || state.particles.is_empty() {
+        if state.particles.is_empty() {
+            return;
+        }
+        let code = crate::pop_vop::Graph::parse(&settings.graph)
+            .and_then(|graph| graph.compile());
+        match code {
+            Ok(code) => self.run_particle_vex(state, frame, &code, settings.group),
+            Err(error) => {
+                WRANGLE_ERROR.with(|slot| {
+                    *slot.borrow_mut() = Some(format!("Wrangle: {error}"));
+                });
+            }
+        }
+    }
+
+    fn run_particle_vex(
+        &self,
+        state: &mut PopState,
+        frame: i32,
+        code: &str,
+        group: GroupFilter,
+    ) {
+        WRANGLE_ERROR.with(|slot| *slot.borrow_mut() = None);
+        if code.trim().is_empty() || state.particles.is_empty() {
             return;
         }
         let geometry = state_to_geometry(state);
         crate::vex::set_frame(frame as f32);
-        let result = match crate::vex::run_mode(
-            &settings.code,
-            &geometry,
-            crate::vex::RunMode::Points,
-        ) {
+        let result = match crate::vex::run_mode(code, &geometry, crate::vex::RunMode::Points) {
             Ok(result) => result,
             Err(error) => {
                 WRANGLE_ERROR.with(|slot| {
@@ -497,7 +551,7 @@ impl Network {
         };
         let count = state.particles.len().min(result.point_count());
         for (index, particle) in state.particles.iter_mut().enumerate().take(count) {
-            if !settings.group.accepts(particle.group) {
+            if !group.accepts(particle.group) {
                 continue;
             }
             let position = result.positions[index];
@@ -971,6 +1025,9 @@ mod tests {
             Value::Bool(false),
             Value::Text(String::new()),
             Value::Int(0),
+            Value::Bool(false),
+            Value::Text(crate::pop_vop::default_graph_text()),
+            Value::Int(0),
         ]);
         for (index, value) in overrides {
             values.0[*index] = value.clone();
@@ -1246,6 +1303,210 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&first.state).expect("first json"),
             serde_json::to_string(&second.state).expect("second json")
+        );
+    }
+
+    /// A small VOP network: P feeds Noise, Math adds the noise to P, Mix blends
+    /// the sum with the input P by the same noise, and P is written back. A
+    /// Ramp also turns the noise into a particle colour.
+    fn small_vop_graph() -> crate::pop_vop::Graph {
+        use crate::pop_vop::{Graph, Kind, Node};
+        let noise = Node {
+            id: 2,
+            kind: Kind::Noise.name().to_string(),
+            inputs: vec![Some(1)],
+            values: vec![1.5, 0.5, 0.0, 0.0, 0.0],
+        };
+        Graph {
+            nodes: vec![
+                Node {
+                    id: 1,
+                    kind: Kind::InputP.name().to_string(),
+                    inputs: vec![],
+                    values: vec![],
+                },
+                noise,
+                Node {
+                    id: 3,
+                    kind: Kind::Math.name().to_string(),
+                    inputs: vec![Some(1), Some(2)],
+                    values: vec![0.0],
+                },
+                Node {
+                    id: 4,
+                    kind: Kind::Mix.name().to_string(),
+                    inputs: vec![Some(1), Some(3), Some(2)],
+                    values: vec![],
+                },
+                Node {
+                    id: 5,
+                    kind: Kind::Ramp.name().to_string(),
+                    inputs: vec![Some(2)],
+                    values: Kind::Ramp.defaults(),
+                },
+                Node {
+                    id: 6,
+                    kind: Kind::OutputP.name().to_string(),
+                    inputs: vec![Some(4)],
+                    values: vec![],
+                },
+                Node {
+                    id: 7,
+                    kind: Kind::OutputCd.name().to_string(),
+                    inputs: vec![Some(5)],
+                    values: vec![],
+                },
+            ],
+        }
+    }
+
+    fn still_particles() -> Vec<(usize, Value)> {
+        vec![
+            (P_BIRTH_RATE, Value::Float(24.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_EMIT_SPEED, Value::Float(0.0)),
+            (P_FORCE_ON, Value::Bool(false)),
+            (P_AGE_ON, Value::Bool(false)),
+        ]
+    }
+
+    #[test]
+    fn a_vop_network_changes_particles_like_the_same_vex() {
+        let graph = small_vop_graph();
+        let base = run(&still_particles(), 2);
+        let mut overrides = still_particles();
+        overrides.push((P_VOP_ON, Value::Bool(true)));
+        overrides.push((P_VOP_GRAPH, Value::Text(graph.to_text())));
+        let vop_state = run(&overrides, 2);
+        assert_eq!(vop_state.particles.len(), base.particles.len());
+        assert!(vop_state.particles.len() >= 2, "the VOP test needs particles");
+        for (before, after) in base.particles.iter().zip(vop_state.particles.iter()) {
+            let delta = after.position - before.position;
+            assert!(
+                delta.x > 0.0 && delta.y > 0.0 && delta.z > 0.0,
+                "Math adds the noise and Mix moves P: {delta:?}"
+            );
+            assert!(
+                (delta.x - delta.y).abs() < 1e-4 && (delta.y - delta.z).abs() < 1e-4,
+                "noise is added the same way on every axis: {delta:?}"
+            );
+            // Noise is in 0..=1, amplitude is 0.5, and Mix uses the same noise
+            // as t, so each axis moves by n + n * clamp(n) in 0..=0.75.
+            assert!(delta.x <= 0.75 + 1e-3, "the move stays in range: {delta:?}");
+            assert!(
+                (after.color - before.color).length() > 1e-3,
+                "the Ramp writes Cd"
+            );
+        }
+
+        // The same graph compiled to VEX and run by the POP Wrangle node gives
+        // the same particles.
+        let code = graph.compile().expect("the VOP graph compiles to VEX");
+        let mut wrangle = still_particles();
+        wrangle.push((P_WRANGLE_ON, Value::Bool(true)));
+        wrangle.push((P_WRANGLE_CODE, Value::Text(code)));
+        let wrangle_state = run(&wrangle, 2);
+        assert_eq!(
+            serde_json::to_string(&vop_state).expect("VOP state"),
+            serde_json::to_string(&wrangle_state).expect("Wrangle state")
+        );
+        assert!(
+            WRANGLE_ERROR.with(|error| error.borrow().clone()).is_none(),
+            "the VOP network cooks without an error"
+        );
+    }
+
+    #[test]
+    fn a_vop_error_leaves_particles_unchanged_and_matches_the_wrangle() {
+        use crate::pop_vop::{Graph, Kind, Node};
+        let graph = Graph {
+            nodes: vec![
+                Node {
+                    id: 1,
+                    kind: Kind::InputAge.name().to_string(),
+                    inputs: vec![],
+                    values: vec![],
+                },
+                Node {
+                    id: 2,
+                    kind: Kind::Math.name().to_string(),
+                    inputs: vec![Some(1), None],
+                    values: vec![3.0], // Divide, with a zero second input
+                },
+                Node {
+                    id: 3,
+                    kind: Kind::Ramp.name().to_string(),
+                    inputs: vec![Some(2)],
+                    values: Kind::Ramp.defaults(),
+                },
+                Node {
+                    id: 4,
+                    kind: Kind::OutputCd.name().to_string(),
+                    inputs: vec![Some(3)],
+                    values: vec![],
+                },
+            ],
+        };
+        let base = run(&still_particles(), 2);
+        let mut overrides = still_particles();
+        overrides.push((P_VOP_ON, Value::Bool(true)));
+        overrides.push((P_VOP_GRAPH, Value::Text(graph.to_text())));
+        let vop_state = run(&overrides, 2);
+        let vop_error = WRANGLE_ERROR.with(|error| error.borrow().clone());
+        assert!(
+            vop_error.as_deref().is_some_and(|text| text.contains("division by zero")),
+            "the VOP error reaches the POP pane: {vop_error:?}"
+        );
+        assert_eq!(
+            serde_json::to_string(&base.particles).expect("base"),
+            serde_json::to_string(&vop_state.particles).expect("vop"),
+            "an error leaves the particles unchanged"
+        );
+
+        let mut wrangle = still_particles();
+        wrangle.push((P_WRANGLE_ON, Value::Bool(true)));
+        wrangle.push((
+            P_WRANGLE_CODE,
+            Value::Text("float a = @age; float b = a / 0.0; @Cd = b;".to_string()),
+        ));
+        let _ = run(&wrangle, 2);
+        let wrangle_error = WRANGLE_ERROR.with(|error| error.borrow().clone());
+        assert_eq!(wrangle_error, vop_error, "both nodes report the same text");
+    }
+
+    #[test]
+    fn a_vop_network_saves_and_reloads_with_the_scene() {
+        let graph = small_vop_graph();
+        let mut params = crate::nodes::defaults(crate::nodes::NodeKind::PopNetwork);
+        for (index, value) in still_particles() {
+            params.0[index] = value;
+        }
+        params.0[P_VOP_ON] = Value::Bool(true);
+        params.0[P_VOP_GRAPH] = Value::Text(graph.to_text());
+        params.0[P_FRAME] = Value::Int(2);
+        let mut scene = crate::graph::Graph::new();
+        let grid = scene.add_node(crate::nodes::NodeKind::Grid, [0.0, 0.0]);
+        let pop = scene.add_node(crate::nodes::NodeKind::PopNetwork, [200.0, 0.0]);
+        assert!(scene.connect(grid, pop, 0));
+        scene.node_mut(pop).expect("POP node").params = params;
+        scene.set_display(Some(pop));
+        scene.set_frame(2.0);
+        let first = scene.evaluate().expect("first scene cook");
+        assert!(!first.positions.is_empty(), "the scene makes particles");
+        let text = scene
+            .to_scene_json(&crate::anim::Playback::default())
+            .expect("scene json");
+        let (mut reloaded, _) =
+            crate::graph::Graph::from_scene_json(&text).expect("scene parses");
+        reloaded.set_frame(2.0);
+        let second = reloaded.evaluate().expect("reloaded scene cook");
+        assert_eq!(first.positions, second.positions);
+        assert_eq!(first.colors, second.colors);
+        let reloaded_params = &reloaded.node(pop).expect("reloaded POP node").params;
+        assert_eq!(
+            crate::pop_vop::Graph::parse(reloaded_params.string(P_VOP_GRAPH)).expect("graph"),
+            graph,
+            "the VOP graph comes back from the scene file"
         );
     }
 }

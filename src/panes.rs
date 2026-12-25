@@ -22,6 +22,7 @@ use crate::lop;
 use crate::matrender;
 use crate::nodes::{self, NodeKind, Value};
 use crate::pop;
+use crate::pop_vop;
 use crate::shader;
 use crate::shelf;
 use crate::theme;
@@ -3539,10 +3540,63 @@ impl PaneViewer<'_> {
         let state = pop::last_state();
         let error = pop::last_error();
         let mut changed = false;
+        let wide_vop = is_pop
+            && chain.iter().any(|(name, _)| *name == "VOP")
+            && ui.available_width() > 900.0;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(8.0);
+                if wide_vop {
+                    ui.columns(2, |cols| {
+                        self.pop_left_ui(
+                            &mut cols[0],
+                            &state,
+                            &error,
+                            &chain,
+                            selected,
+                            is_pop,
+                            frame,
+                            &mut changed,
+                            true,
+                        );
+                        self.pop_vop_section(&mut cols[1], selected, &mut changed);
+                    });
+                    return;
+                }
+                self.pop_left_ui(
+                    ui,
+                    &state,
+                    &error,
+                    &chain,
+                    selected,
+                    is_pop,
+                    frame,
+                    &mut changed,
+                    false,
+                );
+            });
+        if changed {
+            self.mutated = true;
+        }
+    }
+
+    /// The left part of the POP pane: the particle table and every chain node
+    /// with its own parameters. On a wide POP pane with a VOP node, the VOP
+    /// graph editor moves to the right column.
+    #[allow(clippy::too_many_arguments)]
+    fn pop_left_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &Option<pop::PopState>,
+        error: &Option<String>,
+        chain: &[(&'static str, &'static [usize])],
+        selected: Option<NodeId>,
+        is_pop: bool,
+        frame: f32,
+        changed: &mut bool,
+        skip_vop_editor: bool,
+    ) {
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Particles");
                     let count = state
@@ -3555,14 +3609,14 @@ impl PaneViewer<'_> {
                             .color(theme::text_muted()),
                     );
                 });
-                if let Some(error) = &error {
+                if let Some(error) = error {
                     ui.label(
                         RichText::new(error)
                             .font(theme::body_small())
                             .color(theme::down()),
                     );
                 }
-                match &state {
+                match state {
                     Some(state) if !state.particles.is_empty() => particle_table(ui, state),
                     Some(_) => {
                         ui.label(
@@ -3594,17 +3648,22 @@ impl PaneViewer<'_> {
                     );
                     return;
                 }
-                for (name, params) in &chain {
+                for (name, params) in chain {
                     ui.add_space(6.0);
                     theme::overline(ui, name);
+                    let shown = if *name == "VOP" {
+                        &pop::VOP_UI_PARAMS[..]
+                    } else {
+                        *params
+                    };
                     if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
-                        changed |= nodes::params_ui_subset(
+                        *changed |= nodes::params_ui_subset(
                             ui,
                             NodeKind::PopNetwork,
                             &mut node.params,
                             &mut node.anim,
                             frame,
-                            Some(params),
+                            Some(shown),
                         );
                     }
                 }
@@ -3617,9 +3676,54 @@ impl PaneViewer<'_> {
                         .color(theme::text_muted()),
                     );
                 }
-            });
-        if changed {
-            self.mutated = true;
+        if !skip_vop_editor && chain.iter().any(|(name, _)| *name == "VOP") {
+            self.pop_vop_section(ui, selected, changed);
+        }
+    }
+
+    /// The VOP network editor inside the POP chain.
+    fn pop_vop_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: Option<NodeId>,
+        changed: &mut bool,
+    ) {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            theme::overline(ui, "VOP network");
+            ui.label(
+                RichText::new("graph inside the POP chain")
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+        });
+        let text = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::PopNetwork)
+            .map(|node| node.params.string(pop::P_VOP_GRAPH).to_string())
+            .unwrap_or_default();
+        let (mut graph, parse_error) = match pop_vop::Graph::parse(&text) {
+            Ok(graph) => (graph, None),
+            Err(error) => (pop_vop::Graph::default_graph(), Some(error)),
+        };
+        if let Some(error) = &parse_error {
+            ui.label(
+                RichText::new(error)
+                    .font(theme::body_small())
+                    .color(theme::down()),
+            );
+        }
+        let before = graph.clone();
+        let mut vop_selected = self.vop_selected;
+        pop_vop_editor(ui, &mut graph, &mut vop_selected);
+        self.vop_selected = vop_selected;
+        if graph != before {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                if let Some(nodes::Value::Text(text)) = node.params.0.get_mut(pop::P_VOP_GRAPH) {
+                    *text = graph.to_text();
+                    *changed = true;
+                }
+            }
         }
     }
 }
@@ -6645,6 +6749,277 @@ fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
                 ui.end_row();
             }
         });
+}
+
+/// The VOP network editor inside the POP pane: the node list with wires, the
+/// selected node's inputs and values, an add node menu and the write-back
+/// outputs. Edits change `graph`; the caller stores it in the node parameter.
+fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut u32) {
+    use crate::pop_vop::Kind;
+    if graph.node(*selected).is_none() {
+        *selected = graph
+            .nodes
+            .iter()
+            .find(|node| !node.values.is_empty())
+            .or_else(|| graph.nodes.first())
+            .map(|node| node.id)
+            .unwrap_or(0);
+    }
+    let output_kind = |id: u32| match graph.output_kind(id) {
+        Some(socket) => socket.label().to_string(),
+        None => "write back".to_string(),
+    };
+    ui.horizontal(|ui| {
+        theme::overline(ui, "VOP graph");
+        ui.label(
+            RichText::new(format!("{} nodes", graph.nodes.len()))
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        );
+    });
+    for node in &graph.nodes {
+        let kind = node.kind_of();
+        let label = kind.map(Kind::label).unwrap_or(node.kind.as_str());
+        let input_list = if node.inputs.is_empty() {
+            "no input".to_string()
+        } else {
+            node.inputs
+                .iter()
+                .enumerate()
+                .map(|(slot, source)| {
+                    let name = kind
+                        .and_then(|kind| kind.input_names().get(slot).copied())
+                        .unwrap_or("in");
+                    match source {
+                        Some(source) => format!("{name} ← {source}"),
+                        None => format!("{name} ← –"),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(*selected == node.id, format!("{}  {label}", node.id))
+                .clicked()
+            {
+                *selected = node.id;
+            }
+            let kind_text = if kind.is_some_and(Kind::is_output) {
+                "write back".to_string()
+            } else {
+                format!("out {}", output_kind(node.id))
+            };
+            ui.label(
+                RichText::new(format!("{input_list} · {kind_text}"))
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+        });
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        theme::overline(ui, "Selected VOP node");
+        ui.label(
+            RichText::new("type, wires and values")
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        );
+    });
+    let selected_id = *selected;
+    let mut remove: Option<u32> = None;
+    let mut wires: Vec<(usize, Option<u32>)> = Vec::new();
+    let mut values: Vec<(usize, f32)> = Vec::new();
+    if let Some(node) = graph.node(selected_id).cloned() {
+        let kind = node.kind_of();
+        let label = kind.map(Kind::label).unwrap_or(node.kind.as_str());
+        ui.label(
+            RichText::new(if kind.is_some_and(Kind::is_output) {
+                label.to_string()
+            } else {
+                format!("{label}  ·  out {}", output_kind(selected_id))
+            })
+            .font(theme::medium(12.0))
+            .color(theme::text_primary()),
+        );
+        if let Some(kind) = kind {
+            let names = kind.input_names();
+            let wants = kind.input_kinds();
+            for slot in 0..names.len() {
+                let candidates: Vec<(u32, String)> = graph
+                    .candidates(selected_id, slot)
+                    .into_iter()
+                    .map(|id| {
+                        let label = graph
+                            .node(id)
+                            .and_then(|candidate| candidate.kind_of())
+                            .map(Kind::label)
+                            .unwrap_or("node")
+                            .to_string();
+                        (id, label)
+                    })
+                    .collect();
+                let current = node.input(slot);
+                let wanted = wants.get(slot).copied().map(|w| w.label()).unwrap_or("");
+                let mut picked = current;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} ({wanted})", names[slot]))
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    egui::ComboBox::from_id_salt(("pop-vop-in", selected_id, slot))
+                        .selected_text(match current {
+                            Some(source) => format!("{source}"),
+                            None => "—".to_string(),
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(current.is_none(), "—").clicked() {
+                                picked = None;
+                            }
+                            for (id, label) in &candidates {
+                                if ui
+                                    .selectable_label(
+                                        current == Some(*id),
+                                        format!("{id} {label}"),
+                                    )
+                                    .clicked()
+                                {
+                                    picked = Some(*id);
+                                }
+                            }
+                        });
+                });
+                if picked != current {
+                    wires.push((slot, picked));
+                }
+            }
+            let labels = kind.value_labels();
+            for (index, label) in labels.iter().enumerate() {
+                let current = node.values.get(index).copied().unwrap_or(0.0);
+                let mut value = current;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(*label)
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    match kind.value_choice(index) {
+                        Some(options) => {
+                            let picked = options
+                                .get(current as usize)
+                                .copied()
+                                .unwrap_or(options[0]);
+                            egui::ComboBox::from_id_salt((
+                                "pop-vop-value",
+                                selected_id,
+                                index,
+                            ))
+                            .selected_text(picked)
+                            .show_ui(ui, |ui| {
+                                for (choice, option) in options.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            current as usize == choice,
+                                            *option,
+                                        )
+                                        .clicked()
+                                    {
+                                        value = choice as f32;
+                                    }
+                                }
+                            });
+                        }
+                        None => {
+                            theme::number_field(ui, &mut value, 0.01);
+                        }
+                    }
+                });
+                if (value - current).abs() > f32::EPSILON {
+                    values.push((index, value));
+                }
+            }
+        }
+        if ui.button("Delete node").clicked() {
+            remove = Some(selected_id);
+        }
+    } else {
+        ui.label(
+            RichText::new("The VOP graph is empty. Add a node below.")
+                .font(theme::body_small())
+                .color(theme::text_muted()),
+        );
+    }
+    for (slot, source) in wires {
+        graph.connect(selected_id, slot, source);
+    }
+    if let Some(node) = graph.node_mut(selected_id) {
+        for (index, value) in values {
+            if node.values.len() <= index {
+                node.values.resize(index + 1, 0.0);
+            }
+            node.values[index] = value;
+        }
+    }
+    if let Some(id) = remove {
+        graph.remove(id);
+        *selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        theme::overline(ui, "Add VOP node");
+        let mut add: Option<Kind> = None;
+        egui::ComboBox::from_id_salt("pop-vop-add")
+            .selected_text("choose a node")
+            .show_ui(ui, |ui| {
+                for kind in Kind::ALL {
+                    if ui.selectable_label(false, kind.label()).clicked() {
+                        add = Some(kind);
+                    }
+                }
+            });
+        if let Some(kind) = add {
+            *selected = graph.add(kind);
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        theme::overline(ui, "Write back");
+        ui.label(
+            RichText::new("P, v, N or Cd")
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        );
+    });
+    let mut any_output = false;
+    for kind in [Kind::OutputP, Kind::OutputV, Kind::OutputN, Kind::OutputCd] {
+        for node in graph.nodes.iter().filter(|node| node.kind_of() == Some(kind)) {
+            any_output = true;
+            let attribute = kind.label().trim_start_matches("Output ");
+            let source = match node.input(0) {
+                Some(source) => match graph.node(source).and_then(|n| n.kind_of()) {
+                    Some(source_kind) => format!("{source} {}", source_kind.label()),
+                    None => format!("{source}"),
+                },
+                None => "—".to_string(),
+            };
+            ui.label(
+                RichText::new(format!("@{attribute} ← {source}"))
+                    .font(theme::body_small())
+                    .color(theme::text_primary()),
+            );
+        }
+    }
+    if !any_output {
+        ui.label(
+            RichText::new("No output node yet. Add Output P, Output v, Output N or Output Cd.")
+                .font(theme::body_small())
+                .color(theme::text_muted()),
+        );
+    }
 }
 
 fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
