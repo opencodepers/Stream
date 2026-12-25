@@ -17,5 +17,15 @@ rm -rf "$out"
 mkdir -p "$out"
 wasm-bindgen --target web --out-dir "$out" --out-name stream \
   target/wasm32-unknown-unknown/release/stream.wasm
+# Binaryen shrinks the wasm-bindgen output further. It is optional so a local
+# build without binaryen still works; the Pages workflow installs it.
+if command -v wasm-opt >/dev/null 2>&1; then
+  wasm-opt -Oz --enable-bulk-memory --enable-sign-ext \
+    --enable-nontrapping-float-to-int --enable-mutable-globals \
+    --enable-reference-types --enable-multivalue \
+    -o "$out/stream_bg.wasm" "$out/stream_bg.wasm"
+else
+  echo "wasm-opt not found; skipping the Binaryen size pass" >&2
+fi
 cp index.html "$out/index.html"
 echo "Browser build ready in $out"

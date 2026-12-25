@@ -390,7 +390,9 @@ pub fn apply(ctx: &egui::Context) {
 /// Bundled Ember faces: Inter for interface text, JetBrains Mono for numbers
 /// and paths. Both are SIL OFL 1.1; the licence files sit next to the fonts.
 fn install_fonts(ctx: &egui::Context) {
+    // The default egui fonts are not bundled; every family is filled below.
     let mut fonts = egui::FontDefinitions::default();
+    fonts.families.clear();
     let mut insert = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(
             name.to_owned(),

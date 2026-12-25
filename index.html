@@ -12,11 +12,19 @@
       position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
       color: #d8dde6; font: 500 15px/1.4 system-ui, sans-serif; pointer-events: none;
     }
+    #stream-project {
+      position: fixed; right: 12px; bottom: 28px; margin: 0; z-index: 1;
+      padding: 2px 6px; border-radius: 4px; background: rgba(8, 9, 11, 0.72);
+      color: #6b7280; font: 400 11px/1.4 system-ui, sans-serif;
+    }
+    #stream-project a { color: inherit; text-underline-offset: 2px; }
+    #stream-project a:hover { color: #d8dde6; }
   </style>
 </head>
 <body>
   <canvas id="stream-canvas" tabindex="0"></canvas>
   <div id="stream-loading">Loading Stream…</div>
+  <p id="stream-project">Stream is part of <a href="https://opencodepers.github.io/projects/stream.html">Skyray's portfolio</a>.</p>
   <script type="module">
     import init from './stream.js';
     const loading = document.getElementById('stream-loading');

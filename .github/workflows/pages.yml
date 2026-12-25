@@ -47,10 +47,17 @@ jobs:
 
       - name: Install wasm-bindgen
         run: |
-          curl -sSL -o /tmp/wasm-bindgen.tar.gz \
-            https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSL --fail -o /tmp/wasm-bindgen.tar.gz \
+            https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
           tar -xzf /tmp/wasm-bindgen.tar.gz -C /tmp
-          sudo cp /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-gnu/wasm-bindgen /usr/local/bin/
+          sudo cp /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen /usr/local/bin/
+
+      - name: Install Binaryen
+        run: |
+          curl -sSL --fail -o /tmp/binaryen.tar.gz \
+            https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
+          tar -xzf /tmp/binaryen.tar.gz -C /tmp
+          sudo cp /tmp/binaryen-version_134.a/bin/wasm-opt /usr/local/bin/
 
       - name: Build browser site
         run: bash tools/build-web.sh dist-web
