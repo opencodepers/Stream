@@ -17,7 +17,6 @@ use crate::nodes::{CameraPose, LightData};
 use crate::theme;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLE_COUNT: u32 = 4;
 const VERTEX_STRIDE: u64 = 36;
 /// Each slot owns a render target and camera uniform, so the four panes of
 /// the quad view can share one paint callback type.
@@ -61,6 +60,47 @@ pub enum View {
     Top,
     Front,
     Right,
+}
+
+/// Multisample anti-aliasing for the viewport 3D pass. WebGL2 pays a high
+/// price for 4x MSAA, so browsers start at 2x while desktop keeps 4x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Msaa {
+    Off,
+    X2,
+    X4,
+}
+
+impl Msaa {
+    pub const fn samples(self) -> u32 {
+        match self {
+            Msaa::Off => 1,
+            Msaa::X2 => 2,
+            Msaa::X4 => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Msaa::Off => "Off (1x)",
+            Msaa::X2 => "2x",
+            Msaa::X4 => "4x",
+        }
+    }
+
+    pub const fn default_for_platform() -> Self {
+        if cfg!(target_arch = "wasm32") {
+            Msaa::X2
+        } else {
+            Msaa::X4
+        }
+    }
+}
+
+impl Default for Msaa {
+    fn default() -> Self {
+        Self::default_for_platform()
+    }
 }
 
 /// Orbit camera with an arcball feel: drag to tumble, shift-drag to pan, or
@@ -267,6 +307,8 @@ pub struct RadialMenu {
 
 pub struct Viewport {
     pub camera: Camera,
+    /// Sample count for the 3D pass; editable in Display options.
+    pub msaa: Msaa,
     pub wireframe: bool,
     pub grid: bool,
     /// Snap viewport transforms to coarse increments, like Houdini's magnet.
@@ -302,6 +344,7 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             camera: Camera::default(),
+            msaa: Msaa::default(),
             wireframe: false,
             grid: true,
             snap: false,
@@ -423,6 +466,7 @@ impl Viewport {
             geometry,
             wireframe: self.wireframe,
             grid: self.grid,
+            sample_count: self.msaa.samples(),
             size_px,
         }
     }
@@ -884,10 +928,80 @@ impl CameraPose {
 struct Target {
     width: u32,
     height: u32,
-    msaa_view: wgpu::TextureView,
+    /// `None` when MSAA is off: the pass renders straight to `resolve_view`.
+    msaa_view: Option<wgpu::TextureView>,
     resolve_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+}
+
+/// CPU-side vertex and index data built from a geometry `Arc`.
+///
+/// The `Arc` pointer is the dirty flag: the graphics layer hands out a new
+/// `Arc` only when the evaluated display geometry changes, so idle and camera
+/// orbit frames reuse this data and the GPU buffers built from it.
+#[derive(Default)]
+pub(crate) struct MeshPrep {
+    source: Option<Arc<Geometry>>,
+    vertices: Vec<MeshVertex>,
+    indices: Vec<u32>,
+    wire_indices: Vec<u32>,
+    marker_vertices: Vec<MeshVertex>,
+    marker_indices: Vec<u32>,
+    /// Rebuild count; one rebuild equals one buffer upload.
+    pub(crate) builds: u64,
+    /// Frames that reused the cached data.
+    pub(crate) hits: u64,
+}
+
+impl MeshPrep {
+    /// Build the mesh data if `geometry` is new. Returns true when rebuilt.
+    pub(crate) fn prepare(&mut self, geometry: &Arc<Geometry>) -> bool {
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, geometry))
+        {
+            self.hits += 1;
+            return false;
+        }
+        let count = geometry.point_count();
+        self.vertices = (0..count)
+            .map(|i| {
+                let p = geometry.positions[i];
+                let n = geometry.normals[i];
+                let c = geometry.colors[i];
+                MeshVertex {
+                    position: [p.x, p.y, p.z],
+                    normal: [n.x, n.y, n.z],
+                    color: [c.x, c.y, c.z],
+                }
+            })
+            .collect();
+        self.indices = geometry.indices.clone();
+        self.wire_indices = geometry.wireframe_indices();
+        let markers = if geometry.indices.is_empty() {
+            geometry.marker_geometry()
+        } else {
+            Geometry::new()
+        };
+        self.marker_vertices = (0..markers.point_count())
+            .map(|i| {
+                let p = markers.positions[i];
+                let n = markers.normals[i];
+                let c = markers.colors[i];
+                MeshVertex {
+                    position: [p.x, p.y, p.z],
+                    normal: [n.x, n.y, n.z],
+                    color: [c.x, c.y, c.z],
+                }
+            })
+            .collect();
+        self.marker_indices = markers.indices;
+        self.source = Some(Arc::clone(geometry));
+        self.builds += 1;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -914,12 +1028,19 @@ pub struct ViewportResources {
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
     targets: [Option<Target>; VIEW_SLOTS],
     mesh: MeshBuffers,
+    prep: MeshPrep,
 }
 
 impl ViewportResources {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, sample_count: u32) -> Self {
+        let sample_count = if sample_count.is_power_of_two() {
+            sample_count.clamp(1, 4)
+        } else {
+            4
+        };
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mesh.wgsl").into()),
@@ -1034,7 +1155,7 @@ impl ViewportResources {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
+                count: sample_count,
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -1078,7 +1199,7 @@ impl ViewportResources {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
+                count: sample_count,
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -1122,7 +1243,7 @@ impl ViewportResources {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
+                count: sample_count,
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -1209,8 +1330,10 @@ impl ViewportResources {
             blit_layout,
             sampler,
             target_format,
+            sample_count,
             targets: [None, None, None, None],
             mesh: MeshBuffers::default(),
+            prep: MeshPrep::default(),
         }
     }
 
@@ -1226,15 +1349,18 @@ impl ViewportResources {
             height,
             depth_or_array_layers: 1,
         };
-        let msaa = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("viewport msaa"),
-            size,
-            mip_level_count: 1,
-            sample_count: SAMPLE_COUNT,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
+        let msaa_view = (self.sample_count > 1).then(|| {
+            let msaa = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("viewport msaa"),
+                size,
+                mip_level_count: 1,
+                sample_count: self.sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            msaa.create_view(&wgpu::TextureViewDescriptor::default())
         });
         let resolve = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("viewport resolve"),
@@ -1250,7 +1376,7 @@ impl ViewportResources {
             label: Some("viewport depth"),
             size,
             mip_level_count: 1,
-            sample_count: SAMPLE_COUNT,
+            sample_count: self.sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1276,7 +1402,7 @@ impl ViewportResources {
         self.targets[slot] = Some(Target {
             width,
             height,
-            msaa_view: msaa.create_view(&wgpu::TextureViewDescriptor::default()),
+            msaa_view,
             resolve_view,
             depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
             bind_group,
@@ -1284,25 +1410,8 @@ impl ViewportResources {
     }
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, geometry: &Arc<Geometry>) {
-        let count = geometry.point_count();
-        let mut vertices = Vec::with_capacity(count);
-        for i in 0..count {
-            let p = geometry.positions[i];
-            let n = geometry.normals[i];
-            let c = geometry.colors[i];
-            vertices.push(MeshVertex {
-                position: [p.x, p.y, p.z],
-                normal: [n.x, n.y, n.z],
-                color: [c.x, c.y, c.z],
-            });
-        }
-
-        let wire_indices = geometry.wireframe_indices();
-        let markers = if geometry.indices.is_empty() {
-            geometry.marker_geometry()
-        } else {
-            Geometry::new()
-        };
+        let vertices = &self.prep.vertices;
+        let wire_indices = &self.prep.wire_indices;
 
         let vertex_buffer = if vertices.is_empty() {
             None
@@ -1318,10 +1427,10 @@ impl ViewportResources {
             Some(buffer)
         };
 
-        let index_buffer = if geometry.indices.is_empty() {
+        let index_buffer = if self.prep.indices.is_empty() {
             None
         } else {
-            let bytes: &[u8] = bytemuck::cast_slice(&geometry.indices);
+            let bytes: &[u8] = bytemuck::cast_slice(&self.prep.indices);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("mesh indices"),
                 size: bytes.len().max(4) as u64,
@@ -1346,22 +1455,10 @@ impl ViewportResources {
             Some(buffer)
         };
 
-        let marker_vertices: Vec<MeshVertex> = (0..markers.point_count())
-            .map(|i| {
-                let p = markers.positions[i];
-                let n = markers.normals[i];
-                let c = markers.colors[i];
-                MeshVertex {
-                    position: [p.x, p.y, p.z],
-                    normal: [n.x, n.y, n.z],
-                    color: [c.x, c.y, c.z],
-                }
-            })
-            .collect();
-        let marker_vertex = if marker_vertices.is_empty() {
+        let marker_vertex = if self.prep.marker_vertices.is_empty() {
             None
         } else {
-            let bytes: &[u8] = bytemuck::cast_slice(&marker_vertices);
+            let bytes: &[u8] = bytemuck::cast_slice(&self.prep.marker_vertices);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("point markers"),
                 size: bytes.len().max(4) as u64,
@@ -1371,10 +1468,10 @@ impl ViewportResources {
             queue.write_buffer(&buffer, 0, bytes);
             Some(buffer)
         };
-        let marker_index = if markers.indices.is_empty() {
+        let marker_index = if self.prep.marker_indices.is_empty() {
             None
         } else {
-            let bytes: &[u8] = bytemuck::cast_slice(&markers.indices);
+            let bytes: &[u8] = bytemuck::cast_slice(&self.prep.marker_indices);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("point marker indices"),
                 size: bytes.len().max(4) as u64,
@@ -1390,11 +1487,11 @@ impl ViewportResources {
             vertex: vertex_buffer,
             index: index_buffer,
             wire: wire_buffer,
-            index_count: geometry.indices.len() as u32,
-            wire_count: wire_indices.len() as u32,
+            index_count: self.prep.indices.len() as u32,
+            wire_count: self.prep.wire_indices.len() as u32,
             marker_vertex,
             marker_index,
-            marker_count: markers.indices.len() as u32,
+            marker_count: self.prep.marker_indices.len() as u32,
         };
     }
 
@@ -1414,12 +1511,13 @@ impl ViewportResources {
 
         match &callback.geometry {
             Some(geometry) => {
+                let rebuilt = self.prep.prepare(geometry);
                 let up_to_date = self
                     .mesh
                     .geometry
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, geometry));
-                if !up_to_date {
+                if rebuilt || !up_to_date {
                     self.upload(device, queue, geometry);
                 }
             }
@@ -1476,9 +1574,12 @@ impl ViewportResources {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewport 3d pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.msaa_view,
+                view: target.msaa_view.as_ref().unwrap_or(&target.resolve_view),
                 depth_slice: None,
-                resolve_target: Some(&target.resolve_view),
+                resolve_target: target
+                    .msaa_view
+                    .as_ref()
+                    .map(|_| &target.resolve_view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(if crate::theme::dark() {
                         wgpu::Color {
@@ -1580,6 +1681,7 @@ struct ViewportCallback {
     geometry: Option<Arc<Geometry>>,
     wireframe: bool,
     grid: bool,
+    sample_count: u32,
     size_px: [u32; 2],
 }
 
@@ -1593,6 +1695,12 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
+            let format = resources.target_format;
+            if resources.sample_count != self.sample_count {
+                // Sample count changed in Display options: rebuild pipelines
+                // and targets for the new count, then upload the mesh again.
+                *resources = ViewportResources::new(device, format, self.sample_count);
+            }
             resources.prepare(device, queue, self, encoder);
         }
         Vec::new()

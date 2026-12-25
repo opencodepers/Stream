@@ -16,7 +16,7 @@ use crate::network::NetworkEditor;
 use crate::nodes::{self, NodeKind, Value, Values};
 use crate::shelf::{self, ShelfTab, ShelfTool};
 use crate::theme;
-use crate::viewport::{ComponentMode, View, Viewport, ViewportResources};
+use crate::viewport::{ComponentMode, Msaa, View, Viewport, ViewportResources};
 
 pub struct ShotRequest {
     pub path: PathBuf,
@@ -409,6 +409,11 @@ pub struct App {
     last_time: f64,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// The graph state captured when the last clean frame ended, so the undo
+    /// snapshot is cloned only after the graph changes, not on every frame.
+    undo_baseline: Option<Graph>,
+    /// Reusable display + gizmo geometry for the scene view.
+    scene_cache: crate::panes::SceneGeometryCache,
     clipboard: Option<Clip>,
     shot: Option<Shot>,
     shelf_tab: ShelfTab,
@@ -571,6 +576,8 @@ impl App {
             last_time: 0.0,
             undo: Vec::new(),
             redo: Vec::new(),
+            undo_baseline: None,
+            scene_cache: crate::panes::SceneGeometryCache::default(),
             clipboard: None,
             shot: None,
             shelf_tab: ShelfTab::Create,
@@ -605,8 +612,11 @@ impl App {
         theme::apply(&cc.egui_ctx);
 
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
-            let resources =
-                ViewportResources::new(&render_state.device, render_state.target_format);
+            let resources = ViewportResources::new(
+                &render_state.device,
+                render_state.target_format,
+                Msaa::default().samples(),
+            );
             render_state
                 .renderer
                 .write()
@@ -1566,6 +1576,16 @@ impl App {
             ui.checkbox(&mut self.viewport.wireframe, "Wireframe");
             ui.checkbox(&mut self.viewport.grid, "Ground grid");
             ui.checkbox(&mut self.viewport.camera.ortho, "Orthographic");
+            ui.horizontal(|ui| {
+                ui.label("Anti-aliasing");
+                egui::ComboBox::from_id_salt("viewport-msaa")
+                    .selected_text(self.viewport.msaa.label())
+                    .show_ui(ui, |ui| {
+                        for msaa in [Msaa::Off, Msaa::X2, Msaa::X4] {
+                            ui.selectable_value(&mut self.viewport.msaa, msaa, msaa.label());
+                        }
+                    });
+            });
             ui.separator();
             ui.label(
                 RichText::new("Playback")
@@ -4080,6 +4100,7 @@ impl App {
             viewport: &mut self.viewport,
             network: &mut self.network,
             geometry,
+            scene_cache: &mut self.scene_cache,
             timeline: &mut self.timeline,
             playing: &mut self.playing,
             active_tool: &mut self.active_tool,
@@ -4884,9 +4905,14 @@ impl App {
             self.network.tab_requested = true;
         }
 
-        let before = self.graph.clone();
+        // Clone the undo snapshot only when the graph changed since the last
+        // clean frame. Idle and camera orbit frames reuse the baseline.
         let before_selected = self.selected;
         let before_timeline = self.timeline;
+        let before = match self.undo_baseline.take() {
+            Some(baseline) if baseline.epoch() == self.graph.epoch() => baseline,
+            _ => self.graph.clone(),
+        };
         let mut mutated = self.shortcuts(&ctx);
         mutated |= self.dropped_files(&ctx);
 
@@ -5049,6 +5075,9 @@ impl App {
 
         if mutated {
             self.record(before, before_selected, before_timeline);
+            self.undo_baseline = None;
+        } else {
+            self.undo_baseline = Some(before);
         }
     }
 }
@@ -5063,6 +5092,7 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) viewport: &'a mut Viewport,
     pub(crate) network: &'a mut NetworkEditor,
     pub(crate) geometry: Option<Arc<Geometry>>,
+    pub(crate) scene_cache: &'a mut crate::panes::SceneGeometryCache,
     pub(crate) timeline: &'a mut Playback,
     pub(crate) playing: &'a mut bool,
     pub(crate) active_tool: &'a mut ViewportTool,

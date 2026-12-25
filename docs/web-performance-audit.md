@@ -67,6 +67,28 @@ What changed:
 - Screenshots of the built site are in `docs/shots/web/1440x900.png` and `docs/shots/web/1280x800.png`. The 1280x800 shot is byte-identical to the old one; the 1440x900 shot now shows the live empty scene.
 - `cargo check --locked --all-targets` and `cargo test --locked --all-targets` pass (400 bin unit tests and the integration tests). The test run needs a writable `TMPDIR` because `cop_scenarios` writes to a fixed name in the temp directory.
 
+## Per-frame prep fix (before/after)
+
+Problems 3, 4 and 5 were fixed after the audit:
+
+- **MSAA**: the viewport sample count is now a `Msaa` setting (`Off (1x)`, `2x`, `4x`) in Display options. Browsers default to 2x, desktop keeps 4x. At 1x the pass renders straight to the resolve texture with no MSAA target. Changing the setting rebuilds the pipelines and targets.
+- **Geometry and buffers**: `SceneGeometryCache` returns the same `Arc<Geometry>` while the graph epoch, displayed geometry, active camera and frame are unchanged; with no camera or light gizmos it reuses the evaluated display `Arc` with no mesh copy. `MeshPrep` builds vertex, index, wireframe and marker data once per geometry `Arc` and the GPU buffers are reused while that `Arc` is the same.
+- **Graph evaluation and undo**: `Graph::evaluate` memoizes the whole display result per epoch/frame/apex; repeated calls in the same unchanged frame skip the traversal. `App::pane_viewer` evaluates once and `scene_view` uses that result. `App::workspace` keeps the undo baseline between clean frames and clones the graph only after a mutation.
+
+The headless test `panes::tests::per_frame_prep_bench` (`cargo test --locked --bin stream per_frame_prep_bench -- --nocapture`) runs a 200-row Grid (40,401 points) plus a Light for 30 idle frames and 30 orbiting frames:
+
+| Per-frame prep | Before | After |
+| --- | --- | --- |
+| Graph evaluate | 2 traversals/frame, 172.4 µs | 1 evaluation, then memo hits; 97.4 µs |
+| Scene compose | full mesh clone + new `Arc` each frame, 966.7 µs | cache hit returning the same `Arc`, 21.7 µs |
+| Mesh data / buffer rebuild | rebuild every frame, 52,995.8 µs | one build on frame 1, then reuse; 1,250.9 µs average incl. that build |
+| Total prep | 54,134.9 µs/frame | 1,370.1 µs/frame average |
+| Geometry clones | 1 per frame | 0 per frame |
+| Buffer rebuilds, idle frames | 1 per frame | 1 total (first frame), 0 after |
+| Buffer rebuilds, orbit frames | 1 per frame | 0 |
+
+Over the 60 frames the after path reports 1 graph evaluation + 59 memo hits, 1 scene build, 1 mesh build and 59 mesh hits.
+
 ## Top 5 problems, ranked by user impact
 
 1. **Large download and compile: 20.8 MB wasm, 9.54 MB compressed, on every cold load.**

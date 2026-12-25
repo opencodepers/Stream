@@ -375,6 +375,59 @@ impl ApexState {
     }
 }
 
+/// Cheap fingerprint of everything `apex_deform` reads, so the top-level
+/// evaluation memo notices direct edits to `Graph::apex`.
+fn apex_fingerprint(apex: &ApexState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    apex.frame.to_bits().hash(&mut hasher);
+    apex.active_clip.hash(&mut hasher);
+    apex.joints.len().hash(&mut hasher);
+    for joint in &apex.joints {
+        joint.parent.hash(&mut hasher);
+        for value in joint.rest_t.to_array() {
+            value.to_bits().hash(&mut hasher);
+        }
+        for value in joint.rest_r.to_array() {
+            value.to_bits().hash(&mut hasher);
+        }
+        for value in joint.rest_s.to_array() {
+            value.to_bits().hash(&mut hasher);
+        }
+        for value in joint.local_r.to_array() {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    apex.clips.len().hash(&mut hasher);
+    for clip in &apex.clips {
+        clip.name.hash(&mut hasher);
+        clip.tracks.len().hash(&mut hasher);
+        for track in &clip.tracks {
+            track.joint.hash(&mut hasher);
+            track.keys.len().hash(&mut hasher);
+            for key in &track.keys {
+                key.frame.to_bits().hash(&mut hasher);
+                for value in key.rotation.to_array() {
+                    value.to_bits().hash(&mut hasher);
+                }
+            }
+        }
+    }
+    if let Some(skin) = &apex.skin {
+        skin.points.len().hash(&mut hasher);
+        for point in &skin.points {
+            for value in point.to_array() {
+                value.to_bits().hash(&mut hasher);
+            }
+        }
+        skin.bone.hash(&mut hasher);
+        for weight in &skin.weight {
+            weight.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 fn sample_keys(keys: &[ApexKey], frame: f32) -> glam::Vec3 {
     if keys.is_empty() {
         return glam::Vec3::ZERO;
@@ -445,6 +498,27 @@ pub struct Graph {
     frame: f32,
     /// The playbar range used by Python's `hou.playbar()`.
     pub playback: Playback,
+    /// Bumped whenever anything that can change the evaluation result changes.
+    epoch: u64,
+    /// Top-level display evaluation reuse: one result per unchanged graph/frame.
+    memo: Option<EvaluateMemo>,
+    /// Diagnostic counters: full display evaluations that ran and memo hits.
+    pub evaluate_runs: u64,
+    pub evaluate_hits: u64,
+}
+
+#[derive(Clone)]
+struct EvaluateMemo {
+    key: EvaluateKey,
+    result: Option<Arc<Geometry>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EvaluateKey {
+    epoch: u64,
+    frame: u32,
+    display: Option<NodeId>,
+    apex: u64,
 }
 
 impl Default for Graph {
@@ -466,7 +540,21 @@ impl Graph {
             cache: HashMap::new(),
             frame: 1.0,
             playback: Playback::default(),
+            epoch: 0,
+            memo: None,
+            evaluate_runs: 0,
+            evaluate_hits: 0,
         }
+    }
+
+    /// Revision of the whole graph's evaluation inputs. Reused scene
+    /// geometry is keyed by this, so any edit invalidates it.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn bump_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn node(&self, id: NodeId) -> Option<&Node> {
@@ -474,6 +562,13 @@ impl Graph {
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        if self.g.node_weight(id).is_none() {
+            return None;
+        }
+        // Direct edits through this handle (anim, spare, expression…) can
+        // change evaluation without an explicit `touch`, so invalidate the
+        // whole-graph memo here as well.
+        self.bump_epoch();
         self.g.node_weight_mut(id)
     }
 
@@ -560,17 +655,24 @@ impl Graph {
     }
 
     pub fn set_frame(&mut self, frame: f32) {
-        self.frame = frame;
+        if self.frame.to_bits() != frame.to_bits() {
+            self.frame = frame;
+            self.bump_epoch();
+        }
     }
 
     pub fn set_display(&mut self, id: Option<NodeId>) {
-        self.display = id;
+        if self.display != id {
+            self.display = id;
+            self.bump_epoch();
+        }
     }
 
     pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let mut node = Node::new(kind, pos);
         node.title = self.unique_title(kind.label());
         let id = self.g.add_node(node);
+        self.bump_epoch();
         if self.display.is_none() && !kind.is_scene_object() {
             self.display = Some(id);
         }
@@ -590,6 +692,7 @@ impl Graph {
         node.params = params;
         node.anim = anim;
         let id = self.g.add_node(node);
+        self.bump_epoch();
         if self.display.is_none() && !kind.is_scene_object() {
             self.display = Some(id);
         }
@@ -669,7 +772,9 @@ impl Graph {
         let mut copy = node;
         copy.title = title;
         copy.pos = pos;
-        Some(self.g.add_node(copy))
+        let id = self.g.add_node(copy);
+        self.bump_epoch();
+        Some(id)
     }
 
     pub fn remove_node(&mut self, id: NodeId) -> bool {
@@ -678,6 +783,7 @@ impl Graph {
         }
         self.g.remove_node(id);
         self.cache.remove(&id);
+        self.bump_epoch();
         if self.display == Some(id) {
             self.display = self.g.node_indices().next();
         }
@@ -767,6 +873,7 @@ impl Graph {
 
     /// Bump a node's revision and invalidate it plus every downstream node.
     pub fn touch(&mut self, id: NodeId) {
+        self.bump_epoch();
         if let Some(node) = self.g.node_weight_mut(id) {
             node.revision = node.revision.wrapping_add(1);
         }
@@ -893,8 +1000,30 @@ impl Graph {
     }
 
     /// Evaluate the display node's subtree, reusing cached `Arc<Geometry>` for
-    /// every node whose signature is unchanged.
+    /// every node whose signature is unchanged. The whole display result is
+    /// memoized too: while the graph, frame and apex do not change, this skips
+    /// the traversal and returns the same `Arc`.
     pub fn evaluate(&mut self) -> Option<Arc<Geometry>> {
+        let key = EvaluateKey {
+            epoch: self.epoch,
+            frame: self.frame.to_bits(),
+            display: self.display,
+            apex: apex_fingerprint(&self.apex),
+        };
+        if self.memo.as_ref().is_some_and(|memo| memo.key == key) {
+            self.evaluate_hits += 1;
+            // Another network (a subnet or a preview cook) may have cooked
+            // CHOP channels since the last full evaluation. Publish them
+            // again so parameter expressions see the same values, but skip
+            // the graph traversal and geometry evaluation.
+            if let Some(root) = self.display
+                && self.g.node_weight(root).is_some()
+            {
+                crate::chop::clear_exports();
+                self.publish_chop_channels();
+            }
+            return self.memo.as_ref().and_then(|memo| memo.result.clone());
+        }
         let mut result = self.evaluate_branch(self.display, None);
         if let Some(apex_geometry) = apex_deform(&self.apex, self.frame) {
             let mut combined = result
@@ -904,6 +1033,11 @@ impl Graph {
             combined.append(&apex_geometry);
             result = Some(std::sync::Arc::new(combined));
         }
+        self.evaluate_runs += 1;
+        self.memo = Some(EvaluateMemo {
+            key,
+            result: result.clone(),
+        });
         result
     }
 
@@ -925,6 +1059,16 @@ impl Graph {
     }
 
     pub fn subnet_mut(&mut self, id: NodeId) -> Option<&mut Graph> {
+        if !self
+            .g
+            .node_weight(id)
+            .is_some_and(|node| node.subnet.is_some())
+        {
+            return None;
+        }
+        // A Subnet node is a function of its child network, so editing the
+        // child invalidates this graph's memo too.
+        self.bump_epoch();
         self.g
             .node_weight_mut(id)
             .and_then(|node| node.subnet.as_deref_mut())

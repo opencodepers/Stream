@@ -537,8 +537,11 @@ impl PaneViewer<'_> {
             .take(4)
             .collect();
 
-        let display_geometry = scene_geometry(self.graph, frame);
-        let scene_geometry = heightfield_preview(self.graph, *self.selected, display_geometry);
+        // App evaluated the display graph once for this frame. Reuse that
+        // result and the composed gizmo geometry unless something changed.
+        let display_geometry = self.geometry.clone();
+        let scene_geometry = self.scene_cache.resolve(self.graph, display_geometry, frame);
+        let scene_geometry = heightfield_preview(self.graph, *self.selected, scene_geometry);
         // A new display geometry drops the component selection, as in Houdini.
         let selection_stale = match (&self.viewport.picked_geometry, &scene_geometry) {
             (Some(picked), Some(geometry)) => !Arc::ptr_eq(picked, geometry),
@@ -3172,9 +3175,6 @@ impl PaneViewer<'_> {
     }
 }
 
-/// Cameras and lights are guides, not display geometry. Compose their gizmos
-/// alongside the displayed model so adding one never hides it, and omit the
-/// active camera while looking through its own lens.
 /// A selected heightfield node previews its own grid with height-based
 /// shading, even while another node is the display node.
 fn heightfield_preview(
@@ -3200,26 +3200,101 @@ fn heightfield_preview(
     }
 }
 
-fn scene_geometry(graph: &mut Graph, frame: f32) -> Option<Arc<Geometry>> {
-    let mut scene = graph.evaluate().as_deref().cloned().unwrap_or_default();
-    for id in graph.nodes() {
-        if graph.display == Some(id) {
-            continue;
-        }
-        let Some(node) = graph.node(id) else {
-            continue;
+/// Cameras and lights are guides, not display geometry. Compose their gizmos
+/// alongside the displayed model so adding one never hides it, and omit the
+/// active camera while looking through its own lens.
+///
+/// The composed geometry is cached: it is rebuilt only when the graph's
+/// evaluation epoch, the displayed geometry, the active camera or the frame
+/// changes. Idle and camera orbit frames get the same `Arc` back, so the
+/// viewport reuses its mesh buffers.
+#[derive(Default)]
+pub(crate) struct SceneGeometryCache {
+    key: Option<SceneGeometryKey>,
+    geometry: Option<Arc<Geometry>>,
+    /// Diagnostic counters: rebuilds and reuse.
+    pub(crate) builds: u64,
+    pub(crate) hits: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SceneGeometryKey {
+    epoch: u64,
+    display: Option<NodeId>,
+    active_camera: Option<NodeId>,
+    frame: u32,
+    display_ptr: usize,
+}
+
+impl SceneGeometryCache {
+    pub(crate) fn resolve(
+        &mut self,
+        graph: &Graph,
+        display: Option<Arc<Geometry>>,
+        frame: f32,
+    ) -> Option<Arc<Geometry>> {
+        let key = SceneGeometryKey {
+            epoch: graph.epoch(),
+            display: graph.display,
+            active_camera: graph.active_camera,
+            frame: frame.to_bits(),
+            display_ptr: display
+                .as_ref()
+                .map_or(0, |geometry| Arc::as_ptr(geometry) as usize),
         };
-        if !node.kind.is_scene_object() {
-            continue;
+        if self.key == Some(key) {
+            self.hits += 1;
+            return self.geometry.clone();
         }
-        if (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
-            && graph.active_camera == Some(id)
-        {
-            continue;
+        let mut has_gizmos = false;
+        for id in graph.nodes() {
+            if graph.display == Some(id) {
+                continue;
+            }
+            let Some(node) = graph.node(id) else {
+                continue;
+            };
+            if !node.kind.is_scene_object() {
+                continue;
+            }
+            if (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+                && graph.active_camera == Some(id)
+            {
+                continue;
+            }
+            has_gizmos = true;
+            break;
         }
-        scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));
+        let geometry = if !has_gizmos {
+            // No gizmos: reuse the evaluated display geometry as-is, with no
+            // copy of the mesh at all.
+            display
+        } else {
+            let mut scene = display.as_deref().cloned().unwrap_or_default();
+            for id in graph.nodes() {
+                if graph.display == Some(id) {
+                    continue;
+                }
+                let Some(node) = graph.node(id) else {
+                    continue;
+                };
+                if !node.kind.is_scene_object() {
+                    continue;
+                }
+                if (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+                    && graph.active_camera == Some(id)
+                {
+                    continue;
+                }
+                scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));
+            }
+            (!scene.is_empty()).then(|| Arc::new(scene))
+        };
+        self.builds += 1;
+        self.key = Some(key);
+        self.geometry = geometry.clone();
+        geometry
     }
-    (!scene.is_empty()).then(|| Arc::new(scene))
 }
 
 // ---- DOP network -----------------------------------------------------------
@@ -7657,24 +7732,36 @@ mod tests {
     use super::*;
     use crate::graph::Graph;
 
+    fn resolve_scene(
+        cache: &mut SceneGeometryCache,
+        graph: &mut Graph,
+        frame: f32,
+    ) -> Option<Arc<Geometry>> {
+        let display = graph.evaluate();
+        cache.resolve(graph, display, frame)
+    }
+
     #[test]
     fn scene_gizmos_never_replace_the_displayed_geometry() {
         let mut graph = Graph::new();
+        let mut cache = SceneGeometryCache::default();
         let torus = graph.add_node(NodeKind::Torus, [0.0, 0.0]);
         let torus_points = graph.evaluate().expect("torus display").point_count();
 
         let camera = graph.add_node(NodeKind::Camera, [180.0, 0.0]);
         assert_eq!(graph.display, Some(torus));
-        let composed = scene_geometry(&mut graph, 1.0).expect("torus plus camera gizmo");
+        let composed =
+            resolve_scene(&mut cache, &mut graph, 1.0).expect("torus plus camera gizmo");
         assert!(composed.point_count() > torus_points);
 
         graph.active_camera = Some(camera);
-        let through_camera = scene_geometry(&mut graph, 1.0).expect("torus through camera");
+        let through_camera =
+            resolve_scene(&mut cache, &mut graph, 1.0).expect("torus through camera");
         assert_eq!(through_camera.point_count(), torus_points);
 
         let light = graph.add_node(NodeKind::Light, [360.0, 0.0]);
         assert_eq!(graph.display, Some(torus));
-        let lit = scene_geometry(&mut graph, 1.0).expect("torus plus light gizmo");
+        let lit = resolve_scene(&mut cache, &mut graph, 1.0).expect("torus plus light gizmo");
         assert!(lit.point_count() > torus_points);
         assert_eq!(graph.active_camera, Some(camera));
         assert_eq!(light, graph.nodes()[2]);
@@ -7687,7 +7774,8 @@ mod tests {
         let mesh = graph.add_node(NodeKind::HeightfieldToMesh, [220.0, 0.0]);
         graph.connect(noise, mesh, 0);
         graph.set_display(Some(mesh));
-        let display = scene_geometry(&mut graph, 1.0).expect("display mesh");
+        let mut cache = SceneGeometryCache::default();
+        let display = resolve_scene(&mut cache, &mut graph, 1.0).expect("display mesh");
         let preview = heightfield_preview(&mut graph, Some(noise), Some(Arc::clone(&display)))
             .expect("heightfield preview");
         assert!(preview.heightfield.is_some());
@@ -7712,6 +7800,165 @@ mod tests {
             heightfield_preview(&mut graph, None, Some(Arc::clone(&display)))
                 .is_some_and(|geometry| Arc::ptr_eq(&geometry, &display))
         );
+    }
+
+    #[test]
+    fn per_frame_prep_bench() {
+        use crate::viewport::MeshPrep;
+        use std::time::{Duration, Instant};
+
+        const FRAMES: usize = 30;
+
+        fn bench_graph() -> Graph {
+            let mut graph = Graph::new();
+            let grid = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+            if let Some(node) = graph.node_mut(grid) {
+                node.params.0[1] = Value::Int(200);
+            }
+            graph.touch(grid);
+            graph.add_node(NodeKind::Light, [180.0, 0.0]);
+            graph
+        }
+
+        // The old scene_geometry composition: deep-clone the evaluated display
+        // mesh and return a fresh Arc every frame.
+        fn compose_legacy(
+            graph: &Graph,
+            evaluated: Option<Arc<Geometry>>,
+            frame: f32,
+        ) -> Option<Arc<Geometry>> {
+            let mut scene = evaluated.as_deref().cloned().unwrap_or_default();
+            for id in graph.nodes() {
+                if graph.display == Some(id) {
+                    continue;
+                }
+                let Some(node) = graph.node(id) else {
+                    continue;
+                };
+                if !node.kind.is_scene_object() {
+                    continue;
+                }
+                if (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+                    && graph.active_camera == Some(id)
+                {
+                    continue;
+                }
+                scene.append(&nodes::evaluate(node.kind, &[], &node.resolved(frame)));
+            }
+            (!scene.is_empty()).then(|| Arc::new(scene))
+        }
+
+        let per_frame = |total: Duration| total.as_secs_f64() * 1e6 / (FRAMES * 2) as f64;
+
+        // BEFORE: evaluate twice per frame, clone the mesh, new Arc, new mesh
+        // build and buffer upload every frame.
+        let mut graph = bench_graph();
+        let root = graph.display.expect("grid display");
+        let (mut eval, mut compose, mut mesh_time) =
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut rebuilds = 0usize;
+        for phase in 0..2 {
+            for i in 0..FRAMES {
+                let _yaw = if phase == 1 { i as f32 * 0.05 } else { 0.0 };
+                let start = Instant::now();
+                // App::pane_viewer evaluated once...
+                let _pane_geometry = graph.evaluate_node(root);
+                // ...and scene_geometry evaluated a second time.
+                let second = graph.evaluate_node(root);
+                eval += start.elapsed();
+                let start = Instant::now();
+                let scene = compose_legacy(&graph, second, 1.0);
+                compose += start.elapsed();
+                let start = Instant::now();
+                let mut mesh = MeshPrep::default();
+                if let Some(geometry) = &scene {
+                    mesh.prepare(geometry);
+                }
+                rebuilds += mesh.builds as usize;
+                mesh_time += start.elapsed();
+            }
+        }
+        eprintln!(
+            "before (idle and orbit, same path): evaluate {:.1} us (2 traversals/frame), \
+             scene clone+compose {:.1} us, mesh build {:.1} us, total {:.1} us per frame; \
+             buffer rebuilds {:.1} per frame (idle and orbit), geometry clones 1 per frame",
+            per_frame(eval),
+            per_frame(compose),
+            per_frame(mesh_time),
+            per_frame(eval + compose + mesh_time),
+            rebuilds as f64 / (FRAMES * 2) as f64,
+        );
+
+        // AFTER: one memoized evaluate, cached scene compose (Arc reused), mesh
+        // data and GPU buffers reused while the scene is unchanged.
+        let mut graph = bench_graph();
+        let mut cache = SceneGeometryCache::default();
+        let mut mesh = MeshPrep::default();
+        let (mut eval, mut compose, mut mesh_time) =
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut idle_rebuilds = 0usize;
+        let mut orbit_rebuilds = 0usize;
+        let mut first_arc: Option<Arc<Geometry>> = None;
+        for phase in 0..2 {
+            for i in 0..FRAMES {
+                let _yaw = if phase == 1 { i as f32 * 0.05 } else { 0.0 };
+                let start = Instant::now();
+                let display = graph.evaluate();
+                eval += start.elapsed();
+                let start = Instant::now();
+                let scene = cache.resolve(&graph, display, 1.0);
+                compose += start.elapsed();
+                let start = Instant::now();
+                match &scene {
+                    Some(geometry) => {
+                        let geometry = Arc::clone(geometry);
+                        if mesh.prepare(&geometry) {
+                            if phase == 0 {
+                                idle_rebuilds += 1;
+                            } else {
+                                orbit_rebuilds += 1;
+                            }
+                        }
+                        match &first_arc {
+                            Some(first) => assert!(
+                                Arc::ptr_eq(first, &geometry),
+                                "the composed scene Arc must stay the same while nothing changes"
+                            ),
+                            None => first_arc = Some(geometry),
+                        }
+                    }
+                    None => panic!("the bench scene always has a display mesh"),
+                }
+                mesh_time += start.elapsed();
+            }
+        }
+        eprintln!(
+            "after: evaluate {:.1} us, scene resolve {:.1} us, mesh prepare {:.1} us, \
+             total {:.1} us per frame; over {} idle + {} orbit frames: evaluations {}, \
+             memo hits {}, scene builds {}, mesh builds {} (idle {} / orbit {}), \
+             mesh hits {}, geometry clones 0 per frame",
+            per_frame(eval),
+            per_frame(compose),
+            per_frame(mesh_time),
+            per_frame(eval + compose + mesh_time),
+            FRAMES,
+            FRAMES,
+            graph.evaluate_runs,
+            graph.evaluate_hits,
+            cache.builds,
+            mesh.builds,
+            idle_rebuilds,
+            orbit_rebuilds,
+            mesh.hits,
+        );
+        assert_eq!(graph.evaluate_runs, 1, "graph is evaluated once, not every frame");
+        assert_eq!(graph.evaluate_hits, (FRAMES * 2 - 1) as u64);
+        assert_eq!(cache.builds, 1, "scene geometry is built once");
+        assert_eq!(cache.hits, (FRAMES * 2 - 1) as u64);
+        assert_eq!(mesh.builds, 1, "mesh buffers are rebuilt once");
+        assert_eq!(mesh.hits, (FRAMES * 2 - 1) as u64);
+        assert_eq!(idle_rebuilds, 1, "no rebuild on idle frames");
+        assert_eq!(orbit_rebuilds, 0, "no rebuild on orbit frames");
     }
 
     #[test]
