@@ -541,7 +541,9 @@ impl PaneViewer<'_> {
         // App evaluated the display graph once for this frame. Reuse that
         // result and the composed gizmo geometry unless something changed.
         let display_geometry = self.geometry.clone();
-        let scene_geometry = self.scene_cache.resolve(self.graph, display_geometry, frame);
+        let scene_geometry = self
+            .scene_cache
+            .resolve(self.graph, display_geometry, frame);
         let scene_geometry = heightfield_preview(self.graph, *self.selected, scene_geometry);
         // A new display geometry drops the component selection, as in Houdini.
         let selection_stale = match (&self.viewport.picked_geometry, &scene_geometry) {
@@ -3540,9 +3542,8 @@ impl PaneViewer<'_> {
         let state = pop::last_state();
         let error = pop::last_error();
         let mut changed = false;
-        let wide_vop = is_pop
-            && chain.iter().any(|(name, _)| *name == "VOP")
-            && ui.available_width() > 900.0;
+        let wide_vop =
+            is_pop && chain.iter().any(|(name, _)| *name == "VOP") && ui.available_width() > 900.0;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -3597,97 +3598,90 @@ impl PaneViewer<'_> {
         changed: &mut bool,
         skip_vop_editor: bool,
     ) {
-                ui.horizontal(|ui| {
-                    theme::overline(ui, "Particles");
-                    let count = state
-                        .as_ref()
-                        .map(|state| state.particles.len())
-                        .unwrap_or(0);
-                    ui.label(
-                        RichText::new(format!("{count}"))
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                });
-                if let Some(error) = error {
-                    ui.label(
-                        RichText::new(error)
-                            .font(theme::body_small())
-                            .color(theme::down()),
-                    );
-                }
-                match state {
-                    Some(state) if !state.particles.is_empty() => particle_table(ui, state),
-                    Some(_) => {
-                        ui.label(
-                            RichText::new("The network cooked with no particles.")
-                                .font(theme::body_small())
-                                .color(theme::text_muted()),
-                        );
-                    }
-                    None => empty_state(
-                        ui,
-                        "POP Network",
-                        "Cook a POP Network operator to list its particles.",
-                    ),
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    theme::overline(ui, "POP chain");
-                    ui.label(
-                        RichText::new("in order")
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
-                    );
-                });
-                if !is_pop {
-                    ui.label(
-                        RichText::new("Select a POP Network operator to edit its chain.")
-                            .font(theme::body_small())
-                            .color(theme::text_muted()),
-                    );
-                    return;
-                }
-                for (name, params) in chain {
-                    ui.add_space(6.0);
-                    theme::overline(ui, name);
-                    let shown = if *name == "VOP" {
-                        &pop::VOP_UI_PARAMS[..]
-                    } else {
-                        *params
-                    };
-                    if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
-                        *changed |= nodes::params_ui_subset(
-                            ui,
-                            NodeKind::PopNetwork,
-                            &mut node.params,
-                            &mut node.anim,
-                            frame,
-                            Some(shown),
-                        );
-                    }
-                }
-                if chain.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "No POP node is on. Turn on Birth, Emit velocity, Force or Age.",
-                        )
+        ui.horizontal(|ui| {
+            theme::overline(ui, "Particles");
+            let count = state
+                .as_ref()
+                .map(|state| state.particles.len())
+                .unwrap_or(0);
+            ui.label(
+                RichText::new(format!("{count}"))
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+        });
+        if let Some(error) = error {
+            ui.label(
+                RichText::new(error)
+                    .font(theme::body_small())
+                    .color(theme::down()),
+            );
+        }
+        match state {
+            Some(state) if !state.particles.is_empty() => particle_table(ui, state),
+            Some(_) => {
+                ui.label(
+                    RichText::new("The network cooked with no particles.")
                         .font(theme::body_small())
                         .color(theme::text_muted()),
-                    );
-                }
+                );
+            }
+            None => empty_state(
+                ui,
+                "POP Network",
+                "Cook a POP Network operator to list its particles.",
+            ),
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            theme::overline(ui, "POP chain");
+            ui.label(
+                RichText::new("in order")
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+        });
+        if !is_pop {
+            ui.label(
+                RichText::new("Select a POP Network operator to edit its chain.")
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+            );
+            return;
+        }
+        for (name, params) in chain {
+            ui.add_space(6.0);
+            theme::overline(ui, name);
+            let shown = if *name == "VOP" {
+                &pop::VOP_UI_PARAMS[..]
+            } else {
+                *params
+            };
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                *changed |= nodes::params_ui_subset(
+                    ui,
+                    NodeKind::PopNetwork,
+                    &mut node.params,
+                    &mut node.anim,
+                    frame,
+                    Some(shown),
+                );
+            }
+        }
+        if chain.is_empty() {
+            ui.label(
+                RichText::new("No POP node is on. Turn on Birth, Emit velocity, Force or Age.")
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+            );
+        }
         if !skip_vop_editor && chain.iter().any(|(name, _)| *name == "VOP") {
             self.pop_vop_section(ui, selected, changed);
         }
     }
 
     /// The VOP network editor inside the POP chain.
-    fn pop_vop_section(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: Option<NodeId>,
-        changed: &mut bool,
-    ) {
+    fn pop_vop_section(&mut self, ui: &mut egui::Ui, selected: Option<NodeId>, changed: &mut bool) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             theme::overline(ui, "VOP network");
@@ -6880,10 +6874,7 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
                             }
                             for (id, label) in &candidates {
                                 if ui
-                                    .selectable_label(
-                                        current == Some(*id),
-                                        format!("{id} {label}"),
-                                    )
+                                    .selectable_label(current == Some(*id), format!("{id} {label}"))
                                     .clicked()
                                 {
                                     picked = Some(*id);
@@ -6907,29 +6898,20 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
                     );
                     match kind.value_choice(index) {
                         Some(options) => {
-                            let picked = options
-                                .get(current as usize)
-                                .copied()
-                                .unwrap_or(options[0]);
-                            egui::ComboBox::from_id_salt((
-                                "pop-vop-value",
-                                selected_id,
-                                index,
-                            ))
-                            .selected_text(picked)
-                            .show_ui(ui, |ui| {
-                                for (choice, option) in options.iter().enumerate() {
-                                    if ui
-                                        .selectable_label(
-                                            current as usize == choice,
-                                            *option,
-                                        )
-                                        .clicked()
-                                    {
-                                        value = choice as f32;
+                            let picked =
+                                options.get(current as usize).copied().unwrap_or(options[0]);
+                            egui::ComboBox::from_id_salt(("pop-vop-value", selected_id, index))
+                                .selected_text(picked)
+                                .show_ui(ui, |ui| {
+                                    for (choice, option) in options.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(current as usize == choice, *option)
+                                            .clicked()
+                                        {
+                                            value = choice as f32;
+                                        }
                                     }
-                                }
-                            });
+                                });
                         }
                         None => {
                             theme::number_field(ui, &mut value, 0.01);
@@ -6996,7 +6978,11 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
     });
     let mut any_output = false;
     for kind in [Kind::OutputP, Kind::OutputV, Kind::OutputN, Kind::OutputCd] {
-        for node in graph.nodes.iter().filter(|node| node.kind_of() == Some(kind)) {
+        for node in graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind_of() == Some(kind))
+        {
             any_output = true;
             let attribute = kind.label().trim_start_matches("Output ");
             let source = match node.input(0) {
@@ -8125,8 +8111,7 @@ mod tests {
 
         let camera = graph.add_node(NodeKind::Camera, [180.0, 0.0]);
         assert_eq!(graph.display, Some(torus));
-        let composed =
-            resolve_scene(&mut cache, &mut graph, 1.0).expect("torus plus camera gizmo");
+        let composed = resolve_scene(&mut cache, &mut graph, 1.0).expect("torus plus camera gizmo");
         assert!(composed.point_count() > torus_points);
 
         graph.active_camera = Some(camera);
@@ -8326,7 +8311,10 @@ mod tests {
             orbit_rebuilds,
             mesh.hits,
         );
-        assert_eq!(graph.evaluate_runs, 1, "graph is evaluated once, not every frame");
+        assert_eq!(
+            graph.evaluate_runs, 1,
+            "graph is evaluated once, not every frame"
+        );
         assert_eq!(graph.evaluate_hits, (FRAMES * 2 - 1) as u64);
         assert_eq!(cache.builds, 1, "scene geometry is built once");
         assert_eq!(cache.hits, (FRAMES * 2 - 1) as u64);

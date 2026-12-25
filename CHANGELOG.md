@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0] - 2026-12-25
+
+Stream 0.4.0 makes the browser build much smaller, cuts per-frame preparation
+time, and adds VEX scripting to the POP network. Changes since v0.3.1
+(`4ca3b81..d08f605`).
+
+### Browser build size
+
+- The browser wasm is 2.74 MB gzipped, down from 9.54 MB in v0.3.1. Raw
+  `stream_bg.wasm` is 6.47 MB, down from 20.8 MB. The UI fonts are subset to the
+  glyphs the app uses, and the release profile uses size optimisation.
+
+### Performance
+
+- Per-frame preparation time fell from 54.1 ms to 1.37 ms in the headless
+  per-frame prep benchmark (200-row Grid, 40,401 points, plus a Light). Cached
+  viewport geometry, vertex and index buffers, and graph preparation work;
+  MSAA is selectable (Off, 2x, 4x).
+- Browser startup and orbit timing on the software-rendered test VM stayed
+  within run-to-run noise; the measured gain is the per-frame prep test.
+
+### VEX in particles
+
+- POP Wrangle: a new POP chain node runs a VEX snippet over every particle with
+  `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`,
+  with a group filter. Compile and runtime errors leave particles unchanged
+  and show in the POP pane.
+- POP VOP network node: a small typed node graph inside the POP chain with
+  input nodes for P, v, N, Cd, age, life and mass, Math, Noise, Mix and Ramp
+  nodes, and output nodes for P, v, N and Cd. It compiles to VEX and runs
+  through the same path as the POP Wrangle, saves with the scene file, and
+  starts with a Noise into Ramp into Cd example graph.
+
 ## [0.3.1] - 2026-12-24
 
 ### Added

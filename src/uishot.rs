@@ -448,8 +448,20 @@ mod tests {
     #[test]
     fn every_pane_draws_at_two_sizes() {
         let panes = [
-            "sop", "dop", "pop", "pop-wrangle", "pop-vop", "fem", "vop", "chop", "lop", "cop",
-            "mat", "top", "viewport", "main",
+            "sop",
+            "dop",
+            "pop",
+            "pop-wrangle",
+            "pop-vop",
+            "fem",
+            "vop",
+            "chop",
+            "lop",
+            "cop",
+            "mat",
+            "top",
+            "viewport",
+            "main",
         ];
         for (index, name) in panes.iter().enumerate() {
             for (width, height) in [(1440, 900), (800, 600)] {

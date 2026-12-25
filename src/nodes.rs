@@ -3734,10 +3734,7 @@ for point in geo.points():
                 boolean("Write", false),
                 int("Frame", 1, 1, 100000),
                 boolean("Wrangle", false),
-                text(
-                    "VEXpression",
-                    "@P.y += 0.5; @v = @v * 0.96;",
-                ),
+                text("VEXpression", "@P.y += 0.5; @v = @v * 0.96;"),
                 choice("Wrangle group", 0, &["All", "Group 0", "Group 1"]),
                 boolean("VOP network", false),
                 text("VOP graph", &crate::pop_vop::default_graph_text()),

@@ -83,10 +83,11 @@ The tag push runs the release workflow, which:
 2. packages each binary with `README.md`, `LICENSE`, `THIRD_PARTY.md`,
    `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASING.md`, the
    README images, the Pretendard OFL text and a `SHA256SUMS.txt`;
-3. adds source archives from `git archive`;
-4. writes a combined `SHA256SUMS.txt`; and
-5. creates the GitHub Release with notes from `tools/release-notes.sh`, listing
-   only the archives that were actually built.
+3. adds the standalone Windows executable `Stream-<version>-windows-x64.exe`;
+4. adds source archives from `git archive`;
+5. writes a combined `SHA256SUMS.txt`; and
+6. creates the GitHub Release with notes from `tools/release-notes.sh`, listing
+   the archives and the standalone exe when they were actually built.
 
 CI and the release workflow pin Rust 1.100.1 and pin every action to a commit
 SHA. Dependabot proposes updates for the actions.

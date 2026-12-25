@@ -1035,7 +1035,11 @@ pub struct ViewportResources {
 }
 
 impl ViewportResources {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, sample_count: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Self {
         let sample_count = if sample_count.is_power_of_two() {
             sample_count.clamp(1, 4)
         } else {
@@ -1576,10 +1580,7 @@ impl ViewportResources {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target.msaa_view.as_ref().unwrap_or(&target.resolve_view),
                 depth_slice: None,
-                resolve_target: target
-                    .msaa_view
-                    .as_ref()
-                    .map(|_| &target.resolve_view),
+                resolve_target: target.msaa_view.as_ref().map(|_| &target.resolve_view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(if crate::theme::dark() {
                         wgpu::Color {

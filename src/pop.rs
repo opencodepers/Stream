@@ -515,8 +515,7 @@ impl Network {
         if state.particles.is_empty() {
             return;
         }
-        let code = crate::pop_vop::Graph::parse(&settings.graph)
-            .and_then(|graph| graph.compile());
+        let code = crate::pop_vop::Graph::parse(&settings.graph).and_then(|graph| graph.compile());
         match code {
             Ok(code) => self.run_particle_vex(state, frame, &code, settings.group),
             Err(error) => {
@@ -527,13 +526,7 @@ impl Network {
         }
     }
 
-    fn run_particle_vex(
-        &self,
-        state: &mut PopState,
-        frame: i32,
-        code: &str,
-        group: GroupFilter,
-    ) {
+    fn run_particle_vex(&self, state: &mut PopState, frame: i32, code: &str, group: GroupFilter) {
         WRANGLE_ERROR.with(|slot| *slot.borrow_mut() = None);
         if code.trim().is_empty() || state.particles.is_empty() {
             return;
@@ -561,7 +554,11 @@ impl Network {
             if let Some(color) = result.colors.get(index).filter(|color| color.is_finite()) {
                 particle.color = *color;
             }
-            if let Some(normal) = result.normals.get(index).filter(|normal| normal.is_finite()) {
+            if let Some(normal) = result
+                .normals
+                .get(index)
+                .filter(|normal| normal.is_finite())
+            {
                 particle.normal = *normal;
             }
             if let Some(velocity) = result
@@ -1235,7 +1232,10 @@ mod tests {
         let state = cook(&network, &source_grid(), &Geometry::new(), 2)
             .expect("cook")
             .state;
-        assert!(!state.particles.is_empty(), "the wrangle test needs particles");
+        assert!(
+            !state.particles.is_empty(),
+            "the wrangle test needs particles"
+        );
         for particle in &state.particles {
             assert!(
                 particle.position.y > 11.9,
@@ -1379,7 +1379,10 @@ mod tests {
         overrides.push((P_VOP_GRAPH, Value::Text(graph.to_text())));
         let vop_state = run(&overrides, 2);
         assert_eq!(vop_state.particles.len(), base.particles.len());
-        assert!(vop_state.particles.len() >= 2, "the VOP test needs particles");
+        assert!(
+            vop_state.particles.len() >= 2,
+            "the VOP test needs particles"
+        );
         for (before, after) in base.particles.iter().zip(vop_state.particles.iter()) {
             let delta = after.position - before.position;
             assert!(
@@ -1454,7 +1457,9 @@ mod tests {
         let vop_state = run(&overrides, 2);
         let vop_error = WRANGLE_ERROR.with(|error| error.borrow().clone());
         assert!(
-            vop_error.as_deref().is_some_and(|text| text.contains("division by zero")),
+            vop_error
+                .as_deref()
+                .is_some_and(|text| text.contains("division by zero")),
             "the VOP error reaches the POP pane: {vop_error:?}"
         );
         assert_eq!(
@@ -1496,8 +1501,7 @@ mod tests {
         let text = scene
             .to_scene_json(&crate::anim::Playback::default())
             .expect("scene json");
-        let (mut reloaded, _) =
-            crate::graph::Graph::from_scene_json(&text).expect("scene parses");
+        let (mut reloaded, _) = crate::graph::Graph::from_scene_json(&text).expect("scene parses");
         reloaded.set_frame(2.0);
         let second = reloaded.evaluate().expect("reloaded scene cook");
         assert_eq!(first.positions, second.positions);

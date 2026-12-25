@@ -186,9 +186,7 @@ impl Kind {
     pub fn fixed_output(self) -> Option<Socket> {
         match self {
             Kind::InputP | Kind::InputV | Kind::InputN | Kind::InputCd => Some(Socket::Vector),
-            Kind::InputAge | Kind::InputLife | Kind::InputMass | Kind::Noise => {
-                Some(Socket::Float)
-            }
+            Kind::InputAge | Kind::InputLife | Kind::InputMass | Kind::Noise => Some(Socket::Float),
             Kind::Mix | Kind::Ramp => Some(Socket::Vector),
             Kind::Math => None,
             Kind::OutputP | Kind::OutputV | Kind::OutputN | Kind::OutputCd => None,
@@ -480,10 +478,7 @@ impl Graph {
                         }
                     }
                     None if kind.is_output() => {
-                        return Err(format!(
-                            "VOP Network output {} has no input",
-                            kind.label()
-                        ));
+                        return Err(format!("VOP Network output {} has no input", kind.label()));
                     }
                     None => {}
                 }
@@ -521,9 +516,7 @@ impl Graph {
                     };
                     let a = input(0, "0.0");
                     let b = input(1, "0.0");
-                    code.push_str(&format!(
-                        "{output} vop_{id} = {a} {symbol} {b};\n"
-                    ));
+                    code.push_str(&format!("{output} vop_{id} = {a} {symbol} {b};\n"));
                 }
                 Kind::Noise => {
                     let p = input(0, "@P");
@@ -557,10 +550,7 @@ impl Graph {
                     };
                     let scaled = format!("vop_t{id}");
                     code.push_str(&format!("float {scaled} = clamp({t}, 0.0, 1.0);\n"));
-                    code.push_str(&format!(
-                        "vector vop_{id} = {};\n",
-                        colour(0)
-                    ));
+                    code.push_str(&format!("vector vop_{id} = {};\n", colour(0)));
                     for index in 1..4 {
                         let low = number(stop(index - 1));
                         let high = number(stop(index));

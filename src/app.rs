@@ -3279,7 +3279,7 @@ fn help_contents(ui: &mut egui::Ui) {
         crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
         ui.add_space(3.0);
         ui.label(
-            RichText::new("Stream")
+            RichText::new(format!("Stream {}", env!("CARGO_PKG_VERSION")))
                 .font(theme::bold(15.0))
                 .color(theme::text_primary()),
         );
@@ -4264,8 +4264,18 @@ impl App {
     pub fn docs(what: &str) -> Option<Self> {
         if !matches!(
             what,
-            "sop" | "dop" | "pop" | "pop-wrangle" | "pop-vop" | "fem" | "vop" | "chop" | "lop"
-                | "cop" | "mat" | "top"
+            "sop"
+                | "dop"
+                | "pop"
+                | "pop-wrangle"
+                | "pop-vop"
+                | "fem"
+                | "vop"
+                | "chop"
+                | "lop"
+                | "cop"
+                | "mat"
+                | "top"
         ) {
             return None;
         }
@@ -4358,14 +4368,30 @@ impl App {
                 docs_set(&mut app.graph, emitter, 1, Value::Int(18));
                 let spray = docs_add(&mut app.graph, "spray", NodeKind::PopNetwork, [250.0, 0.0]);
                 docs_set(&mut app.graph, spray, crate::pop::P_FRAME, Value::Int(24));
-                docs_set(&mut app.graph, spray, 3, Value::Float(if special { 10.0 } else { 60.0 }));
-                docs_set(&mut app.graph, spray, 4, Value::Float(if special { 5.0 } else { 1.0 }));
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    3,
+                    Value::Float(if special { 10.0 } else { 60.0 }),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    4,
+                    Value::Float(if special { 5.0 } else { 1.0 }),
+                );
                 docs_set(&mut app.graph, spray, 8, Value::Float(0.045));
                 docs_set(
                     &mut app.graph,
                     spray,
                     11,
-                    Value::Float(if vop { 0.0 } else if wrangle { 1.0 } else { 1.8 }),
+                    Value::Float(if vop {
+                        0.0
+                    } else if wrangle {
+                        1.0
+                    } else {
+                        1.8
+                    }),
                 );
                 docs_set(
                     &mut app.graph,
@@ -4375,8 +4401,18 @@ impl App {
                 );
                 if special {
                     // Keep the chain short so the node section is in view.
-                    docs_set(&mut app.graph, spray, crate::pop::P_FORCE_ON, Value::Bool(false));
-                    docs_set(&mut app.graph, spray, crate::pop::P_AGE_ON, Value::Bool(false));
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_FORCE_ON,
+                        Value::Bool(false),
+                    );
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_AGE_ON,
+                        Value::Bool(false),
+                    );
                 }
                 if vop {
                     use crate::pop_vop::{Graph as VopGraph, Kind, Node};
@@ -4426,7 +4462,12 @@ impl App {
                             },
                         ],
                     };
-                    docs_set(&mut app.graph, spray, crate::pop::P_VOP_ON, Value::Bool(true));
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_VOP_ON,
+                        Value::Bool(true),
+                    );
                     docs_set(
                         &mut app.graph,
                         spray,
@@ -4436,12 +4477,37 @@ impl App {
                 }
                 if wrangle {
                     // Keep the chain short so the Wrangle section is in view.
-                    docs_set(&mut app.graph, spray, crate::pop::P_FORCE_ON, Value::Bool(false));
-                    docs_set(&mut app.graph, spray, crate::pop::P_AGE_ON, Value::Bool(false));
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_FORCE_ON,
+                        Value::Bool(false),
+                    );
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_AGE_ON,
+                        Value::Bool(false),
+                    );
                     // Keep the chain short so the Wrangle section is in view.
-                    docs_set(&mut app.graph, spray, crate::pop::P_FORCE_ON, Value::Bool(false));
-                    docs_set(&mut app.graph, spray, crate::pop::P_AGE_ON, Value::Bool(false));
-                    docs_set(&mut app.graph, spray, crate::pop::P_WRANGLE_ON, Value::Bool(true));
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_FORCE_ON,
+                        Value::Bool(false),
+                    );
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_AGE_ON,
+                        Value::Bool(false),
+                    );
+                    docs_set(
+                        &mut app.graph,
+                        spray,
+                        crate::pop::P_WRANGLE_ON,
+                        Value::Bool(true),
+                    );
                     docs_set(
                         &mut app.graph,
                         spray,

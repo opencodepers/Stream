@@ -86,6 +86,13 @@ for archive in "$assets"/Stream-"$version"-*.zip; do
   add_archive "$archive"
 done
 
+standalone_exe=0
+if [ -f "$assets/Stream-$version-windows-x64.exe" ]; then
+  standalone_exe=1
+  rows="$rows| Windows 10/11 (x64), single exe | \`Stream-$version-windows-x64.exe\` | Download and launch \`Stream.exe\` |
+"
+fi
+
 if [ -z "$rows" ]; then
   echo "no Stream-$version-* archives in $assets" >&2
   exit 1
@@ -118,6 +125,10 @@ Each binary archive includes \`SHA256SUMS.txt\`, the bundled font license at
 \`assets/Pretendard-OFL.txt\`, and the README with its images. The combined
 checksum list for every release asset is attached as \`SHA256SUMS.txt\`.
 EOF
+
+if [ "$standalone_exe" = 1 ]; then
+  printf '\nThe Windows `Stream.exe` is also attached on its own as `Stream-%s-windows-x64.exe`\nbeside the source zip.\n' "$version"
+fi
 
 if [ -n "$sources" ]; then
   printf '\nThe tagged source is attached as %s.\n' "$sources"

@@ -103,11 +103,11 @@ mod panes;
 mod png;
 #[path = "../src/pop.rs"]
 mod pop;
-#[path = "../src/pop_vop.rs"]
-mod pop_vop;
 #[cfg(test)]
 #[path = "../src/pop_scenarios.rs"]
 mod pop_scenarios;
+#[path = "../src/pop_vop.rs"]
+mod pop_vop;
 #[path = "../src/python.rs"]
 mod python;
 #[path = "../src/render.rs"]

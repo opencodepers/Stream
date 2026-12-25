@@ -567,7 +567,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1580.0, 950.0])
             .with_min_inner_size([1280.0, 680.0])
-            .with_title("Stream")
+            .with_title(format!("Stream {}", env!("CARGO_PKG_VERSION")))
             .with_app_id("Stream")
             .with_icon(std::sync::Arc::new(logo::icon_data(64))),
         renderer: eframe::Renderer::Wgpu,
@@ -2376,7 +2376,7 @@ fn run_mcp() -> Result<(), String> {
         let (result, error) = match method {
             "initialize" => (
                 Some(
-                    serde_json::json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stream","version":"0.2.0"}}),
+                    serde_json::json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stream","version": env!("CARGO_PKG_VERSION")}}),
                 ),
                 None,
             ),
