@@ -995,7 +995,7 @@ class Geometry:
     def _shape_mesh(self, points):
         if points is None:
             size = 14.0
-            rows = 40
+            rows = 10
             positions = []
             for j in range(rows + 1):
                 for i in range(rows + 1):

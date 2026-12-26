@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Logical polygons from every SOP
+
+- **Generator SOPs output polygons:** Grid, Box, Sphere, Torus, Tube, Cone, Circle, Capsule, Platonic Solid, Line, Path and Add write logical polygon, n-gon and polyline primitives. A default Grid is 100 quads with 121 points, a default Box is 6 quads, and a default Sphere is 720 quads plus 80 pole triangles. Dodecahedron outputs 12 pentagons, and the Platonic Solid default is the Tetrahedron (4 triangles).
+- **Topology modifiers keep polygons:** Subdivide keeps a quad grid all quads (400 quads from the default Grid) and uses the existing four-triangle rule for triangles; Smooth preserves topology; PolyBevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft and Skin keep or produce logical polygons. Triangulate is a new SOP that deliberately turns each polygon into independent triangles, two per quad.
+- **Consistent everywhere:** SOP-made polygon counts agree in HOM, VEX `primnum`/`nprims`/`primpoints()`, group fields, viewport picking, the headless renderer and scene JSON. Old scenes without topology still load as triangle primitives exactly as before. `tests/sop_quads.rs` proves the default Grid and Box counts, the Sphere quad and pole counts, Subdivide staying quads, Triangulate making 200 triangles from the Grid, and VEX visiting each SOP-made quad once.
+- **Docs and shots:** `docs/PYTHON.md` gains a table of default polygon counts for every generator SOP; `README.md`, `docs/PARITY.md` and `CHANGELOG.md` are updated. `docs/shots/sop-quads/` holds `build_scene.py`, `scene.json`, 1440x900 and 1280x800 UI shots and `headless.png` showing Grid, Box and Subdivide together with Geometry Detail reading 586 points and 506 polygon primitives.
+
 ### Logical polygons, generic createPrim and Python groups
 
 - **Polygons stay polygons:** Python-built quads and n-gons keep their logical topology in HOM, scene JSON, the viewport, the headless renderer and VEX. `primnum` and `nprims` count logical polygons, `primpoints()` and `primverts()` return the polygon's own points and vertices, and VEX primitive runs execute once per polygon. The GPU and headless renderers triangulate at draw time, keeping a triangle-to-polygon map for viewport picking and `prim` attributes. Polylines and points stay non-triangle primitives, and the scene JSON keys old scenes use keep their shape.

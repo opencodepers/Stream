@@ -49,6 +49,8 @@ pub enum NodeKind {
     Color,
     Normal,
     Subdivide,
+    /// Turn every logical polygon into independent triangle primitives.
+    Triangulate,
     Smooth,
     Mirror,
     Attribute,
@@ -398,7 +400,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 259] = [
+    pub const PRIMARY: [NodeKind; 260] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -422,6 +424,7 @@ impl NodeKind {
         NodeKind::Color,
         NodeKind::Normal,
         NodeKind::Subdivide,
+        NodeKind::Triangulate,
         NodeKind::Smooth,
         NodeKind::Mirror,
         NodeKind::Attribute,
@@ -695,6 +698,7 @@ impl NodeKind {
             NodeKind::Color => "Color",
             NodeKind::Normal => "Normal",
             NodeKind::Subdivide => "Subdivide",
+            NodeKind::Triangulate => "Triangulate",
             NodeKind::Smooth => "Smooth",
             NodeKind::Mirror => "Mirror",
             NodeKind::Attribute => "Attribute",
@@ -1092,6 +1096,7 @@ impl NodeKind {
             | NodeKind::Color
             | NodeKind::Normal
             | NodeKind::Subdivide
+            | NodeKind::Triangulate
             | NodeKind::Smooth
             | NodeKind::Mirror
             | NodeKind::Attribute
@@ -2703,6 +2708,13 @@ fn eval_normal(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     out
 }
 
+fn eval_triangulate(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    geometry::triangulate(geometry)
+}
+
 fn eval_subdivide(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 iterations, 1 smooth
     let Some(geometry) = primary(inputs) else {
@@ -3627,7 +3639,7 @@ fn build_defs() -> Vec<NodeDef> {
             category: Category::Generator,
             params: vec![
                 vector("Size", Vec3::new(1.6, 1.6, 1.6)),
-                int("Divisions", 24, 1, 64),
+                int("Divisions", 1, 1, 64),
             ],
             eval: eval_box,
         },
@@ -3645,7 +3657,7 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::Grid,
             label: "Grid",
             category: Category::Generator,
-            params: vec![vec2("Size", Vec2::new(14.0, 14.0)), int("Rows", 40, 1, 256)],
+            params: vec![vec2("Size", Vec2::new(14.0, 14.0)), int("Rows", 10, 1, 256)],
             eval: eval_grid,
         },
         NodeDef {
@@ -4459,7 +4471,7 @@ for point in geo.points():
             label: "Platonic Solid",
             category: Category::Generator,
             params: vec![
-                choice("Shape", 4, &PLATONIC_SHAPES),
+                choice("Shape", 0, &PLATONIC_SHAPES),
                 float("Radius", 1.0, 0.01, 20.0),
             ],
             eval: eval_platonic,
@@ -4699,6 +4711,13 @@ for point in geo.points():
             category: Category::Modifier,
             params: vec![int("Iterations", 1, 1, 3), boolean("Smooth normals", true)],
             eval: eval_subdivide,
+        },
+        NodeDef {
+            kind: NodeKind::Triangulate,
+            label: "Triangulate",
+            category: Category::Modifier,
+            params: Vec::new(),
+            eval: eval_triangulate,
         },
         NodeDef {
             kind: NodeKind::Smooth,
@@ -7416,17 +7435,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_559_kinds_and_555_geometry_sops() {
+    fn the_library_has_560_kinds_and_556_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 559);
-        assert_eq!(NodeKind::PRIMARY.len(), 259);
+        assert_eq!(all.len(), 560);
+        assert_eq!(NodeKind::PRIMARY.len(), 260);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            555
+            556
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 559, "node labels must be unique");
+        assert_eq!(labels.len(), 560, "node labels must be unique");
     }
 
     #[test]

@@ -425,8 +425,9 @@ const MODEL: [ShelfTool; 14] = [
     tool("Bezier Surface", Icon::Grid, NodeKind::BezierSurface),
 ];
 
-const POLYGONS: [ShelfTool; 12] = [
+const POLYGONS: [ShelfTool; 13] = [
     tool("Subdivide", Icon::Grid, NodeKind::Subdivide),
+    tool("Triangulate", Icon::Grid, NodeKind::Triangulate),
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
     tool("Blast", Icon::Close, NodeKind::Blast),
     tool("Normal", Icon::Line, NodeKind::Normal),
@@ -585,7 +586,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 259] = [
+const NEW: [ShelfTool; 260] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -609,6 +610,7 @@ const NEW: [ShelfTool; 259] = [
     tool("Color", Icon::Material, NodeKind::Color),
     tool("Normal", Icon::Line, NodeKind::Normal),
     tool("Subdivide", Icon::Grid, NodeKind::Subdivide),
+    tool("Triangulate", Icon::Grid, NodeKind::Triangulate),
     tool("Smooth", Icon::Shaded, NodeKind::Smooth),
     tool("Mirror", Icon::Frame, NodeKind::Mirror),
     tool("Attribute", Icon::Tree, NodeKind::Attribute),
@@ -1009,6 +1011,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Color => Icon::Material,
         NodeKind::Normal => Icon::Line,
         NodeKind::Subdivide => Icon::Grid,
+        NodeKind::Triangulate => Icon::Grid,
         NodeKind::Smooth => Icon::Shaded,
         NodeKind::Mirror => Icon::Frame,
         NodeKind::Attribute => Icon::Tree,

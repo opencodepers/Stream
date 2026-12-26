@@ -611,6 +611,105 @@ impl Geometry {
         self.indices.extend_from_slice(&[a, b, c]);
     }
 
+    /// Make sure the topology sidecar describes every triangle already in the
+    /// stream. Existing triangle soup becomes one polygon primitive per
+    /// triangle; a valid polygon topology is left alone.
+    pub fn ensure_topology(&mut self) {
+        if self.topology.is_some() && self.active_topology().is_some() {
+            return;
+        }
+        let mut prims = Vec::with_capacity(self.tri_count());
+        for tri in self.indices.chunks_exact(3) {
+            prims.push(TopologyPrim {
+                kind: "polygon".to_string(),
+                points: vec![tri[0], tri[1], tri[2]],
+                triangles: Vec::new(),
+            });
+        }
+        self.topology = Some(Topology { prims });
+    }
+
+    /// Logical polygon point rings for the whole stream. Composite
+    /// primitives and triangle soup contribute one triangle face per render
+    /// triangle.
+    pub fn logical_polygons(&self) -> Vec<Vec<u32>> {
+        if let Some(topology) = self.active_topology() {
+            let mut faces = Vec::new();
+            for record in &topology.prims {
+                if record.triangles.is_empty()
+                    && !record.is_polyline()
+                    && record.kind != "point"
+                    && record.points.len() >= 3
+                {
+                    faces.push(record.points.clone());
+                } else {
+                    for tri in record.render_triangles() {
+                        faces.push(tri.to_vec());
+                    }
+                }
+            }
+            return faces;
+        }
+        self.indices
+            .chunks_exact(3)
+            .map(|tri| tri.to_vec())
+            .collect()
+    }
+
+    /// Append one logical polygon, fanning its points into render triangles in
+    /// the same order and recording the point ring in the topology sidecar.
+    pub fn add_polygon(&mut self, points: &[u32]) {
+        if points.len() < 3 {
+            return;
+        }
+        self.ensure_topology();
+        for corner in 1..points.len() - 1 {
+            self.add_tri(points[0], points[corner], points[corner + 1]);
+        }
+        if let Some(topology) = self.topology.as_mut() {
+            topology.prims.push(TopologyPrim {
+                kind: "polygon".to_string(),
+                points: points.to_vec(),
+                triangles: Vec::new(),
+            });
+        }
+    }
+
+    /// Append one logical polygon whose render triangles are explicit, such
+    /// as an n-gon cap fanned from a centre point that is not a rim corner.
+    pub fn add_polygon_with_triangles(&mut self, points: &[u32], triangles: &[[u32; 3]]) {
+        if points.len() < 3 {
+            return;
+        }
+        self.ensure_topology();
+        for tri in triangles {
+            self.add_tri(tri[0], tri[1], tri[2]);
+        }
+        if let Some(topology) = self.topology.as_mut() {
+            topology.prims.push(TopologyPrim {
+                kind: "polygon".to_string(),
+                points: points.to_vec(),
+                triangles: triangles.to_vec(),
+            });
+        }
+    }
+
+    /// Replace the topology sidecar with a polygon per point ring. The render
+    /// triangles must already be the fan of each ring in the same order.
+    pub fn set_polygon_topology(&mut self, polygons: &[Vec<u32>]) {
+        self.topology = Some(Topology {
+            prims: polygons
+                .iter()
+                .filter(|points| points.len() >= 3)
+                .map(|points| TopologyPrim {
+                    kind: "polygon".to_string(),
+                    points: points.clone(),
+                    triangles: Vec::new(),
+                })
+                .collect(),
+        });
+    }
+
     /// Axis aligned bounds of all points.
     pub fn bounds(&self) -> Bounds {
         let mut min = Vec3::splat(f32::INFINITY);
@@ -766,6 +865,39 @@ impl Geometry {
     pub fn append(&mut self, other: &Geometry) {
         let point_offset = self.positions.len() as u32;
         let tri_offset = self.tri_count() as u32;
+        self.ensure_topology();
+        let mut own_topology = self.topology.take().unwrap_or_default();
+        let mut other_topology = other.topology.clone().unwrap_or_default();
+        if other
+            .topology
+            .as_ref()
+            .and_then(|_| other.active_topology())
+            .is_none()
+        {
+            other_topology = Topology {
+                prims: other
+                    .indices
+                    .chunks_exact(3)
+                    .map(|tri| TopologyPrim {
+                        kind: "polygon".to_string(),
+                        points: vec![tri[0], tri[1], tri[2]],
+                        triangles: Vec::new(),
+                    })
+                    .collect(),
+            };
+        }
+        for prim in &mut other_topology.prims {
+            for point in &mut prim.points {
+                *point += point_offset;
+            }
+            for tri in &mut prim.triangles {
+                for point in tri.iter_mut() {
+                    *point += point_offset;
+                }
+            }
+        }
+        own_topology.prims.extend(other_topology.prims);
+        self.topology = Some(own_topology);
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.colors.extend_from_slice(&other.colors);
@@ -1037,8 +1169,7 @@ pub fn box_mesh(size: Vec3, divisions: u32) -> Geometry {
                 let b = a + 1;
                 let c = a + stride;
                 let d = c + 1;
-                geo.add_tri(a, b, d);
-                geo.add_tri(a, d, c);
+                geo.add_polygon(&[a, b, d, c]);
             }
         }
     }
@@ -1075,11 +1206,12 @@ pub fn sphere_mesh(radius: f32, subdivisions: u32) -> Geometry {
             // Counter-clockwise seen from outside the sphere. The pole rings
             // collapse to a point, so skip the degenerate half of each quad
             // there instead of feeding zero-area triangles to the GPU.
-            if j > 0 {
-                geo.add_tri(a, b, d);
-            }
-            if j + 1 < rings as u32 {
-                geo.add_tri(a, d, c);
+            if j == 0 {
+                geo.add_polygon(&[a, d, c]);
+            } else if j + 1 == rings as u32 {
+                geo.add_polygon(&[a, b, d]);
+            } else {
+                geo.add_polygon(&[a, b, d, c]);
             }
         }
     }
@@ -1107,8 +1239,7 @@ pub fn grid_mesh(size: Vec2, rows: u32) -> Geometry {
             let b = a + 1;
             let c = a + stride;
             let d = c + 1;
-            geo.add_tri(a, c, d);
-            geo.add_tri(a, d, b);
+            geo.add_polygon(&[a, c, d, b]);
         }
     }
     geo
@@ -1147,8 +1278,7 @@ pub fn torus_mesh(radius: f32, tube: f32, segments: u32, sides: u32) -> Geometry
             let d = c + 1;
             // The surface normal points away from the tube centre, which is
             // the `a -> b -> d -> c` winding (the old order faced inward).
-            geo.add_tri(a, b, d);
-            geo.add_tri(a, d, c);
+            geo.add_polygon(&[a, b, d, c]);
         }
     }
     geo
@@ -1182,8 +1312,7 @@ pub fn tube_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometr
         let b = ((i + 1) % segments) as u32;
         let c = a + segments as u32;
         let d = b + segments as u32;
-        geo.add_tri(a, c, d);
-        geo.add_tri(a, d, b);
+        geo.add_polygon(&[a, c, d, b]);
     }
 
     if caps {
@@ -1211,16 +1340,24 @@ pub fn tube_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometr
                 1.0,
             );
         }
-        for i in 0..segments {
-            let a = i as u32;
-            let b = ((i + 1) % segments) as u32;
-            let top_a = top_base + a;
-            let top_b = top_base + b;
-            let bottom_a = bottom_base + a;
-            let bottom_b = bottom_base + b;
-            geo.add_tri(top, top_b, top_a);
-            geo.add_tri(bottom, bottom_a, bottom_b);
-        }
+        let top_rim: Vec<u32> = (top_base..top_base + segments as u32).collect();
+        let top_tris: Vec<[u32; 3]> = (0..segments)
+            .map(|i| {
+                let a = i as u32;
+                let b = ((i + 1) % segments) as u32;
+                [top, top_base + b, top_base + a]
+            })
+            .collect();
+        geo.add_polygon_with_triangles(&top_rim, &top_tris);
+        let bottom_rim: Vec<u32> = (bottom_base..bottom_base + segments as u32).collect();
+        let bottom_tris: Vec<[u32; 3]> = (0..segments)
+            .map(|i| {
+                let a = i as u32;
+                let b = ((i + 1) % segments) as u32;
+                [bottom, bottom_base + a, bottom_base + b]
+            })
+            .collect();
+        geo.add_polygon_with_triangles(&bottom_rim, &bottom_tris);
     }
     geo
 }
@@ -1250,7 +1387,7 @@ pub fn cone_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometr
     for i in 0..segments {
         let a = base + i as u32;
         let b = base + ((i + 1) % segments) as u32;
-        geo.add_tri(apex, b, a);
+        geo.add_polygon(&[apex, b, a]);
     }
 
     if caps {
@@ -1266,11 +1403,15 @@ pub fn cone_mesh(radius: f32, height: f32, segments: u32, caps: bool) -> Geometr
                 1.0,
             );
         }
-        for i in 0..segments {
-            let a = cap_base + i as u32;
-            let b = cap_base + ((i + 1) % segments) as u32;
-            geo.add_tri(center, a, b);
-        }
+        let rim: Vec<u32> = (cap_base..cap_base + segments as u32).collect();
+        let tris: Vec<[u32; 3]> = (0..segments)
+            .map(|i| {
+                let a = cap_base + i as u32;
+                let b = cap_base + ((i + 1) % segments) as u32;
+                [center, a, b]
+            })
+            .collect();
+        geo.add_polygon_with_triangles(&rim, &tris);
     }
     geo
 }
@@ -1292,11 +1433,15 @@ pub fn circle_mesh(radius: f32, segments: u32) -> Geometry {
             1.0,
         );
     }
-    for i in 0..segments {
-        let a = 1 + i as u32;
-        let b = 1 + ((i + 1) % segments) as u32;
-        geo.add_tri(center, b, a);
-    }
+    let rim: Vec<u32> = (1..=segments as u32).collect();
+    let tris: Vec<[u32; 3]> = (0..segments)
+        .map(|i| {
+            let a = 1 + i as u32;
+            let b = 1 + ((i + 1) % segments) as u32;
+            [center, b, a]
+        })
+        .collect();
+    geo.add_polygon_with_triangles(&rim, &tris);
     geo
 }
 
@@ -1311,6 +1456,13 @@ pub fn line_points(length: f32, points: u32) -> Geometry {
         let x = (i as f32 / (count - 1) as f32 - 0.5) * length;
         geo.add_point(Vec3::new(x, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0);
     }
+    geo.topology = Some(Topology {
+        prims: vec![TopologyPrim {
+            kind: "polyline".to_string(),
+            points: (0..count as u32).collect(),
+            triangles: Vec::new(),
+        }],
+    });
     geo
 }
 
@@ -1413,6 +1565,13 @@ pub fn path_points(points: &[Vec3], smooth: bool, divisions: u32, closed: bool) 
     if !duplicate {
         geo.add_point(last, Vec3::Y, Vec3::ONE, 1.0);
     }
+    geo.topology = Some(Topology {
+        prims: vec![TopologyPrim {
+            kind: "polyline".to_string(),
+            points: (0..geo.point_count() as u32).collect(),
+            triangles: Vec::new(),
+        }],
+    });
     geo
 }
 
@@ -1788,8 +1947,7 @@ pub fn capsule_mesh(radius: f32, height: f32, segments: usize) -> Geometry {
         let (bottom, top) = (&pair[0], &pair[1]);
         for step in 0..segments {
             let next = (step + 1) % segments;
-            geo.add_tri(bottom[step], top[step], bottom[next]);
-            geo.add_tri(bottom[next], top[step], top[next]);
+            geo.add_polygon(&[bottom[step], top[step], top[next], bottom[next]]);
         }
     }
     let first = latitudes.first().cloned().unwrap_or_default();
@@ -1802,12 +1960,12 @@ pub fn capsule_mesh(radius: f32, height: f32, segments: usize) -> Geometry {
     );
     for step in 0..first.len() {
         let next = (step + 1) % first.len();
-        geo.add_tri(bottom, first[step], first[next]);
+        geo.add_polygon(&[bottom, first[step], first[next]]);
     }
     let top = geo.add_point(Vec3::new(0.0, half + radius, 0.0), Vec3::Y, Vec3::ONE, 1.0);
     for step in 0..last.len() {
         let next = (step + 1) % last.len();
-        geo.add_tri(top, last[next], last[step]);
+        geo.add_polygon(&[top, last[next], last[step]]);
     }
     geo
 }
@@ -1832,9 +1990,7 @@ pub fn add_mesh(text: &str, polygon: bool) -> Geometry {
         points.push(geo.add_point(Vec3::from_slice(triple), Vec3::Y, Vec3::ONE, 1.0));
     }
     if polygon && points.len() >= 3 {
-        for corner in 1..points.len() - 1 {
-            geo.add_tri(points[0], points[corner], points[corner + 1]);
-        }
+        geo.add_polygon(&points);
         geo.compute_normals();
     }
     geo
@@ -1891,85 +2047,100 @@ pub fn clean(geo: &Geometry, tolerance: f32, unused: bool) -> Geometry {
     out
 }
 
-/// Extrude the faces whose three points are all in `spec` along their
-/// normals by `distance`, the PolyExtrude SOP. A face on the boundary of the
-/// selected region gets side walls and a shared interior edge gets none.
+/// Extrude the logical polygons whose points are all in `spec` along their
+/// normals by `distance`, the PolyExtrude SOP. Selected faces are lifted and
+/// keep their polygon shape; each boundary edge of the selection gets a quad
+/// side wall, and unselected faces pass through unchanged.
 pub fn poly_extrude(geo: &Geometry, spec: &str, distance: f32) -> Geometry {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     let points = geo.point_count();
     if points == 0 || geo.tri_count() == 0 || distance.abs() < 1e-8 {
         return geo.clone();
     }
-    let mut member = vec![true; points];
-    if !spec.trim().is_empty() {
-        member = vec![false; points];
+    let member = if spec.trim().is_empty() {
+        vec![true; points]
+    } else {
+        let mut member = vec![false; points];
         for index in geo.point_group(spec) {
             if let Some(slot) = member.get_mut(index as usize) {
                 *slot = true;
             }
         }
-    }
+        member
+    };
     let mut source = geo.clone();
     if source.normals.len() != source.positions.len() {
         source.compute_normals();
     }
-    let mut selected: Vec<[u32; 3]> = Vec::new();
-    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
-    for tri in source.indices.chunks_exact(3) {
-        if tri
-            .iter()
-            .any(|index| *index as usize >= points || !member[*index as usize])
-        {
-            continue;
-        }
-        let indices = [tri[0], tri[1], tri[2]];
-        selected.push(indices);
-        for edge in 0..3 {
-            let a = indices[edge];
-            let b = indices[(edge + 1) % 3];
-            *shared.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-        }
-    }
+    let faces = source.logical_polygons();
+    let selected: Vec<usize> = faces
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| {
+            face.len() >= 3
+                && face
+                    .iter()
+                    .all(|index| (*index as usize) < points && member[*index as usize])
+        })
+        .map(|(index, _)| index)
+        .collect();
     if selected.is_empty() {
         return source;
     }
-    // The authored faces are replaced by the lifted cap and its walls, the way
-    // PolyExtrude moves the surface instead of doubling it.
-    let mut out = Geometry::with_capacity(points + points, source.tri_count());
+    let selected_set: HashSet<usize> = selected.iter().copied().collect();
+    let mut shared: HashMap<(u32, u32), u32> = HashMap::new();
+    for &face_index in &selected {
+        let face = &faces[face_index];
+        for corner in 0..face.len() {
+            let a = face[corner];
+            let b = face[(corner + 1) % face.len()];
+            *shared.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+
+    let mut out = Geometry::with_capacity(points * 2, source.tri_count() * 2);
     for point in 0..points {
         let (position, normal, color) = vertex(&source, point);
         let scale = source.pscale.get(point).copied().unwrap_or(1.0);
         out.add_point(position, normal, color, scale);
     }
-    let mut top: Vec<u32> = vec![u32::MAX; points];
-    for point in 0..points {
-        if !member[point] {
-            continue;
+    // Lift points in selected faces along their point normal, sharing the
+    // lifted point between every selected face that uses it.
+    let mut lifted: HashMap<u32, u32> = HashMap::new();
+    for &face_index in &selected {
+        for &point in &faces[face_index] {
+            if lifted.contains_key(&point) {
+                continue;
+            }
+            let normal = source
+                .normals
+                .get(point as usize)
+                .copied()
+                .unwrap_or(Vec3::Y);
+            let position = source.positions[point as usize] + normal * distance;
+            let color = source
+                .colors
+                .get(point as usize)
+                .copied()
+                .unwrap_or(Vec3::ONE);
+            let scale = source.pscale.get(point as usize).copied().unwrap_or(1.0);
+            lifted.insert(point, out.add_point(position, normal, color, scale));
         }
-        let normal = source.normals.get(point).copied().unwrap_or(Vec3::Y);
-        let position = source.positions[point] + normal * distance;
-        let color = source.colors.get(point).copied().unwrap_or(Vec3::ONE);
-        let scale = source.pscale.get(point).copied().unwrap_or(1.0);
-        top[point] = out.add_point(position, normal, color, scale);
     }
-    for tri in source.indices.chunks_exact(3) {
-        if selected
-            .iter()
-            .any(|face| face == &[tri[0], tri[1], tri[2]])
-        {
-            continue;
+    for (face_index, face) in faces.iter().enumerate() {
+        if selected_set.contains(&face_index) {
+            let top: Vec<u32> = face.iter().map(|point| lifted[point]).collect();
+            out.add_polygon(&top);
+        } else {
+            out.add_polygon(face);
         }
-        out.add_tri(tri[0], tri[1], tri[2]);
     }
-    for indices in &selected {
-        let a = top[indices[0] as usize];
-        let b = top[indices[1] as usize];
-        let c = top[indices[2] as usize];
-        out.add_tri(a, b, c);
-        for edge in 0..3 {
-            let first = indices[edge];
-            let second = indices[(edge + 1) % 3];
+    for &face_index in &selected {
+        let face = &faces[face_index];
+        for corner in 0..face.len() {
+            let first = face[corner];
+            let second = face[(corner + 1) % face.len()];
             if shared
                 .get(&(first.min(second), first.max(second)))
                 .copied()
@@ -1978,13 +2149,11 @@ pub fn poly_extrude(geo: &Geometry, spec: &str, distance: f32) -> Geometry {
             {
                 continue;
             }
-            let (first_top, second_top) = (top[first as usize], top[second as usize]);
+            let (first_top, second_top) = (lifted[&first], lifted[&second]);
             if distance >= 0.0 {
-                out.add_tri(first, second, second_top);
-                out.add_tri(first, second_top, first_top);
+                out.add_polygon(&[first, second, second_top, first_top]);
             } else {
-                out.add_tri(second, first, first_top);
-                out.add_tri(second, first_top, second_top);
+                out.add_polygon(&[second, first, first_top, second_top]);
             }
         }
     }
@@ -2035,54 +2204,120 @@ pub fn attrib_blur(geo: &Geometry, name: &str, iterations: i32) -> Geometry {
     out
 }
 
-/// Split every triangle into `(cuts + 1)^2` smaller ones on its edges,
-/// the Divide SOP in its bricker mode.
+/// Split polygons into smaller polygons, the Divide SOP. Triangles use the
+/// barycentric bricker grid; quads use a bilinear grid of quads; larger
+/// n-gons fan from their centre into smaller polygons.
 pub fn divide(geo: &Geometry, cuts: i32) -> Geometry {
     let cuts = cuts.clamp(0, 8) as usize;
     let points = geo.point_count();
     if points == 0 || cuts == 0 {
         return geo.clone();
     }
-    let mut out = Geometry::with_capacity(points, geo.tri_count() * (cuts + 1) * (cuts + 1));
     let steps = cuts + 1;
-    for tri in geo.indices.chunks_exact(3) {
-        let indices = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-        if indices.iter().any(|index| *index >= points) {
+    let mut out = Geometry::with_capacity(points, geo.tri_count() * steps * steps);
+    out.normals = geo.normals.clone();
+    out.colors = geo.colors.clone();
+    out.pscale = geo.pscale.clone();
+    out.attributes = geo.attributes.clone();
+    out.groups = geo.groups.clone();
+    out.detail_attributes = geo.detail_attributes.clone();
+    for face in geo.logical_polygons() {
+        if face.iter().any(|index| *index as usize >= points) {
             continue;
         }
-        // Barycentric grid: row i and column j land at a + (b - a)i + (c - a)j.
-        let (origin, normal, color) = vertex(geo, indices[0]);
-        let (to_b, normal_b, color_b) = vertex(geo, indices[1]);
-        let (to_c, normal_c, color_c) = vertex(geo, indices[2]);
-        let mut grid: Vec<Vec<u32>> = Vec::with_capacity(steps + 1);
-        for row in 0..=steps {
-            let mut line = Vec::with_capacity(steps + 1 - row);
-            for column in 0..=(steps - row) {
-                let i = row as f32 / steps as f32;
-                let j = column as f32 / steps as f32;
-                let a = 1.0 - i - j;
-                let position = origin * a + to_b * i + to_c * j;
-                let normal = (normal * a + normal_b * i + normal_c * j).normalize_or(Vec3::Y);
-                let color = color * a + color_b * i + color_c * j;
-                line.push(out.add_point(position, normal, color, 1.0));
+        if face.len() == 3 {
+            let indices = [face[0] as usize, face[1] as usize, face[2] as usize];
+            let (origin, normal, color) = vertex(geo, indices[0]);
+            let (to_b, normal_b, color_b) = vertex(geo, indices[1]);
+            let (to_c, normal_c, color_c) = vertex(geo, indices[2]);
+            let mut grid: Vec<Vec<u32>> = Vec::with_capacity(steps + 1);
+            for row in 0..=steps {
+                let mut line = Vec::with_capacity(steps + 1 - row);
+                for column in 0..=(steps - row) {
+                    let i = row as f32 / steps as f32;
+                    let j = column as f32 / steps as f32;
+                    let a = 1.0 - i - j;
+                    let position = origin * a + to_b * i + to_c * j;
+                    let normal = (normal * a + normal_b * i + normal_c * j).normalize_or(Vec3::Y);
+                    let color = color * a + color_b * i + color_c * j;
+                    line.push(out.add_point(position, normal, color, 1.0));
+                }
+                grid.push(line);
             }
-            grid.push(line);
-        }
-        for row in 0..steps {
-            for column in 0..grid[row + 1].len().saturating_sub(1) {
-                out.add_tri(
-                    grid[row][column],
-                    grid[row + 1][column],
-                    grid[row][column + 1],
-                );
-                out.add_tri(
-                    grid[row + 1][column],
-                    grid[row + 1][column + 1],
-                    grid[row][column + 1],
-                );
+            for row in 0..steps {
+                for column in 0..grid[row + 1].len().saturating_sub(1) {
+                    out.add_polygon(&[
+                        grid[row][column],
+                        grid[row + 1][column],
+                        grid[row][column + 1],
+                    ]);
+                    out.add_polygon(&[
+                        grid[row + 1][column],
+                        grid[row + 1][column + 1],
+                        grid[row][column + 1],
+                    ]);
+                }
+                let last = grid[row].len() - 2;
+                out.add_polygon(&[grid[row][last], grid[row + 1][last], grid[row][last + 1]]);
             }
-            let last = grid[row].len() - 2;
-            out.add_tri(grid[row][last], grid[row + 1][last], grid[row][last + 1]);
+        } else if face.len() == 4 {
+            let corners = [
+                vertex(geo, face[0] as usize),
+                vertex(geo, face[1] as usize),
+                vertex(geo, face[2] as usize),
+                vertex(geo, face[3] as usize),
+            ];
+            let mut grid: Vec<Vec<u32>> = Vec::with_capacity(steps + 1);
+            for row in 0..=steps {
+                let mut line = Vec::with_capacity(steps + 1);
+                let v = row as f32 / steps as f32;
+                for column in 0..=steps {
+                    let u = column as f32 / steps as f32;
+                    let bottom = corners[0].0.lerp(corners[1].0, u);
+                    let top = corners[3].0.lerp(corners[2].0, u);
+                    let position = bottom.lerp(top, v);
+                    let bottom_n = corners[0].1.lerp(corners[1].1, u);
+                    let top_n = corners[3].1.lerp(corners[2].1, u);
+                    let normal = bottom_n.lerp(top_n, v).normalize_or(Vec3::Y);
+                    let bottom_c = corners[0].2.lerp(corners[1].2, u);
+                    let top_c = corners[3].2.lerp(corners[2].2, u);
+                    let color = bottom_c.lerp(top_c, v);
+                    line.push(out.add_point(position, normal, color, 1.0));
+                }
+                grid.push(line);
+            }
+            for row in 0..steps {
+                for column in 0..steps {
+                    out.add_polygon(&[
+                        grid[row][column],
+                        grid[row][column + 1],
+                        grid[row + 1][column + 1],
+                        grid[row + 1][column],
+                    ]);
+                }
+            }
+        } else {
+            let mut center = Vec3::ZERO;
+            let mut normal = Vec3::ZERO;
+            let mut color = Vec3::ZERO;
+            for point in &face {
+                let (position, point_normal, point_color) = vertex(geo, *point as usize);
+                center += position;
+                normal += point_normal;
+                color += point_color;
+            }
+            let count = face.len() as f32;
+            let center = out.add_point(
+                center / count,
+                normal.normalize_or(Vec3::Y),
+                color / count,
+                1.0,
+            );
+            for corner in 0..face.len() {
+                let a = face[corner];
+                let b = face[(corner + 1) % face.len()];
+                out.add_polygon(&[a, b, center]);
+            }
         }
     }
     out
@@ -2241,10 +2476,13 @@ pub fn poly_cap(geo: &Geometry, spec: &str) -> Geometry {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         let center = out.add_point(centroid, normal, color, 1.0);
-        for corner in 0..loop_points.len() {
-            let next = (corner + 1) % loop_points.len();
-            out.add_tri(center, loop_points[corner], loop_points[next]);
-        }
+        let tris: Vec<[u32; 3]> = (0..loop_points.len())
+            .map(|corner| {
+                let next = (corner + 1) % loop_points.len();
+                [center, loop_points[corner], loop_points[next]]
+            })
+            .collect();
+        out.add_polygon_with_triangles(&loop_points, &tris);
     }
     out
 }
@@ -2753,8 +2991,7 @@ pub fn remesh(geo: &Geometry, voxel: f32) -> Geometry {
                     } else {
                         quad
                     };
-                    out.add_tri(quad[0], quad[1], quad[2]);
-                    out.add_tri(quad[0], quad[2], quad[3]);
+                    out.add_polygon(&quad);
                 }
             }
         }
@@ -2769,7 +3006,11 @@ pub fn remesh(geo: &Geometry, voxel: f32) -> Geometry {
 /// gets Houdini's chamfered silhouette even though the result stays triangles.
 pub fn poly_bevel(geo: &Geometry, distance: f32) -> Geometry {
     let distance = distance.max(0.0);
-    if geo.indices.is_empty() || distance <= f32::EPSILON {
+    if geo.tri_count() == 0 || distance <= f32::EPSILON {
+        return geo.clone();
+    }
+    let faces = geo.logical_polygons();
+    if faces.is_empty() {
         return geo.clone();
     }
     let mut out = Geometry::new();
@@ -2778,78 +3019,71 @@ pub fn poly_bevel(geo: &Geometry, distance: f32) -> Geometry {
     out.colors = geo.colors.clone();
     out.pscale = geo.pscale.clone();
 
-    // Inset index per (face, corner), and the edges each face contributes.
-    let mut inset: Vec<[u32; 3]> = Vec::with_capacity(geo.tri_count());
-    let mut edges: std::collections::HashMap<(u32, u32), Vec<(usize, (u32, u32))>> =
-        Default::default();
-    for (face, tri) in geo.indices.chunks_exact(3).enumerate() {
-        let corners = [tri[0], tri[1], tri[2]];
-        let centroid = (geo.positions[tri[0] as usize]
-            + geo.positions[tri[1] as usize]
-            + geo.positions[tri[2] as usize])
-            / 3.0;
-        let mut ring = [0u32; 3];
-        for (corner, &index) in corners.iter().enumerate() {
-            let to_center = centroid - geo.positions[index as usize];
+    // Inset ring per face, plus the edge each face contributes.
+    let mut lookup: HashMap<(usize, u32), u32> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), Vec<(usize, u32, u32)>> = Default::default();
+    for (face_index, face) in faces.iter().enumerate() {
+        if face.len() < 3
+            || face
+                .iter()
+                .any(|index| *index as usize >= geo.point_count())
+        {
+            continue;
+        }
+        let centroid = face
+            .iter()
+            .map(|index| geo.positions[*index as usize])
+            .sum::<Vec3>()
+            / face.len() as f32;
+        let mut ring = Vec::with_capacity(face.len());
+        for &index in face {
+            let position = geo.positions[index as usize];
+            let to_center = centroid - position;
             let length = to_center.length();
             let factor = if length > f32::EPSILON {
                 (distance / length).min(0.9)
             } else {
                 0.0
             };
-            let position = geo.positions[index as usize] + to_center * factor;
-            ring[corner] = out.add_point(position, geo.normals[index as usize], Vec3::ONE, 1.0);
+            let point = out.add_point(
+                position + to_center * factor,
+                geo.normals.get(index as usize).copied().unwrap_or(Vec3::Y),
+                geo.colors.get(index as usize).copied().unwrap_or(Vec3::ONE),
+                geo.pscale.get(index as usize).copied().unwrap_or(1.0),
+            );
+            ring.push(point);
+            lookup.insert((face_index, index), point);
         }
-        inset.push(ring);
-        for corner in 0..3 {
-            let next = (corner + 1) % 3;
-            let a = corners[corner];
-            let b = corners[next];
+        for corner in 0..face.len() {
+            let a = face[corner];
+            let b = face[(corner + 1) % face.len()];
             let key = if a < b { (a, b) } else { (b, a) };
-            edges.entry(key).or_default().push((face, (a, b)));
+            edges.entry(key).or_default().push((face_index, a, b));
         }
-        out.add_tri(ring[0], ring[1], ring[2]);
+        out.add_polygon(&ring);
     }
 
-    for (face, (a, b)) in &geo
-        .indices
-        .chunks_exact(3)
-        .enumerate()
-        .flat_map(|(face, tri)| {
-            (0..3).map(move |corner| (face, (tri[corner], tri[(corner + 1) % 3])))
-        })
-        .collect::<Vec<_>>()
-    {
-        let key = if a < b { (*a, *b) } else { (*b, *a) };
-        let Some(neighbours) = edges.get(&key) else {
+    for list in edges.values() {
+        let Some(&(face, a, b)) = list.first() else {
             continue;
         };
-        let Some(own) = inset.get(*face) else {
+        let Some(own_a) = lookup.get(&(face, a)).copied() else {
             continue;
         };
-        // Only the first face contributes each shared quad.
-        if neighbours.first().map(|(first, _)| first) != Some(face) {
+        let Some(own_b) = lookup.get(&(face, b)).copied() else {
             continue;
+        };
+        if let Some(&(other, other_a, other_b)) = list.get(1) {
+            let (Some(other_a), Some(other_b)) = (
+                lookup.get(&(other, other_a)).copied(),
+                lookup.get(&(other, other_b)).copied(),
+            ) else {
+                continue;
+            };
+            out.add_polygon(&[own_a, own_b, other_b, other_a]);
+        } else {
+            out.add_polygon(&[a, b, own_b, own_a]);
         }
-        let own_a = inset_corner(*face, *a, &geo.indices, own);
-        let own_b = inset_corner(*face, *b, &geo.indices, own);
-        let quad = match neighbours.get(1) {
-            Some((other, (other_a, other_b))) => {
-                let Some(other_ring) = inset.get(*other) else {
-                    continue;
-                };
-                [
-                    own_a,
-                    own_b,
-                    inset_corner(*other, *other_b, &geo.indices, other_ring),
-                    inset_corner(*other, *other_a, &geo.indices, other_ring),
-                ]
-            }
-            // A boundary edge keeps its outside corner, closing the bevel.
-            None => [*a, *b, own_b, own_a],
-        };
-        out.add_tri(quad[0], quad[1], quad[2]);
-        out.add_tri(quad[0], quad[2], quad[3]);
     }
 
     // New points default their attributes; keep the original columns aligned.
@@ -2867,13 +3101,6 @@ pub fn poly_bevel(geo: &Geometry, distance: f32) -> Geometry {
     out.groups = geo.groups.clone();
     out.compute_normals();
     out
-}
-
-/// The inset point of `corner` on `face`, looked up from its triangle.
-fn inset_corner(face: usize, corner: u32, indices: &[u32], ring: &[u32; 3]) -> u32 {
-    let tri = &indices[face * 3..face * 3 + 3];
-    let slot = tri.iter().position(|index| *index == corner).unwrap_or(0);
-    ring[slot]
 }
 
 /// Dissolve collapses edges shorter than `distance` whose endpoints are in the
@@ -3183,8 +3410,7 @@ pub fn segment_mesh(a: Vec3, b: Vec3, radius: f32, sides: u32) -> Geometry {
         let b0 = start + next;
         let a1 = end + i;
         let b1 = end + next;
-        geo.add_tri(a0, b0, b1);
-        geo.add_tri(a0, b1, a1);
+        geo.add_polygon(&[a0, b0, b1, a1]);
     }
     geo
 }
@@ -3335,6 +3561,77 @@ pub fn platonic_mesh(shape: usize, radius: f32) -> Geometry {
         ),
     };
 
+    // The dodecahedron's 36 triangle faces group into 12 pentagons. Each
+    // pentagon becomes one logical polygon with flat face normal points.
+    if shape == 3 {
+        let points: Vec<Vec3> = vertices
+            .iter()
+            .map(|vertex| vertex.normalize_or_zero() * radius)
+            .collect();
+        let mut groups: Vec<(Vec3, Vec<[u32; 3]>)> = Vec::new();
+        for face in &faces {
+            let (mut a, mut b, mut c) = (face[0], face[1], face[2]);
+            let pa = points[a as usize];
+            let pb = points[b as usize];
+            let pc = points[c as usize];
+            let mut normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+            if normal.dot((pa + pb + pc) / 3.0) < 0.0 {
+                std::mem::swap(&mut b, &mut c);
+                normal = -normal;
+            }
+            if let Some(group) = groups.iter_mut().find(|group| group.0.dot(normal) > 0.999) {
+                group.1.push([a, b, c]);
+            } else {
+                groups.push((normal, vec![[a, b, c]]));
+            }
+        }
+        let mut geo = Geometry::with_capacity(points.len() * 3, faces.len());
+        for (normal, tris) in groups {
+            let mut counts: HashMap<(u32, u32), u32> = HashMap::new();
+            for tri in &tris {
+                for corner in 0..3 {
+                    let a = tri[corner];
+                    let b = tri[(corner + 1) % 3];
+                    *counts.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+            let mut next: HashMap<u32, u32> = HashMap::new();
+            let mut starts: Vec<u32> = Vec::new();
+            for tri in &tris {
+                for corner in 0..3 {
+                    let a = tri[corner];
+                    let b = tri[(corner + 1) % 3];
+                    if counts.get(&(a.min(b), a.max(b))).copied().unwrap_or(0) == 1 {
+                        next.insert(a, b);
+                        starts.push(a);
+                    }
+                }
+            }
+            let Some(&start) = starts.iter().min() else {
+                continue;
+            };
+            let mut ring = vec![start];
+            let mut current = start;
+            while let Some(&following) = next.get(&current) {
+                if following == start || ring.len() > 8 {
+                    break;
+                }
+                ring.push(following);
+                current = following;
+            }
+            if ring.len() < 5 {
+                continue;
+            }
+            let base = geo.point_count() as u32;
+            for point in &ring {
+                geo.add_point(points[*point as usize], normal, Vec3::ONE, 1.0);
+            }
+            let corners: Vec<u32> = (base..base + ring.len() as u32).collect();
+            geo.add_polygon(&corners);
+        }
+        return geo;
+    }
+
     let mut geo = Geometry::with_capacity(faces.len() * 3, faces.len());
     for face in faces {
         let a = vertices[face[0] as usize].normalize_or_zero() * radius;
@@ -3352,13 +3649,15 @@ pub fn platonic_mesh(shape: usize, radius: f32) -> Geometry {
         geo.add_point(a, normal, Vec3::ONE, 1.0);
         geo.add_point(b, normal, Vec3::ONE, 1.0);
         geo.add_point(c, normal, Vec3::ONE, 1.0);
-        geo.add_tri(base, base + 1, base + 2);
+        geo.add_polygon(&[base, base + 1, base + 2]);
     }
     geo
 }
 
 /// Linear (midpoint) subdivision, sharing edge midpoints so the surface has no
-/// cracks. Used to add detail before displacement.
+/// cracks. Quads and larger polygons stay polygons: each n-gon becomes n
+/// quads around its centre. Triangles keep the existing four-triangle rule.
+/// Used to add detail before displacement.
 pub fn subdivide(geo: &mut Geometry, iterations: u32) {
     for _ in 0..iterations.clamp(1, 3) {
         if geo.tri_count() == 0 {
@@ -3368,17 +3667,56 @@ pub fn subdivide(geo: &mut Geometry, iterations: u32) {
         {
             break;
         }
-        let old = std::mem::take(&mut geo.indices);
+        let old_faces = geo.logical_polygons();
+        let old_tris = geo.tri_count();
         let mut cache: HashMap<(u32, u32), u32> = HashMap::new();
-        let mut next = Vec::with_capacity(old.len() * 4);
-        for tri in old.chunks_exact(3) {
-            let (a, b, c) = (tri[0], tri[1], tri[2]);
-            let ab = midpoint(geo, &mut cache, a, b);
-            let bc = midpoint(geo, &mut cache, b, c);
-            let ca = midpoint(geo, &mut cache, c, a);
-            next.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+        let mut next_indices: Vec<u32> = Vec::with_capacity(old_tris * 4 * 3);
+        let mut next_faces: Vec<Vec<u32>> = Vec::new();
+        for face in &old_faces {
+            if face.len() < 3 {
+                continue;
+            }
+            if face.len() == 3 {
+                let (a, b, c) = (face[0], face[1], face[2]);
+                let ab = midpoint(geo, &mut cache, a, b);
+                let bc = midpoint(geo, &mut cache, b, c);
+                let ca = midpoint(geo, &mut cache, c, a);
+                for tri in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+                    next_indices.extend_from_slice(&tri);
+                    next_faces.push(tri.to_vec());
+                }
+            } else {
+                let mut center = Vec3::ZERO;
+                for point in face {
+                    center += geo.positions[*point as usize];
+                }
+                let normal = geo
+                    .normals
+                    .get(face[0] as usize)
+                    .copied()
+                    .unwrap_or(Vec3::Y);
+                let color = geo
+                    .colors
+                    .get(face[0] as usize)
+                    .copied()
+                    .unwrap_or(Vec3::ONE);
+                let scale = geo.pscale.get(face[0] as usize).copied().unwrap_or(1.0);
+                let center_index = geo.add_point(center / face.len() as f32, normal, color, scale);
+                for corner in 0..face.len() {
+                    let point = face[corner];
+                    let next = face[(corner + 1) % face.len()];
+                    let previous = face[(corner + face.len() - 1) % face.len()];
+                    let next_mid = midpoint(geo, &mut cache, point, next);
+                    let previous_mid = midpoint(geo, &mut cache, previous, point);
+                    let quad = [point, next_mid, center_index, previous_mid];
+                    next_indices.extend_from_slice(&quad[0..3]);
+                    next_indices.extend_from_slice(&[quad[0], quad[2], quad[3]]);
+                    next_faces.push(quad.to_vec());
+                }
+            }
         }
-        geo.indices = next;
+        geo.indices = next_indices;
+        geo.set_polygon_topology(&next_faces);
         geo.compute_normals();
     }
 }
@@ -3396,33 +3734,70 @@ fn midpoint(geo: &mut Geometry, cache: &mut HashMap<(u32, u32), u32>, a: u32, b:
     index
 }
 
-/// Turn every triangle corner into its own point with the face normal, giving
+/// Turn every polygon corner into its own point with the face normal, giving
 /// hard/faceted shading. Used by the Subdivide SOP when smooth normals are off.
 pub fn faceted(geo: &mut Geometry) {
     if geo.tri_count() == 0 || geo.tri_count() * 3 > MAX_POINTS {
         return;
     }
-    let mut out = Geometry::with_capacity(geo.tri_count() * 3, geo.tri_count());
-    for tri in geo.indices.chunks_exact(3) {
-        let a = tri[0] as usize;
-        let b = tri[1] as usize;
-        let c = tri[2] as usize;
-        if a >= geo.positions.len() || b >= geo.positions.len() || c >= geo.positions.len() {
+    let faces = geo.logical_polygons();
+    if faces.is_empty() {
+        return;
+    }
+    let source_faces = geo.logical_polygons();
+    let mut out = Geometry::with_capacity(
+        source_faces.iter().map(|face| face.len()).sum::<usize>(),
+        geo.tri_count(),
+    );
+    for (face_index, face) in source_faces.into_iter().enumerate() {
+        if face.len() < 3
+            || face
+                .iter()
+                .any(|index| *index as usize >= geo.positions.len())
+        {
             continue;
         }
-        let normal = (geo.positions[b] - geo.positions[a])
-            .cross(geo.positions[c] - geo.positions[a])
-            .normalize_or_zero();
-        let base = out.positions.len() as u32;
-        for index in [a, b, c] {
-            out.positions.push(geo.positions[index]);
-            out.normals.push(normal);
-            out.colors.push(geo.colors[index]);
-            out.pscale.push(geo.pscale[index]);
+        let mut normal = Vec3::ZERO;
+        for corner in 0..face.len() {
+            let a = geo.positions[face[corner] as usize];
+            let b = geo.positions[face[(corner + 1) % face.len()] as usize];
+            let n = geo.logical_prim_normal(face_index).unwrap_or(Vec3::ZERO);
+            normal = if n == Vec3::ZERO { a.cross(b) } else { n };
+            break;
         }
-        out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        let normal = normal.normalize_or(Vec3::Y);
+        let mut ring = Vec::with_capacity(face.len());
+        for index in &face {
+            let index = *index as usize;
+            ring.push(out.add_point(
+                geo.positions[index],
+                normal,
+                geo.colors.get(index).copied().unwrap_or(Vec3::ONE),
+                geo.pscale.get(index).copied().unwrap_or(1.0),
+            ));
+        }
+        out.add_polygon(&ring);
     }
     *geo = out;
+}
+
+/// Turn every logical polygon into independent triangle primitives, the
+/// Triangulate SOP. This is the one SOP that deliberately changes logical
+/// polygons into triangles.
+pub fn triangulate(geo: &Geometry) -> Geometry {
+    let faces = geo.logical_polygons();
+    let mut out = geo.clone();
+    out.indices.clear();
+    out.topology = Some(Topology { prims: Vec::new() });
+    for face in faces {
+        if face.len() < 3 {
+            continue;
+        }
+        for corner in 1..face.len() - 1 {
+            out.add_polygon(&[face[0], face[corner], face[corner + 1]]);
+        }
+    }
+    out
 }
 
 /// Laplacian smoothing of the point positions.
@@ -3673,8 +4048,7 @@ pub fn sweep(path: &Geometry, radius: f32, sides: u32, caps: bool) -> Geometry {
             let b = (i * sides + (j + 1) % sides) as u32;
             let c = ((i + 1) * sides + j) as u32;
             let d = ((i + 1) * sides + (j + 1) % sides) as u32;
-            geo.add_tri(a, c, d);
-            geo.add_tri(a, d, b);
+            geo.add_polygon(&[a, c, d, b]);
         }
     }
 
@@ -3698,11 +4072,15 @@ pub fn sweep(path: &Geometry, radius: f32, sides: u32, caps: bool) -> Geometry {
                 1.0,
             );
         }
-        for j in 0..sides {
-            let a = start_base + j as u32;
-            let b = start_base + ((j + 1) % sides) as u32;
-            geo.add_tri(start_center, a, b);
-        }
+        let start_rim: Vec<u32> = (start_base..start_base + sides as u32).collect();
+        let start_tris: Vec<[u32; 3]> = (0..sides)
+            .map(|j| {
+                let a = start_base + j as u32;
+                let b = start_base + ((j + 1) % sides) as u32;
+                [start_center, a, b]
+            })
+            .collect();
+        geo.add_polygon_with_triangles(&start_rim, &start_tris);
 
         let end_center = geo.add_point(
             path.positions[path_points - 1],
@@ -3722,11 +4100,15 @@ pub fn sweep(path: &Geometry, radius: f32, sides: u32, caps: bool) -> Geometry {
                 1.0,
             );
         }
-        for j in 0..sides {
-            let a = end_base + j as u32;
-            let b = end_base + ((j + 1) % sides) as u32;
-            geo.add_tri(end_center, b, a);
-        }
+        let end_rim: Vec<u32> = (end_base..end_base + sides as u32).collect();
+        let end_tris: Vec<[u32; 3]> = (0..sides)
+            .map(|j| {
+                let a = end_base + j as u32;
+                let b = end_base + ((j + 1) % sides) as u32;
+                [end_center, b, a]
+            })
+            .collect();
+        geo.add_polygon_with_triangles(&end_rim, &end_tris);
     }
     geo
 }
@@ -3747,6 +4129,8 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
     let old_corners = source.indices.len();
     let old_tris = source.tri_count();
     let sign = if distance >= 0.0 { 1.0 } else { -1.0 };
+    let source_faces = source.logical_polygons();
+    let mut wall_rings: Vec<Vec<u32>> = Vec::new();
 
     // Closed shell: the authored surface becomes the back face (facing
     // against the extrusion direction) and the offset surface the front.
@@ -3885,9 +4269,11 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
             if sign > 0.0 {
                 out.add_tri(base, base + 1, base + 2);
                 out.add_tri(base, base + 2, base + 3);
+                wall_rings.push(vec![base, base + 1, base + 2, base + 3]);
             } else {
                 out.add_tri(base, base + 2, base + 1);
                 out.add_tri(base, base + 3, base + 2);
+                wall_rings.push(vec![base, base + 3, base + 2, base + 1]);
             }
         }
     }
@@ -3909,6 +4295,23 @@ pub fn extrude(geo: &Geometry, distance: f32) -> Geometry {
     for column in out.prim_attributes.vectors.values_mut() {
         column.resize(prims, Vec3::ZERO);
     }
+    let mut polygons: Vec<Vec<u32>> = Vec::with_capacity(source_faces.len() * 2 + wall_rings.len());
+    for face in &source_faces {
+        let mut ring = face.clone();
+        if sign > 0.0 {
+            ring.reverse();
+        }
+        polygons.push(ring);
+    }
+    for face in &source_faces {
+        let mut ring: Vec<u32> = face.iter().map(|point| point + offset).collect();
+        if sign < 0.0 {
+            ring.reverse();
+        }
+        polygons.push(ring);
+    }
+    polygons.extend(wall_rings);
+    out.set_polygon_topology(&polygons);
     out
 }
 
@@ -4933,7 +5336,7 @@ mod tests {
             (0, 4, 12),
             (1, 12, 24),
             (2, 8, 24),
-            (3, 36, 108),
+            (3, 36, 60),
             (4, 20, 60),
         ] {
             let geo = platonic_mesh(shape, 1.0);
@@ -5079,6 +5482,10 @@ mod tests {
             merged.edge_groups.edges["edges"],
             vec![[0, 1], [point_offset, point_offset + 1]]
         );
-        assert_eq!(merged.unique_edges().len(), 60, "two boxes of 30 edges");
+        assert_eq!(
+            merged.unique_edges().len(),
+            48,
+            "two boxes of 24 quad edges"
+        );
     }
 }

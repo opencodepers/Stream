@@ -1,0 +1,265 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "grid",
+      "kind": "Grid",
+      "params": [
+        {
+          "Vec3": [
+            14.0,
+            0.0,
+            14.0
+          ]
+        },
+        {
+          "Int": 10
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "subdivide",
+      "kind": "Subdivide",
+      "params": [
+        {
+          "Int": 1
+        },
+        {
+          "Bool": true
+        }
+      ],
+      "pos": [
+        230.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "box",
+      "kind": "Box",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            1.6,
+            1.6
+          ]
+        },
+        {
+          "Int": 1
+        }
+      ],
+      "pos": [
+        460.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "grid_move",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            -4.5,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        0.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "sub_move",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            4.5,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        230.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "box_move",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            0.0,
+            1.1,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            1.8,
+            1.8,
+            1.8
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        460.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "grid_box",
+      "kind": "Merge",
+      "params": [
+        {
+          "Int": 2
+        }
+      ],
+      "pos": [
+        0.0,
+        220.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "quads",
+      "kind": "Merge",
+      "params": [
+        {
+          "Int": 2
+        }
+      ],
+      "pos": [
+        230.0,
+        220.0
+      ],
+      "anim": {},
+      "bypass": false
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    },
+    {
+      "from": 0,
+      "to": 3,
+      "slot": 0
+    },
+    {
+      "from": 1,
+      "to": 4,
+      "slot": 0
+    },
+    {
+      "from": 2,
+      "to": 5,
+      "slot": 0
+    },
+    {
+      "from": 5,
+      "to": 6,
+      "slot": 1
+    },
+    {
+      "from": 3,
+      "to": 6,
+      "slot": 0
+    },
+    {
+      "from": 4,
+      "to": 7,
+      "slot": 1
+    },
+    {
+      "from": 6,
+      "to": 7,
+      "slot": 0
+    }
+  ],
+  "display": 7,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 240.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}

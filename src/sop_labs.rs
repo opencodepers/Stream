@@ -490,22 +490,33 @@ fn control_mesh(geo: &Geometry) -> ControlMesh {
         attributes.vectors.insert(name.clone(), values);
     }
 
-    let mut faces = Vec::with_capacity(geo.tri_count());
-    for tri in geo.indices.chunks_exact(3) {
-        if tri.iter().any(|index| *index as usize >= reps.len()) {
+    let mut faces = Vec::with_capacity(geo.logical_prim_count());
+    for polygon in geo.logical_polygons() {
+        if polygon.len() < 3 || polygon.iter().any(|index| *index as usize >= reps.len()) {
             continue;
         }
-        let Some(&a) = remap.get(&reps[tri[0] as usize]) else {
-            continue;
-        };
-        let Some(&b) = remap.get(&reps[tri[1] as usize]) else {
-            continue;
-        };
-        let Some(&c) = remap.get(&reps[tri[2] as usize]) else {
-            continue;
-        };
-        if a != b && b != c && a != c {
-            faces.push(vec![a, b, c]);
+        let mut ring = Vec::with_capacity(polygon.len());
+        let mut valid = true;
+        for index in polygon {
+            let Some(&mapped) = remap.get(&reps[index as usize]) else {
+                valid = false;
+                break;
+            };
+            if ring.last().copied() == Some(mapped) {
+                continue;
+            }
+            ring.push(mapped);
+        }
+        if ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        if valid
+            && ring.len() >= 3
+            && ring
+                .iter()
+                .all(|point| ring.iter().filter(|other| *other == point).count() == 1)
+        {
+            faces.push(ring);
         }
     }
 
@@ -747,11 +758,8 @@ fn control_to_geometry(mesh: &ControlMesh, detail: &Attributes, extra_faces: usi
         );
     }
     for face in &mesh.faces {
-        if face.len() < 3 {
-            continue;
-        }
-        for corner in 1..face.len() - 1 {
-            out.add_tri(face[0], face[corner], face[corner + 1]);
+        if face.len() >= 3 {
+            out.add_polygon(face);
         }
     }
     out.attributes = mesh.attributes.clone();

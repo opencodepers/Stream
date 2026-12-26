@@ -260,7 +260,7 @@ fn create_prim_makes_each_shape_with_the_expected_counts_and_point_attributes() 
             3,
             1,
         ),
-        ("mesh", "None", 1681, 1),
+        ("mesh", "None", 121, 1),
         (
             "tet",
             "[(0.0, 1.0, 0.0), (1.0, -1.0, 1.0), (-1.0, -1.0, 1.0), (0.0, -1.0, -1.0)]",

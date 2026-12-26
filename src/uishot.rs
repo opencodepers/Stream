@@ -454,6 +454,7 @@ mod tests {
             "hython-scene",
             "python-geometry",
             "poly-quads",
+            "sop-quads",
             "dop",
             "pop",
             "pop-wrangle",

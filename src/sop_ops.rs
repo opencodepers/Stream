@@ -308,8 +308,7 @@ pub fn revolve(profile: &Geometry, segments: u32, angle: f32) -> Geometry {
             let b = first[point + 1];
             let c = second[point + 1];
             let d = second[point];
-            out.add_tri(a, b, c);
-            out.add_tri(a, c, d);
+            out.add_polygon(&[a, b, c, d]);
         }
     }
     out.compute_normals();
@@ -338,8 +337,7 @@ fn append_surface(out: &mut Geometry, a: &Geometry, b: &Geometry, points: u32) {
         let b0 = a0 + 1;
         let a1 = a0 + 2;
         let b1 = a0 + 3;
-        out.add_tri(a0, a1, b1);
-        out.add_tri(a0, b1, b0);
+        out.add_polygon(&[a0, a1, b1, b0]);
     }
 }
 
@@ -1124,7 +1122,7 @@ pub fn attribute_create(
         return out;
     }
     let count = match class {
-        1 => out.prim_count(),
+        1 => out.prim_storage_count(),
         2 => out.detail_count(),
         3 => out.indices.len(),
         _ => out.point_count(),

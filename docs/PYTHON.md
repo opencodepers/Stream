@@ -190,7 +190,7 @@ assert geo.findPointAttrib("up") is not None
 geo.addGroup("point", "floor_corners", [quad.points()[0], quad.points()[2]])
 ```
 
-`mesh` matches the Grid SOP's default 14 x 14 size and 40 rows (1681 points,
+`mesh` matches the Grid SOP's default 14 x 14 size and 10 rows (121 points,
 one logical mesh primitive), `tet` is a regular four-point tetrahedron,
 `circle` matches the Circle SOP's 64-segment default (65 points), `sphere` the
 Sphere SOP's default 0.35 radius and 20 subdivisions (861 points), and `tube`
@@ -199,6 +199,35 @@ the Tube SOP's 0.6 radius, 2.0 height, 48 segments and caps (194 points). A
 returned primitive attributes save and load, and named groups resolve in
 fields such as Delete's **Group** parameter, the same as numeric group
 specifications.
+
+### Default generator polygon counts
+
+Every mesh generator SOP outputs logical polygons, not just a triangle copy.
+The viewport, headless renderer, VEX, HOM and scene JSON all read these same
+primitive counts. A modifier that rebuilds topology keeps polygons as
+polygons; **Triangulate** is the SOP that deliberately turns each polygon into
+triangles.
+
+| Generator SOP | Default points | Logical primitives | Shape |
+| --- | ---: | ---: | --- |
+| Grid | 121 | 100 | 100 quads |
+| Box | 24 | 6 | 6 quads |
+| Sphere | 861 | 800 | 720 quads and 80 pole triangles |
+| Torus | 1625 | 1536 | 1536 quads |
+| Tube | 194 | 50 | 48 side quads and 2 cap n-gons |
+| Cone | 98 | 49 | 48 side triangles and 1 base n-gon |
+| Circle | 65 | 1 | 1 64-gon |
+| Capsule | 242 | 256 | 224 quads and 32 pole triangles |
+| Platonic Solid (Tetrahedron) | 12 | 4 | 4 triangles |
+| Platonic Solid (Dodecahedron) | 60 | 12 | 12 pentagons |
+| Line | 24 | 1 | 1 polyline of 24 points |
+| Path | 17 | 1 | 1 polyline of 17 points |
+| Add (Polygon on) | 3 | 1 | 1 triangle |
+
+Subdivide turns a default Grid into 441 points and 400 quads. Triangulate
+turns that Grid into 121 points and 200 triangles. Seed, Tube with Caps off
+has 48 quads; Cone with Caps off has 48 triangles; other subdivision, segment
+and side parameters scale the counts by the same rules.
 
 ### Worked example: move every point by its index with a point-run Python SOP
 
@@ -501,6 +530,10 @@ that a Python quad stays 4 points and 1 polygon after save/load, that VEX
 primitives mode runs once and reads four `primpoints()`, that viewport picking
 maps back to the logical polygon, the counts and N/Ng/up attributes of every
 `createPrim` type, and named point groups in a SOP group field.
+`tests/sop_quads.rs` checks the default Grid (100 quads, 121 points) and Box
+(6 quads), the Sphere's 720 quads and 80 pole triangles, Subdivide keeping a
+quad grid as 400 quads, Triangulate making 200 triangles, and a VEX primitive
+run visiting each SOP-made quad once.
 
 ## What HOM still cannot do
 
@@ -509,6 +542,11 @@ maps back to the logical polygon, the counts and N/Ng/up attributes of every
   builders; there are no NURBS/Bezier/volume or packed primitives, no hex or
   point primitive type, and no constraint/connectivity attributes such as
   `class`, `connectivity` or `component`.
+- The mesh generator SOPs and the main topology modifiers (Subdivide, Smooth,
+  PolyBevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude,
+  Sweep, Revolve, Loft and Skin) output logical polygons. Font glyphs, the
+  triangle-mode Refine and Triangulate 2D, some simulation output and some
+  older triangle-only utility SOPs still write triangle lists.
 - Groups can be created with `addGroup` and are resolved by name in SOP group
   fields, but group sets (`pointGroups()`, `primGroups()`) and editable group
   objects are not exposed, and edge/vertex groups are stored without a full
