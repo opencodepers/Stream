@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Remaining SOPs output logical polygons
+
+- **PolyWire:** Welds points by position before collecting logical edges, then emits four side quads and two cap quads per edge at default Sides 4. A default Box gives 12 wires, 96 points and 72 quads, with no face diagonals.
+- **PolySplit and PolyCut:** PolySplit divides each polygon into one quad per side around its centre, so a default Grid becomes 400 quads. PolyCut clips each logical polygon against the plane and keeps one polygon on each side; a default Box cut at Position 0 becomes 10 quads with no triangles.
+- **PolySoup:** Copies each logical polygon with its own points, so a default Grid becomes 100 separate quads with 400 points.
+- **PolyReduce:** Drops whole polygons to reach the percentage target and compacts points and attributes. A default Grid at 50 percent keeps 50 polygons, all quads.
+- **Boolean:** The BSP keeps whole input polygon rings instead of fanning polygons into triangles. Subtracting two default quad boxes offset by 0.8 on X returns 6 quads and 0 triangles. Triangles appear only from triangle inputs or when a cut clips a three-corner piece; this is documented in `docs/PYTHON.md`.
+- **Refine:** Splits every polygon at its edge midpoints and centre into one quad per side (a triangle becomes three quads), carries primitive attributes and groups forward, and keeps a default Grid at 441 points and 400 quads.
+- **Font:** Glyph contours become logical cap polygons on the front and back, with holes and counters kept as separate polygons; side walls are quads. Text "O" has two separate cap polygons per side.
+- **Deliberate triangle makers:** Triangulate 2D and TriDivide stay triangle makers on purpose. Their shelf and node tooltips say so, and `docs/PYTHON.md` documents them.
+- **Tests, docs and shots:** `tests/sop_polys.rs` has one test per SOP above plus the Boolean subtract, Font hole and PolyReduce quad checks. `docs/PYTHON.md` gains a polygon-outcome table and generator Font row; `docs/PARITY.md`, `README.md` and `CHANGELOG.md` are updated. `docs/shots/sop-polys/` holds the Boolean and PolyWire scene, 1440x900 and 1280x800 UI shots and `headless.png`.
+
 ### Logical polygons from every SOP
 
 - **Generator SOPs output polygons:** Grid, Box, Sphere, Torus, Tube, Cone, Circle, Capsule, Platonic Solid, Line, Path and Add write logical polygon, n-gon and polyline primitives. A default Grid is 100 quads with 121 points, a default Box is 6 quads, and a default Sphere is 720 quads plus 80 pole triangles. Dodecahedron outputs 12 pentagons, and the Platonic Solid default is the Tetrahedron (4 triangles).

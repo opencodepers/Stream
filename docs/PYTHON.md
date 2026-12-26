@@ -223,11 +223,37 @@ triangles.
 | Line | 24 | 1 | 1 polyline of 24 points |
 | Path | 17 | 1 | 1 polyline of 17 points |
 | Add (Polygon on) | 3 | 1 | 1 triangle |
+| Font ("O") | 2 contour n-gons per cap | 2 front + 2 back contour n-gons and one quad per outline edge | Outer outline and hole are separate polygons |
 
 Subdivide turns a default Grid into 441 points and 400 quads. Triangulate
 turns that Grid into 121 points and 200 triangles. Seed, Tube with Caps off
 has 48 quads; Cone with Caps off has 48 triangles; other subdivision, segment
 and side parameters scale the counts by the same rules.
+
+### Polygon outcomes for the remaining SOPs
+
+| SOP | Test input | Logical result |
+| --- | --- | --- |
+| Refine | default Grid | 441 points, 400 quads |
+| PolySplit | default Grid, Iterations 1 | 441 points, 400 quads |
+| PolyCut | default Box, Position 0, Y axis | 32 points, 10 quads |
+| PolySoup | default Grid | 400 points, 100 quads (one isolated piece each) |
+| PolyReduce | default Grid, Percent 50 | 110 points, 50 quads |
+| Boolean | Subtract two default Boxes offset by 0.8 on X | 24 points, 6 quads |
+| PolyWire | default Box, Radius 0.01, Sides 4 | 96 points, 72 quads (12 wires x 4 side quads + 2 cap quads) |
+| Font | Text "O" | front and back outer n-gon, separate hole n-gon, and one wall quad per outline edge |
+
+**Triangulate 2D** and **TriDivide** stay triangle makers on purpose. Their
+shelf and node tooltips say so, and they are the exceptions to the polygon
+rules above.
+
+Boolean keeps whole input polygons and clips them with BSP planes. It never
+fans a quad into render triangles. A triangle appears only when an input
+polygon was already a triangle (for example a Sphere pole or a Font wall) or
+when a cut clips a three-corner piece off a polygon. Two quad boxes subtracted
+at a face-aligned plane return quads only. PolyCut also keeps one polygon per
+side of each input polygon; PolyWire welds points by position first so a box
+edge is one tube, not one tube per face copy.
 
 ### Worked example: move every point by its index with a point-run Python SOP
 
@@ -533,7 +559,9 @@ maps back to the logical polygon, the counts and N/Ng/up attributes of every
 `tests/sop_quads.rs` checks the default Grid (100 quads, 121 points) and Box
 (6 quads), the Sphere's 720 quads and 80 pole triangles, Subdivide keeping a
 quad grid as 400 quads, Triangulate making 200 triangles, and a VEX primitive
-run visiting each SOP-made quad once.
+run visiting each SOP-made quad once. `tests/sop_polys.rs` checks Refine,
+PolySplit, PolyCut, PolySoup, PolyReduce, Boolean subtract, PolyWire and the
+Font hole, proving each keeps logical polygons and avoids unintended triangles.
 
 ## What HOM still cannot do
 
@@ -542,19 +570,18 @@ run visiting each SOP-made quad once.
   builders; there are no NURBS/Bezier/volume or packed primitives, no hex or
   point primitive type, and no constraint/connectivity attributes such as
   `class`, `connectivity` or `component`.
-- The mesh generator SOPs and the main topology modifiers (Subdivide, Smooth,
-  PolyBevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude,
-  Sweep, Revolve, Loft and Skin) output logical polygons. Font glyphs, the
-  triangle-mode Refine and Triangulate 2D, some simulation output and some
-  older triangle-only utility SOPs still write triangle lists.
+- The mesh generator SOPs, topology modifiers (Subdivide, Smooth, PolyBevel,
+  PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve,
+  Loft and Skin), Refine, PolySplit, PolyCut, PolySoup, PolyReduce, Boolean,
+  PolyWire and Font glyphs output logical polygons. **Triangulate**, **Triangulate 2D** and **TriDivide** are the deliberate triangle makers; some simulation output and some older triangle-only utility SOPs (PolyWire-like helpers, PolyFill, PolyExpand2D and similar older utilities) still write triangle lists.
 - Groups can be created with `addGroup` and are resolved by name in SOP group
   fields, but group sets (`pointGroups()`, `primGroups()`) and editable group
   objects are not exposed, and edge/vertex groups are stored without a full
   Houdini ordered-group model.
 - Logical polygons are preserved through Python SOPs, save/load, VEX and the
-  viewport, but procedural SOPs such as Grid and Box still output triangle
-  soup, and many geometry SOPs rebuild triangle topology rather than editing
-  logical polygons in place.
+  viewport, and the main procedural SOPs such as Grid, Box, Boolean, PolyCut
+  and PolyWire now output logical polygons. A few older utility SOPs and
+  simulation outputs still rebuild triangle topology.
 - Node creation covers every Tab-menu type and common Houdini alias, but
   parameter templates are still a short summary rather than full Houdini
   template objects, and node type categories are inferred from names.

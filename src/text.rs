@@ -1,14 +1,12 @@
 //! Font SOP: turns editable text into extruded, flat-shaded geometry.
 //!
 //! The outlines come from the bundled Pretendard OTFs through `ttf-parser`
-//! (which supports both TrueType and CFF outlines). `lyon` fills the contours,
-//! then this module caps the fill and builds side walls along the contours.
-//! No external font or system asset is needed at runtime.
+//! (which supports both TrueType and CFF outlines). Each flattened contour
+//! becomes one logical cap polygon; a counter or hole stays a separate
+//! polygon. Side walls are quads along the same contours. No external font
+//! or system asset is needed at runtime.
 
 use glam::{Vec2, Vec3};
-use lyon::math::point;
-use lyon::path::Path;
-use lyon::tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
 use ttf_parser::{Face, OutlineBuilder};
 
 use crate::geometry::Geometry;
@@ -30,10 +28,9 @@ fn font_data(weight: usize) -> &'static [u8] {
     }
 }
 
-/// Collect glyph outlines into one lyon path and, in parallel, keep the
-/// flattened contours for the extrusion walls.
+/// Collect glyph outlines as flattened contours for the cap polygons and the
+/// extrusion wall quads.
 struct OutlineSink {
-    path: lyon::path::Builder,
     contours: Vec<Vec<Vec2>>,
     current: Vec<Vec2>,
     scale: f32,
@@ -44,7 +41,6 @@ struct OutlineSink {
 impl OutlineSink {
     fn new(scale: f32) -> Self {
         Self {
-            path: Path::builder(),
             contours: Vec::new(),
             current: Vec::new(),
             scale,
@@ -59,7 +55,6 @@ impl OutlineSink {
 
     fn finish_contour(&mut self) {
         if self.contour_open {
-            self.path.end(true);
             self.contour_open = false;
         }
         if self.current.len() > 1 {
@@ -81,22 +76,18 @@ impl OutlineBuilder for OutlineSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.finish_contour();
         let p = self.point(x, y);
-        self.path.begin(point(p.x, p.y));
         self.contour_open = true;
         self.current.push(p);
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
         let p = self.point(x, y);
-        self.path.line_to(point(p.x, p.y));
         self.current.push(p);
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let c = self.point(x1, y1);
         let p = self.point(x, y);
-        self.path
-            .quadratic_bezier_to(point(c.x, c.y), point(p.x, p.y));
         let start = self.current.last().copied().unwrap_or(c);
         for step in 1..=8 {
             let t = step as f32 / 8.0;
@@ -110,8 +101,6 @@ impl OutlineBuilder for OutlineSink {
         let c1 = self.point(x1, y1);
         let c2 = self.point(x2, y2);
         let p = self.point(x, y);
-        self.path
-            .cubic_bezier_to(point(c1.x, c1.y), point(c2.x, c2.y), point(p.x, p.y));
         let start = self.current.last().copied().unwrap_or(c1);
         for step in 1..=10 {
             let t = step as f32 / 10.0;
@@ -127,7 +116,6 @@ impl OutlineBuilder for OutlineSink {
 
     fn close(&mut self) {
         if self.contour_open {
-            self.path.end(true);
             self.contour_open = false;
         }
         self.finish_contour();
@@ -181,23 +169,7 @@ pub fn text_mesh(
     }
     sink.finish_contour();
 
-    let path = sink.path.build();
-    let mut buffers: VertexBuffers<lyon::math::Point, u32> = VertexBuffers::new();
-    let mut tessellator = FillTessellator::new();
-    if tessellator
-        .tessellate_path(
-            &path,
-            &FillOptions::default(),
-            &mut BuffersBuilder::new(&mut buffers, |vertex: FillVertex| vertex.position()),
-        )
-        .is_err()
-        || buffers.indices.is_empty()
-    {
-        return Geometry::new();
-    }
-
-    // Align the flattened glyphs. Contour bounds are enough here and avoid
-    // including the fill tessellator's duplicate vertices.
+    // Align the flattened glyph contours.
     let mut min = Vec2::splat(f32::INFINITY);
     let mut max = Vec2::splat(f32::NEG_INFINITY);
     for contour in &sink.contours {
@@ -214,71 +186,85 @@ pub fn text_mesh(
         2 => Vec2::new(-max.x, -(min.y + max.y) * 0.5),
         _ => Vec2::new(-min.x, -(min.y + max.y) * 0.5),
     };
-    for p in &mut buffers.vertices {
-        p.x += offset.x;
-        p.y += offset.y;
-    }
     for contour in &mut sink.contours {
         for p in contour {
             *p += offset;
         }
     }
 
+    let signed_area = |contour: &[Vec2]| -> f32 {
+        let mut area = 0.0;
+        for i in 0..contour.len() {
+            let a = contour[i];
+            let b = contour[(i + 1) % contour.len()];
+            area += a.x * b.y - b.x * a.y;
+        }
+        area
+    };
+
     let depth = depth.max(0.0);
     let half = depth * 0.5;
     let color = Vec3::ONE;
     let mut geo = Geometry::new();
 
-    // Front and back caps. The tessellator can emit either winding, so orient
-    // each triangle by its geometric normal rather than trusting the output.
+    // Front and back caps: one logical polygon per flattened contour. A hole
+    // or counter is its own contour, so it stays a separate polygon rather
+    // than being welded to the outer outline.
     let front = half;
-    let front_base = geo.point_count() as u32;
-    for p in &buffers.vertices {
-        geo.add_point(Vec3::new(p.x, p.y, front), Vec3::Z, color, 1.0);
-    }
-    for tri in buffers.indices.chunks_exact(3) {
-        let (a, b, c) = (tri[0], tri[1], tri[2]);
-        let cross = (buffers.vertices[b as usize] - buffers.vertices[a as usize])
-            .extend(0.0)
-            .cross((buffers.vertices[c as usize] - buffers.vertices[a as usize]).extend(0.0));
-        if cross.z < 0.0 {
-            geo.add_tri(front_base + a, front_base + c, front_base + b);
-        } else {
-            geo.add_tri(front_base + a, front_base + b, front_base + c);
+    for contour in &sink.contours {
+        if contour.len() < 3 {
+            continue;
         }
+        let area = signed_area(contour);
+        if area == 0.0 {
+            continue;
+        }
+        let base = geo.point_count() as u32;
+        if area > 0.0 {
+            for p in contour {
+                geo.add_point(Vec3::new(p.x, p.y, front), Vec3::Z, color, 1.0);
+            }
+        } else {
+            for p in contour.iter().rev() {
+                geo.add_point(Vec3::new(p.x, p.y, front), Vec3::Z, color, 1.0);
+            }
+        }
+        let ring: Vec<u32> = (base..base + contour.len() as u32).collect();
+        geo.add_polygon(&ring);
     }
 
     if depth > 0.0001 {
         let back = -half;
-        let back_base = geo.point_count() as u32;
-        for p in &buffers.vertices {
-            geo.add_point(Vec3::new(p.x, p.y, back), Vec3::NEG_Z, color, 1.0);
-        }
-        for tri in buffers.indices.chunks_exact(3) {
-            let (a, b, c) = (tri[0], tri[1], tri[2]);
-            let cross = (buffers.vertices[b as usize] - buffers.vertices[a as usize])
-                .extend(0.0)
-                .cross((buffers.vertices[c as usize] - buffers.vertices[a as usize]).extend(0.0));
-            if cross.z < 0.0 {
-                geo.add_tri(back_base + a, back_base + b, back_base + c);
-            } else {
-                geo.add_tri(back_base + a, back_base + c, back_base + b);
+        for contour in &sink.contours {
+            if contour.len() < 3 {
+                continue;
             }
+            let area = signed_area(contour);
+            if area == 0.0 {
+                continue;
+            }
+            let base = geo.point_count() as u32;
+            if area < 0.0 {
+                for p in contour {
+                    geo.add_point(Vec3::new(p.x, p.y, back), Vec3::NEG_Z, color, 1.0);
+                }
+            } else {
+                for p in contour.iter().rev() {
+                    geo.add_point(Vec3::new(p.x, p.y, back), Vec3::NEG_Z, color, 1.0);
+                }
+            }
+            let ring: Vec<u32> = (base..base + contour.len() as u32).collect();
+            geo.add_polygon(&ring);
         }
 
         // Side walls follow the flattened outline. Outer contours and holes
         // have opposite winding, so derive the outward direction from the
-        // contour's signed area.
+        // contour's signed area. Each edge becomes one quad.
         for contour in &sink.contours {
-            if contour.len() < 2 {
+            if contour.len() < 3 {
                 continue;
             }
-            let mut area = 0.0;
-            for i in 0..contour.len() {
-                let a = contour[i];
-                let b = contour[(i + 1) % contour.len()];
-                area += a.x * b.y - b.x * a.y;
-            }
+            let area = signed_area(contour);
             let flip = area < 0.0;
             for i in 0..contour.len() {
                 let a = contour[i];
@@ -298,18 +284,14 @@ pub fn text_mesh(
                 geo.add_point(Vec3::new(b.x, b.y, half), normal, color, 1.0);
                 geo.add_point(Vec3::new(b.x, b.y, -half), normal, color, 1.0);
                 geo.add_point(Vec3::new(a.x, a.y, -half), normal, color, 1.0);
-                let tri_a = [base, base + 1, base + 2];
-                let tri_b = [base, base + 2, base + 3];
-                for tri in [tri_a, tri_b] {
-                    let pa = geo.positions[tri[0] as usize];
-                    let pb = geo.positions[tri[1] as usize];
-                    let pc = geo.positions[tri[2] as usize];
-                    let cross = (pb - pa).cross(pc - pa);
-                    if cross.dot(normal) < 0.0 {
-                        geo.add_tri(tri[0], tri[2], tri[1]);
-                    } else {
-                        geo.add_tri(tri[0], tri[1], tri[2]);
-                    }
+                let quad = [base, base + 1, base + 2, base + 3];
+                let p0 = geo.positions[quad[0] as usize];
+                let p1 = geo.positions[quad[1] as usize];
+                let p2 = geo.positions[quad[2] as usize];
+                if (p1 - p0).cross(p2 - p0).dot(normal) < 0.0 {
+                    geo.add_polygon(&[quad[0], quad[3], quad[2], quad[1]]);
+                } else {
+                    geo.add_polygon(&quad);
                 }
             }
         }

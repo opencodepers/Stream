@@ -1,0 +1,287 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "first",
+      "kind": "Box",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            1.6,
+            1.6
+          ]
+        },
+        {
+          "Int": 1
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "second",
+      "kind": "Box",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            1.6,
+            1.6
+          ]
+        },
+        {
+          "Int": 1
+        }
+      ],
+      "pos": [
+        230.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "move_second",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            0.8,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        460.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "boolean",
+      "kind": "Boolean",
+      "params": [
+        {
+          "Enum": 1
+        }
+      ],
+      "pos": [
+        0.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "boolean_move",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            -1.6,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        230.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "wire_box",
+      "kind": "Box",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            1.6,
+            1.6
+          ]
+        },
+        {
+          "Int": 1
+        }
+      ],
+      "pos": [
+        460.0,
+        110.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "wire",
+      "kind": "PolyWire",
+      "params": [
+        {
+          "Float": 0.01
+        },
+        {
+          "Int": 4
+        }
+      ],
+      "pos": [
+        0.0,
+        220.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "wire_move",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        230.0,
+        220.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "polys",
+      "kind": "Merge",
+      "params": [
+        {
+          "Int": 2
+        }
+      ],
+      "pos": [
+        460.0,
+        220.0
+      ],
+      "anim": {},
+      "bypass": false
+    }
+  ],
+  "edges": [
+    {
+      "from": 1,
+      "to": 2,
+      "slot": 0
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "slot": 1
+    },
+    {
+      "from": 0,
+      "to": 3,
+      "slot": 0
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "slot": 0
+    },
+    {
+      "from": 5,
+      "to": 6,
+      "slot": 0
+    },
+    {
+      "from": 6,
+      "to": 7,
+      "slot": 0
+    },
+    {
+      "from": 7,
+      "to": 8,
+      "slot": 1
+    },
+    {
+      "from": 4,
+      "to": 8,
+      "slot": 0
+    }
+  ],
+  "display": 8,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 240.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}

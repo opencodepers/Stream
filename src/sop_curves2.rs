@@ -33,7 +33,7 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::CopyToCurves => copy_onto(slot(inputs, 0), slot(inputs, 1), p.f(0), false)?,
         NodeKind::Instance => copy_onto(slot(inputs, 0), slot(inputs, 1), p.f(0), true)?,
         NodeKind::Stitch => stitch(input?, p.f(0)),
-        NodeKind::PolySplit => split(input?, p.iv(0), false),
+        NodeKind::PolySplit => sop_ops::refine(input?, p.iv(0)),
         NodeKind::PolyCut => poly_cut(input?, p.f(0), p.ev(1)),
         NodeKind::PolyDoctor => poly_doctor(input?, p.f(0)),
         NodeKind::Triangulate2D => triangulate_2d(input?),
@@ -547,8 +547,9 @@ fn original_point(builder: &mut Builder, source: &Geometry, remap: &mut [u32], i
     remap[index]
 }
 
-/// Cut every triangle with the plane and keep both sides. New points lie on
-/// the plane and are shared by the triangles on each side of the cut.
+/// Cut every logical polygon with the plane and keep both sides. Each side
+/// receives one polygon per input polygon, with the cut points shared along
+/// that polygon; a quad cut in two gives two polygons, not four triangles.
 fn poly_cut(source: &Geometry, position: f32, axis: usize) -> Geometry {
     let axis = axis.min(2);
     let coordinate = |point: Vec3| match axis {
@@ -556,26 +557,51 @@ fn poly_cut(source: &Geometry, position: f32, axis: usize) -> Geometry {
         1 => point.y,
         _ => point.z,
     };
-    let mut builder = Builder::new(source, 0, source.tri_count() * 2);
+    let faces = source.logical_polygons();
+    let mut builder = Builder::new(source, source.point_count(), source.tri_count() * 2);
     let mut original = vec![u32::MAX; source.point_count()];
     let mut cuts: HashMap<(u32, u32), u32> = HashMap::new();
-    for tri in source.indices.chunks_exact(3) {
-        let ids = [tri[0], tri[1], tri[2]];
-        if ids
-            .iter()
-            .any(|index| *index as usize >= source.point_count())
+    for face in faces {
+        if face.len() < 3
+            || face
+                .iter()
+                .any(|index| *index as usize >= source.point_count())
         {
             continue;
         }
-        let distances = ids.map(|index| coordinate(source.positions[index as usize]) - position);
-        for positive in [true, false] {
+        let distances: Vec<f32> = face
+            .iter()
+            .map(|index| coordinate(source.positions[*index as usize]) - position)
+            .collect();
+        let all_zero = distances.iter().all(|value| value.abs() <= 1e-6);
+        if all_zero {
+            let ring: Vec<u32> = face
+                .iter()
+                .map(|index| original_point(&mut builder, source, &mut original, *index))
+                .collect();
+            builder.out.add_polygon(&ring);
+            continue;
+        }
+        let has_positive = distances.iter().any(|value| *value > 1e-6);
+        let has_negative = distances.iter().any(|value| *value < -1e-6);
+        let sides: &[bool] = match (has_positive, has_negative) {
+            (true, true) => &[true, false],
+            (true, false) => &[true],
+            (false, true) => &[false],
+            (false, false) => &[true],
+        };
+        for &positive in sides {
             let inside = |value: f32| {
-                if positive { value >= 0.0 } else { value <= 0.0 }
+                if positive {
+                    value >= -1e-6
+                } else {
+                    value <= 1e-6
+                }
             };
-            let mut polygon: Vec<u32> = Vec::with_capacity(4);
-            for corner in 0..3 {
-                let next = (corner + 1) % 3;
-                let (a, b) = (ids[corner], ids[next]);
+            let mut polygon: Vec<u32> = Vec::with_capacity(face.len() + 1);
+            for corner in 0..face.len() {
+                let next = (corner + 1) % face.len();
+                let (a, b) = (face[corner], face[next]);
                 let (da, db) = (distances[corner], distances[next]);
                 if inside(da) {
                     polygon.push(original_point(&mut builder, source, &mut original, a));
@@ -616,11 +642,17 @@ fn poly_cut(source: &Geometry, position: f32, axis: usize) -> Geometry {
             if polygon.len() > 1 && polygon.first() == polygon.last() {
                 polygon.pop();
             }
-            for step in 1..polygon.len().saturating_sub(1) {
-                let (a, b, c) = (polygon[0], polygon[step], polygon[step + 1]);
-                if a != b && b != c && c != a {
-                    builder.out.add_tri(a, b, c);
+            let mut clean: Vec<u32> = Vec::with_capacity(polygon.len());
+            for point in polygon {
+                if clean.last() != Some(&point) {
+                    clean.push(point);
                 }
+            }
+            if clean.len() > 1 && clean.first() == clean.last() {
+                clean.pop();
+            }
+            if clean.len() >= 3 {
+                builder.out.add_polygon(&clean);
             }
         }
     }
@@ -664,25 +696,38 @@ fn triangulate_2d(source: &Geometry) -> Geometry {
 }
 
 fn poly_soup(source: &Geometry) -> Geometry {
+    let faces = source.logical_polygons();
     let mut builder = Builder::new(source, 0, source.tri_count());
-    for tri in source.indices.chunks_exact(3) {
-        let mut mapped = [0_u32; 3];
-        for (corner, index) in tri.iter().enumerate() {
-            let index = *index as usize;
-            if index >= source.point_count() {
-                mapped[corner] = u32::MAX;
-                continue;
-            }
-            mapped[corner] = builder.point(
-                source.positions[index],
-                source.normals.get(index).copied().unwrap_or(Vec3::Y),
-                source.colors.get(index).copied().unwrap_or(Vec3::ONE),
-                source.pscale.get(index).copied().unwrap_or(1.0),
-                index,
-            );
+    for face in faces {
+        if face.len() < 3
+            || face
+                .iter()
+                .any(|index| *index as usize >= source.point_count())
+        {
+            continue;
         }
-        if mapped[0] != mapped[1] && mapped[1] != mapped[2] && mapped[2] != mapped[0] {
-            builder.out.add_tri(mapped[0], mapped[1], mapped[2]);
+        let mut map: HashMap<u32, u32> = HashMap::new();
+        let mut ring = Vec::with_capacity(face.len());
+        for old in face {
+            let new = *map.entry(old).or_insert_with(|| {
+                let index = old as usize;
+                builder.point(
+                    source.positions[index],
+                    source.normals.get(index).copied().unwrap_or(Vec3::Y),
+                    source.colors.get(index).copied().unwrap_or(Vec3::ONE),
+                    source.pscale.get(index).copied().unwrap_or(1.0),
+                    index,
+                )
+            });
+            if ring.last() != Some(&new) {
+                ring.push(new);
+            }
+        }
+        if ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        if ring.len() >= 3 {
+            builder.out.add_polygon(&ring);
         }
     }
     builder.finish()

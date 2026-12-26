@@ -673,6 +673,20 @@ impl NodeKind {
         })
     }
 
+    /// Short tooltip note for nodes that intentionally differ from the
+    /// polygon-preserving default, such as the two triangle makers.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            NodeKind::Triangulate2D => Some(
+                "Triangulate 2D: deliberately makes triangles from flat polygon faces; it is a triangle maker on purpose",
+            ),
+            NodeKind::TriDivide => Some(
+                "TriDivide: deliberately splits every polygon into triangles; it is a triangle maker on purpose",
+            ),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             NodeKind::File => "File",
@@ -7280,7 +7294,8 @@ mod tests {
             &[Some(&cube)],
             &defaults(NodeKind::PolySplit),
         );
-        assert_eq!(split.tri_count(), 36);
+        assert_eq!(split.logical_prim_count(), 24);
+        assert!(split.logical_polygons().iter().all(|face| face.len() == 4));
 
         let filled = evaluate(
             NodeKind::AttributeFill,

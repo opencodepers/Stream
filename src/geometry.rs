@@ -2323,50 +2323,90 @@ pub fn divide(geo: &Geometry, cuts: i32) -> Geometry {
     out
 }
 
-/// Weld progressively closer points until the triangle count falls to
-/// `percent` of the input, the PolyReduce SOP in its percentage mode.
+/// Drop whole polygons until the logical primitive count falls to `percent`
+/// of the input, the PolyReduce SOP in its percentage mode. A quad is never
+/// split into triangles: the surviving polygons keep their point rings.
 pub fn poly_reduce(geo: &Geometry, percent: f32) -> Geometry {
-    let triangles = geo.tri_count();
-    if triangles == 0 || geo.point_count() > 1500 {
+    let faces = geo.logical_polygons();
+    if faces.is_empty() || geo.point_count() > 1500 {
         return geo.clone();
     }
     let percent = percent.clamp(1.0, 100.0);
-    let target = ((triangles as f32) * percent / 100.0).round().max(1.0) as usize;
-    if target >= triangles {
+    let target = ((faces.len() as f32) * percent / 100.0).round().max(1.0) as usize;
+    if target >= faces.len() {
         return geo.clone();
     }
-    let diagonal = geo.bounds().size().length().max(1e-4);
-    let mut tolerance = diagonal * 1e-3;
-    let mut out = geo.clone();
-    for _ in 0..20 {
-        let reduced = fuse(&out, tolerance);
-        // Welding leaves zero-area triangles behind, so drop them before
-        // measuring the reduction.
-        let mut cleaned = Geometry::with_capacity(reduced.point_count(), reduced.tri_count());
-        for index in 0..reduced.point_count() {
-            let (position, normal, color) = vertex(&reduced, index);
-            let scale = reduced.pscale.get(index).copied().unwrap_or(1.0);
-            cleaned.add_point(position, normal, color, scale);
+    // Spread the dropped polygons through the input so a grid keeps an even
+    // pattern instead of only its first corner.
+    let mut kept_indices = Vec::with_capacity(target);
+    for slot in 0..target {
+        let index = slot * faces.len() / target;
+        if kept_indices.last() != Some(&index) {
+            kept_indices.push(index);
         }
-        for tri in reduced.indices.chunks_exact(3) {
-            let (a, b, c) = (tri[0], tri[1], tri[2]);
-            if a == b || b == c || c == a {
-                continue;
-            }
-            let (pa, _, _) = vertex(&reduced, a as usize);
-            let (pb, _, _) = vertex(&reduced, b as usize);
-            let (pc, _, _) = vertex(&reduced, c as usize);
-            if (pb - pa).cross(pc - pa).length_squared() < 1e-14 {
-                continue;
-            }
-            cleaned.add_tri(a, b, c);
-        }
-        if cleaned.tri_count() <= target {
-            return cleaned;
-        }
-        out = cleaned;
-        tolerance *= 1.5;
     }
+    let mut remap = vec![u32::MAX; geo.point_count()];
+    let mut sources: Vec<usize> = Vec::new();
+    let mut out = Geometry::with_capacity(geo.point_count(), geo.tri_count());
+    for index in kept_indices {
+        let face = &faces[index];
+        let mut ring = Vec::with_capacity(face.len());
+        let mut valid = true;
+        for point in face {
+            let point = *point as usize;
+            if point >= geo.point_count() {
+                valid = false;
+                break;
+            }
+            if remap[point] == u32::MAX {
+                remap[point] = sources.len() as u32;
+                sources.push(point);
+                out.add_point(
+                    geo.positions[point],
+                    geo.normals.get(point).copied().unwrap_or(Vec3::Y),
+                    geo.colors.get(point).copied().unwrap_or(Vec3::ONE),
+                    geo.pscale.get(point).copied().unwrap_or(1.0),
+                );
+            }
+            ring.push(remap[point]);
+        }
+        if valid && ring.len() >= 3 {
+            out.add_polygon(&ring);
+        }
+    }
+    for (name, column) in &geo.attributes.floats {
+        out.attributes.floats.insert(
+            name.clone(),
+            sources
+                .iter()
+                .map(|source| column.get(*source).copied().unwrap_or(0.0))
+                .collect(),
+        );
+    }
+    for (name, column) in &geo.attributes.vectors {
+        out.attributes.vectors.insert(
+            name.clone(),
+            sources
+                .iter()
+                .map(|source| column.get(*source).copied().unwrap_or(Vec3::ZERO))
+                .collect(),
+        );
+    }
+    for (name, members) in &geo.groups.points {
+        let mut mapped: Vec<u32> = members
+            .iter()
+            .filter_map(|member| {
+                remap
+                    .get(*member as usize)
+                    .copied()
+                    .filter(|index| *index != u32::MAX)
+            })
+            .collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        out.groups.points.insert(name.clone(), mapped);
+    }
+    out.detail_attributes = geo.detail_attributes.clone();
     out
 }
 
@@ -3412,6 +3452,12 @@ pub fn segment_mesh(a: Vec3, b: Vec3, radius: f32, sides: u32) -> Geometry {
         let b1 = end + next;
         geo.add_polygon(&[a0, b0, b1, a1]);
     }
+    // Proper end caps: one n-gon per ring (a quad when Sides is four).
+    let start_cap: Vec<u32> = (start..start + sides as u32).collect();
+    geo.add_polygon(&start_cap);
+    let mut end_cap: Vec<u32> = (end..end + sides as u32).collect();
+    end_cap.reverse();
+    geo.add_polygon(&end_cap);
     geo
 }
 
@@ -4450,9 +4496,10 @@ impl Rng {
     }
 }
 
-/// BSP-tree clipping behind the Boolean SOP. Every triangle is a convex
-/// polygon, so a plane can split it into pieces wholly on one side; the two
-/// trees then discard the pieces buried inside the other mesh.
+/// BSP-tree clipping behind the Boolean SOP. Every input polygon is kept
+/// whole (a quad stays a quad), a plane splits it into convex polygon pieces,
+/// and the two trees discard the pieces buried inside the other mesh. A cut
+/// only leaves a triangle when the cut itself clips a corner off.
 mod bsp {
     use super::{Geometry, Vec3, vertex};
 
@@ -4689,38 +4736,40 @@ mod bsp {
 
     fn polygons(geo: &Geometry) -> Vec<Polygon> {
         let points = geo.point_count();
-        let mut out = Vec::with_capacity(geo.tri_count());
-        for tri in geo.indices.chunks_exact(3) {
-            if tri.iter().any(|index| *index as usize >= points) {
+        let faces = geo.logical_polygons();
+        let mut out = Vec::with_capacity(faces.len());
+        for face in faces {
+            if face.len() < 3 || face.iter().any(|index| *index as usize >= points) {
                 continue;
             }
-            let a = vertex(geo, tri[0] as usize);
-            let b = vertex(geo, tri[1] as usize);
-            let c = vertex(geo, tri[2] as usize);
-            let normal = (b.0 - a.0).cross(c.0 - a.0).normalize_or_zero();
+            let mut vertices = Vec::with_capacity(face.len());
+            let mut normal = Vec3::ZERO;
+            for corner in 0..face.len() {
+                let index = face[corner] as usize;
+                let next = face[(corner + 1) % face.len()] as usize;
+                let a = vertex(geo, index);
+                let b = vertex(geo, next);
+                // Newell's method keeps the normal right for n-gons.
+                normal += Vec3::new(
+                    (a.0.y - b.0.y) * (a.0.z + b.0.z),
+                    (a.0.z - b.0.z) * (a.0.x + b.0.x),
+                    (a.0.x - b.0.x) * (a.0.y + b.0.y),
+                );
+                vertices.push(Vertex {
+                    position: a.0,
+                    normal: a.1,
+                    color: a.2,
+                });
+            }
+            let normal = normal.normalize_or_zero();
             if normal == Vec3::ZERO {
                 continue;
             }
+            let offset = normal.dot(vertices[0].position);
             out.push(Polygon {
-                vertices: vec![
-                    Vertex {
-                        position: a.0,
-                        normal: a.1,
-                        color: a.2,
-                    },
-                    Vertex {
-                        position: b.0,
-                        normal: b.1,
-                        color: b.2,
-                    },
-                    Vertex {
-                        position: c.0,
-                        normal: c.1,
-                        color: c.2,
-                    },
-                ],
+                vertices,
                 normal,
-                offset: normal.dot(a.0),
+                offset,
             });
         }
         out
@@ -4732,15 +4781,12 @@ mod bsp {
             if polygon.vertices.len() < 3 {
                 continue;
             }
-            let first = &polygon.vertices[0];
-            let first = geo.add_point(first.position, first.normal, first.color, 1.0);
-            for corner in 1..polygon.vertices.len() - 1 {
-                let middle = &polygon.vertices[corner];
-                let last = &polygon.vertices[corner + 1];
-                let middle = geo.add_point(middle.position, middle.normal, middle.color, 1.0);
-                let last = geo.add_point(last.position, last.normal, last.color, 1.0);
-                geo.add_tri(first, middle, last);
+            let base = geo.point_count() as u32;
+            for vertex in &polygon.vertices {
+                geo.add_point(vertex.position, vertex.normal, vertex.color, 1.0);
             }
+            let ring: Vec<u32> = (base..base + polygon.vertices.len() as u32).collect();
+            geo.add_polygon(&ring);
         }
         geo
     }
@@ -4788,7 +4834,10 @@ mod bsp {
 
 /// Combine two closed meshes with a BSP tree, the Boolean SOP: `0` unions
 /// them, `1` subtracts the second from the first and `2` keeps the pieces
-/// inside both. A pair over four thousand triangles keeps its first input.
+/// inside both. Polygons stay logical polygons and are never fanned into
+/// render triangles; triangles appear only where an input was a triangle or
+/// where a plane clips off a three-corner piece. A pair over four thousand
+/// render triangles keeps its first input.
 pub fn boolean_mesh(first: &Geometry, second: &Geometry, mode: usize) -> Geometry {
     if first.tri_count() == 0
         || second.tri_count() == 0
@@ -5348,7 +5397,11 @@ mod tests {
     fn segment_mesh_has_end_rings() {
         let geo = segment_mesh(Vec3::ZERO, Vec3::X * 2.0, 0.05, 4);
         assert_eq!(geo.point_count(), 8);
-        assert_eq!(geo.tri_count(), 8);
+        // Four side quads plus two four-sided caps: six quads, twelve render
+        // triangles and no triangle primitives.
+        assert_eq!(geo.tri_count(), 12);
+        assert_eq!(geo.logical_prim_count(), 6);
+        assert!(geo.logical_polygons().iter().all(|face| face.len() == 4));
         assert!(geo.bounds().is_valid());
     }
 

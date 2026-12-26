@@ -4356,6 +4356,7 @@ impl App {
                 | "python-geometry"
                 | "poly-quads"
                 | "sop-quads"
+                | "sop-polys"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4494,6 +4495,27 @@ impl App {
                     .nodes()
                     .into_iter()
                     .find(|&id| app.graph.node(id).is_some_and(|node| node.title == "quads"));
+                app.network.fit = true;
+                app.spreadsheet_mode = SpreadsheetMode::Detail;
+                Some(Pane::GeometrySpreadsheet)
+            }
+            "sop-polys" => {
+                // The scene built by docs/shots/sop-polys/build_scene.py: a
+                // Boolean subtract of two quad boxes sits beside a PolyWire
+                // box, and the Merge output's Geometry Detail reads the
+                // combined points and polygon primitives.
+                let text = include_str!("../docs/shots/sop-polys/scene.json");
+                let (graph, playback) =
+                    Graph::from_scene_json(text).expect("the sop-polys shot scene loads");
+                app.graph = graph;
+                app.timeline = playback;
+                app.graph.set_playback(playback);
+                app.graph.set_frame(playback.frame);
+                app.selected = app
+                    .graph
+                    .nodes()
+                    .into_iter()
+                    .find(|&id| app.graph.node(id).is_some_and(|node| node.title == "polys"));
                 app.network.fit = true;
                 app.spreadsheet_mode = SpreadsheetMode::Detail;
                 Some(Pane::GeometrySpreadsheet)
@@ -5835,7 +5857,7 @@ impl App {
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
             "cvex" | "cvex-fur" | "hython-scene" | "python-geometry" => Some(Pane::Parameters),
-            "poly-quads" | "sop-quads" => Some(Pane::GeometrySpreadsheet),
+            "poly-quads" | "sop-quads" | "sop-polys" => Some(Pane::GeometrySpreadsheet),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),

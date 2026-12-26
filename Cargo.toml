@@ -16,7 +16,6 @@ eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "x1
 egui = { version = "0.38.0", default-features = false }
 egui_dock = "0.23.0"
 glam = { version = "0.34.3", features = ["serde"] }
-lyon = "1.0"
 miniz_oxide = "0.9"
 noise = "0.9.0"
 petgraph = "0.8.3"

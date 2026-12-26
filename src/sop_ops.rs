@@ -679,69 +679,133 @@ fn edge_midpoint(
     index
 }
 
-fn refine_primitives(source: &Geometry, out: &mut Geometry) {
-    if out.tri_count() != source.tri_count() * 4 {
-        return;
-    }
-    for (name, column) in &source.prim_attributes.floats {
-        let mut values = vec![0.0; out.tri_count()];
-        for (index, value) in column.iter().enumerate() {
-            let base = index * 4;
-            if base + 4 <= values.len() {
-                values[base..base + 4].fill(*value);
-            }
-        }
-        out.prim_attributes.floats.insert(name.clone(), values);
-    }
-    for (name, column) in &source.prim_attributes.vectors {
-        let mut values = vec![Vec3::ZERO; out.tri_count()];
-        for (index, value) in column.iter().enumerate() {
-            let base = index * 4;
-            if base + 4 <= values.len() {
-                values[base..base + 4].fill(*value);
-            }
-        }
-        out.prim_attributes.vectors.insert(name.clone(), values);
-    }
-    for (name, members) in &source.prim_groups {
-        let mapped: Vec<u32> = members
-            .iter()
-            .flat_map(|index| (0..4).map(move |k| index * 4 + k))
-            .collect();
-        out.prim_groups.insert(name.clone(), mapped);
-    }
-}
-
-/// Split every triangle into four at its edge midpoints, the Refine SOP in its
-/// triangle mode. No smoothing is applied, so the silhouette is unchanged.
+/// Split every polygon into one quad per side at its edge midpoints and face
+/// centre, the Refine SOP. Quads stay quads, n-gons become n quads and a
+/// triangle becomes three quads; no polygon is fanned into triangles. No
+/// smoothing is applied, so the silhouette is unchanged.
 pub fn refine(geo: &Geometry, iterations: i32) -> Geometry {
-    let mut out = geo.clone();
-    for _ in 0..iterations.clamp(1, 2) {
-        if out.tri_count() == 0 || out.point_count().saturating_mul(4) > MAX_POINTS {
+    let mut current = geo.clone();
+    for _ in 0..iterations.clamp(1, 3) {
+        let faces = current.logical_polygons();
+        if faces.is_empty() || current.point_count().saturating_mul(4) > MAX_POINTS {
             break;
         }
-        let source = out.clone();
+        let source = current.clone();
+        let mut out = source.clone();
         out.indices.clear();
+        out.topology = None;
+        out.prim_attributes = Attributes::default();
+        out.prim_groups.clear();
+        out.vertex_attributes = Attributes::default();
+        out.vertex_groups = Default::default();
+        out.edge_groups = Default::default();
         let mut cache: HashMap<(u32, u32), u32> = HashMap::new();
-        for tri in source.indices.chunks_exact(3) {
-            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-            if a >= source.point_count() || b >= source.point_count() || c >= source.point_count() {
+        let mut owners: Vec<usize> = Vec::new();
+        for (face_index, face) in faces.iter().enumerate() {
+            if face.len() < 3
+                || face
+                    .iter()
+                    .any(|index| *index as usize >= source.point_count())
+            {
                 continue;
             }
-            let ab = edge_midpoint(&source, &mut out, &mut cache, tri[0], tri[1]);
-            let bc = edge_midpoint(&source, &mut out, &mut cache, tri[1], tri[2]);
-            let ca = edge_midpoint(&source, &mut out, &mut cache, tri[2], tri[0]);
-            out.add_tri(tri[0], ab, ca);
-            out.add_tri(ab, tri[1], bc);
-            out.add_tri(ca, bc, tri[2]);
-            out.add_tri(ab, bc, ca);
+            let mut mids = Vec::with_capacity(face.len());
+            for corner in 0..face.len() {
+                let a = face[corner];
+                let b = face[(corner + 1) % face.len()];
+                mids.push(edge_midpoint(&source, &mut out, &mut cache, a, b));
+            }
+            let mut center = Vec3::ZERO;
+            let mut color = Vec3::ZERO;
+            let mut pscale = 0.0;
+            for index in face {
+                let index = *index as usize;
+                center += source.positions[index];
+                color += source.colors.get(index).copied().unwrap_or(Vec3::ONE);
+                pscale += source.pscale.get(index).copied().unwrap_or(1.0);
+            }
+            let divisor = face.len() as f32;
+            center /= divisor;
+            color /= divisor;
+            pscale /= divisor;
+            let a = source.positions[face[0] as usize];
+            let b = source.positions[face[1] as usize];
+            let c = source.positions[face[2] as usize];
+            let normal = source
+                .logical_prim_normal(face_index)
+                .filter(|normal| *normal != Vec3::ZERO)
+                .unwrap_or_else(|| (b - a).cross(c - a).normalize_or(Vec3::Y));
+            let sources: Vec<usize> = face.iter().map(|index| *index as usize).collect();
+            let hub = add_derived(&source, &mut out, center, normal, color, pscale, &sources);
+            for corner in 0..face.len() {
+                let previous = if corner == 0 {
+                    face.len() - 1
+                } else {
+                    corner - 1
+                };
+                let quad = [face[corner], mids[corner], hub, mids[previous]];
+                if quad[0] != quad[1]
+                    && quad[1] != quad[2]
+                    && quad[2] != quad[3]
+                    && quad[3] != quad[0]
+                {
+                    out.add_polygon(&quad);
+                    owners.push(face_index);
+                }
+            }
         }
+        // Primitive attributes and groups follow the input face into each of
+        // its refined quads.
+        if owners.len() == out.logical_prim_count() {
+            let rows = out.prim_storage_count();
+            for (name, column) in &source.prim_attributes.floats {
+                let mut values = vec![0.0; rows];
+                for (prim, owner) in owners.iter().enumerate() {
+                    let value = source
+                        .prim_storage_row(*owner)
+                        .and_then(|row| column.get(row).copied())
+                        .unwrap_or(0.0);
+                    for row in out.prim_storage_rows(prim).unwrap_or_default() {
+                        if row < values.len() {
+                            values[row] = value;
+                        }
+                    }
+                }
+                out.prim_attributes.floats.insert(name.clone(), values);
+            }
+            for (name, column) in &source.prim_attributes.vectors {
+                let mut values = vec![Vec3::ZERO; rows];
+                for (prim, owner) in owners.iter().enumerate() {
+                    let value = source
+                        .prim_storage_row(*owner)
+                        .and_then(|row| column.get(row).copied())
+                        .unwrap_or(Vec3::ZERO);
+                    for row in out.prim_storage_rows(prim).unwrap_or_default() {
+                        if row < values.len() {
+                            values[row] = value;
+                        }
+                    }
+                }
+                out.prim_attributes.vectors.insert(name.clone(), values);
+            }
+            for (name, members) in &source.prim_groups {
+                let mut mapped: Vec<u32> = Vec::new();
+                for (prim, owner) in owners.iter().enumerate() {
+                    if members.contains(&(*owner as u32)) {
+                        mapped.push(prim as u32);
+                    }
+                }
+                if !mapped.is_empty() {
+                    out.prim_groups.insert(name.clone(), mapped);
+                }
+            }
+        }
+        if out.normals.len() != out.positions.len() {
+            out.compute_normals();
+        }
+        current = out;
     }
-    if out.normals.len() != out.positions.len() {
-        out.compute_normals();
-    }
-    refine_primitives(geo, &mut out);
-    out
+    current
 }
 
 /// Remove triangles that are degenerate or smaller than `tolerance`, the
@@ -869,7 +933,26 @@ pub fn poly_fill(geo: &Geometry) -> Geometry {
 /// Convert every unique polygon edge into a thin tube, the PolyWire SOP.
 /// Only the wire is output; the original faces are dropped.
 pub fn poly_wire(geo: &Geometry, radius: f32, sides: u32) -> Geometry {
-    let edges = unique_edges(geo);
+    // Weld by position first: flat-shaded faces keep one point per face, but
+    // a shared cube edge must become one wire, not one wire per face copy.
+    let reps = crate::sop_extra::weld(geo, 1e-5);
+    let mut seen = HashSet::new();
+    let mut edges = Vec::new();
+    for (a, b) in geo.logical_edges() {
+        let Some(ra) = reps.get(a as usize).copied() else {
+            continue;
+        };
+        let Some(rb) = reps.get(b as usize).copied() else {
+            continue;
+        };
+        if ra == rb {
+            continue;
+        }
+        let key = if ra < rb { (ra, rb) } else { (rb, ra) };
+        if seen.insert(key) {
+            edges.push(key);
+        }
+    }
     let sides = sides.clamp(3, 12) as u32;
     if edges.is_empty() || edges.len().saturating_mul(sides as usize * 2) > MAX_POINTS {
         return Geometry::new();
@@ -1585,11 +1668,13 @@ mod tests {
         let cube = box_mesh(Vec3::ONE, 1);
         let wire = poly_wire(&cube, 0.01, 4);
         assert!(wire.tri_count() > 0);
-        let edges = unique_edges(&cube).len();
-        // 12 cube edges plus one diagonal on each of the six square faces.
-        // Without position welding the six faces would give 30 edges instead.
-        assert_eq!(edges, 18);
-        assert_eq!(wire.point_count(), edges * 8);
+        let edges = cube.logical_edges().len();
+        // Six flat faces store 24 corner pairs, but position welding turns
+        // them into the 12 real cube edges; face diagonals are not edges.
+        assert_eq!(edges, 24);
+        assert_eq!(wire.point_count(), 12 * 8);
+        assert_eq!(wire.logical_prim_count(), 12 * 6);
+        assert!(wire.logical_polygons().iter().all(|face| face.len() == 4));
     }
 
     #[test]

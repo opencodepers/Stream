@@ -455,6 +455,7 @@ mod tests {
             "python-geometry",
             "poly-quads",
             "sop-quads",
+            "sop-polys",
             "dop",
             "pop",
             "pop-wrangle",

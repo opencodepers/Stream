@@ -1309,6 +1309,13 @@ fn node_info(ui: &mut egui::Ui, _id: NodeId, node: &Node, display: bool) {
         .font(theme::body_small())
         .color(theme::text_muted()),
     );
+    if let Some(note) = node.kind.note() {
+        ui.label(
+            RichText::new(note)
+                .font(theme::body_small())
+                .color(theme::text_secondary()),
+        );
+    }
 
     let keys: usize = node.anim.values().map(|curve| curve.keys.len()).sum();
     let mut flags: Vec<&str> = Vec::new();

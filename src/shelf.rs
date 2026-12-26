@@ -193,7 +193,13 @@ impl ShelfTool {
     /// Hover text: the label for a real tool, or the concrete missing
     /// capability for a reference-only entry.
     pub fn tooltip(self) -> &'static str {
-        self.unavailable.unwrap_or(self.label)
+        if let Some(reason) = self.unavailable {
+            return reason;
+        }
+        if let Some(note) = self.kind.and_then(NodeKind::note) {
+            return note;
+        }
+        self.label
     }
 
     /// Draw the real shelf cell for one frame and report the user gesture it
@@ -1290,6 +1296,27 @@ mod tests {
     };
 
     #[test]
+    fn the_triangle_makers_say_so_in_their_tooltips() {
+        for tab in PRIMARY_TABS {
+            for tool in tools(tab) {
+                if matches!(
+                    tool.kind,
+                    Some(NodeKind::Triangulate2D | NodeKind::TriDivide)
+                ) {
+                    let tip = tool.tooltip().to_lowercase();
+                    assert!(
+                        tip.contains("triangle"),
+                        "{} tooltip must say it makes triangles: {}",
+                        tool.label,
+                        tool.tooltip()
+                    );
+                    assert!(tip.contains("deliberately"), "{}", tool.tooltip());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_new_shelf_lists_every_node_kind() {
         let new_tools = tools(ShelfTab::New);
         assert_eq!(new_tools.len(), NodeKind::all().len());
@@ -1524,7 +1551,12 @@ mod tests {
                 );
                 if tool.kind.is_some() {
                     supported += 1;
-                    assert_eq!(tool.tooltip(), tool.label);
+                    if let Some(note) = tool.kind.and_then(NodeKind::note) {
+                        assert!(tool.tooltip().contains("triangle"), "{}", tool.label);
+                        assert_eq!(tool.tooltip(), note);
+                    } else {
+                        assert_eq!(tool.tooltip(), tool.label);
+                    }
                 } else {
                     unavailable += 1;
                     assert!(

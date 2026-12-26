@@ -91,7 +91,7 @@ triangle meshes.
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | Triangle polygon mesh | Poly soups and triangle meshes with all attribute classes | `src/geometry.rs`, `src/attributes.rs` | Done | - |
-| Quad and n-gon polygons | Native quads and n-gons, not just triangles | Python-built quads and SOP-made polygons keep logical topology through HOM, scene JSON, VEX, the viewport and the headless renderer, triangulated only at draw time with picking mapped back to the polygon. Grid (100 quads, 121 points), Box (6 quads), Sphere (720 quads and 80 pole triangles) and the other generators output logical polygons, and Subdivide, Smooth, Bevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft and Skin keep or make polygons; Triangulate deliberately makes triangles (`src/geometry.rs`, `src/viewport.rs`, `src/vex/`, `tests/poly_quads.rs`, `tests/sop_quads.rs`) | Done | - |
+| Quad and n-gon polygons | Native quads and n-gons, not just triangles | Python-built quads and SOP-made polygons keep logical topology through HOM, scene JSON, VEX, the viewport and the headless renderer, triangulated only at draw time with picking mapped back to the polygon. Grid (100 quads, 121 points), Box (6 quads), Sphere (720 quads and 80 pole triangles), Font outlines (holes as separate polygons) and the other generators output logical polygons; Subdivide, Smooth, Bevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft, Skin, Refine, PolySplit, PolyCut, PolySoup, PolyReduce, PolyWire and Boolean keep or make polygons. Boolean clips whole polygons and emits triangles only from triangle inputs or three-corner cut pieces. Triangulate, Triangulate 2D and TriDivide deliberately make triangles and say so in their tooltips (`src/geometry.rs`, `src/sop_curves2.rs`, `src/sop_ops.rs`, `src/text.rs`, `src/viewport.rs`, `src/vex/`, `tests/poly_quads.rs`, `tests/sop_quads.rs`, `tests/sop_polys.rs`) | Done | - |
 | NURBS curves and surfaces | Native NURBS primitives and SOPs | None | Missing | XL |
 | Bezier curve SOP | Editable Bezier curves with handles | Polyline Path SOP only (`src/nodes.rs`) | Missing | M |
 | Bezier surface generator | Tessellated Bezier patch | `sop_labs.rs` bicubic surface | Done | - |
@@ -102,7 +102,7 @@ triangle meshes.
 | Path and polyline | Polygon curves | Path SOP | Done | - |
 | Font/text | Text with holes and extrusion | `src/text.rs`, Font SOP | Done | - |
 | Platonic solids | Platonic Solid SOP | Done | Done | - |
-| Boolean, extrude, sweep, revolve | Core modeling | `src/nodes.rs`, `sop_ops.rs` | Done | - |
+| Boolean, extrude, sweep, revolve | Core modeling | `src/nodes.rs`, `sop_ops.rs`, `src/geometry.rs` (Boolean keeps polygon rings; quads stay quads where cuts allow) | Done | - |
 | Subdivide and Catmull-Clark | Subdivision surfaces with creases | `geometry.rs`, `sop_labs.rs` | Done | - |
 | Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
 | Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
@@ -119,7 +119,7 @@ triangle meshes.
 | Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `sop_attrs2.rs`, `sop_presets.rs` | Done | - |
 | Group operators | Point, prim, edge, vertex groups | All four classes (`src/attributes.rs`) | Done | - |
 | 300 breadth SOP names | Full nodes with full parameter sets | Names exist, eight shared implementations (`sop_presets.rs`) | Missing | XL |
-| Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolySplit, PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |
+| Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |
 
 ## 2. DOPs and simulation
 
