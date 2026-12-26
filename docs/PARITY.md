@@ -229,7 +229,7 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | Python SOP | Script a SOP in Python | `Run over` Detail (default), Primitives, Points, Vertices and Numbers, with For-Each style `Number of iterations` and `Merge`; binds `pt`, `prim`, `vtx`, `num`, `npoints` and `nprims`; geometry creation from scratch, traceback in the parameter pane (`src/nodes.rs`, `src/python.rs`, `src/hou.py`, `tests/python_geometry.rs`) | Done | - |
 | Python parameter expressions | Per-parameter language switch | `hou.`, `ch()`, `chs()`, `$F` and `$T` beside the old expressions; inline errors (`src/expr.rs`, `src/python.rs`) | Done | - |
 | Startup scripts | pythonrc.py, ready.py, uiready.py | `pythonrc.py` at Python start, `ready.py` when the app is ready and `uiready.py` after the first UI frame, looked up in the user home `.stream` folder and next to the app; a traceback shows as a warning and startup continues; `--no-startup-scripts` skips them (`src/python.rs`, `src/app.rs`) | Done | - |
-| Python panels | Custom Qt panels | None | Missing | L |
+| Python panels | Custom Qt panels | `stream.panels`: `register(name, title, build_fn)`; load folders plus `--python-panel-dir`; immediate-mode widgets (`row`, `column`, `label`, `button`, `slider`, `float_field`, `int_field`, `text_field`, `dropdown`, `toggle`, `separator`, `tree`, `log`) with persistent handles; context with current and selected nodes, scene path, parameter setter, selection and status helpers; isolated error pane with Python traceback; pane menu group, saved layouts, two examples, `stream panels list/check` (`src/panels_py.py`, `src/panels.rs`, `examples/python_panels/`, `tests/python_panels.rs`, `docs/PANELS.md`) | Done | - |
 | Python viewer states | `hou.ViewerState`, handles, selectors | None | Missing | XL |
 | hython shell | Standalone Python with HOM | `stream hython [--scene <path>] [--save <out.json>] script.py`, `stream hython -c "<code>"` and the interactive `stream hython` REPL (prompts, blank-line-ended blocks, printed results, errors that keep the session alive, Ctrl-D exit, `hou.replHistory()`) run the same embedded CPython and `hou` module with no window or GPU; `--scene` loads and `--save` writes Stream scene JSON; exit 0 on success and 1 with a traceback on error (`src/main.rs`, `src/python.rs`, `src/graph.rs`, `tests/hython.rs`, `docs/shots/hython-scene/`) | Done | - |
 | PDG Python API | `pdg` module | None | Missing | L |
@@ -488,7 +488,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | Take list | Takes | None | Missing | M |
 | Render scheduler pane | Queue monitor | None | Missing | M |
 | Performance monitor | Profile and timings | None | Missing | M |
-| Python panel | Custom panels | None | Missing | L |
+| Python panel | Custom panels | Python panel tabs in the pane **+** menu under **Python panels**; layout stored as `python:<name>` in scene `layout`; error pane for failing scripts (`src/app.rs`, `src/panes.rs`, `docs/PANELS.md`) | Done | - |
 | PDG path map and data layer panes | PDG panes | None | Missing | L |
 | Asset browser | HDA and material assets | None | Missing | L |
 | Context view | Mini context map | None | Missing | S |
@@ -608,9 +608,11 @@ The five largest gaps in plain terms:
    and there is no native machine-code backend. The VOP Network SOP compiles
    its graph to VEX and runs it through the shared engine.
 3. Python has a HOM subset that can build, wire, save and load scenes from
-   hython, an interactive REPL, Python SOP, parameter expressions and the three
-   startup scripts. There are no panels, viewer states, PDG, Houdini Engine or
-   HScript, and `hipFile` uses Stream scene JSON, not `.hip` files.
+   hython, an interactive REPL, Python SOP, parameter expressions, the three
+   startup scripts and `stream.panels` custom panels with two examples. Panel
+   widgets are immediate-mode egui controls, not Qt or HOM panel objects. There
+   are no viewer states, PDG, Houdini Engine or HScript, and `hipFile` uses
+   Stream scene JSON, not `.hip` files.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
    solver has structural and bend constraints and pin sets, the fluid solver is
    SPH particles with a surface mesh, and the rigid solver has fractured pieces

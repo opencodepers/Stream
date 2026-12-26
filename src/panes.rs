@@ -386,7 +386,7 @@ impl TabViewer for PaneViewer<'_> {
     type Tab = Pane;
 
     fn id(&mut self, tab: &mut Pane) -> egui::Id {
-        egui::Id::unique(("workspace-pane", *tab))
+        egui::Id::unique(("workspace-pane", tab.clone()))
     }
 
     fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
@@ -423,7 +423,35 @@ impl TabViewer for PaneViewer<'_> {
                 format!("    {}", pane.title())
             };
             if theme::menu_item(ui, &label) {
-                self.pending_pane = Some((path, pane));
+                self.pending_pane = Some((path.clone(), pane));
+                ui.close();
+            }
+        }
+        theme::divider(ui);
+        ui.label(
+            RichText::new("Python panels")
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        );
+        ui.add_space(2.0);
+        let panels = crate::panels::loaded_panels();
+        if panels.is_empty() {
+            ui.label(
+                RichText::new("    No panels loaded")
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+            );
+        }
+        for meta in panels {
+            let pane = Pane::PythonPanel(meta.name);
+            let open = self.open_panes.contains(&pane);
+            let label = if open {
+                format!("•  {}", meta.title)
+            } else {
+                format!("    {}", meta.title)
+            };
+            if theme::menu_item(ui, &label) {
+                self.pending_pane = Some((path.clone(), pane));
                 ui.close();
             }
         }
@@ -461,6 +489,51 @@ impl PaneViewer<'_> {
             Pane::MaterialPalette => self.material_palette(ui),
             Pane::DopeSheet => self.dope_sheet(ui),
             Pane::UvView => self.uv_view(ui),
+            Pane::PythonPanel(name) => self.python_panel(ui, name),
+        }
+    }
+
+    /// Draw a user Python panel.  Python errors become an error pane; a Rust
+    /// panic in the bridge is caught here so the rest of the app carries on.
+    fn python_panel(&mut self, ui: &mut egui::Ui, name: &str) {
+        let input = crate::panels::PanelContext {
+            graph: self.graph,
+            selected: *self.selected,
+            scene_path: self.scene_path,
+        };
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::panels::show(ui, name, &input)
+        })) {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                let detail = if let Some(text) = payload.downcast_ref::<&str>() {
+                    (*text).to_string()
+                } else if let Some(text) = payload.downcast_ref::<String>() {
+                    text.clone()
+                } else {
+                    "unknown panic".to_string()
+                };
+                let traceback = format!("Rust panic in Python panel {name:?}: {detail}");
+                let _ = crate::panels::error_panel(ui, name, &traceback, false);
+                crate::panels::PanelOutcome {
+                    error: Some(traceback),
+                    ..crate::panels::PanelOutcome::default()
+                }
+            }
+        };
+        for (path, parameter, value) in &outcome.params {
+            if self.graph.panel_set_parameter(path, parameter, value) {
+                self.mutated = true;
+            }
+        }
+        if let Some(path) = outcome.selection.first()
+            && let Some(id) = self.graph.node_id_by_hom_path(path)
+        {
+            *self.selected = Some(id);
+            self.network.fit = true;
+        }
+        if let Some(message) = outcome.status {
+            self.set_feedback(message);
         }
     }
 

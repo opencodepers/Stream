@@ -266,6 +266,18 @@ struct SceneEdge {
 
 const SCENE_VERSION: u32 = 3;
 
+/// UI workspace layout saved with a scene.  Pane type names are stored as
+/// strings, so a Python panel tab reopens after a save and reload.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SceneLayout {
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub build: Option<serde_json::Value>,
+    #[serde(default)]
+    pub main: Option<serde_json::Value>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Scene {
     app: String,
@@ -285,6 +297,8 @@ struct Scene {
     boxes: Vec<SceneBox>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bookmarks: Vec<NetworkBookmark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<SceneLayout>,
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -498,6 +512,8 @@ pub struct Graph {
     frame: f32,
     /// The playbar range used by Python's `hou.playbar()`.
     pub playback: Playback,
+    /// Workspace layout saved with the scene, when the app provides one.
+    layout: Option<SceneLayout>,
     /// Bumped whenever anything that can change the evaluation result changes.
     epoch: u64,
     /// Top-level display evaluation reuse: one result per unchanged graph/frame.
@@ -588,11 +604,21 @@ impl Graph {
             cache: HashMap::new(),
             frame: 1.0,
             playback: Playback::default(),
+            layout: None,
             epoch: 0,
             memo: None,
             evaluate_runs: 0,
             evaluate_hits: 0,
         }
+    }
+
+    /// The workspace layout stored in the scene file, if any.
+    pub fn layout(&self) -> Option<&SceneLayout> {
+        self.layout.as_ref()
+    }
+
+    pub fn set_layout(&mut self, layout: Option<SceneLayout>) {
+        self.layout = layout;
     }
 
     /// Revision of the whole graph's evaluation inputs. Reused scene
@@ -1460,6 +1486,37 @@ impl Graph {
     }
 
     /// A snapshot of the whole graph for hython and startup scripts.
+    /// The HOM path of a node in the top-level /obj network.
+    pub fn hom_path_of(&self, id: NodeId) -> Option<String> {
+        let node = self.node(id)?;
+        let path = format!("/obj/{}", node.title);
+        let context = self.hom_context();
+        if context.nodes.iter().any(|snapshot| snapshot.path == path) {
+            return Some(path);
+        }
+        context
+            .nodes
+            .iter()
+            .find(|snapshot| {
+                snapshot.name == node.title && snapshot.path != "/" && snapshot.path != "/obj"
+            })
+            .map(|snapshot| snapshot.path.clone())
+            .or(Some(path))
+    }
+
+    /// Resolve a HOM node path from a panel back to a graph node id.
+    pub fn node_id_by_hom_path(&self, path: &str) -> Option<NodeId> {
+        let (parent, title) = Self::split_hom_path(path)?;
+        if parent != "/obj" {
+            return None;
+        }
+        self.g.node_indices().find(|id| {
+            self.g
+                .node_weight(*id)
+                .is_some_and(|node| node.title == title)
+        })
+    }
+
     pub fn hom_context(&self) -> crate::python::Context {
         let id = self.display.or_else(|| self.g.node_indices().next());
         self.build_python_context(id)
@@ -1857,6 +1914,67 @@ impl Graph {
         }
     }
 
+    /// Set one parameter from a Python panel.  The node is named by its HOM
+    /// path and the parameter by its schema label (case and spaces ignored).
+    /// Returns true only when the value really changed.
+    pub fn panel_set_parameter(
+        &mut self,
+        path: &str,
+        name: &str,
+        value: &crate::python::ParamValue,
+    ) -> bool {
+        let normalized = |text: &str| -> String {
+            text.chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .flat_map(|ch| ch.to_lowercase())
+                .collect()
+        };
+        let Some(kind_address) = self.hom_node(path).map(|node| node.kind) else {
+            return false;
+        };
+        let Some((parent, title)) = Self::split_hom_path(path) else {
+            return false;
+        };
+        let schema = nodes::def(kind_address);
+        let wanted = normalized(name);
+        let Some((param_index, param)) = schema.params.iter().enumerate().find(|(_, param)| {
+            param.label.eq_ignore_ascii_case(name) || normalized(param.label) == wanted
+        }) else {
+            return false;
+        };
+        let Some(converted) = python_param_to_value(value, &param.default) else {
+            return false;
+        };
+        let Some(graph) = self.hom_subnet_mut_at(&parent) else {
+            return false;
+        };
+        let Some(id) = graph.g.node_indices().find(|id| {
+            graph
+                .g
+                .node_weight(*id)
+                .is_some_and(|node| node.title == title)
+        }) else {
+            return false;
+        };
+        let changed = {
+            let Some(node) = graph.node_mut(id) else {
+                return false;
+            };
+            if node.params.0.get(param_index) == Some(&converted) {
+                false
+            } else if let Some(slot) = node.params.0.get_mut(param_index) {
+                *slot = converted;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            graph.touch(id);
+        }
+        changed
+    }
+
     /// Write parameter sets and frame changes from a HOM script back into the
     /// graph. Returns the number of parameters that changed.
     pub fn apply_python_changes(&mut self, changes: &crate::python::ScriptChanges) -> usize {
@@ -2053,6 +2171,7 @@ impl Graph {
             notes: body.notes,
             boxes: body.boxes,
             bookmarks: body.bookmarks,
+            layout: self.layout.clone(),
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
     }
@@ -2224,6 +2343,7 @@ impl Graph {
         playback.clamp();
         graph.playback = playback;
         graph.set_frame(playback.frame);
+        graph.layout = scene.layout;
         Ok((graph, playback))
     }
 

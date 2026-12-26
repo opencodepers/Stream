@@ -533,6 +533,37 @@ skips all three for tests.
 
 ![The app after ready.py changed the tilt Transform and raised a warning](shots/python-runner/1440x900.png)
 
+## Python panels
+
+Scripts that import `stream.panels` can add their own UI tabs to Stream. A
+script calls `stream.panels.register(name, title, build_fn)`; Stream scans its
+panel folders (`panels/`, `python_panels/` and `.stream/panels/` next to the
+executable or in the working folder, `~/.stream/panels/`, and every
+`--python-panel-dir`) on load. Loaded panels appear in the pane **+** menu under
+**Python panels**. A panel builds its widgets with immediate-mode calls
+(`row`, `column`, `label`, `button`, `slider`, `float_field`, `int_field`,
+`text_field`, `dropdown`, `toggle`, `separator`, `tree`, `log`), reads the
+current node, selection and scene path from its context, and can set a node
+parameter, select nodes and post a status bar message. A failing script shows
+its Python traceback in its own error pane and does not stop the app or other
+panels. Open panel tabs are saved in the scene `layout` field as
+`python:<name>`, so they reopen when the scene loads and the script is loaded.
+
+Two examples ship in `examples/python_panels/`: `resolution.py` sets the
+resolution parameter on the selected operator, and `scene_tree.py` lists the
+scene nodes in a tree and selects a node on click. Run them with:
+
+```
+stream --python-panel-dir examples/python_panels
+stream panels list --python-panel-dir examples/python_panels
+stream panels check examples/python_panels/resolution.py
+```
+
+The full API, load rules and example notes are in [docs/PANELS.md](PANELS.md)
+(or `docs/PANELS.md` from the repository root).
+
+![The Resolution example panel open in the editor](shots/python-panels/1440x900.png)
+
 ## Tests
 
 `tests/python/` has 48 scripts with assertions inside the file. The runner
@@ -588,8 +619,9 @@ Font hole, proving each keeps logical polygons and avoids unintended triangles.
 - `Vector2`, `Vector3` and `Matrix4` cover the common arithmetic; `Matrix4`
   has no inverse, transpose, determinant or matrix parameters/attributes, and
   `Vector2`/`Vector3` have no rotation or matrix helpers beyond `transform`.
-- No groups, bundles, selections, viewport, Python panels, viewer states, PDG
-  (`pdg`), Houdini Engine (`hapi`) or HScript.
+- No groups, bundles, viewport, viewer states, PDG (`pdg`), Houdini Engine
+  (`hapi`) or HScript. Python panels and the panel context selection helpers
+  are available through `stream.panels`; HOM itself has no panel objects.
 - `hipFile` reads and writes Stream scene JSON only: no `.hip`/`.hiplc` binary
   format, no merge, no frame ranges beyond the scene playback, and no
   incremental save versions.

@@ -503,10 +503,10 @@ mod tests {
     #[test]
     fn every_pane_has_a_shot_name() {
         for pane in Pane::ALL {
-            let name = crate::app::shot_name(pane);
+            let name = crate::app::shot_name(pane.clone());
             assert_eq!(
                 crate::app::pane_from_shot(name),
-                Some(pane),
+                Some(pane.clone()),
                 "{name} does not map back to {}",
                 pane.title()
             );

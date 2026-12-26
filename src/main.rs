@@ -54,6 +54,7 @@ mod mat_scenarios;
 mod matrender;
 mod network;
 mod nodes;
+mod panels;
 mod panes;
 mod png;
 mod pop;
@@ -116,6 +117,16 @@ fn main() -> eframe::Result<()> {
     if let Some(command) = args.first().cloned() {
         if command == "hython" {
             match cli_hython(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if command == "panels" {
+            match cli_panels(&args[1..]) {
                 Ok(0) => return Ok(()),
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
@@ -327,6 +338,13 @@ fn main() -> eframe::Result<()> {
                 }
                 index += 2;
             }
+            "--python-panel-dir" => {
+                if args.get(index + 1).is_none() {
+                    eprintln!("--python-panel-dir needs a folder path");
+                    std::process::exit(1);
+                }
+                index += 2;
+            }
             "--format" => {
                 if let Some(value) = args.get(index + 1) {
                     still.format = value.clone();
@@ -458,6 +476,11 @@ fn main() -> eframe::Result<()> {
                 println!("  --no-startup-scripts    skip pythonrc.py, ready.py and uiready.py");
                 println!(
                     "  hython [--scene <path>] (-c <code> | <script.py>)  run Python with HOM"
+                );
+                println!("  --python-panel-dir <dir>  load Python panel scripts from a folder");
+                println!("  panels list             print the loaded Python panels");
+                println!(
+                    "  panels check <file>     load one Python panel script and report errors"
                 );
                 return Ok(());
             }
@@ -632,6 +655,10 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    let panel_dirs = panels::dirs_from_args(&args);
+    if let Err(error) = panels::load_panel_dirs(&panel_dirs) {
+        eprintln!("warning: Python panels unavailable: {error}");
+    }
     if let Some((what, path)) = ui_shot {
         let mut app = app::App::docs(&what).unwrap_or_else(app::App::demo);
         uishot::set_docs_mode(true);
@@ -674,6 +701,97 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, shot, scene_path)))),
     )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_panels(args: &[String]) -> Result<i32, String> {
+    let Some(subcommand) = args.first().map(String::as_str) else {
+        return Err("stream panels needs 'list' or 'check <file>'".to_string());
+    };
+    match subcommand {
+        "-h" | "--help" => {
+            println!("stream panels list [--python-panel-dir <dir>]");
+            println!("stream panels check <file>");
+            Ok(0)
+        }
+        "list" => {
+            let extra = panels::dirs_from_args(&args[1..]);
+            let loaded = panels::load_panel_dirs(&extra)?;
+            if loaded.is_empty() {
+                println!("No Python panels loaded.");
+            } else {
+                println!(
+                    "Loaded {} Python panel{}:",
+                    loaded.len(),
+                    if loaded.len() == 1 { "" } else { "s" }
+                );
+                for meta in &loaded {
+                    let status = if meta.error.is_some() {
+                        "  (error)"
+                    } else {
+                        ""
+                    };
+                    println!("  {}  {}  {}{}", meta.name, meta.title, meta.source, status);
+                }
+            }
+            for meta in &loaded {
+                if let Some(error) = &meta.error {
+                    let summary = error
+                        .lines()
+                        .rev()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or("panel script failed")
+                        .trim();
+                    eprintln!("warning: Python panel {}: {summary}", meta.name);
+                }
+            }
+            Ok(0)
+        }
+        "check" => {
+            let mut file: Option<String> = None;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--no-startup-scripts" => index += 1,
+                    "--python-panel-dir" => index += 2,
+                    "-h" | "--help" => {
+                        println!("stream panels check <file>");
+                        return Ok(0);
+                    }
+                    arg if arg.starts_with('-') => {
+                        return Err(format!("unknown panels check argument {arg}"));
+                    }
+                    arg => {
+                        if file.is_some() {
+                            return Err("stream panels check takes one file".to_string());
+                        }
+                        file = Some(arg.to_string());
+                        index += 1;
+                    }
+                }
+            }
+            let Some(file) = file else {
+                return Err("stream panels check needs a script path".to_string());
+            };
+            let report = panels::check_panel_file(std::path::Path::new(&file))?;
+            if let Some(error) = report.error {
+                eprintln!("{error}");
+                return Ok(1);
+            }
+            println!("OK: {file}");
+            if report.panels.is_empty() {
+                println!("  No panels registered.");
+            } else {
+                for meta in &report.panels {
+                    println!("  {}  {}", meta.name, meta.title);
+                }
+            }
+            Ok(0)
+        }
+        other => Err(format!(
+            "unknown panels command {other:?}; use 'stream panels list' or 'stream panels check <file>'"
+        )),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

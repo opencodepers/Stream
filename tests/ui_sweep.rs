@@ -103,6 +103,8 @@ mod matrender;
 mod network;
 #[path = "../src/nodes.rs"]
 mod nodes;
+#[path = "../src/panels.rs"]
+mod panels;
 #[path = "../src/panes.rs"]
 mod panes;
 #[path = "../src/png.rs"]

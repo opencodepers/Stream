@@ -207,6 +207,13 @@ impl Drop for HouGuard {
     }
 }
 
+/// Run a closure with the embedded interpreter and the shared HOU lock.
+/// Panel builds and callbacks use this so they cannot race a Python SOP cook.
+pub fn with_python<R>(f: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
+    let _guard = lock_hou();
+    Python::attach(|py| f(py))
+}
+
 fn lock_hou() -> HouGuard {
     let nested = HOU_DEPTH.with(|depth| {
         let value = depth.get();
@@ -247,6 +254,9 @@ pub fn init() {
                     }
                 }
                 let version = sys_version(py).unwrap_or_else(|error| format!("unknown ({error})"));
+                if let Err(error) = crate::panels::init_python(py) {
+                    eprintln!("Python panels: unavailable ({error})");
+                }
                 let _ = HOU.set(module.unbind());
                 eprintln!("Python: {version}");
                 Status {

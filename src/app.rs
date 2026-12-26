@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::anim::{Anim, Channel, Playback};
 use crate::geometry::Geometry;
@@ -24,7 +25,7 @@ pub struct ShotRequest {
 }
 
 /// A dockable workspace pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pane {
     SceneView,
     AnimationEditor,
@@ -46,6 +47,9 @@ pub enum Pane {
     MaterialPalette,
     DopeSheet,
     UvView,
+    /// A user panel loaded from Python.  The string is the panel type name
+    /// passed to `stream.panels.register`; it is stored in the saved layout.
+    PythonPanel(String),
 }
 
 impl Pane {
@@ -72,29 +76,113 @@ impl Pane {
         Pane::UvView,
     ];
 
-    pub fn title(self) -> &'static str {
+    pub fn python_panel(name: impl Into<String>) -> Pane {
+        Pane::PythonPanel(name.into())
+    }
+
+    /// The stable type name stored in a saved layout.
+    pub fn type_name(&self) -> String {
         match self {
-            Pane::SceneView => "Scene View",
-            Pane::AnimationEditor => "Animation Editor",
-            Pane::CompositeView => "Composite View",
-            Pane::MotionFxView => "Motion FX View",
-            Pane::DopNetwork => "DOP Network",
-            Pane::PopNetwork => "POP Network",
-            Pane::FemNetwork => "FEM Network",
-            Pane::VopNetwork => "VOP Network",
-            Pane::ChopNetwork => "CHOP Network",
-            Pane::LopNetwork => "LOP Network",
-            Pane::CopNetwork => "COP Network",
-            Pane::MatNetwork => "Material Network",
-            Pane::TopNetwork => "TOP Network",
-            Pane::GeometrySpreadsheet => "Geometry Spreadsheet",
-            Pane::Parameters => "Parameters",
-            Pane::Network => "/obj",
-            Pane::TreeView => "Tree View",
-            Pane::MaterialPalette => "Material Palette",
-            Pane::DopeSheet => "Dope Sheet",
-            Pane::UvView => "UV View",
+            Pane::SceneView => "SceneView".to_string(),
+            Pane::AnimationEditor => "AnimationEditor".to_string(),
+            Pane::CompositeView => "CompositeView".to_string(),
+            Pane::MotionFxView => "MotionFxView".to_string(),
+            Pane::DopNetwork => "DopNetwork".to_string(),
+            Pane::PopNetwork => "PopNetwork".to_string(),
+            Pane::FemNetwork => "FemNetwork".to_string(),
+            Pane::VopNetwork => "VopNetwork".to_string(),
+            Pane::ChopNetwork => "ChopNetwork".to_string(),
+            Pane::LopNetwork => "LopNetwork".to_string(),
+            Pane::CopNetwork => "CopNetwork".to_string(),
+            Pane::MatNetwork => "MatNetwork".to_string(),
+            Pane::TopNetwork => "TopNetwork".to_string(),
+            Pane::GeometrySpreadsheet => "GeometrySpreadsheet".to_string(),
+            Pane::Parameters => "Parameters".to_string(),
+            Pane::Network => "Network".to_string(),
+            Pane::TreeView => "TreeView".to_string(),
+            Pane::MaterialPalette => "MaterialPalette".to_string(),
+            Pane::DopeSheet => "DopeSheet".to_string(),
+            Pane::UvView => "UvView".to_string(),
+            Pane::PythonPanel(name) => format!("python:{name}"),
         }
+    }
+
+    /// Parse a pane type name from a saved layout.
+    pub fn from_type_name(name: &str) -> Pane {
+        match name {
+            "SceneView" => Pane::SceneView,
+            "AnimationEditor" => Pane::AnimationEditor,
+            "CompositeView" => Pane::CompositeView,
+            "MotionFxView" => Pane::MotionFxView,
+            "DopNetwork" => Pane::DopNetwork,
+            "PopNetwork" => Pane::PopNetwork,
+            "FemNetwork" => Pane::FemNetwork,
+            "VopNetwork" => Pane::VopNetwork,
+            "ChopNetwork" => Pane::ChopNetwork,
+            "LopNetwork" => Pane::LopNetwork,
+            "CopNetwork" => Pane::CopNetwork,
+            "MatNetwork" => Pane::MatNetwork,
+            "TopNetwork" => Pane::TopNetwork,
+            "GeometrySpreadsheet" => Pane::GeometrySpreadsheet,
+            "Parameters" => Pane::Parameters,
+            "Network" => Pane::Network,
+            "TreeView" => Pane::TreeView,
+            "MaterialPalette" => Pane::MaterialPalette,
+            "DopeSheet" => Pane::DopeSheet,
+            "UvView" => Pane::UvView,
+            other => {
+                if let Some(panel) = other.strip_prefix("python:") {
+                    Pane::PythonPanel(panel.to_string())
+                } else {
+                    Pane::PythonPanel(other.to_string())
+                }
+            }
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Pane::SceneView => "Scene View".to_string(),
+            Pane::AnimationEditor => "Animation Editor".to_string(),
+            Pane::CompositeView => "Composite View".to_string(),
+            Pane::MotionFxView => "Motion FX View".to_string(),
+            Pane::DopNetwork => "DOP Network".to_string(),
+            Pane::PopNetwork => "POP Network".to_string(),
+            Pane::FemNetwork => "FEM Network".to_string(),
+            Pane::VopNetwork => "VOP Network".to_string(),
+            Pane::ChopNetwork => "CHOP Network".to_string(),
+            Pane::LopNetwork => "LOP Network".to_string(),
+            Pane::CopNetwork => "COP Network".to_string(),
+            Pane::MatNetwork => "Material Network".to_string(),
+            Pane::TopNetwork => "TOP Network".to_string(),
+            Pane::GeometrySpreadsheet => "Geometry Spreadsheet".to_string(),
+            Pane::Parameters => "Parameters".to_string(),
+            Pane::Network => "/obj".to_string(),
+            Pane::TreeView => "Tree View".to_string(),
+            Pane::MaterialPalette => "Material Palette".to_string(),
+            Pane::DopeSheet => "Dope Sheet".to_string(),
+            Pane::UvView => "UV View".to_string(),
+            Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
+        }
+    }
+}
+
+impl Serialize for Pane {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.type_name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Pane {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let name = String::deserialize(deserializer)?;
+        Ok(Pane::from_type_name(&name))
     }
 }
 
@@ -192,7 +280,7 @@ pub enum SpreadsheetMode {
     Detail,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     NewScene,
     Save,
@@ -394,6 +482,8 @@ pub struct App {
     dock: DockState<Pane>,
     main_dock: DockState<Pane>,
     graph: Graph,
+    /// The scene file path last opened or saved, empty when unsaved.
+    scene_path: String,
     selected: Option<NodeId>,
     viewport: Viewport,
     network: NetworkEditor,
@@ -567,12 +657,101 @@ fn docs_set(graph: &mut Graph, id: NodeId, index: usize, value: Value) {
     }
 }
 
+/// Fill a Pane menu with the built-in panes, then the loaded Python panels
+/// under a **Python panels** heading.  The title is the panel's own title.
+fn pane_menu_entries(ui: &mut egui::Ui, open_panes: &[Pane], action: &mut Option<Action>) {
+    for pane in Pane::ALL {
+        let open = open_panes.contains(&pane);
+        let label = if open {
+            format!("✓ {}", pane.title())
+        } else {
+            pane.title()
+        };
+        if theme::menu_item(ui, &label) {
+            *action = Some(Action::OpenPane(pane));
+            ui.close();
+        }
+    }
+    theme::divider(ui);
+    ui.label(
+        RichText::new("Python panels")
+            .font(theme::label_small())
+            .color(theme::text_muted()),
+    );
+    ui.add_space(2.0);
+    let panels = crate::panels::loaded_panels();
+    if panels.is_empty() {
+        ui.label(
+            RichText::new("No panels loaded")
+                .font(theme::body_small())
+                .color(theme::text_muted()),
+        );
+    }
+    for meta in panels {
+        let pane = Pane::PythonPanel(meta.name);
+        let open = open_panes.contains(&pane);
+        let label = if open {
+            format!("✓ {}", meta.title)
+        } else {
+            meta.title
+        };
+        if theme::menu_item(ui, &label) {
+            *action = Some(Action::OpenPane(pane));
+            ui.close();
+        }
+    }
+}
+
+/// A dock's egui tree stores a `Rect` for each node. Before the first frame
+/// those rects hold non-finite numbers, which `serde_json` writes as `null`
+/// and then refuses to read back. Replace those placeholders with zero so a
+/// layout saved at any time can always be loaded again.
+fn dock_layout_json(dock: &DockState<Pane>) -> Option<serde_json::Value> {
+    let mut value = serde_json::to_value(dock).ok()?;
+    sanitize_dock_rects(&mut value);
+    Some(value)
+}
+
+fn dock_from_layout_json(
+    value: &mut serde_json::Value,
+) -> Result<DockState<Pane>, serde_json::Error> {
+    sanitize_dock_rects(value);
+    serde_json::from_value(value.clone())
+}
+
+fn sanitize_dock_rects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let is_rect = map.contains_key("min") && map.contains_key("max");
+            for (key, child) in map.iter_mut() {
+                if is_rect && (key == "min" || key == "max") {
+                    if let Some(point) = child.as_object_mut() {
+                        for axis in ["x", "y"] {
+                            if point.get(axis).is_some_and(serde_json::Value::is_null) {
+                                point.insert(axis.to_string(), serde_json::json!(0.0));
+                            }
+                        }
+                    }
+                }
+                sanitize_dock_rects(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sanitize_dock_rects(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl App {
     fn base() -> Self {
         Self {
             dock: build_dock(),
             main_dock: build_main_dock(),
             graph: Graph::new(),
+            scene_path: String::new(),
             selected: None,
             viewport: Viewport::default(),
             network: NetworkEditor::new(),
@@ -652,6 +831,10 @@ impl App {
                         app.selected = graph.display;
                         app.timeline = playback;
                         app.graph = graph;
+                        app.scene_path = path.display().to_string();
+                        if let Some(layout) = app.graph.layout().cloned() {
+                            app.apply_layout(&layout);
+                        }
                         app.hint = if capture {
                             String::new()
                         } else {
@@ -1117,6 +1300,7 @@ impl App {
         match action {
             Action::NewScene => {
                 self.graph = Graph::new();
+                self.scene_path.clear();
                 self.timeline = Playback::default();
                 self.selected = None;
                 self.subnet_path.clear();
@@ -1242,6 +1426,36 @@ impl App {
             }
         }
         mutated
+    }
+
+    fn layout_snapshot(&self) -> crate::graph::SceneLayout {
+        crate::graph::SceneLayout {
+            workspace: match self.workspace_tab {
+                WorkspaceTab::Build => "build",
+                WorkspaceTab::Main => "main",
+            }
+            .to_string(),
+            build: dock_layout_json(&self.dock),
+            main: dock_layout_json(&self.main_dock),
+        }
+    }
+
+    fn apply_layout(&mut self, layout: &crate::graph::SceneLayout) {
+        if let Some(mut build) = layout.build.clone()
+            && let Ok(dock) = dock_from_layout_json(&mut build)
+        {
+            self.dock = dock;
+        }
+        if let Some(mut main) = layout.main.clone()
+            && let Ok(dock) = dock_from_layout_json(&mut main)
+        {
+            self.main_dock = dock;
+        }
+        if layout.workspace == "main" {
+            self.workspace_tab = WorkspaceTab::Main;
+        } else if layout.workspace == "build" {
+            self.workspace_tab = WorkspaceTab::Build;
+        }
     }
 
     fn active_dock(&self) -> &DockState<Pane> {
@@ -1884,7 +2098,7 @@ impl App {
         let open_panes: Vec<Pane> = self
             .active_dock()
             .iter_all_tabs()
-            .map(|(_, tab)| *tab)
+            .map(|(_, tab)| tab.clone())
             .collect();
         let width = ui.available_width();
         ui.horizontal(|ui| {
@@ -2096,18 +2310,7 @@ impl App {
                 }
             });
             top_menu(ui, "Windows", |ui| {
-                for pane in Pane::ALL {
-                    let open = open_panes.contains(&pane);
-                    let label = if open {
-                        format!("✓ {}", pane.title())
-                    } else {
-                        pane.title().to_string()
-                    };
-                    if theme::menu_item(ui, &label) {
-                        action = Some(Action::OpenPane(pane));
-                        ui.close();
-                    }
-                }
+                pane_menu_entries(ui, &open_panes, &mut action);
                 theme::divider(ui);
                 if theme::menu_item(ui, "Reset Layout") {
                     action = Some(Action::ResetLayout);
@@ -2139,18 +2342,7 @@ impl App {
                             .color(theme::text_muted()),
                     );
                     ui.add_space(2.0);
-                    for pane in Pane::ALL {
-                        let open = open_panes.contains(&pane);
-                        let label = if open {
-                            format!("✓ {}", pane.title())
-                        } else {
-                            pane.title().to_string()
-                        };
-                        if theme::menu_item(ui, &label) {
-                            action = Some(Action::OpenPane(pane));
-                            ui.close();
-                        }
-                    }
+                    pane_menu_entries(ui, &open_panes, &mut action);
                     theme::divider(ui);
                     if theme::menu_item(ui, "Reset Layout") {
                         action = Some(Action::ResetLayout);
@@ -2770,9 +2962,13 @@ impl App {
     ) -> Result<(), String> {
         let (graph, playback) = Graph::from_scene_json(text)?;
         self.graph = graph;
+        self.scene_path = source.to_string();
         self.timeline = playback;
         self.playing = false;
         self.selected = None;
+        if let Some(layout) = self.graph.layout().cloned() {
+            self.apply_layout(&layout);
+        }
         self.subnet_path.clear();
         self.subnet_labels.clear();
         self.graph.active_camera = None;
@@ -2824,30 +3020,35 @@ impl App {
         }
 
         match self.prompt.mode {
-            PromptMode::Save => match self.graph.to_scene_json(&self.timeline) {
-                Ok(text) => {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let name = std::path::Path::new(&path)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("scene.json")
-                            .to_string();
-                        crate::web::download(&name, "application/json", text.as_bytes());
-                        self.prompt.open = false;
-                        self.notify(ctx, format!("Saved scene as download {name}"));
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    match std::fs::write(&path, text) {
-                        Ok(()) => {
+            PromptMode::Save => {
+                self.graph.set_layout(Some(self.layout_snapshot()));
+                match self.graph.to_scene_json(&self.timeline) {
+                    Ok(text) => {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let name = std::path::Path::new(&path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("scene.json")
+                                .to_string();
+                            crate::web::download(&name, "application/json", text.as_bytes());
                             self.prompt.open = false;
-                            self.notify(ctx, format!("Saved scene to {path}"));
+                            self.scene_path = name.clone();
+                            self.notify(ctx, format!("Saved scene as download {name}"));
                         }
-                        Err(error) => self.prompt.error = Some(error.to_string()),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        match std::fs::write(&path, text) {
+                            Ok(()) => {
+                                self.prompt.open = false;
+                                self.scene_path = path.clone();
+                                self.notify(ctx, format!("Saved scene to {path}"));
+                            }
+                            Err(error) => self.prompt.error = Some(error.to_string()),
+                        }
                     }
+                    Err(error) => self.prompt.error = Some(error),
                 }
-                Err(error) => self.prompt.error = Some(error),
-            },
+            }
             PromptMode::Load => match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     if let Err(error) = self.apply_scene_text(ctx, &path, &text) {
@@ -4189,6 +4390,11 @@ impl eframe::App for App {
 impl App {
     pub(crate) fn pane_viewer(&mut self) -> PaneViewer<'_> {
         let geometry = self.graph.evaluate();
+        let open_panes: Vec<Pane> = self
+            .active_dock()
+            .iter_all_tabs()
+            .map(|(_, tab)| tab.clone())
+            .collect();
         PaneViewer {
             graph: &mut self.graph,
             subnet_labels: &mut self.subnet_labels,
@@ -4203,7 +4409,8 @@ impl App {
             playing: &mut self.playing,
             active_tool: &mut self.active_tool,
             spreadsheet_mode: &mut self.spreadsheet_mode,
-            open_panes: Vec::new(),
+            open_panes,
+            scene_path: &self.scene_path,
             pending_pane: None,
             feedback: None,
             key_all_requested: false,
@@ -4398,6 +4605,7 @@ impl App {
                 | "vex-light"
                 | "top"
                 | "python-runner"
+                | "python-panels"
         ) {
             return None;
         }
@@ -5840,6 +6048,16 @@ impl App {
                 app.selected = Some(schedule);
                 Some(Pane::TopNetwork)
             }
+            "python-panels" => {
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                let xform = docs_add(&mut app.graph, "xform", NodeKind::Transform, [240.0, 0.0]);
+                let color = docs_add(&mut app.graph, "color", NodeKind::Color, [480.0, 0.0]);
+                docs_connect(&mut app.graph, grid, xform);
+                docs_connect(&mut app.graph, xform, color);
+                app.graph.set_display(Some(color));
+                app.selected = Some(grid);
+                Some(Pane::PythonPanel("resolution".to_string()))
+            }
             "about" => None,
             _ => unreachable!(),
         };
@@ -6107,6 +6325,7 @@ impl App {
             Pane::MaterialPalette => "palette",
             Pane::DopeSheet => "dope",
             Pane::UvView => "uv",
+            Pane::PythonPanel(_) => "python-panel",
         }
     }
 
@@ -6138,6 +6357,7 @@ impl App {
             "vex-light" => Some(Pane::Parameters),
             "top" => Some(Pane::TopNetwork),
             "python-runner" => Some(Pane::Parameters),
+            "python-panels" => Some(Pane::PythonPanel("resolution".to_string())),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -6317,6 +6537,7 @@ impl App {
             self.network.tab_requested = false;
         }
         if let Some(message) = feedback {
+            self.hint = message.clone();
             self.notify(&ctx, message);
         }
         mutated |= mutated_dock;
@@ -6373,6 +6594,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) active_tool: &'a mut ViewportTool,
     pub(crate) spreadsheet_mode: &'a mut SpreadsheetMode,
     pub(crate) open_panes: Vec<Pane>,
+    /// The scene file path shown to Python panel contexts.
+    pub(crate) scene_path: &'a str,
     pub(crate) pending_pane: Option<(NodePath, Pane)>,
     pub(crate) feedback: Option<String>,
     pub(crate) key_all_requested: bool,
@@ -6949,5 +7172,105 @@ mod history_tests {
         assert_eq!(selected, None);
         assert_eq!(graph.active_camera, None);
         assert_eq!(timeline.frame, 24.0);
+    }
+    #[test]
+    fn python_panel_tab_survives_scene_save_and_reload() {
+        let mut app = App::headless();
+        app.dock
+            .push_to_focused_leaf(Pane::PythonPanel("resolution".to_string()));
+        let layout = app.layout_snapshot();
+        let layout_json = serde_json::to_string(&layout).expect("layout json");
+        assert!(
+            layout_json.contains("python:resolution"),
+            "the panel type name must be stored in the layout: {layout_json}"
+        );
+        let mut graph = Graph::new();
+        graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        graph.set_layout(Some(layout.clone()));
+        let scene = graph
+            .to_scene_json(&Playback::default())
+            .expect("scene json");
+        assert!(scene.contains("\"layout\""), "{scene}");
+        assert!(scene.contains("python:resolution"), "{scene}");
+        let (restored, _) = Graph::from_scene_json(&scene).expect("scene loads");
+        assert_eq!(restored.layout(), Some(&layout));
+        let mut restored_app = App::headless();
+        restored_app.apply_layout(restored.layout().expect("restored layout"));
+        let pane = Pane::PythonPanel("resolution".to_string());
+        assert!(
+            restored_app
+                .dock
+                .iter_all_tabs()
+                .any(|(_, tab)| tab == &pane),
+            "the Python panel tab must reopen after loading the scene"
+        );
+    }
+
+    #[test]
+    fn failing_python_panel_draws_an_error_and_the_app_carries_on() {
+        crate::python::init();
+        assert!(
+            crate::python::available(),
+            "Python must be available: {}",
+            crate::python::status_text()
+        );
+        let unique = format!(
+            "{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.subsec_nanos())
+        );
+        let name = format!("app_fail_{unique}");
+        let folder = std::env::temp_dir().join(format!("stream-app-panel-{unique}"));
+        std::fs::create_dir_all(&folder).expect("temp panel folder");
+        let path = folder.join("failing_panel.py");
+        let source = format!(
+            "from stream import panels as p\n\n\
+             def build(ctx):\n    \
+             raise RuntimeError('panel boom')\n\n\
+             p.register({name:?}, 'App Fail', build)\n"
+        );
+        std::fs::write(&path, source).expect("write failing panel");
+        let report = crate::panels::load_panel_file(&path).expect("load failing panel");
+        assert!(report.error.is_none(), "load error: {:?}", report.error);
+
+        let mut app = App::headless();
+        let grid = app.graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        app.graph.set_display(Some(grid));
+        app.selected = Some(grid);
+        app.main_dock = build_docs_dock(Some(Pane::PythonPanel(name.clone())));
+        app.workspace_tab = WorkspaceTab::Main;
+        app.docs_shot = true;
+
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(1.0);
+        let mut shapes = 0;
+        for pass in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(pass as f64 * 0.25),
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.shot_ui("main", ui));
+            output.textures_delta.clear();
+            shapes += output.shapes.len();
+        }
+        assert!(shapes > 0, "the workspace with the error panel must draw");
+        assert!(
+            app.graph.node(grid).is_some(),
+            "the rest of the app and its scene must keep working"
+        );
+        assert!(
+            app.main_dock
+                .iter_all_tabs()
+                .any(|(_, tab)| tab == &Pane::PythonPanel(name.clone())),
+            "the failing panel stays in its own tab"
+        );
     }
 }

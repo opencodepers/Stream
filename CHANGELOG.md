@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Python panels
+
+- **Panel API:** `stream.panels.register(name, title, build_fn)` turns a Python
+  script into a dockable UI panel. Stream scans `panels/`, `python_panels/` and
+  `.stream/panels/` next to the executable and in the working folder,
+  `~/.stream/panels/`, and every `--python-panel-dir` folder on load.
+- **Widgets and state:** `row`, `column`, `label`, `button`, `slider`,
+  `float_field`, `int_field`, `text_field`, `dropdown`, `toggle`, `separator`,
+  `tree` and `log` return handles whose values persist in the panel's state
+  across rebuilds. Callbacks take zero arguments, the value, or the value and
+  context.
+- **Scene context:** `build_fn(ctx)` gets the current node, selected nodes,
+  scene path, frame and all nodes; helpers set a node parameter, select nodes
+  and write a status bar message.
+- **Errors and layout:** A failing script shows an error pane with the Python
+  traceback and never stops the app or other panels. Loaded panels appear in a
+  **Python panels** group in the pane **+** menu. The panel type name
+  `python:<name>` is stored in the scene `layout`, so open panel tabs reopen on
+  load.
+- **Examples, CLI and docs:** `examples/python_panels/resolution.py` sets the
+  resolution on the selected operator and `scene_tree.py` lists scene nodes in a
+  tree and selects on click. `stream panels list` prints loaded panels and
+  `stream panels check <file>` checks one script without opening the app. See
+  `docs/PANELS.md`, `docs/PYTHON.md`, `docs/PARITY.md` and
+  `docs/shots/python-panels/`.
+
 ### Compiled VEX (VCC)
 
 - **Bytecode compiler and register VM:** Every parsed VEX snippet now also
