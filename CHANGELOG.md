@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fur CVEX
+
+- **Fur CVEX node:** new `NodeKind::CvexFur` (`src/cvex.rs`, `src/vex/eval.rs`) runs one compiled VEX snippet over Hair Guides ribbons and point curves. Parameters: Context (Point/Curve), CVEX function (default `cvex_begin`, plus `fur_shader`, `disp_shader`, `surface_shader`), Group, Preserve Length and Seed. It binds `@P`, `@N`, `@v`, `@freq`, `@curveu`, `@curveid`, `@ptnum`, `@npoints`, `@curvenum`, `@ncurves`, `@curveLength`, writes `@furscale` and custom attributes, and writes curve columns back to the output geometry. Compile errors report the line and column and return the input unchanged. The node is in the Modify shelf and the New shelf, and saves with the scene.
+- **Tests and docs:** seven unit tests in `src/cvex.rs`, integration tests in `tests/cvex_fur.rs`, `docs/VEX.md`, `docs/PARITY.md`, `README.md`; shots in `docs/shots/cvex-fur/` (1440x900, 1280x800, `headless.png` and `scene.json`).
+
 ### Simulation depth: constraints and the POP library
 
 - **Constraint Network SOP:** new `NodeKind::ConstraintNetwork` (`src/constraints.rs`) outputs constraint geometry between points with Pin, Hinge, Spring, Glue and Soft types. All settings are point attributes (`constraint_type`, targets, rest length, stiffness, damping, breaking impulse/distance, hinge axis and angle limits, falloff, `broken`) and all parameters save with the scene and edit in the Parameters pane.

@@ -69,6 +69,10 @@ pub enum NodeKind {
     /// A CVEX runner: compile one snippet and run it over input points or a
     /// second surface input.
     Cvex,
+    /// Fur CVEX: run one VEX snippet over fur or curve geometry, per point or
+    /// per curve, with curve attributes, `furscale`, length preservation and an
+    /// entry function.
+    CvexFur,
     /// A Python SOP: the script runs once and edits the geometry itself.
     PythonSop,
     /// A per-frame file cache for solver output.
@@ -387,7 +391,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 257] = [
+    pub const PRIMARY: [NodeKind; 258] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -429,6 +433,7 @@ impl NodeKind {
         NodeKind::AttributeNoise,
         NodeKind::AttributeWrangle,
         NodeKind::Cvex,
+        NodeKind::CvexFur,
         NodeKind::AttributeCopy,
         NodeKind::Measure,
         NodeKind::Sort,
@@ -700,6 +705,7 @@ impl NodeKind {
             NodeKind::AttributeNoise => "Attribute Noise",
             NodeKind::AttributeWrangle => "Attribute Wrangle",
             NodeKind::Cvex => "CVEX",
+            NodeKind::CvexFur => "Fur CVEX",
             NodeKind::PythonSop => "Python",
             NodeKind::AttributeCopy => "Attribute Copy",
             NodeKind::Measure => "Measure",
@@ -1016,6 +1022,7 @@ impl NodeKind {
             | NodeKind::AttributeNoise
             | NodeKind::AttributeWrangle
             | NodeKind::Cvex
+            | NodeKind::CvexFur
             | NodeKind::PythonSop
             | NodeKind::AttributeCopy
             | NodeKind::Measure
@@ -1969,6 +1976,25 @@ fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry 
         // A runtime error stops this node cleanly and leaves its input alone.
         Err(_) => geometry.clone(),
     }
+}
+
+fn eval_cvex_fur(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 VEXpression, 1 Context (0 Point, 1 Curve), 2 CVEX function, 3 Group,
+    // 4 Preserve Length, 5 Seed.
+    let Some(geometry) = primary(inputs) else {
+        crate::cvex::clear_error();
+        return Geometry::new();
+    };
+    let mode = crate::cvex::FurMode::from_index(p.iv(1).max(0) as usize);
+    crate::cvex::run_fur(
+        p.string(0),
+        geometry,
+        mode,
+        p.string(2),
+        p.string(3),
+        p.bv(4),
+        p.iv(5).max(1) as u32,
+    )
 }
 
 fn eval_cvex(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3698,6 +3724,20 @@ fn build_defs() -> Vec<NodeDef> {
                 choice("Run Over", 0, &["Points", "Surface"]),
             ],
             eval: eval_cvex,
+        },
+        NodeDef {
+            kind: NodeKind::CvexFur,
+            label: "Fur CVEX",
+            category: Category::Modifier,
+            params: vec![
+                text("VEXpression", crate::cvex::DEFAULT_FUR_SNIPPET),
+                choice("Context", 0, &["Point", "Curve"]),
+                text("CVEX function", "cvex_begin"),
+                text("Group", ""),
+                boolean("Preserve Length", true),
+                int("Seed", 1, 0, 9999),
+            ],
+            eval: eval_cvex_fur,
         },
         NodeDef {
             kind: NodeKind::PythonSop,
@@ -6197,7 +6237,7 @@ pub fn params_ui_subset(
 
         // The CVEX snippet gets a wrapped editor and a status line, like the
         // error lines of the CHOP and COP VEX nodes.
-        if kind == NodeKind::Cvex && index == 0 {
+        if matches!(kind, NodeKind::Cvex | NodeKind::CvexFur) && index == 0 {
             if let Value::Text(value) = &mut values.0[index] {
                 value_changed = param_row(ui, schema.label, |ui| {
                     ui.add(
@@ -7246,17 +7286,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_557_kinds_and_553_geometry_sops() {
+    fn the_library_has_558_kinds_and_554_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 557);
-        assert_eq!(NodeKind::PRIMARY.len(), 257);
+        assert_eq!(all.len(), 558);
+        assert_eq!(NodeKind::PRIMARY.len(), 258);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            553
+            554
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 557, "node labels must be unique");
+        assert_eq!(labels.len(), 558, "node labels must be unique");
     }
 
     #[test]

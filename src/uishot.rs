@@ -450,6 +450,7 @@ mod tests {
         let panes = [
             "sop",
             "cvex",
+            "cvex-fur",
             "dop",
             "pop",
             "pop-wrangle",

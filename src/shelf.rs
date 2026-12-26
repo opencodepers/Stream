@@ -346,7 +346,7 @@ const CREATE: [ShelfTool; 27] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 50] = [
+const MODIFY: [ShelfTool; 51] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -377,6 +377,7 @@ const MODIFY: [ShelfTool; 50] = [
     tool("UV Project", Icon::Grid, NodeKind::UvProject),
     tool("Attribute Wrangle", Icon::Line, NodeKind::AttributeWrangle),
     tool("CVEX", Icon::Line, NodeKind::Cvex),
+    tool("Fur CVEX", Icon::Line, NodeKind::CvexFur),
     tool("Attribute Copy", Icon::Tree, NodeKind::AttributeCopy),
     tool("Measure", Icon::Grid, NodeKind::Measure),
     tool("Sort", Icon::Snap, NodeKind::Sort),
@@ -584,7 +585,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 257] = [
+const NEW: [ShelfTool; 258] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -630,6 +631,7 @@ const NEW: [ShelfTool; 257] = [
     tool("UV Project", Icon::Grid, NodeKind::UvProject),
     tool("Attribute Wrangle", Icon::Line, NodeKind::AttributeWrangle),
     tool("CVEX", Icon::Line, NodeKind::Cvex),
+    tool("Fur CVEX", Icon::Line, NodeKind::CvexFur),
     tool("Attribute Copy", Icon::Tree, NodeKind::AttributeCopy),
     tool("Measure", Icon::Grid, NodeKind::Measure),
     tool("Sort", Icon::Snap, NodeKind::Sort),
@@ -1023,7 +1025,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::CopyAndTransform => Icon::CopyToPoints,
         NodeKind::UvProject => Icon::Grid,
         NodeKind::AttributeWrangle => Icon::Line,
-        NodeKind::Cvex => Icon::Line,
+        NodeKind::Cvex | NodeKind::CvexFur => Icon::Line,
         NodeKind::PythonSop => Icon::Line,
         NodeKind::Ripple => Icon::Line,
         NodeKind::FileCache => Icon::Line,

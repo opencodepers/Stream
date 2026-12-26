@@ -412,6 +412,85 @@ pub(super) fn run_cvex_program(
     }
 }
 
+/// Run one compiled CVEX program at the chosen element indices. Each entry in
+/// `elements` is a point index that the snippet treats as its current element.
+/// The fur runner uses this for point runs and for one representative point
+/// per curve. When `entry` names a user function, that function is called
+/// instead of the top-level statements. A runtime error puts that element back
+/// and continues; the first failure is returned as `run N: <message>`.
+pub(super) fn run_cvex_fur_program(
+    program: &Program,
+    input: &Geometry,
+    out: Geometry,
+    elements: &[usize],
+    entry: &str,
+    context: &RunContext,
+    node: &str,
+) -> super::CvexRun {
+    let bindings = bind_names(&program.attrs, &out, RunMode::Points);
+    let mut interp = Interp {
+        input,
+        out,
+        mode: RunMode::Points,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        scopes: Vec::new(),
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let entry = entry.trim();
+    let entry_function = (!entry.is_empty())
+        .then(|| program.functions.get(entry).cloned())
+        .flatten();
+    let use_statements = entry.is_empty()
+        || (entry_function.is_none() && entry == "cvex_begin" && !program.statements.is_empty());
+    let mut error: Option<String> = None;
+    for &point in elements {
+        if point >= interp.out.positions.len() {
+            continue;
+        }
+        let backup = cvex_backup(&interp.out, point);
+        interp.elem = point;
+        interp.iterations = 0;
+        interp.depth = 0;
+        interp.scopes.clear();
+        interp.scopes.push(HashMap::new());
+        let result = if use_statements {
+            interp
+                .exec_block(&program.statements)
+                .and_then(|flow| match flow {
+                    Flow::Normal | Flow::Return(_) => Ok(()),
+                    Flow::Break | Flow::Continue => {
+                        Err(interp.rt("break or continue outside a loop"))
+                    }
+                })
+        } else if let Some(function) = entry_function.clone() {
+            interp.call_user(function, Vec::new()).map(|_| ())
+        } else {
+            Err(interp.rt(format!("entry function {entry} is not defined")))
+        };
+        if let Err(failure) = result {
+            cvex_restore(&mut interp.out, point, backup);
+            if error.is_none() {
+                let message = match failure {
+                    VexError::Runtime { message, .. } => message,
+                    other => other.to_string(),
+                };
+                error = Some(format!("run {point}: {message}"));
+            }
+        }
+    }
+    super::CvexRun {
+        geometry: interp.out,
+        error,
+    }
+}
+
 /// Run one compiled surface or displacement snippet on a single shading
 /// point. The geometry carries the inputs as the standard attributes, plus
 /// `emit` and the float outputs `refl`, `rough` and `alpha` with their defaults.

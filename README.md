@@ -26,11 +26,17 @@ The Constraint Network SOP writes constraints as geometry attributes the existin
 
 The CVEX SOP compiles one VEX snippet once and runs it over input points, or over a second surface input when Run Over is Surface. A snippet reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up` (`@P` moves the points), and a surface run also supplies `@uv` and writes `@Cd` per surface point. It uses the same VEX parser and interpreter as every other node, shows `No error` or the error line in the parameter pane, and saves with the scene.
 
+The Fur CVEX SOP runs one VEX snippet over Hair Guides ribbons or point curves, per point or per curve. It binds `@P`, `@N`, `@v`, `@freq`, `@curveu`, `@curveid`, `@ptnum`, `@npoints`, `@curvenum`, `@ncurves` and `@curveLength`, and writes `@P`, `@v`, `@furscale` (a scale along the curve) and custom attributes. It has Context, CVEX function (default `cvex_begin`), Group, Preserve Length and Seed parameters, supports named entry functions such as `fur_shader`, `disp_shader` and `surface_shader`, reports compile errors with line and column, and saves with the scene.
+
 Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or collision-aware hinge stops and joint motors beyond the point constraint goals.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
 ![CVEX: a torus deformed and coloured by a CVEX snippet, with the node and its snippet in the parameter pane](docs/shots/cvex/1440x900.png)
+
+![Fur CVEX: hair guides on a sphere bent by a sine of curveu and tapered with furscale, with the Fur CVEX parameters open](docs/shots/cvex-fur/1440x900.png)
+
+![Fur CVEX headless render: the same bent and tapered fur scene](docs/shots/cvex-fur/headless.png)
 
 ![Terrain: a noise heightfield after hydraulic erosion, turned into a mesh, with trees scattered on gentle slopes and rocks on steep ones](docs/shots/terrain/slope_scatter.png)
 
@@ -119,9 +125,9 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 ## What it does today
 
 - 316 parity audit rows, 159 Done and 157 Missing.
-- 932 tests passing, 1 ignored.
+- 949 tests passing, 1 ignored.
 - 20 panes.
-- 166 shelf tools across 14 tabs, plus the New shelf with all 557 node kinds.
+- 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.

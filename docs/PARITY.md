@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 257 primary entries, 300 breadth presets, 557 node kinds total
+# 258 primary entries, 300 breadth presets, 558 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -67,8 +67,8 @@ sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 Result at audit time: 256 primary node entries + 300 presets = **556 node
 kinds**. Camera and Light are scene objects, so **552 are geometry SOPs**.
 
-After phase 3: 257 primary node entries + 300 presets = **557 node kinds**;
-Camera and Light are scene objects, so **553 are geometry SOPs**.
+After phase 3 and Fur CVEX: 258 primary node entries + 300 presets = **558 node
+kinds**; Camera and Light are scene objects, so **554 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
@@ -110,7 +110,7 @@ triangle meshes.
 | Heightfield layers, masks and scatter | Layered heightfields with masks and scatter | Noise, pattern, blur, adjust, slope/height/curvature masks, hydraulic, thermal and slump erosion, heightfield to mesh and scatter (`src/heightfield.rs`) | Done | - |
 | Heightfield sculpting | Interactive heightfield paint and sculpt brushes | None | Missing | M |
 | Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
-| Hair and fur | Grooming, guides, dynamics | Ribbon guide generation only (`sop_labs.rs`) | Missing | L |
+| Hair and fur | Grooming, guides, dynamics | Ribbon guide generation (`sop_labs.rs`) and Fur CVEX over guides (`src/cvex.rs`); no comb/brush grooming or hair dynamics | Missing | L |
 | UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `geometry.rs`, `sop_ops.rs`, `sop_labs.rs` | Done | - |
 | UV noise and texture border | UV Noise, Texture Border | None | Missing | M |
 | KineFX rigging | Skeleton, skin weights and bind pose | Automatic bone chain and linear blend skin (`sop_fx.rs`) | Done | - |
@@ -201,7 +201,7 @@ tests in `src/vex/tests.rs`.
 | VEX in DOPs | Geometry and gas field wrangles | A VEX Microsolver in the DOP chain runs once per step, after the object solvers, over points or primitives (volumes are selectable but report that the solver has no volume data yet). It exposes `@P`, `@v`, `@mass`, `@orient` (Euler radians), `@w`, `@force` and the object's field attributes such as `ripple`, `wave_velocity`, `wire_tension` and `dop_prev` for read and write, with a group filter (All, Rigid, Wire, Ripple, Static). A force written on one step is applied by the rigid solver on the next step; edits go back to the object and field values reach the next step. Compile and runtime errors leave the whole step unchanged and are shown in the DOP pane with the step number. The microsolver is a normal chain node and saves with the scene (`src/dop.rs`, `src/panes.rs`, `docs/DOP.md`, `docs/VEX.md`, `docs/shots/vex-dops/`) | Done | - |
 | VEX in CHOPs | VEX CHOP | A VEX CHOP node runs a channel declaration line and `VEXpression` once per sample over the network range with `$T`, `$FF`, `$C`, `$NC` and `$V`, reading optional input channels by name (or `$name` / `ch("name")`) and modifying, adding to or replacing them; errors are shown in the CHOP pane as `No error` or `sample N: <message>` and leave the input channels unchanged (`src/chop.rs`, `src/vex/`, `src/panes.rs`, `docs/VEX.md`, `docs/CHOP.md`, `docs/shots/vex-chops/`) | Done | - |
 | VEX in COPs | VEX generator and filter | VEX Generator makes an RGBA float image from a snippet at the network cook size, and VEX Filter runs a snippet once per pixel on an input image. Both use the shared VEX interpreter with `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`; the generator sets `@Cd` and `@A`, and the filter reads and writes `@Cd` and `@A` and reads the original pixel in `@input` (vector4 RGBA, read-only). Errors show in the COP pane as `No error` or the error text and leave the input image unchanged. Both nodes are normal COP chain nodes and save with the scene (`src/cop.rs`, `src/vex/`, `src/panes.rs`, `docs/VEX.md`, `docs/COP.md`, `docs/shots/vex-cops/`) | Done | - |
-| CVEX context | Snippet and fur CVEX | The CVEX SOP compiles one VEX snippet once through the shared parser and runs it over the points of input 0, or over the points of a second surface input when Run Over is Surface; it reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up`, and the surface run also supplies `@uv` and writes `@Cd` per surface point. A compile error runs nothing and returns the input; a runtime error leaves that run's point unchanged as `run N: <message>`; the parameter pane shows `No error` or the error line. The node saves with the scene (`src/cvex.rs`, `src/vex/`, `src/nodes.rs`, `src/panes.rs`, `docs/VEX.md`, `docs/shots/cvex/`) | Done | - |
+| CVEX context | Snippet and fur CVEX | The CVEX SOP compiles one VEX snippet once through the shared parser and runs it over the points of input 0, or over the points of a second surface input when Run Over is Surface; it reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up`, and the surface run also supplies `@uv` and writes `@Cd` per surface point. The Fur CVEX SOP runs the shared interpreter on Hair Guides ribbons and point curves, per point or per curve, with `@P`, `@N`, `@v`, `@freq`, `@curveu`, `@curveid`, `@ptnum`, `@npoints`, `@curvenum`, `@ncurves`, `@curveLength`, `@furscale`, custom attributes, named entry functions (`cvex_begin`, `fur_shader`, `disp_shader`, `surface_shader`), group filter, Preserve Length and Seed. A compile error runs nothing and returns the input; a runtime error leaves that run's point or curve unchanged as `run N: <message>`; the parameter pane shows `No error` or the error line. Both nodes save with the scene (`src/cvex.rs`, `src/vex/`, `src/nodes.rs`, `src/panes.rs`, `docs/VEX.md`, `docs/shots/cvex/`, `docs/shots/cvex-fur/`, `tests/cvex_fur.rs`) | Done | - |
 | VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
 | VOP node library | About 500 VOP and VEX nodes | 18 VOP SOP nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos, Pow) evaluated directly, and 15 POP VOP nodes (P, v, N, Cd, age, life, mass, Math, Noise, Mix, Ramp, Output P, Output v, Output N, Output Cd) compiled to VEX. No wrangle, texture, geometry, volume or shading VOP, no subnetwork, and the VOP SOP graph does not compile to VEX (`src/vop.rs`, `src/pop_vop.rs`) | Missing | XL |
 | VEX surface shaders | Surface shaders | A Material Network node can be a VEX Surface: one VEXpression read through the shared VEX parser and interpreter, with `@P`, `@N`, `@uv`, `@I`, `@L` and `@Cd` inputs and `@Cd`, `@refl`, `@rough`, `@emit` and `@alpha` outputs. A snippet that sets nothing is plain diffuse; a compile error reports once, falls back to plain diffuse and shows `No error` or the error line in the material pane. The Scene View, material pane and headless render use the same `matrender` path and camera/lights, and the material saves with the scene (`src/vex/`, `src/shader.rs`, `src/matrender.rs`, `docs/VEX.md`, `docs/shots/vex-surface/`) | Done | - |
@@ -601,7 +601,7 @@ The five largest gaps in plain terms:
    in the DOP chain, a VEX CHOP, VEX Generator and Filter COPs, a CVEX SOP
    runner, VEX Surface plus Displacement shaders in the material system and VEX
    light and shadow shaders on the Light and Light Object nodes.
-   Still missing: fur CVEX and compiled code. The VOP Network SOP still
+   Still missing: compiled code. The VOP Network SOP still
    evaluates its graph directly, not as VEX code.
 3. Python has a small HOM subset, hython, Python SOP, parameter expressions and
    the three startup scripts, but there are no panels, viewer states, PDG,

@@ -410,6 +410,72 @@ or the error line under the snippet. The node and its snippet save and reload
 with the scene. Proofs live in `src/cvex.rs`; screenshots are in
 `docs/shots/cvex/`.
 
+## Fur CVEX
+
+The **Fur CVEX** SOP runs one VEX snippet over fur or curve geometry from the
+shared parser, cache and interpreter in `src/vex/`. It reads the ribbon hair
+produced by Hair Guides (attributes `hair_id` and `hair_u`) and plain point
+curves such as the Curve SOP (one curve in point order). The node has six
+parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| **VEXpression** | VEX snippet, compiled once per source |
+| **Context** | `Point` runs once per selected point; `Curve` runs once per selected curve at its root point |
+| **CVEX function** | Entry function name, default `cvex_begin`; `fur_shader`, `disp_shader` and `surface_shader` work the same way. An empty name, or `cvex_begin` when no such function exists, runs the top-level statements |
+| **Group** | Point group name or numeric point list; empty or `*` selects all points. In Curve context a curve is selected when any of its points is selected |
+| **Preserve Length** | After P edits, rescale each selected curve about its root so its original curve length is kept; `furscale` is applied after this |
+| **Seed** | Seeds `@freq` per curve and gives deterministic results |
+
+These values are readable in a Point run, and the curve names are also readable
+in a Curve run:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `@P` | vector | point position; writing it moves the point (Point) or the whole curve (Curve) |
+| `@N` | vector | point normal, starts at `{0, 0, 1}` when missing |
+| `@v` | vector | velocity attribute, starts at zero; writing it sets the curve velocity in Curve context |
+| `@freq` | float | curve frequency: an existing `freq` value or a seeded value in 0.5..1.5 per curve |
+| `@curveu` | float | position along the curve, 0 at the root and 1 at the tip (from `hair_u` or point order) |
+| `@curveid` | float | curve id (from `hair_id` or `curveid`, else 0) |
+| `@ptnum` | int | point number; equal to the input point index |
+| `@npoints` | float | total point count of the geometry |
+| `@curvenum` | float | curve index in order, 0-based |
+| `@ncurves` | float | total curve count |
+| `@curveLength` | float | length of this curve along its stations (ribbon middle line) |
+| `@furscale` | float | output scale along the curve, starts at 1. Each point moves to `root + (P - root) * @furscale`, so a value below 1 shortens the curve |
+| custom attributes | any | float or vector attributes can be read and written like a wrangle |
+
+The node writes `curveu`, `curveid`, `curvenum`, `curveLength`, `freq`,
+`furscale`, `ncurves` and `npoints` as point columns on its output, so they can
+be inspected and travel downstream. In Curve context, writing `@P` translates
+every point of the curve by the same delta, writing `@v` sets every point's
+velocity, and a changed custom attribute is copied to every point of the curve.
+A compile error reports once as `line L, column C: <message>`, runs nothing and
+returns the input unchanged. The Parameters pane shows `No error` or the error
+line. A runtime error puts the current point or curve back and continues.
+
+```vex
+void cvex_begin() {
+    float wave = sin(@curveu * 3.14159) * 0.24;
+    @P.x += wave;
+    @P.z += wave * 0.5 * sin(@curveid * 1.3 + @freq);
+    @v = { 0.0, 0.2 * @curveu, 0.0 };
+    @furscale = 1.0 - 0.25 * @curveu;
+    @fur_tip = @curveu;
+}
+```
+
+The default snippet is a shorter form of this example: it bends every guide by
+a sine of `@curveu`, tapers the tip with `@furscale`, writes `@v` and sets the
+custom `@fur_tip` attribute. The unit tests in `src/cvex.rs` cover the sine bend,
+one curve scaled by `@curveid`, `@furscale` shortening, Curve context with
+`@curvenum`/`@curveLength`, named entry functions (`cvex_begin`, `fur_shader`,
+`disp_shader`, `surface_shader`), group and seed filtering, scene save and load,
+and compile errors with a line number. `tests/cvex_fur.rs` cooks a Hair Guides +
+Fur CVEX scene through the real binary. Shots are in `docs/shots/cvex-fur/`
+(1440x900, 1280x800 and `headless.png` with `scene.json` beside it).
+
 ## VEX surface and displacement shaders
 
 The Material Network node has a **Material Type** choice. `Graph` (the default,
@@ -655,7 +721,6 @@ runner compares attribute values and not point counts.
 
 ## What VEX still cannot do
 
-- **Fur CVEX:** the CVEX runner works on geometry and a surface input, but there is no fur or hair CVEX context.
 - **DOP volumes:** the VEX Microsolver has a Volumes choice, but the DOP
   solver has no gas or volume fields, so a volume run returns an error; only
   points and primitives have data. DOP geometry creation and topology changes
@@ -667,7 +732,7 @@ runner compares attribute values and not point counts.
   SOP still evaluates its graph directly rather than compiling to VEX.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
-- **Fur and particles:** no fur CVEX and no VEX in the Python or HOM layer.
+- **Particles:** there is no VEX in the Python or HOM layer.
 - No machine code: the tree is cached and interpreted, so VEX runs slower than
   compiled Houdini VEX on the same snippet.
 - `primuv` reads a value only; writing a point through `primuv` is not

@@ -476,6 +476,35 @@ impl CvexProgram {
         };
         eval::run_cvex_program(&self.program, geometry, surface, &context, &self.node)
     }
+
+    /// Run the compiled program at chosen point indices on a prepared output
+    /// geometry, calling `entry` when it names a user function. The fur runner
+    /// in `src/cvex.rs` builds the fur attributes and calls this once per cook.
+    pub fn run_fur_prepared(
+        &self,
+        input: &crate::geometry::Geometry,
+        out: crate::geometry::Geometry,
+        elements: &[usize],
+        entry: &str,
+    ) -> CvexRun {
+        let frame = current_frame();
+        let context = RunContext {
+            frame,
+            time: frame / 24.0,
+            channels: current_channels(),
+            chop: None,
+            cop: None,
+        };
+        eval::run_cvex_fur_program(
+            &self.program,
+            input,
+            out,
+            elements,
+            entry,
+            &context,
+            &self.node,
+        )
+    }
 }
 
 /// One shading point fed to a VEX surface or displacement shader.

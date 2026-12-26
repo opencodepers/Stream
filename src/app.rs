@@ -4351,6 +4351,7 @@ impl App {
             what,
             "sop"
                 | "cvex"
+                | "cvex-fur"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4410,6 +4411,29 @@ impl App {
                 docs_connect(&mut app.graph, ring, cvex);
                 app.graph.set_display(Some(cvex));
                 app.selected = Some(cvex);
+                None
+            }
+            "cvex-fur" => {
+                // A sphere covered with ribbon hair guides. A Fur CVEX node
+                // bends every guide with a sine of @curveu and tapers it with
+                // @furscale. The selected node shows its parameters and
+                // snippet status line.
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.55));
+                docs_set(&mut app.graph, ball, 1, Value::Int(24));
+                let groom = docs_add(&mut app.graph, "hair", NodeKind::Hair, [250.0, 0.0]);
+                docs_set(&mut app.graph, groom, 0, Value::Int(240));
+                docs_set(&mut app.graph, groom, 1, Value::Int(6));
+                docs_set(&mut app.graph, groom, 2, Value::Float(0.5));
+                docs_set(&mut app.graph, groom, 3, Value::Float(0.22));
+                docs_set(&mut app.graph, groom, 4, Value::Float(0.03));
+                docs_set(&mut app.graph, groom, 5, Value::Float(0.008));
+                docs_set(&mut app.graph, groom, 6, Value::Int(2));
+                let fur = docs_add(&mut app.graph, "fur_cvex", NodeKind::CvexFur, [500.0, 0.0]);
+                docs_connect(&mut app.graph, ball, groom);
+                docs_connect(&mut app.graph, groom, fur);
+                app.graph.set_display(Some(fur));
+                app.selected = Some(fur);
                 None
             }
             "sop" => {
@@ -5725,7 +5749,7 @@ impl App {
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
-            "cvex" => Some(Pane::Parameters),
+            "cvex" | "cvex-fur" => Some(Pane::Parameters),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),
