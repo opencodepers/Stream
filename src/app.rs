@@ -439,6 +439,8 @@ pub struct App {
     top_shot_cook: Option<crate::top::Cook>,
     /// The inner VOP node selected in the VOP Network editor and Properties.
     vop_selected: u32,
+    /// All VOP nodes selected on the canvas; the primary is `vop_selected`.
+    vop_selected_many: Vec<u32>,
     /// The VOP output port a wire is being dragged from, if any.
     vop_link: Option<(u32, usize)>,
     /// A docs scene draws the whole workspace, not one pane.
@@ -605,6 +607,7 @@ impl App {
             last_tool: None,
             top_shot_cook: None,
             vop_selected: 0,
+            vop_selected_many: Vec::new(),
             vop_link: None,
             docs_shot: false,
             about_shot: false,
@@ -4206,6 +4209,7 @@ impl App {
             key_all_requested: false,
             mutated: false,
             vop_selected: &mut self.vop_selected,
+            vop_selected_many: &mut self.vop_selected_many,
             vop_link: &mut self.vop_link,
             chop_selected: 0,
             lop_selected: 0,
@@ -4381,6 +4385,7 @@ impl App {
                 | "vex-dops"
                 | "fem"
                 | "vop"
+                | "vop-canvas"
                 | "vex-chops"
                 | "vex-cops"
                 | "vex-cops-generator"
@@ -5162,6 +5167,8 @@ impl App {
                         values,
                         text: text.into_iter().map(str::to_string).collect(),
                         pos,
+                        name: String::new(),
+                        subnet: None,
                     }
                 };
                 let graph = VopGraph {
@@ -5211,6 +5218,181 @@ impl App {
                 app.graph.set_display(Some(kernel));
                 app.selected = Some(kernel);
                 app.vop_selected = 4;
+                app.vop_selected_many = vec![4];
+                Some(Pane::VopNetwork)
+            }
+            "vop-canvas" => {
+                // A Grid feeds a VOP network with a file texture, a geometry
+                // query, a volume sample and a subnetwork. The query and the
+                // subnetwork are both selected so the canvas and Properties
+                // show multi-selection and the inner network.
+                use crate::vop::{Graph as VopGraph, VopNode};
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                let kernel = docs_add(&mut app.graph, "look", NodeKind::VopNetwork, [250.0, 0.0]);
+                let make = |id: u32,
+                            kind: &str,
+                            inputs: Vec<Option<u32>>,
+                            values: Vec<f32>,
+                            text: Vec<&str>,
+                            pos: [f32; 2],
+                            name: &str| {
+                    VopNode {
+                        id,
+                        kind: kind.to_string(),
+                        inputs,
+                        values,
+                        text: text.into_iter().map(str::to_string).collect(),
+                        pos,
+                        name: name.to_string(),
+                        subnet: None,
+                    }
+                };
+                let inner = VopGraph {
+                    nodes: vec![
+                        make(
+                            10,
+                            "Sub Input",
+                            vec![],
+                            vec![0.0],
+                            vec![],
+                            [0.0, 0.0],
+                            "Colour In",
+                        ),
+                        make(
+                            11,
+                            "Float Parameter",
+                            vec![],
+                            vec![0.55],
+                            vec![],
+                            [0.0, 84.0],
+                            "Ripple Gain",
+                        ),
+                        make(
+                            12,
+                            "Multiply",
+                            vec![Some(10), Some(11)],
+                            vec![],
+                            vec![],
+                            [180.0, 12.0],
+                            "Scale",
+                        ),
+                        make(
+                            13,
+                            "Sub Output",
+                            vec![Some(12)],
+                            vec![],
+                            vec![],
+                            [370.0, 12.0],
+                            "Colour Out",
+                        ),
+                    ],
+                    outputs: vec![],
+                };
+                let mut sub = make(
+                    5,
+                    "Subnetwork",
+                    vec![Some(2)],
+                    vec![],
+                    vec![],
+                    [340.0, 58.0],
+                    "Ripple",
+                );
+                sub.subnet = Some(Box::new(inner));
+                let mut texture = make(
+                    2,
+                    "Texture",
+                    vec![Some(1)],
+                    vec![],
+                    vec!["docs/shots/vop-canvas/checker.png"],
+                    [0.0, 70.0],
+                    "Checker",
+                );
+                texture.name = "Checker".to_string();
+                let graph = VopGraph {
+                    nodes: vec![
+                        make(
+                            1,
+                            "Global",
+                            vec![],
+                            vec![0.0],
+                            vec!["P"],
+                            [0.0, 0.0],
+                            "Texture P",
+                        ),
+                        texture,
+                        make(
+                            3,
+                            "Global",
+                            vec![],
+                            vec![0.0],
+                            vec!["P"],
+                            [0.0, 168.0],
+                            "Surface P",
+                        ),
+                        make(
+                            4,
+                            "Geometry Query",
+                            vec![Some(3), None],
+                            vec![0.0],
+                            vec!["P"],
+                            [190.0, 200.0],
+                            "Point Count",
+                        ),
+                        sub,
+                        make(
+                            6,
+                            "Volume Sample",
+                            vec![Some(3)],
+                            vec![],
+                            vec!["density"],
+                            [340.0, 204.0],
+                            "Volume",
+                        ),
+                        make(
+                            7,
+                            "Add",
+                            vec![Some(2), Some(5)],
+                            vec![],
+                            vec![],
+                            [540.0, 68.0],
+                            "Mix Glow",
+                        ),
+                        make(
+                            8,
+                            "Output",
+                            vec![Some(7)],
+                            vec![],
+                            vec!["Cd"],
+                            [730.0, 68.0],
+                            "Colour",
+                        ),
+                        make(
+                            9,
+                            "Multiply",
+                            vec![Some(6), Some(4)],
+                            vec![],
+                            vec![],
+                            [540.0, 204.0],
+                            "Density x",
+                        ),
+                        make(
+                            14,
+                            "Output",
+                            vec![Some(9)],
+                            vec![],
+                            vec!["density"],
+                            [730.0, 204.0],
+                            "Density Out",
+                        ),
+                    ],
+                    outputs: vec![],
+                };
+                docs_set(&mut app.graph, kernel, 3, Value::Text(graph.to_text()));
+                docs_connect(&mut app.graph, grid, kernel);
+                app.graph.set_display(Some(kernel));
+                app.selected = Some(kernel);
+                app.vop_selected = 5;
+                app.vop_selected_many = vec![4, 5];
                 Some(Pane::VopNetwork)
             }
             "vex-chops" => {
@@ -5903,6 +6085,9 @@ impl App {
 
     #[allow(dead_code)]
     pub fn pane_from_shot(name: &str) -> Option<Pane> {
+        if name == "vop-canvas" {
+            return Some(Pane::VopNetwork);
+        }
         match name {
             "about" => None,
             "viewport" => Some(Pane::SceneView),
@@ -6164,6 +6349,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) mutated: bool,
     /// The VOP node the VOP Network pane has selected.
     pub(crate) vop_selected: &'a mut u32,
+    /// All selected VOP nodes, including the primary one.
+    pub(crate) vop_selected_many: &'a mut Vec<u32>,
     /// The VOP output port a wire is being dragged from, if any.
     pub(crate) vop_link: &'a mut Option<(u32, usize)>,
     /// The CHOP node the CHOP Network pane has selected.

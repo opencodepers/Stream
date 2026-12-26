@@ -1944,6 +1944,8 @@ fn vop_benchmark() {
                 values: VopKind::Noise.defaults(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 2,
@@ -1952,6 +1954,8 @@ fn vop_benchmark() {
                 values: VopKind::Ramp.defaults(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 3,
@@ -1960,6 +1964,8 @@ fn vop_benchmark() {
                 values: Vec::new(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 4,
@@ -1968,6 +1974,8 @@ fn vop_benchmark() {
                 values: vec![0.0, 0.25, 0.0, 0.0],
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 5,
@@ -1976,6 +1984,8 @@ fn vop_benchmark() {
                 values: Vec::new(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 6,
@@ -1984,6 +1994,8 @@ fn vop_benchmark() {
                 values: Vec::new(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 7,
@@ -1992,6 +2004,8 @@ fn vop_benchmark() {
                 values: Vec::new(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
             VopNode {
                 id: 8,
@@ -2000,6 +2014,8 @@ fn vop_benchmark() {
                 values: Vec::new(),
                 text: Vec::new(),
                 pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
             },
         ],
         outputs: vec![

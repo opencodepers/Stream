@@ -1527,6 +1527,8 @@ float n = noise(@P * 3.0);
                     values,
                     text: text.into_iter().map(str::to_string).collect(),
                     pos: [0.0, 0.0],
+                    name: String::new(),
+                    subnet: None,
                 }
             };
         let graph = Graph {

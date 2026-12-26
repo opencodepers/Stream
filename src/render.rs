@@ -66,7 +66,7 @@ impl Texture {
     }
 
     /// Bilinear sample with repeat wrapping.
-    fn sample(&self, uv: Vec2) -> Vec3 {
+    pub(crate) fn sample(&self, uv: Vec2) -> Vec3 {
         if self.width == 0 || self.height == 0 || self.rgb.is_empty() {
             return Vec3::ONE;
         }

@@ -1,0 +1,63 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "grid",
+      "kind": "Grid",
+      "params": [
+        {
+          "Vec3": [
+            14.0,
+            0.0,
+            14.0
+          ]
+        },
+        {
+          "Int": 10
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "title": "look",
+      "kind": "VopNetwork",
+      "params": [
+        {
+          "Text": "look"
+        },
+        {
+          "Text": "amount"
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Text": "{\"nodes\":[{\"id\":1,\"kind\":\"Global\",\"inputs\":[],\"values\":[0.0],\"text\":[\"P\"],\"pos\":[0.0,0.0],\"name\":\"Texture P\"},{\"id\":2,\"kind\":\"Texture\",\"inputs\":[1],\"values\":[],\"text\":[\"docs/shots/vop-canvas/checker.png\"],\"pos\":[0.0,70.0],\"name\":\"Checker\"},{\"id\":3,\"kind\":\"Global\",\"inputs\":[],\"values\":[0.0],\"text\":[\"P\"],\"pos\":[0.0,168.0],\"name\":\"Surface P\"},{\"id\":4,\"kind\":\"Geometry Query\",\"inputs\":[3,null],\"values\":[0.0],\"text\":[\"P\"],\"pos\":[190.0,200.0],\"name\":\"Point Count\"},{\"id\":5,\"kind\":\"Subnetwork\",\"inputs\":[2],\"values\":[],\"text\":[],\"pos\":[340.0,58.0],\"name\":\"Ripple\",\"subnet\":{\"nodes\":[{\"id\":10,\"kind\":\"Sub Input\",\"inputs\":[],\"values\":[0.0],\"text\":[],\"pos\":[0.0,0.0],\"name\":\"Colour In\"},{\"id\":11,\"kind\":\"Float Parameter\",\"inputs\":[],\"values\":[0.55],\"text\":[],\"pos\":[0.0,84.0],\"name\":\"Ripple Gain\"},{\"id\":12,\"kind\":\"Multiply\",\"inputs\":[10,11],\"values\":[],\"text\":[],\"pos\":[180.0,12.0],\"name\":\"Scale\"},{\"id\":13,\"kind\":\"Sub Output\",\"inputs\":[12],\"values\":[],\"text\":[],\"pos\":[370.0,12.0],\"name\":\"Colour Out\"}],\"outputs\":[]}},{\"id\":6,\"kind\":\"Volume Sample\",\"inputs\":[3],\"values\":[],\"text\":[\"density\"],\"pos\":[340.0,204.0],\"name\":\"Volume\"},{\"id\":7,\"kind\":\"Add\",\"inputs\":[2,5],\"values\":[],\"text\":[],\"pos\":[540.0,68.0],\"name\":\"Mix Glow\"},{\"id\":8,\"kind\":\"Output\",\"inputs\":[7],\"values\":[],\"text\":[\"Cd\"],\"pos\":[730.0,68.0],\"name\":\"Colour\"},{\"id\":9,\"kind\":\"Multiply\",\"inputs\":[6,4],\"values\":[],\"text\":[],\"pos\":[540.0,204.0],\"name\":\"Density x\"},{\"id\":14,\"kind\":\"Output\",\"inputs\":[9],\"values\":[],\"text\":[\"density\"],\"pos\":[730.0,204.0],\"name\":\"Density Out\"}],\"outputs\":[]}"
+        }
+      ],
+      "pos": [
+        250.0,
+        0.0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    }
+  ],
+  "display": 1,
+  "active_camera": null,
+  "playback": {
+    "start": 1.0,
+    "end": 120.0,
+    "fps": 24.0,
+    "frame": 24.0
+  }
+}

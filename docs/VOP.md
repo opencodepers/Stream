@@ -36,6 +36,12 @@ wired type, and `Mix` and `Ramp` output a colour.
 | Global | — | float or vector | Global variables `P`, `N`, `uv`, `Time` (or `Frame`). |
 | Noise | p | float | VEX `noise` scaled to -1..1, with frequency, amplitude and offset. |
 | Ramp | v | colour | Four colour stops with positions. |
+| Texture | uv | colour | Sample an image file (PNG or PPM, repeat-wrapped, bilinear) by UV. The file is in the File field; an empty path is an error on the node and a missing file is a runtime error. Unwired `uv` uses `@uv`. |
+| Geometry Query | position, index | float or vector | Point count, primitive count, nearest point, neighbour count, or point position (`point(0, attr, index)`). Position defaults to `@P`, index to 0, attribute to `P`. |
+| Volume Sample | position | float | Sample a named procedural volume by position. `density` is a soft sphere of radius 1 with noise, `temperature` is its squared falloff and `mask` is a hard sphere; position defaults to `@P`. |
+| Subnetwork | in A, in B | same as its Sub Output | Hold its own inner VOP graph and expose two input ports and one output port. |
+| Sub Input | — | vector | Inside a Subnetwork: read `in A` (port 0) or `in B` (port 1). |
+| Sub Output | value | — | Inside a Subnetwork: set the value the Subnetwork passes on. |
 | Output | value | — | Write the surface or geometry attribute named in its Target (`Cd`, `P`, `rough`, `refl`, `emit`, `alpha`, or any `f@name` / `v@name`). |
 
 Older graphs with a `Graph.outputs` list (`name` + `from`) still compile beside
@@ -59,6 +65,27 @@ attribute is read through `f@bind` / `v@bind`; Output targets `P`, `N`, `Cd`,
 `uv` and named attributes become `@P`, `@N`, `@Cd`, `@uv`, `f@name` or
 `v@name`. For a surface target `Cd`, `rough`, `refl`, `emit`, `alpha`, `P`, `N`
 and `uv` become the surface outputs the material renderer reads.
+
+A Subnetwork compiles its inner graph inline at the point where the node sits,
+with local names prefixed `s{id}_` so an inner node 3 of Subnetwork 5 becomes
+`s5_v3`. Its `in A` / `in B` ports feed inner Sub Input nodes (port 0 or 1), and
+the inner Sub Output node's value becomes the Subnetwork node's output. A
+Subnetwork with no inner graph or no wired Sub Output is an error on that
+node; Sub Input and Sub Output nodes at the top level are not added by the
+canvas menus (they are only shown in the inner-network menu).
+
+The Texture node lowers to `texture("file", uv)` and the Volume Sample node
+to `volumesample("name", position)`; both are VEX builtins in the shared
+standard library. Geometry Query lowers to `npoints(0)`, `nprims(0)`,
+`nearpoint(0, position)`, `neighbours(0, index)` or `point(0, attr, index)`.
+
+### Copy and duplicate
+
+`Graph::extract` copies selected nodes and only the wires whose two ends are
+both selected, renumbering the copy from 1; `Graph::paste` gives the copied
+nodes new ids, offsets them and remaps their internal wires. Selecting every
+node and copying it therefore compiles to the same VEX source, and pasting
+into another graph keeps the wires between the pasted nodes.
 
 The emitted program is plain VEX source. It runs through the existing
 `vex::run_mode` engine; there is no second interpreter. A missing bound
@@ -102,15 +129,33 @@ Select a **VOP Network** node (or a **Material Network** with Material Type
 **VOP Network**). The network pane draws cards with input ports on the left and
 the output port on the right, and curved wires between them.
 
-- Click a node to select it. Its parameters appear in the **VOP Node** section
-  of the Properties pane, where inputs, values, text targets and Delete are
-  editable.
+- Click a node to select it; Ctrl+click toggles nodes into the selection. Its
+  parameters, including **Node name**, appear in the **VOP Node** section of the
+  Properties pane, where inputs, values, text targets and Delete are editable.
 - Click an output port to start a wire, then click an input port to connect it.
   Click empty canvas or press Escape to cancel. Wires that would make a loop
   are refused.
-- Drag a node card to move it; the position saves with the graph.
-- A compile error appears in the message line and as a red outline on the node
-  that caused it. The last output values are printed above the canvas.
+- Drag empty canvas to pan; use the mouse wheel to zoom around the pointer.
+  Press **Fit** (in the Graph header) or **F** / **Home** while hovering to fit
+  all nodes in view.
+- Hold Shift and drag on empty canvas to box-select. Dragging any selected card
+  moves every selected node together; positions save with the graph.
+- Ctrl+C copies selected nodes and the wires between them; Ctrl+V pastes with
+  an offset; Ctrl+D duplicates with a small offset. Delete or Backspace removes
+  all selected nodes and their wires.
+- **+ Add node** opens a list of every top-level kind. Right-click the canvas
+  opens the same list at the pointer. Select a Subnetwork to edit its inner
+  graph below the main canvas; use **+ Sub Input**, **+ Sub Output** or
+  right-click inside it, then open **Inner node parameters** to edit the
+  selected inner node.
+- Each card shows its node name, then kind, id and first text field.
+- A compile error appears in the message line, as a red outline and red `!`
+  marker on the node that caused it, and as a tooltip with the full message
+  when you hover that node. The last output values are printed above the
+  canvas.
+
+The documentation scene in `docs/shots/vop-canvas/scene.json` uses the Grid to
+show Texture, Geometry Query, Volume Sample and a selected Subnetwork together.
 
 On a Material Network, choose Material Type **VOP Network** and give it the
 same kind of graph. Output targets `Cd` and `rough` set the surface colour and
@@ -118,12 +163,15 @@ roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 
 ## Known gaps
 
-- The node set is a small useful subset (27 kinds including Output). There are no
-  texture, geometry query, volume, light or subnetwork nodes, and no node
-  groups, notes or copy/paste on the VOP canvas.
-- The VOP canvas has no pan or zoom, and uses a fitted layout with drag
-  positions; there is no snap, grid or undo inside the canvas beyond the
-  normal scene undo.
+- The node set is a useful subset (33 kinds including Output). There are no
+  light or shading VOPs, node groups or notes. There is no snap or undo inside
+  the canvas beyond the normal scene undo.
+- Volume Sample has no volume payload to read: it samples a built-in procedural
+  sphere field by name (radius 1), not a VDB or SOP volume.
+- Texture reads PNG/PPM files with repeat wrapping; no EXR, HDR, atlas or
+  colour-space conversion yet.
+- Subnetwork editing shows one inner level. Nested subnetworks compile, but
+  the pane does not open a second inner level for editing.
 - Only one output port per node; multi-output nodes are not modelled.
 - Profile/Attribute Promote-style VOP nodes and Houdini `.vfl`/`.vop` file
   import/export are not supported.

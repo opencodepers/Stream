@@ -145,10 +145,16 @@ pub enum VopKind {
     Sin,
     Cos,
     Pow,
+    Texture,
+    GeometryQuery,
+    VolumeSample,
+    Subnetwork,
+    SubInput,
+    SubOutput,
 }
 
 impl VopKind {
-    pub const ALL: [VopKind; 27] = [
+    pub const ALL: [VopKind; 33] = [
         VopKind::FloatParameter,
         VopKind::VectorParameter,
         VopKind::IntParameter,
@@ -173,6 +179,12 @@ impl VopKind {
         VopKind::Choose,
         VopKind::Noise,
         VopKind::Ramp,
+        VopKind::Texture,
+        VopKind::VolumeSample,
+        VopKind::GeometryQuery,
+        VopKind::Subnetwork,
+        VopKind::SubInput,
+        VopKind::SubOutput,
         VopKind::Output,
         VopKind::Constant,
         VopKind::Parameter,
@@ -207,6 +219,12 @@ impl VopKind {
             VopKind::Sin => "Sin",
             VopKind::Cos => "Cos",
             VopKind::Pow => "Power",
+            VopKind::Texture => "Texture",
+            VopKind::GeometryQuery => "Geometry Query",
+            VopKind::VolumeSample => "Volume Sample",
+            VopKind::Subnetwork => "Subnetwork",
+            VopKind::SubInput => "Sub Input",
+            VopKind::SubOutput => "Sub Output",
         }
     }
 
@@ -226,6 +244,12 @@ impl VopKind {
             "parameterint" | "int" | "intparameter" => "intparameter",
             "globalvariables" | "globalvariable" | "global" => "global",
             "bindexport" => "bindexport",
+            "subnet" | "subnetwork" => "subnetwork",
+            "subinput" | "subin" => "subinput",
+            "suboutput" | "subout" => "suboutput",
+            "geometryquery" | "geometry" => "geometryquery",
+            "volumesample" | "volumesampler" => "volumesample",
+            "filetexture" | "texture" => "texture",
             _ => cleaned.as_str(),
         };
         VopKind::ALL.iter().copied().find(|kind| {
@@ -269,6 +293,12 @@ impl VopKind {
             VopKind::Switch => &["a", "b", "index"],
             VopKind::Choose => &["condition", "a", "b"],
             VopKind::BindExport | VopKind::Output => &["value"],
+            VopKind::Texture => &["uv"],
+            VopKind::GeometryQuery => &["position", "index"],
+            VopKind::VolumeSample => &["position"],
+            VopKind::Subnetwork => &["in A", "in B"],
+            VopKind::SubInput => &[],
+            VopKind::SubOutput => &["value"],
         }
     }
 
@@ -298,6 +328,12 @@ impl VopKind {
             VopKind::Normalize | VopKind::Length => &[SocketKind::Vector],
             VopKind::Noise => &[SocketKind::Vector],
             VopKind::BindExport | VopKind::Output => &[SocketKind::Float],
+            VopKind::Texture => &[SocketKind::Vector],
+            VopKind::GeometryQuery => &[SocketKind::Vector, SocketKind::Float],
+            VopKind::VolumeSample => &[SocketKind::Vector],
+            VopKind::Subnetwork => &[SocketKind::Vector, SocketKind::Vector],
+            VopKind::SubInput => &[],
+            VopKind::SubOutput => &[SocketKind::Float],
         }
     }
 
@@ -342,6 +378,17 @@ impl VopKind {
             | VopKind::Divide
             | VopKind::Switch
             | VopKind::Choose => SocketKind::Float,
+            VopKind::Texture => SocketKind::Colour,
+            VopKind::GeometryQuery => {
+                if values.first().copied().unwrap_or(0.0) as i32 == 4 {
+                    SocketKind::Vector
+                } else {
+                    SocketKind::Float
+                }
+            }
+            VopKind::VolumeSample => SocketKind::Float,
+            VopKind::Subnetwork | VopKind::SubInput => SocketKind::Vector,
+            VopKind::SubOutput => SocketKind::Float,
         }
     }
 
@@ -366,6 +413,8 @@ impl VopKind {
                 1.0, 1.0, 1.0, // stop 3 colour
             ],
             VopKind::Compare => vec![0.0],
+            VopKind::GeometryQuery => vec![0.0],
+            VopKind::SubInput => vec![0.0],
             _ => Vec::new(),
         }
     }
@@ -379,6 +428,9 @@ impl VopKind {
             VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
                 vec![String::new()]
             }
+            VopKind::Texture => vec![String::new()],
+            VopKind::VolumeSample => vec!["density".to_string()],
+            VopKind::GeometryQuery => vec!["P".to_string()],
             _ => Vec::new(),
         }
     }
@@ -415,6 +467,8 @@ impl VopKind {
                 "Colour 3 B",
             ],
             VopKind::Compare => &["Test"],
+            VopKind::GeometryQuery => &["Query"],
+            VopKind::SubInput => &["Port"],
             _ => &[],
         }
     }
@@ -434,6 +488,14 @@ impl VopKind {
             (VopKind::Compare, 0) => {
                 Some(&["a < b", "a <= b", "a > b", "a >= b", "a == b", "a != b"])
             }
+            (VopKind::GeometryQuery, 0) => Some(&[
+                "Point count",
+                "Primitive count",
+                "Nearest point",
+                "Neighbour count",
+                "Point position",
+            ]),
+            (VopKind::SubInput, 0) => Some(&["in A", "in B"]),
             _ => None,
         }
     }
@@ -446,6 +508,9 @@ impl VopKind {
             VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
                 &["Label"]
             }
+            VopKind::Texture => &["File"],
+            VopKind::GeometryQuery => &["Attribute"],
+            VopKind::VolumeSample => &["Volume"],
             _ => &[],
         }
     }
@@ -474,6 +539,12 @@ pub struct VopNode {
     pub text: Vec<String>,
     #[serde(default)]
     pub pos: [f32; 2],
+    /// The user-facing name of this node; empty uses kind and id.
+    #[serde(default)]
+    pub name: String,
+    /// The nested network of a Subnetwork node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subnet: Option<Box<Graph>>,
 }
 
 impl VopNode {
@@ -481,11 +552,37 @@ impl VopNode {
         VopKind::from_name(&self.kind)
     }
 
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            let kind = self
+                .kind_of()
+                .map(VopKind::name)
+                .unwrap_or(self.kind.as_str());
+            format!("{kind} {}", self.id)
+        } else {
+            self.name.trim().to_string()
+        }
+    }
+
     pub fn input(&self, slot: usize) -> Option<u32> {
         self.inputs.get(slot).copied().flatten()
     }
 
     pub fn output_kind(&self) -> SocketKind {
+        if self.kind_of() == Some(VopKind::Subnetwork) {
+            if let Some(sub) = self.subnet.as_deref() {
+                if let Some(out) = sub
+                    .nodes
+                    .iter()
+                    .rev()
+                    .find(|node| node.kind_of() == Some(VopKind::SubOutput))
+                    && let Some(source) = out.input(0)
+                {
+                    return sub.inferred_kind(source, &mut BTreeSet::new());
+                }
+            }
+            return SocketKind::Vector;
+        }
         match self.kind_of() {
             Some(kind) => kind.output_kind(&self.values),
             None => SocketKind::Float,
@@ -583,6 +680,8 @@ impl Graph {
                     values: VopKind::Noise.defaults(),
                     text: Vec::new(),
                     pos: [0.0, 0.0],
+                    name: "noise".to_string(),
+                    subnet: None,
                 },
                 VopNode {
                     id: 2,
@@ -591,6 +690,8 @@ impl Graph {
                     values: VopKind::Ramp.defaults(),
                     text: Vec::new(),
                     pos: [220.0, 0.0],
+                    name: "ramp".to_string(),
+                    subnet: None,
                 },
             ],
             outputs: vec![VopOutput {
@@ -625,6 +726,8 @@ impl Graph {
                 (self.nodes.len() % 4) as f32 * 210.0,
                 (self.nodes.len() / 4) as f32 * 96.0,
             ],
+            name: String::new(),
+            subnet: None,
         };
         for slot in 0..kind.input_names().len() {
             if let Some(source) = self
@@ -651,6 +754,84 @@ impl Graph {
             SocketKind::Float | SocketKind::Int => !actual.is_vector() || kind != VopKind::Ramp,
             _ => true,
         }
+    }
+
+    /// Copy selected nodes and the wires between them into a small graph.
+    /// The copied graph uses fresh ids starting at 1, so selecting the whole
+    /// network copies it unchanged.
+    pub fn extract(&self, selected: &[u32]) -> Graph {
+        let chosen: BTreeSet<u32> = selected.iter().copied().collect();
+        let order: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|node| chosen.contains(&node.id))
+            .map(|node| node.id)
+            .collect();
+        let map: BTreeMap<u32, u32> = order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u32 + 1))
+            .collect();
+        let nodes = self
+            .nodes
+            .iter()
+            .filter(|node| chosen.contains(&node.id))
+            .map(|node| {
+                let mut clone = node.clone();
+                clone.id = map[&node.id];
+                clone.inputs = node
+                    .inputs
+                    .iter()
+                    .map(|source| source.and_then(|id| map.get(&id).copied()))
+                    .collect();
+                clone
+            })
+            .collect();
+        let outputs = self
+            .outputs
+            .iter()
+            .filter_map(|output| {
+                map.get(&output.from).map(|from| VopOutput {
+                    name: output.name.clone(),
+                    from: *from,
+                })
+            })
+            .collect();
+        Graph { nodes, outputs }
+    }
+
+    /// Paste a copied graph into this one, moving it by `offset` and giving its
+    /// nodes new ids. Returns the new node ids.
+    pub fn paste(&mut self, copied: &Graph, offset: [f32; 2]) -> Vec<u32> {
+        let base = self.next_id();
+        let map: BTreeMap<u32, u32> = copied
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, base + index as u32))
+            .collect();
+        let mut added = Vec::new();
+        for node in &copied.nodes {
+            let mut clone = node.clone();
+            clone.id = map[&node.id];
+            clone.pos = [node.pos[0] + offset[0], node.pos[1] + offset[1]];
+            clone.inputs = node
+                .inputs
+                .iter()
+                .map(|source| source.and_then(|id| map.get(&id).copied()))
+                .collect();
+            added.push(clone.id);
+            self.nodes.push(clone);
+        }
+        for output in &copied.outputs {
+            if let Some(from) = map.get(&output.from) {
+                self.outputs.push(VopOutput {
+                    name: output.name.clone(),
+                    from: *from,
+                });
+            }
+        }
+        added
     }
 
     /// Remove a node, its wires and any output that read from it.
@@ -766,6 +947,7 @@ impl Graph {
                     SocketKind::Float
                 }
             }
+            VopKind::Subnetwork => node.output_kind(),
             other => other.output_kind(&node.values),
         };
         visiting.remove(&id);
@@ -811,71 +993,18 @@ impl Graph {
 
     /// Compile this graph to VEX for geometry or a surface material.
     pub fn compile_vex(&self, target: Target, bind: &str) -> Result<Program, CompileError> {
-        let mut order = Vec::with_capacity(self.nodes.len());
-        let mut state: BTreeMap<u32, u8> = BTreeMap::new();
-        for node in &self.nodes {
-            self.visit(node.id, &mut state, &mut order)?;
-        }
-        let mut vars: BTreeMap<u32, Var> = BTreeMap::new();
-        let mut lines: Vec<String> = Vec::new();
-        let mut outputs: Vec<CompiledOutput> = Vec::new();
         let bind = if bind.trim().is_empty() {
             "amount"
         } else {
             bind.trim()
         };
-
-        for id in &order {
-            let node = self.node(*id).expect("ordered node exists");
-            let kind = node.kind_of().ok_or_else(|| {
-                CompileError::at(*id, format!("VOP Network has no node called {}", node.kind))
-            })?;
-            if matches!(kind, VopKind::Output | VopKind::BindExport) {
-                let name = if node.text_field(0).trim().is_empty() {
-                    match kind {
-                        VopKind::Output => "Cd".to_string(),
-                        _ => "value".to_string(),
-                    }
-                } else {
-                    node.text_field(0).trim().to_string()
-                };
-                let input = self.input_var(node, 0, &vars, &mut lines, *id);
-                let declared = match kind {
-                    VopKind::BindExport => match node.values.first().copied().unwrap_or(0.0) as i32
-                    {
-                        1 => Some(SocketKind::Vector),
-                        2 => Some(SocketKind::Int),
-                        0 => Some(SocketKind::Float),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let (attr_name, out_kind) = attribute_name(&name, declared.unwrap_or(input.kind))?;
-                let assignment = assignment_for(target, &attr_name, out_kind, &input, &mut lines);
-                lines.push(assignment);
-                outputs.push(CompiledOutput {
-                    name: attr_name,
-                    kind: out_kind,
-                    node: *id,
-                });
-                if kind == VopKind::BindExport {
-                    vars.insert(
-                        *id,
-                        Var {
-                            kind: out_kind,
-                            expr: input.expr,
-                        },
-                    );
-                }
-                continue;
-            }
-            let var = compile_node(*id, node, kind, self, &vars, &mut lines, bind, target)?;
-            vars.insert(*id, var);
-        }
+        let mut lines: Vec<String> = Vec::new();
+        let scope = self.compile_scope(target, bind, "", &[], &mut lines)?;
+        let mut outputs = scope.outputs;
 
         // Legacy Graph.outputs remain supported beside Output nodes.
         for output in &self.outputs {
-            let source = vars.get(&output.from).ok_or_else(|| {
+            let source = scope.vars.get(&output.from).ok_or_else(|| {
                 CompileError::at(
                     output.from,
                     format!(
@@ -899,16 +1028,127 @@ impl Graph {
                 "VOP Network has no output; wire a value to Output or add an output",
             ));
         }
-        // An Output node with no input must be reported even when another
-        // output exists.
+        Ok(Program {
+            source: lines.join("\n") + "\n",
+            outputs,
+            steps: scope.steps,
+        })
+    }
+
+    fn compile_scope(
+        &self,
+        target: Target,
+        bind: &str,
+        prefix: &str,
+        outer_inputs: &[Var],
+        lines: &mut Vec<String>,
+    ) -> Result<Scope, CompileError> {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut state: BTreeMap<u32, u8> = BTreeMap::new();
         for node in &self.nodes {
-            if node.kind_of() == Some(VopKind::Output) && node.input(0).is_none() {
-                return Err(CompileError::at(
-                    node.id,
-                    format!("VOP Network Output node {} has no input wired", node.id),
-                ));
-            }
+            self.visit(node.id, &mut state, &mut order)?;
         }
+        let mut vars: BTreeMap<u32, Var> = BTreeMap::new();
+        let mut outputs: Vec<CompiledOutput> = Vec::new();
+        let mut sub_output: Option<Var> = None;
+
+        for id in &order {
+            let node = self.node(*id).expect("ordered node exists");
+            let kind = node.kind_of().ok_or_else(|| {
+                CompileError::at(*id, format!("VOP Network has no node called {}", node.kind))
+            })?;
+            if kind == VopKind::SubInput {
+                let port = node.values.first().copied().unwrap_or(0.0) as usize;
+                let var = outer_inputs.get(port).cloned().unwrap_or(Var {
+                    kind: SocketKind::Float,
+                    expr: "0.0".to_string(),
+                });
+                vars.insert(*id, var);
+                continue;
+            }
+            if kind == VopKind::SubOutput {
+                if node.input(0).is_none() {
+                    return Err(CompileError::at(
+                        *id,
+                        format!("Sub Output node {id} has no input wired"),
+                    ));
+                }
+                let var = self.input_var(node, 0, &vars, lines, *id);
+                vars.insert(*id, var.clone());
+                sub_output = Some(var);
+                continue;
+            }
+            if matches!(kind, VopKind::Output | VopKind::BindExport) {
+                if kind == VopKind::Output && node.input(0).is_none() {
+                    return Err(CompileError::at(
+                        *id,
+                        format!("VOP Network Output node {id} has no input wired"),
+                    ));
+                }
+                let name = if node.text_field(0).trim().is_empty() {
+                    match kind {
+                        VopKind::Output => "Cd".to_string(),
+                        _ => "value".to_string(),
+                    }
+                } else {
+                    node.text_field(0).trim().to_string()
+                };
+                let input = self.input_var(node, 0, &vars, lines, *id);
+                let declared = match kind {
+                    VopKind::BindExport => match node.values.first().copied().unwrap_or(0.0) as i32
+                    {
+                        1 => Some(SocketKind::Vector),
+                        2 => Some(SocketKind::Int),
+                        0 => Some(SocketKind::Float),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (attr_name, out_kind) = attribute_name(&name, declared.unwrap_or(input.kind))?;
+                let assignment = assignment_for(target, &attr_name, out_kind, &input, lines);
+                lines.push(assignment);
+                outputs.push(CompiledOutput {
+                    name: attr_name,
+                    kind: out_kind,
+                    node: *id,
+                });
+                if kind == VopKind::BindExport {
+                    vars.insert(
+                        *id,
+                        Var {
+                            kind: out_kind,
+                            expr: input.expr,
+                        },
+                    );
+                }
+                continue;
+            }
+            if kind == VopKind::Subnetwork {
+                let sub = node.subnet.as_deref().ok_or_else(|| {
+                    CompileError::at(
+                        *id,
+                        format!("Subnetwork node {id} has no network inside it"),
+                    )
+                })?;
+                let inputs = vec![
+                    self.input_var(node, 0, &vars, lines, *id),
+                    self.input_var(node, 1, &vars, lines, *id),
+                ];
+                let sub_prefix = format!("{prefix}s{id}_");
+                let scope = sub.compile_scope(target, bind, &sub_prefix, &inputs, lines)?;
+                let result = scope.sub_output.ok_or_else(|| {
+                    CompileError::at(
+                        *id,
+                        format!("Subnetwork node {id} has no Sub Output node wired"),
+                    )
+                })?;
+                vars.insert(*id, result);
+                continue;
+            }
+            let var = compile_node(*id, node, kind, self, &vars, lines, bind, target, prefix)?;
+            vars.insert(*id, var);
+        }
+
         let steps = order
             .iter()
             .filter(|id| {
@@ -918,9 +1158,10 @@ impl Graph {
             })
             .count()
             .max(order.len());
-        Ok(Program {
-            source: lines.join("\n") + "\n",
+        Ok(Scope {
+            vars,
             outputs,
+            sub_output,
             steps,
         })
     }
@@ -985,6 +1226,13 @@ pub enum Target {
 struct Var {
     kind: SocketKind,
     expr: String,
+}
+
+struct Scope {
+    vars: BTreeMap<u32, Var>,
+    outputs: Vec<CompiledOutput>,
+    sub_output: Option<Var>,
+    steps: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1055,6 +1303,10 @@ fn coerce_vec(var: &Var) -> String {
 
 fn coerce_int(var: &Var) -> String {
     format!("int({})", var.expr)
+}
+
+fn vex_string(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// Read a legacy or new attribute name and its type.
@@ -1141,6 +1393,7 @@ fn compile_node(
     lines: &mut Vec<String>,
     bind: &str,
     _target: Target,
+    prefix: &str,
 ) -> Result<Var, CompileError> {
     let input = |slot: usize| -> Var {
         node.input(slot)
@@ -1308,7 +1561,7 @@ fn compile_node(
                     if vector {
                         format!("({ae} / {be})")
                     } else {
-                        let t = format!("__v{id}_den");
+                        let t = format!("__{prefix}v{id}_den");
                         decls.push(format!(
                             "{} {t} = {be};",
                             if result_kind == SocketKind::Int {
@@ -1457,7 +1710,7 @@ fn compile_node(
         }
         VopKind::Ramp => {
             let t = input(0);
-            let tt = format!("__v{id}_t");
+            let tt = format!("__{prefix}v{id}_t");
             decls.push(format!(
                 "float {tt} = clamp({}, 0.0, 1.0);",
                 coerce_float(&t)
@@ -1491,10 +1744,84 @@ fn compile_node(
             expr = format!("({tt} <= {} ? {first_col} : {expression})", num(first_pos));
             result_kind = SocketKind::Colour;
         }
-        VopKind::Output | VopKind::BindExport => unreachable!("handled before nodes"),
+        VopKind::Texture => {
+            let file = node.text_field(0).trim();
+            if file.is_empty() {
+                return Err(CompileError::at(
+                    id,
+                    format!("Texture node {id} has no file path"),
+                ));
+            }
+            let uv = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@uv".to_string()
+            };
+            expr = format!("texture(\"{}\", {uv})", vex_string(file));
+            result_kind = SocketKind::Colour;
+        }
+        VopKind::GeometryQuery => {
+            let mode = node.values.first().copied().unwrap_or(0.0) as i32;
+            let index = if node.input(1).is_some() {
+                coerce_float(&input(1))
+            } else {
+                "0.0".to_string()
+            };
+            match mode {
+                1 => {
+                    expr = "float(nprims(0))".to_string();
+                    result_kind = SocketKind::Float;
+                }
+                2 => {
+                    let position = if node.input(0).is_some() {
+                        coerce_vec(&input(0))
+                    } else {
+                        "@P".to_string()
+                    };
+                    expr = format!("float(nearpoint(0, {position}))");
+                    result_kind = SocketKind::Float;
+                }
+                3 => {
+                    expr = format!("float(len(neighbours(0, int({index}))))");
+                    result_kind = SocketKind::Float;
+                }
+                4 => {
+                    let attribute = if node.text_field(0).trim().is_empty() {
+                        "P"
+                    } else {
+                        node.text_field(0).trim()
+                    };
+                    expr = format!("point(0, \"{}\", int({index}))", vex_string(attribute));
+                    result_kind = SocketKind::Vector;
+                }
+                _ => {
+                    expr = "float(npoints(0))".to_string();
+                    result_kind = SocketKind::Float;
+                }
+            }
+        }
+        VopKind::VolumeSample => {
+            let volume = if node.text_field(0).trim().is_empty() {
+                "density"
+            } else {
+                node.text_field(0).trim()
+            };
+            let position = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@P".to_string()
+            };
+            expr = format!("volumesample(\"{}\", {position})", vex_string(volume));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Output
+        | VopKind::BindExport
+        | VopKind::Subnetwork
+        | VopKind::SubInput
+        | VopKind::SubOutput => unreachable!("handled before nodes"),
     }
 
-    let var_name = format!("v{id}");
+    let var_name = format!("{prefix}v{id}");
     let ty = match result_kind {
         SocketKind::Float | SocketKind::Colour => "float",
         SocketKind::Int => "int",
@@ -1890,6 +2217,8 @@ mod tests {
             values,
             text: kind_of.map(VopKind::default_text).unwrap_or_default(),
             pos: [0.0, 0.0],
+            name: String::new(),
+            subnet: None,
         }
     }
 
@@ -2356,6 +2685,18 @@ mod tests {
                 kind.defaults(),
             );
             main.text = kind.default_text();
+            if kind == VopKind::Texture {
+                main.text = vec!["assets/stream-icon.png".to_string()];
+            }
+            if kind == VopKind::Subnetwork {
+                main.subnet = Some(Box::new(Graph {
+                    nodes: vec![
+                        node(10, "Sub Input", vec![], vec![0.0]),
+                        node(11, "Sub Output", vec![Some(10)], vec![]),
+                    ],
+                    outputs: vec![],
+                }));
+            }
             let writes = matches!(kind, VopKind::Output | VopKind::BindExport);
             if writes {
                 main.ensure_text(0, "probe");
@@ -2388,5 +2729,248 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} wrote no float probe", kind.name()))[0];
             assert!(value.is_finite(), "{} gave {value}", kind.name());
         }
+    }
+
+    #[test]
+    fn texture_node_samples_a_file() {
+        let graph = Graph {
+            nodes: vec![
+                node(1, "Global", vec![], vec![2.0]),
+                {
+                    let mut texture = node(2, "Texture", vec![Some(1)], vec![]);
+                    texture.text = vec!["assets/stream-icon.png".to_string()];
+                    texture
+                },
+                node(3, "Output", vec![Some(2)], vec![]),
+            ],
+            outputs: vec![],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("texture compiles");
+        assert!(
+            program
+                .source()
+                .contains("texture(\"assets/stream-icon.png\"")
+        );
+        let settings = Settings {
+            name: "tex".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (out, _) = run(&graph, &grid(3), &settings).expect("texture samples");
+        assert!(
+            out.colors
+                .iter()
+                .all(|c| c.x.is_finite() && c.y.is_finite() && c.z.is_finite())
+        );
+        assert!(
+            out.colors
+                .iter()
+                .any(|c| c.x > 0.0 || c.y > 0.0 || c.z > 0.0)
+        );
+    }
+
+    #[test]
+    fn texture_node_needs_a_file() {
+        let graph = Graph {
+            nodes: vec![node(1, "Texture", vec![None], vec![])],
+            outputs: vec![output("Cd", 1)],
+        };
+        let error = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("empty texture path must fail");
+        assert_eq!(error.node, Some(1));
+        assert!(error.message.contains("no file path"), "{error}");
+    }
+
+    #[test]
+    fn geometry_query_modes_compile_and_run() {
+        for mode in 0..5 {
+            let mut query = node(
+                2,
+                "Geometry Query",
+                vec![Some(1), Some(3)],
+                vec![mode as f32],
+            );
+            query.text = vec!["P".to_string()];
+            let graph = Graph {
+                nodes: vec![
+                    node(1, "Global", vec![], vec![0.0]),
+                    query,
+                    node(3, "Float Parameter", vec![], vec![0.0]),
+                    node(4, "Output", vec![Some(2)], vec![]),
+                ],
+                outputs: vec![],
+            };
+            let program = graph
+                .compile_vex(Target::Geometry, "amount")
+                .unwrap_or_else(|error| panic!("mode {mode}: {error}"));
+            let settings = Settings {
+                name: "query".to_string(),
+                bind: "amount".to_string(),
+                class: Class::Point,
+            };
+            run(&graph, &grid(3), &settings).unwrap_or_else(|error| panic!("mode {mode}: {error}"));
+            if mode == 0 {
+                assert!(program.source().contains("npoints(0)"));
+            }
+            if mode == 2 {
+                assert!(program.source().contains("nearpoint(0"));
+            }
+            if mode == 4 {
+                assert!(program.source().contains("point(0, \"P\""));
+            }
+        }
+    }
+
+    #[test]
+    fn volume_sample_compiles_and_runs() {
+        let graph = Graph {
+            nodes: vec![node(1, "Global", vec![], vec![0.0]), {
+                let mut volume = node(2, "Volume Sample", vec![Some(1)], vec![]);
+                volume.text = vec!["density".to_string()];
+                volume
+            }],
+            outputs: vec![output("f@probe", 2)],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("volume sample compiles");
+        assert!(program.source().contains("volumesample(\"density\""));
+        let settings = Settings {
+            name: "vol".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (out, _) = run(&graph, &grid(3), &settings).expect("volume sample runs");
+        let values = out.attributes.floats.get("probe").expect("probe attribute");
+        assert!(values.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn subnetwork_inlines_its_inner_graph() {
+        let inner = Graph {
+            nodes: vec![
+                node(10, "Sub Input", vec![], vec![0.0]),
+                node(11, "Float Parameter", vec![], vec![2.0]),
+                node(12, "Multiply", vec![Some(10), Some(11)], vec![]),
+                node(13, "Sub Output", vec![Some(12)], vec![]),
+            ],
+            outputs: vec![],
+        };
+        let mut sub = node(2, "Subnetwork", vec![Some(1)], vec![]);
+        sub.subnet = Some(Box::new(inner));
+        let graph = Graph {
+            nodes: vec![node(1, "Float Parameter", vec![], vec![3.0]), sub],
+            outputs: vec![output("v@probe", 2)],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("subnetwork compiles");
+        assert!(program.source().contains("s2_v12"));
+        let settings = Settings {
+            name: "sub".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (out, _) = run(&graph, &grid(2), &settings).expect("subnetwork runs");
+        let values = out
+            .attributes
+            .vectors
+            .get("probe")
+            .expect("probe attribute");
+        assert!(
+            (values[0] - glam::Vec3::splat(6.0)).length() < 1e-5,
+            "got {}",
+            values[0]
+        );
+    }
+
+    #[test]
+    fn subnetwork_reports_missing_inner_network() {
+        let graph = Graph {
+            nodes: vec![
+                node(2, "Subnetwork", vec![None], vec![]),
+                node(3, "Output", vec![Some(2)], vec![]),
+            ],
+            outputs: vec![],
+        };
+        let error = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("empty subnetwork must fail");
+        assert_eq!(error.node, Some(2));
+        assert!(error.message.contains("no network inside"), "{error}");
+    }
+
+    #[test]
+    fn copied_network_compiles_to_the_same_vex() {
+        let graph = Graph {
+            nodes: vec![
+                node(1, "Global", vec![], vec![0.0]),
+                node(2, "Float Parameter", vec![], vec![0.5]),
+                node(3, "Multiply", vec![Some(1), Some(2)], vec![]),
+                node(4, "Output", vec![Some(3)], vec![]),
+            ],
+            outputs: vec![],
+        };
+        let ids: Vec<u32> = graph.nodes.iter().map(|node| node.id).collect();
+        let copied = graph.extract(&ids);
+        assert_eq!(copied.nodes.len(), graph.nodes.len());
+        assert!(
+            copied
+                .nodes
+                .iter()
+                .any(|node| node.input(0).is_some() && node.input(1).is_some())
+        );
+        let original = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("original compiles");
+        let copy = copied
+            .compile_vex(Target::Geometry, "amount")
+            .expect("copy compiles");
+        assert_eq!(original.source(), copy.source());
+
+        // Pasting into another graph remaps ids but keeps the internal wire.
+        let mut target = Graph::default();
+        let added = target.paste(&copied, [20.0, 10.0]);
+        assert_eq!(added.len(), copied.nodes.len());
+        let pasted = target.node(added[2]).expect("pasted multiply");
+        assert_eq!(pasted.input(0), Some(added[0]));
+        assert_eq!(pasted.input(1), Some(added[1]));
+        assert!((pasted.pos[0] - 20.0).abs() < 1e-5);
+        let pasted_program = target
+            .compile_vex(Target::Geometry, "amount")
+            .expect("pasted graph compiles");
+        assert_eq!(
+            original
+                .source()
+                .replace("v1", "v4")
+                .replace("v2", "v5")
+                .replace("v3", "v6"),
+            pasted_program
+                .source()
+                .replace("v1", "v4")
+                .replace("v2", "v5")
+                .replace("v3", "v6")
+        );
+    }
+
+    #[test]
+    fn extract_keeps_only_wires_between_copied_nodes() {
+        let graph = Graph {
+            nodes: vec![
+                node(1, "Float Parameter", vec![], vec![1.0]),
+                node(2, "Multiply", vec![Some(1), Some(1)], vec![]),
+                node(3, "Add", vec![Some(1), Some(2)], vec![]),
+            ],
+            outputs: vec![],
+        };
+        let copied = graph.extract(&[2, 3]);
+        let multiply = copied.node(1).expect("multiply kept");
+        assert_eq!(multiply.input(0), None);
+        let add = copied.node(2).expect("add kept");
+        assert_eq!(add.input(0), None);
+        assert_eq!(add.input(1), Some(1));
     }
 }

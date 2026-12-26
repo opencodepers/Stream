@@ -1,6 +1,7 @@
 //! The VEX standard library: maths, noise, strings, channels and geometry.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::{Vec2, Vec3, Vec4};
 use noise::{NoiseFn, Perlin};
@@ -12,6 +13,8 @@ use crate::geometry::Geometry;
 
 thread_local! {
     static PERLIN: Perlin = Perlin::new(1337);
+    static TEXTURE_CACHE: RefCell<HashMap<String, Result<crate::render::Texture, String>>> =
+        RefCell::new(HashMap::new());
 }
 
 fn noise3(point: Vec3) -> f64 {
@@ -406,6 +409,56 @@ impl<'a> Interp<'a> {
                 let input = self.input_index(&args)?;
                 let _ = input;
                 Ok(Value::Int(self.input.logical_prim_count() as i64))
+            }
+            "nearpoint" => {
+                self.input_index(&args)?;
+                let target = self.vec3(self.arg(&args, 1, "nearpoint needs a position")?)?;
+                let mut best: Option<(f32, usize)> = None;
+                for (index, position) in self.input.positions.iter().enumerate() {
+                    let distance = (*position - target).length_squared();
+                    if best.is_none_or(|(closest, _)| distance < closest) {
+                        best = Some((distance, index));
+                    }
+                }
+                Ok(Value::Int(best.map_or(-1, |(_, index)| index as i64)))
+            }
+            "volumesample" => {
+                let name = self.str(&args, 0)?.to_string();
+                let position = self.vec3(self.arg(&args, 1, "volumesample needs a position")?)?;
+                let radius = position.length().max(0.0);
+                let falloff = (1.0 - radius).clamp(0.0, 1.0);
+                let value = match name.as_str() {
+                    "mask" => {
+                        if radius < 1.0 {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    "temperature" => falloff * falloff,
+                    _ => {
+                        let variation = 0.65 + 0.35 * noise3(position * 2.0) as f32;
+                        falloff * variation
+                    }
+                };
+                Ok(Value::Float(value as f64))
+            }
+            "texture" => {
+                let path = self.str(&args, 0)?.to_string();
+                let uv = self.vec2(self.arg(&args, 1, "texture needs a uv vector")?)?;
+                let loaded = TEXTURE_CACHE.with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    if !cache.contains_key(&path) {
+                        let loaded = crate::render::Texture::load(std::path::Path::new(&path));
+                        cache.insert(path.clone(), loaded);
+                    }
+                    cache
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| Err("texture cache entry missing".to_string()))
+                });
+                let texture = loaded.map_err(|message| self.rt(message))?;
+                Ok(Value::Vec3(texture.sample(uv)))
             }
             "setpointattrib" => self.set_point_attrib(&args),
             "setprimattrib" => self.set_prim_attrib(&args),
