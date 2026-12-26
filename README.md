@@ -22,9 +22,13 @@ Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind bu
 
 Fracture and rigid body nodes: Fracture cuts a closed mesh into seeded Voronoi pieces with jitter, clustering, an optional impact-point bias and a minimum piece volume. Each piece has a point group, a piece id and a centroid, and Fracture Points puts one point at each centroid. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse passes the break threshold. Both follow the frame range and write and resume per-frame cache files.
 
+The CVEX SOP compiles one VEX snippet once and runs it over input points, or over a second surface input when Run Over is Surface. A snippet reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up` (`@P` moves the points), and a surface run also supplies `@uv` and writes `@Cd` per surface point. It uses the same VEX parser and interpreter as every other node, shows `No error` or the error line in the parameter pane, and saves with the scene.
+
 Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or fracture constraints other than glue.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
+
+![CVEX: a torus deformed and coloured by a CVEX snippet, with the node and its snippet in the parameter pane](docs/shots/cvex/1440x900.png)
 
 ![Terrain: a noise heightfield after hydraulic erosion, turned into a mesh, with trees scattered on gentle slopes and rocks on steep ones](docs/shots/terrain/slope_scatter.png)
 

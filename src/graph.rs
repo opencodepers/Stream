@@ -1538,7 +1538,7 @@ impl Graph {
         }
 
         // VEX reads the playhead and the node's spare channels.
-        if node.kind == NodeKind::AttributeWrangle {
+        if matches!(node.kind, NodeKind::AttributeWrangle | NodeKind::Cvex) {
             crate::vex::set_frame(self.frame);
             crate::vex::set_node_name(&node.title);
             let channels: Vec<(String, f32)> = node

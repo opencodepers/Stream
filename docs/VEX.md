@@ -1,11 +1,11 @@
 # VEX
 
-Stream has a real VEX interpreter for the Attribute Wrangle SOP, the POP
-Wrangle and VOP nodes, the DOP VEX Microsolver, the VEX CHOP and the VEX
-Generator and VEX Filter COPs. It parses a snippet once, then runs it over
-points, primitives, vertices, the detail, DOP steps, CHOP samples or COP
-pixels. It is not a Houdini compiler, but it covers the language that most
-wrangles use.
+Stream has a real VEX interpreter for the Attribute Wrangle SOP, the CVEX SOP
+runner, the POP Wrangle and VOP nodes, the DOP VEX Microsolver, the VEX CHOP
+and the VEX Generator and VEX Filter COPs. It parses a snippet once, then runs
+it over points, primitives, vertices, the detail, DOP steps, CHOP samples, COP
+pixels or CVEX runs. It is not a Houdini compiler, but it covers the language
+that most wrangles use.
 
 Source: `src/vex/lexer.rs`, `src/vex/ast.rs`, `src/vex/eval.rs`,
 `src/vex/stdlib.rs`. Tests: `tests/vex/` and `src/vex/tests.rs`.
@@ -364,6 +364,52 @@ Both nodes are normal COP chain nodes and save and reload with the scene. Their
 proofs live in `src/cop.rs` and `tests/cop/vex_cops.json`; screenshots are in
 `docs/shots/vex-cops/`.
 
+## CVEX
+
+The CVEX SOP is the snippet runner that other contexts can call. It has one
+**VEXpression** field and a **Run Over** choice:
+
+- **Points** (default) runs the snippet over every point of input 0 and outputs the same geometry with edits.
+- **Surface** runs the snippet over every point of the second input, named
+  `surface`. When that input is not wired, input 0 is used. The output is the
+  surface geometry with its edits, so a snippet can read the surface point
+  through `@P`, `@N` and `@uv` and write `@Cd` for each surface point.
+
+The snippet is compiled once and then run once per point, so the per-run cost
+is only the interpreter run. It uses the same lexer, parser and interpreter as
+every other VEX node; there is no second parser.
+
+These point values are readable and writable in both run modes:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `@P` | vector | point position; writing it moves the point |
+| `@N` | vector | point normal; starts at `{0, 0, 1}` when missing |
+| `@Cd` | vector | point colour; starts at white when missing |
+| `@A` | float | alpha attribute; starts at 1 |
+| `@v` | vector | velocity attribute; starts at zero |
+| `@up` | vector | up vector attribute; starts at `{0, 1, 0}` |
+| `@uv` | vector | surface texture coordinate; surface run only, from the existing `uv` attribute or a planar X/Z projection of the bounds when missing |
+
+The CVEX node also sees `@ptnum`, `@numpt`, `@Frame`, `@Time` and the node's
+spare channels like a wrangle. `point()` and the other geometry queries read
+the original input.
+
+```vex
+@P.y += 0.35 * sin(@P.x * 2.5);
+@Cd = { 0.3 + 0.5 * @N.y, 0.62, 0.85 - 0.35 * @N.y };
+@v = @up * 0.05;
+@A = 1.0;
+```
+
+A compile error reports once as `line L, column C: <message>` and runs nothing:
+the node returns its input unchanged. A runtime error reports the zero-based
+point index as `run N: <message>`, restores that point to its values before the
+run, and continues with the other points. The parameter pane shows `No error`
+or the error line under the snippet. The node and its snippet save and reload
+with the scene. Proofs live in `src/cvex.rs`; screenshots are in
+`docs/shots/cvex/`.
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -452,7 +498,9 @@ int a = 2 + 3 * 4;
 ```
 
 `src/vex/tests.rs` runs every file on a three-point triangle and compares each
-`name@index` against the output geometry. The test fixture covers every type,
+`name@index` against the output geometry. `src/cvex.rs` adds the CVEX runner:
+all six attributes, the surface input and `@uv`, compile and runtime error
+isolation, compile-once reuse and the scene save and load round trip. The test fixture covers every type,
 every control-flow form, functions and defaults, the library, attribute reads
 and writes, all four run modes, the geometry queries, structs and the error
 cases (line/column compile errors, missing attribute, division by zero, array
@@ -462,7 +510,7 @@ runner compares attribute values and not point counts.
 
 ## What VEX still cannot do
 
-- **CVEX:** there is no CVEX snippet context, no CVEX runner and no fur CVEX.
+- **Fur CVEX:** the CVEX runner works on geometry and a surface input, but there is no fur or hair CVEX context.
 - **DOP volumes:** the VEX Microsolver has a Volumes choice, but the DOP
   solver has no gas or volume fields, so a volume run returns an error; only
   points and primitives have data. DOP geometry creation and topology changes
@@ -473,8 +521,7 @@ runner compares attribute values and not point counts.
   VOP Network SOP still evaluates its graph directly.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
-- **Fur and particles:** no hair or fur VEX, and no VEX in the Python or HOM
-  layer.
+- **Fur and particles:** no fur CVEX and no VEX in the Python or HOM layer.
 - No machine code: the tree is cached and interpreted, so VEX runs slower than
   compiled Houdini VEX on the same snippet.
 - `primuv` reads a value only; writing a point through `primuv` is not

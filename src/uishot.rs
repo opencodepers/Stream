@@ -449,6 +449,7 @@ mod tests {
     fn every_pane_draws_at_two_sizes() {
         let panes = [
             "sop",
+            "cvex",
             "dop",
             "pop",
             "pop-wrangle",

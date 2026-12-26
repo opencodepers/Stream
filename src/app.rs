@@ -4265,6 +4265,7 @@ impl App {
         if !matches!(
             what,
             "sop"
+                | "cvex"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4311,6 +4312,16 @@ impl App {
         app.hint.clear();
 
         let detail = match what {
+            "cvex" => {
+                // A torus deformed and coloured by a CVEX snippet. The selected
+                // CVEX node shows its snippet, run mode and status line.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                let cvex = docs_add(&mut app.graph, "cvex", NodeKind::Cvex, [250.0, 0.0]);
+                docs_connect(&mut app.graph, ring, cvex);
+                app.graph.set_display(Some(cvex));
+                app.selected = Some(cvex);
+                None
+            }
             "sop" => {
                 // A dense box, twisted and painted, with the paint node selected.
                 let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
@@ -5232,6 +5243,7 @@ impl App {
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
+            "cvex" => Some(Pane::Parameters),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),

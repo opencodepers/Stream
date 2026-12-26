@@ -22,6 +22,7 @@ mod cloth;
 mod cop;
 #[cfg(test)]
 mod cop_scenarios;
+mod cvex;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;

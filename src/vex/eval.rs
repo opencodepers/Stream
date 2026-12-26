@@ -1,7 +1,7 @@
 //! The interpreter. One `Interp` runs every element of a geometry stream and
 //! keeps the input immutable so `point()` still sees the original geometry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -122,6 +122,294 @@ pub(super) fn run_program(
         }
     }
     Ok(interp.out)
+}
+
+/// Values of one point before a CVEX run, so a failed run can put every column
+/// back without cloning the whole geometry for each point.
+struct CvexBackup {
+    position: Vec3,
+    normal: Vec3,
+    color: Vec3,
+    pscale: f32,
+    floats: Vec<(String, Option<f32>)>,
+    vectors: Vec<(String, Option<Vec3>)>,
+    arrays: Vec<(String, Option<Vec<f32>>)>,
+    vector_arrays: Vec<(String, Option<Vec<Vec3>>)>,
+}
+
+fn cvex_backup(out: &Geometry, index: usize) -> CvexBackup {
+    let floats = out
+        .attributes
+        .floats
+        .iter()
+        .map(|(name, column)| (name.clone(), column.get(index).copied()))
+        .collect();
+    let vectors = out
+        .attributes
+        .vectors
+        .iter()
+        .map(|(name, column)| (name.clone(), column.get(index).copied()))
+        .collect();
+    let arrays = out
+        .attributes
+        .arrays
+        .iter()
+        .map(|(name, column)| (name.clone(), column.get(index).cloned()))
+        .collect();
+    let vector_arrays = out
+        .attributes
+        .vector_arrays
+        .iter()
+        .map(|(name, column)| (name.clone(), column.get(index).cloned()))
+        .collect();
+    CvexBackup {
+        position: out.positions.get(index).copied().unwrap_or(Vec3::ZERO),
+        normal: out
+            .normals
+            .get(index)
+            .copied()
+            .unwrap_or(Vec3::new(0.0, 0.0, 1.0)),
+        color: out.colors.get(index).copied().unwrap_or(Vec3::ONE),
+        pscale: out.pscale.get(index).copied().unwrap_or(1.0),
+        floats,
+        vectors,
+        arrays,
+        vector_arrays,
+    }
+}
+
+fn cvex_restore(out: &mut Geometry, index: usize, backup: CvexBackup) {
+    if let Some(slot) = out.positions.get_mut(index) {
+        *slot = backup.position;
+    }
+    if let Some(slot) = out.normals.get_mut(index) {
+        *slot = backup.normal;
+    }
+    if let Some(slot) = out.colors.get_mut(index) {
+        *slot = backup.color;
+    }
+    if let Some(slot) = out.pscale.get_mut(index) {
+        *slot = backup.pscale;
+    }
+    // Drop columns created by the failed point and put existing columns back.
+    let floats_keep: HashSet<&str> = backup
+        .floats
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    out.attributes
+        .floats
+        .retain(|name, _| floats_keep.contains(name.as_str()));
+    for (name, value) in backup.floats {
+        if let Some(value) = value
+            && let Some(column) = out.attributes.floats.get_mut(&name)
+        {
+            if column.len() <= index {
+                column.resize(index + 1, 0.0);
+            }
+            column[index] = value;
+        }
+    }
+    let vectors_keep: HashSet<&str> = backup
+        .vectors
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    out.attributes
+        .vectors
+        .retain(|name, _| vectors_keep.contains(name.as_str()));
+    for (name, value) in backup.vectors {
+        if let Some(value) = value
+            && let Some(column) = out.attributes.vectors.get_mut(&name)
+        {
+            if column.len() <= index {
+                column.resize(index + 1, Vec3::ZERO);
+            }
+            column[index] = value;
+        }
+    }
+    let arrays_keep: HashSet<&str> = backup
+        .arrays
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    out.attributes
+        .arrays
+        .retain(|name, _| arrays_keep.contains(name.as_str()));
+    for (name, value) in backup.arrays {
+        if let Some(value) = value
+            && let Some(column) = out.attributes.arrays.get_mut(&name)
+        {
+            if column.len() <= index {
+                column.resize(index + 1, Vec::new());
+            }
+            column[index] = value;
+        }
+    }
+    let vector_arrays_keep: HashSet<&str> = backup
+        .vector_arrays
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    out.attributes
+        .vector_arrays
+        .retain(|name, _| vector_arrays_keep.contains(name.as_str()));
+    for (name, value) in backup.vector_arrays {
+        if let Some(value) = value
+            && let Some(column) = out.attributes.vector_arrays.get_mut(&name)
+        {
+            if column.len() <= index {
+                column.resize(index + 1, Vec::new());
+            }
+            column[index] = value;
+        }
+    }
+}
+
+fn ensure_float(out: &mut Geometry, name: &str, count: usize, default: f32) {
+    match out.attributes.floats.get_mut(name) {
+        Some(column) => {
+            if column.len() < count {
+                column.resize(count, default);
+            }
+        }
+        None => {
+            out.attributes
+                .floats
+                .insert(name.to_string(), vec![default; count]);
+        }
+    }
+}
+
+fn ensure_vector(out: &mut Geometry, name: &str, count: usize, default: Vec3) {
+    match out.attributes.vectors.get_mut(name) {
+        Some(column) => {
+            if column.len() < count {
+                column.resize(count, default);
+            }
+        }
+        None => {
+            out.attributes
+                .vectors
+                .insert(name.to_string(), vec![default; count]);
+        }
+    }
+}
+
+/// Give a CVEX run the six readable and writable attributes: `@P`, `@N`, `@Cd`
+/// live on the geometry itself; `@A`, `@v` and `@up` are point attributes.
+/// A surface run also supplies `@uv`, from the existing column or as a planar
+/// projection of the bounds when the geometry has none.
+fn cvex_prepare(geometry: &Geometry, surface: bool) -> Geometry {
+    let mut out = geometry.clone();
+    let count = out.positions.len();
+    if out.normals.len() < count {
+        out.normals.resize(count, Vec3::new(0.0, 0.0, 1.0));
+    }
+    if out.colors.len() < count {
+        out.colors.resize(count, Vec3::ONE);
+    }
+    if out.pscale.len() < count {
+        out.pscale.resize(count, 1.0);
+    }
+    ensure_float(&mut out, "A", count, 1.0);
+    ensure_vector(&mut out, "v", count, Vec3::ZERO);
+    ensure_vector(&mut out, "up", count, Vec3::Y);
+    if surface
+        && out
+            .attributes
+            .vectors
+            .get("uv")
+            .map_or(true, |uv| uv.len() < count)
+    {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for position in &out.positions {
+            min = min.min(*position);
+            max = max.max(*position);
+        }
+        let size = max - min;
+        let uv: Vec<Vec3> = out
+            .positions
+            .iter()
+            .map(|position| {
+                let u = if size.x > 1e-6 {
+                    (position.x - min.x) / size.x
+                } else {
+                    0.0
+                };
+                let v = if size.z > 1e-6 {
+                    (position.z - min.z) / size.z
+                } else if size.y > 1e-6 {
+                    (position.y - min.y) / size.y
+                } else {
+                    0.0
+                };
+                Vec3::new(u, v, 0.0)
+            })
+            .collect();
+        out.attributes.vectors.insert("uv".to_string(), uv);
+    }
+    out
+}
+
+/// Run one compiled CVEX program over every point. A compile error never gets
+/// here and runs nothing. A runtime error puts that point back and continues;
+/// the first failure is returned as `run N: <message>` with a zero-based N.
+pub(super) fn run_cvex_program(
+    program: &Program,
+    geometry: &Geometry,
+    surface: bool,
+    context: &RunContext,
+    node: &str,
+) -> super::CvexRun {
+    let out = cvex_prepare(geometry, surface);
+    let count = out.positions.len();
+    let bindings = bind_names(&program.attrs, &out, RunMode::Points);
+    let mut interp = Interp {
+        input: geometry,
+        out,
+        mode: RunMode::Points,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        scopes: Vec::new(),
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let mut error: Option<String> = None;
+    for point in 0..count {
+        let backup = cvex_backup(&interp.out, point);
+        interp.elem = point;
+        interp.iterations = 0;
+        interp.depth = 0;
+        interp.scopes.clear();
+        interp.scopes.push(HashMap::new());
+        let result = interp
+            .exec_block(&program.statements)
+            .and_then(|flow| match flow {
+                Flow::Normal | Flow::Return(_) => Ok(()),
+                Flow::Break | Flow::Continue => Err(interp.rt("break or continue outside a loop")),
+            });
+        if let Err(failure) = result {
+            cvex_restore(&mut interp.out, point, backup);
+            if error.is_none() {
+                let message = match failure {
+                    VexError::Runtime { message, .. } => message,
+                    other => other.to_string(),
+                };
+                error = Some(format!("run {point}: {message}"));
+            }
+        }
+    }
+    super::CvexRun {
+        geometry: interp.out,
+        error,
+    }
 }
 
 /// Run one compiled COP program over every pixel. Each pixel gets a one point

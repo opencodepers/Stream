@@ -66,6 +66,9 @@ pub enum NodeKind {
     AttributeRename,
     AttributeNoise,
     AttributeWrangle,
+    /// A CVEX runner: compile one snippet and run it over input points or a
+    /// second surface input.
+    Cvex,
     /// A Python SOP: the script runs once and edits the geometry itself.
     PythonSop,
     /// A per-frame file cache for solver output.
@@ -382,7 +385,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 255] = [
+    pub const PRIMARY: [NodeKind; 256] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -423,6 +426,7 @@ impl NodeKind {
         NodeKind::AttributeRename,
         NodeKind::AttributeNoise,
         NodeKind::AttributeWrangle,
+        NodeKind::Cvex,
         NodeKind::AttributeCopy,
         NodeKind::Measure,
         NodeKind::Sort,
@@ -692,6 +696,7 @@ impl NodeKind {
             NodeKind::AttributeRename => "Attribute Rename",
             NodeKind::AttributeNoise => "Attribute Noise",
             NodeKind::AttributeWrangle => "Attribute Wrangle",
+            NodeKind::Cvex => "CVEX",
             NodeKind::PythonSop => "Python",
             NodeKind::AttributeCopy => "Attribute Copy",
             NodeKind::Measure => "Measure",
@@ -1006,6 +1011,7 @@ impl NodeKind {
             | NodeKind::AttributeRename
             | NodeKind::AttributeNoise
             | NodeKind::AttributeWrangle
+            | NodeKind::Cvex
             | NodeKind::PythonSop
             | NodeKind::AttributeCopy
             | NodeKind::Measure
@@ -1496,7 +1502,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
             .map_or(1, |spec| spec.inputs);
     }
     match kind {
-        NodeKind::DopNetwork | NodeKind::PopNetwork | NodeKind::FemNetwork => 2,
+        NodeKind::DopNetwork | NodeKind::PopNetwork | NodeKind::FemNetwork | NodeKind::Cvex => 2,
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
@@ -1958,6 +1964,24 @@ fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry 
         // A runtime error stops this node cleanly and leaves its input alone.
         Err(_) => geometry.clone(),
     }
+}
+
+fn eval_cvex(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 VEXpression, 1 Run Over (0 Points, 1 Surface)
+    let surface = p.iv(1) == 1;
+    let target = if surface {
+        inputs
+            .get(1)
+            .and_then(|input| *input)
+            .or_else(|| primary(inputs))
+    } else {
+        primary(inputs)
+    };
+    let Some(target) = target else {
+        crate::cvex::clear_error();
+        return Geometry::new();
+    };
+    crate::cvex::run(p.string(0), target, surface)
 }
 
 fn eval_python_sop(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3619,6 +3643,16 @@ fn build_defs() -> Vec<NodeDef> {
                 ),
             ],
             eval: eval_attribute_wrangle,
+        },
+        NodeDef {
+            kind: NodeKind::Cvex,
+            label: "CVEX",
+            category: Category::Modifier,
+            params: vec![
+                text("VEXpression", crate::cvex::DEFAULT_SNIPPET),
+                choice("Run Over", 0, &["Points", "Surface"]),
+            ],
+            eval: eval_cvex,
         },
         NodeDef {
             kind: NodeKind::PythonSop,
@@ -6030,6 +6064,34 @@ pub fn params_ui_subset(
         let mut value_changed = false;
         let mut anim_changed = false;
 
+        // The CVEX snippet gets a wrapped editor and a status line, like the
+        // error lines of the CHOP and COP VEX nodes.
+        if kind == NodeKind::Cvex && index == 0 {
+            if let Value::Text(value) = &mut values.0[index] {
+                value_changed = param_row(ui, schema.label, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(value)
+                            .desired_rows(4)
+                            .desired_width(ui.available_width().max(140.0))
+                            .font(theme::body_small())
+                            .hint_text("VEXpression"),
+                    )
+                    .changed()
+                });
+                let (status, color) = match crate::cvex::last_error() {
+                    Some(error) => (error, theme::down()),
+                    None => ("No error".to_string(), theme::text_muted()),
+                };
+                ui.label(
+                    egui::RichText::new(status)
+                        .font(theme::body_small())
+                        .color(color),
+                );
+            }
+            changed |= value_changed;
+            continue;
+        }
+
         match &mut values.0[index] {
             Value::Float(value) => {
                 let animated = anim.contains_key(&base);
@@ -6925,17 +6987,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_555_kinds_and_551_geometry_sops() {
+    fn the_library_has_556_kinds_and_552_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 555);
-        assert_eq!(NodeKind::PRIMARY.len(), 255);
+        assert_eq!(all.len(), 556);
+        assert_eq!(NodeKind::PRIMARY.len(), 256);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            551
+            552
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 555, "node labels must be unique");
+        assert_eq!(labels.len(), 556, "node labels must be unique");
     }
 
     #[test]

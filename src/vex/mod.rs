@@ -439,6 +439,45 @@ fn current_channels() -> Vec<(String, f64)> {
     CHANNELS.with(|slot| slot.borrow().clone())
 }
 
+/// The result of one CVEX run: the geometry after every point ran, plus the
+/// first runtime error, written as `run N: <message>`. A failed point keeps its
+/// original values; the other points still run.
+#[derive(Clone, Debug)]
+pub struct CvexRun {
+    pub geometry: crate::geometry::Geometry,
+    pub error: Option<String>,
+}
+
+/// A compiled CVEX snippet. Compile it once, then call [`CvexProgram::run`]
+/// many times; a run only interprets the cached tree.
+pub struct CvexProgram {
+    program: Rc<ast::Program>,
+    node: String,
+}
+
+impl CvexProgram {
+    pub fn compile(source: &str) -> Result<CvexProgram, VexError> {
+        Ok(CvexProgram {
+            program: compile_cached(source)?,
+            node: "CVEX".to_string(),
+        })
+    }
+
+    /// Run over the points of `geometry`. With `surface` set, the geometry is
+    /// the surface input: `@uv` is made from the bounds when it is missing.
+    pub fn run(&self, geometry: &crate::geometry::Geometry, surface: bool) -> CvexRun {
+        let frame = current_frame();
+        let context = RunContext {
+            frame,
+            time: frame / 24.0,
+            channels: current_channels(),
+            chop: None,
+            cop: None,
+        };
+        eval::run_cvex_program(&self.program, geometry, surface, &context, &self.node)
+    }
+}
+
 /// Compile and run a snippet over the chosen elements with the current frame
 /// and spare channels. The app calls this from the wrangle node.
 pub fn run_mode(
