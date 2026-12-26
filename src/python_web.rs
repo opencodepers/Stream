@@ -22,10 +22,41 @@ pub struct NodeSnapshot {
     pub name: String,
     pub path: String,
     pub kind: String,
+    pub type_name: String,
     pub params: Vec<(String, ParamValue)>,
     pub inputs: Vec<String>,
+    pub slots: Vec<Option<String>>,
     pub outputs: Vec<String>,
+    pub display: bool,
     pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum SceneOp {
+    Create {
+        parent: String,
+        kind: String,
+        name: String,
+        pos: [f32; 2],
+    },
+    Destroy {
+        path: String,
+    },
+    SetInput {
+        dest: String,
+        index: usize,
+        source: Option<String>,
+    },
+    Move {
+        path: String,
+        parent: String,
+        name: String,
+    },
+    Display {
+        path: String,
+        value: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +86,7 @@ impl Context {
 pub struct ScriptChanges {
     pub params: Vec<(String, String, ParamValue)>,
     pub frame: Option<f32>,
+    pub ops: Vec<SceneOp>,
 }
 
 #[derive(Clone, Debug)]
