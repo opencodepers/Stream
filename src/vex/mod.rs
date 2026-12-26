@@ -553,6 +553,91 @@ impl SurfaceProgram {
     }
 }
 
+/// One shading point fed to a VEX light or shadow snippet.
+#[derive(Clone, Debug)]
+pub struct LightInput {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub to_light: Vec3,
+    pub distance: f32,
+    pub light_position: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+    /// Default shadow test result: 0 lit, 1 blocked. Starts `@shadow` and
+    /// `@alpha` so a snippet that changes nothing keeps the default shadows.
+    pub shadow: f32,
+    /// Default spot cone falloff: 1 inside, 0 outside.
+    pub cone: f32,
+    pub ray_depth: f32,
+}
+
+impl Default for LightInput {
+    fn default() -> Self {
+        Self {
+            point: Vec3::ZERO,
+            normal: Vec3::Y,
+            to_light: Vec3::Y,
+            distance: 1.0,
+            light_position: Vec3::ZERO,
+            color: Vec3::ONE,
+            intensity: 1.0,
+            shadow: 0.0,
+            cone: 1.0,
+            ray_depth: 0.0,
+        }
+    }
+}
+
+/// The values after a VEX light or shadow snippet ran.
+#[derive(Clone, Debug)]
+pub struct LightSample {
+    pub color: Vec3,
+    pub intensity: f32,
+    /// Shadow strength output: 0 no shadow, 1 full shadow.
+    pub alpha: f32,
+    /// Spot cone falloff output: 0 none, 1 full.
+    pub cone: f32,
+    /// Shadow shader output: 0 fully lit, 1 fully dark.
+    pub shadow: f32,
+}
+
+/// A compiled VEX light or shadow snippet. It uses the same parser, cache and
+/// interpreter as every other VEX node; one point is set up per light sample.
+#[derive(Clone)]
+pub struct LightProgram {
+    program: Rc<ast::Program>,
+    node: String,
+}
+
+impl fmt::Debug for LightProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LightProgram")
+            .field("node", &self.node)
+            .finish()
+    }
+}
+
+impl LightProgram {
+    pub fn compile(source: &str, node: &str) -> Result<LightProgram, VexError> {
+        Ok(LightProgram {
+            program: compile_cached(source)?,
+            node: node.to_string(),
+        })
+    }
+
+    pub fn run(&self, input: &LightInput) -> Result<LightSample, VexError> {
+        let frame = current_frame();
+        let context = RunContext {
+            frame,
+            time: frame / 24.0,
+            channels: current_channels(),
+            chop: None,
+            cop: None,
+        };
+        eval::run_light_program(&self.program, input, &context, &self.node)
+    }
+}
+
 /// Compile and run a snippet over the chosen elements with the current frame
 /// and spare channels. The app calls this from the wrangle node.
 pub fn run_mode(

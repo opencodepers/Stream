@@ -563,12 +563,17 @@ impl PaneViewer<'_> {
         );
         let response = inner.inner;
 
-        // An active VEX Surface material paints the Scene View with the same
-        // CPU material renderer as the material pane and the headless still,
-        // cached by material, geometry, camera and size.
+        // An active VEX Surface material or VEX light paints the Scene View
+        // with the same CPU renderer as the headless still, cached by material,
+        // lights, geometry, camera and size.
+        let vex_material = self.graph.active_vex_material(frame);
+        let overlay_lights = self.graph.scene_lights(frame);
+        let has_vex_lights = overlay_lights
+            .iter()
+            .any(|light| light.light_source.is_some() || light.shadow_source.is_some());
         if self.vex_overlay
             && !self.viewport.quad
-            && let Some(material) = self.graph.active_vex_material(frame)
+            && (vex_material.is_some() || has_vex_lights)
             && let Some(geometry) = &preview_geometry
         {
             let (eye, target) = match &self.viewport.camera_override {
@@ -594,6 +599,29 @@ impl PaneViewer<'_> {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             key_inputs.hash(&mut hasher);
+            let scene_lights = overlay_lights;
+            for light in &scene_lights {
+                for value in [
+                    light.kind as f32,
+                    light.position.x,
+                    light.position.y,
+                    light.position.z,
+                    light.direction.x,
+                    light.direction.y,
+                    light.direction.z,
+                    light.color.x,
+                    light.color.y,
+                    light.color.z,
+                    light.intensity,
+                    light.cone,
+                    light.width,
+                    light.height,
+                ] {
+                    value.to_bits().hash(&mut hasher);
+                }
+                light.light_source.hash(&mut hasher);
+                light.shadow_source.hash(&mut hasher);
+            }
             for value in [
                 eye.x,
                 eye.y,
@@ -615,25 +643,61 @@ impl PaneViewer<'_> {
             geometry.indices.len().hash(&mut hasher);
             let key = hasher.finish();
             if key != self.vex_view_key || self.vex_texture.is_none() {
-                let camera = matrender::Camera {
-                    eye,
-                    target,
-                    up: glam::Vec3::Y,
-                    fov_y: self.viewport.camera.fov_y,
+                let colors = if let Some(material) = vex_material {
+                    let camera = matrender::Camera {
+                        eye,
+                        target,
+                        up: glam::Vec3::Y,
+                        fov_y: self.viewport.camera.fov_y,
+                    };
+                    let mesh = matrender::mesh_from_geometry(geometry, material);
+                    let (rendered, _) = if scene_lights.is_empty() {
+                        matrender::render(
+                            &[mesh],
+                            &camera,
+                            &shader::preview_lights(),
+                            glam::Vec3::splat(0.04),
+                            render_width,
+                            render_height,
+                        )
+                    } else {
+                        matrender::render_lights(
+                            &[mesh],
+                            &camera,
+                            &scene_lights,
+                            glam::Vec3::ZERO,
+                            render_width,
+                            render_height,
+                        )
+                    };
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [rendered.width as usize, rendered.height as usize],
+                        &rendered.to_rgba8(),
+                    )
+                } else {
+                    let camera = crate::render::RenderCamera {
+                        eye,
+                        target,
+                        up: glam::Vec3::Y,
+                        fov_y: self.viewport.camera.fov_y,
+                        ortho: false,
+                    };
+                    let settings = crate::render::RenderSettings {
+                        width: render_width,
+                        height: render_height,
+                        samples: 1,
+                        denoise: false,
+                        texture: None,
+                        path_trace: false,
+                        bounces: 1,
+                    };
+                    let output =
+                        crate::render::render_outputs(geometry, &camera, &scene_lights, &settings);
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [render_width as usize, render_height as usize],
+                        &output.beauty,
+                    )
                 };
-                let mesh = matrender::mesh_from_geometry(geometry, material);
-                let (rendered, _) = matrender::render(
-                    &[mesh],
-                    &camera,
-                    &shader::preview_lights(),
-                    glam::Vec3::splat(0.04),
-                    render_width,
-                    render_height,
-                );
-                let colors = egui::ColorImage::from_rgba_unmultiplied(
-                    [rendered.width as usize, rendered.height as usize],
-                    &rendered.to_rgba8(),
-                );
                 match &mut self.vex_texture {
                     Some(handle) => {
                         handle.set(colors, egui::TextureOptions::LINEAR);
@@ -1948,6 +2012,8 @@ impl PaneViewer<'_> {
                 NodeKind::CopNetwork => Some(&[0, 1, 2]),
                 NodeKind::MatNetwork => Some(&[0]),
                 NodeKind::TopNetwork => Some(&[0, 2]),
+                NodeKind::Light => Some(&[0, 1, 2, 8, 9, 10, 11]),
+                NodeKind::ObjLight => Some(&[6, 7, 8, 11, 12, 13, 14]),
                 _ => None,
             }
         }

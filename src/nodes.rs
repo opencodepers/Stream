@@ -2180,6 +2180,16 @@ pub fn obj_light_data(p: &Values) -> LightData {
         cone: p.f(9).clamp(1.0, 89.0).to_radians().cos(),
         width: 1.0,
         height: 1.0,
+        light_source: if p.iv(OBJ_LIGHT_P_SHADER) == 1 {
+            Some(p.string(OBJ_LIGHT_P_VEX).to_string())
+        } else {
+            None
+        },
+        shadow_source: if p.iv(OBJ_LIGHT_P_SHADOW) == 1 {
+            Some(p.string(OBJ_LIGHT_P_SHADOW_VEX).to_string())
+        } else {
+            None
+        },
     }
 }
 
@@ -2317,9 +2327,10 @@ fn eval_obj_cam(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
     Geometry::new()
 }
 
-/// Light parameters resolved for the viewport shader. `kind` matches the
-/// order in `LIGHT_TYPES`; ambient/environment lights use no position.
-#[derive(Clone, Copy, Debug, Default)]
+/// Light parameters resolved for the renderers. `kind` matches the order in
+/// `LIGHT_TYPES`; ambient/environment lights use no position. The VEX sources
+/// are `Some` only when the VEX Light or VEX Shadow option is selected.
+#[derive(Clone, Debug, Default)]
 pub struct LightData {
     pub kind: u32,
     pub position: Vec3,
@@ -2329,7 +2340,22 @@ pub struct LightData {
     pub cone: f32,
     pub width: f32,
     pub height: f32,
+    pub light_source: Option<String>,
+    pub shadow_source: Option<String>,
 }
+
+/// Parameter indices shared by the Light and Light Object nodes for the VEX
+/// light and shadow options.
+pub const LIGHT_SHADER_CHOICES: [&str; 2] = ["Plain", "VEX Light"];
+pub const LIGHT_SHADOW_CHOICES: [&str; 2] = ["Default", "VEX Shadow"];
+pub const LIGHT_P_SHADER: usize = 8;
+pub const LIGHT_P_VEX: usize = 9;
+pub const LIGHT_P_SHADOW: usize = 10;
+pub const LIGHT_P_SHADOW_VEX: usize = 11;
+pub const OBJ_LIGHT_P_SHADER: usize = 11;
+pub const OBJ_LIGHT_P_VEX: usize = 12;
+pub const OBJ_LIGHT_P_SHADOW: usize = 13;
+pub const OBJ_LIGHT_P_SHADOW_VEX: usize = 14;
 
 pub fn light_data(p: &Values) -> LightData {
     let position = p.v(3);
@@ -2343,6 +2369,16 @@ pub fn light_data(p: &Values) -> LightData {
         cone: p.f(5).clamp(1.0, 89.0).to_radians().cos(),
         width: p.f(6).max(0.01),
         height: p.f(7).max(0.01),
+        light_source: if p.iv(LIGHT_P_SHADER) == 1 {
+            Some(p.string(LIGHT_P_VEX).to_string())
+        } else {
+            None
+        },
+        shadow_source: if p.iv(LIGHT_P_SHADOW) == 1 {
+            Some(p.string(LIGHT_P_SHADOW_VEX).to_string())
+        } else {
+            None
+        },
     }
 }
 
@@ -4263,6 +4299,10 @@ for point in geo.points():
                 float("Cone angle", 35.0, 1.0, 89.0),
                 float("Area width", 1.5, 0.01, 20.0),
                 float("Area height", 1.0, 0.01, 20.0),
+                choice("Light Shader", 0, &LIGHT_SHADER_CHOICES),
+                text("VEXpression", crate::light::DEFAULT_VEX_LIGHT),
+                choice("Shadow Shader", 0, &LIGHT_SHADOW_CHOICES),
+                text("Shadow VEXpression", crate::light::DEFAULT_VEX_SHADOW),
             ],
             eval: eval_light,
         },
@@ -4373,6 +4413,10 @@ for point in geo.points():
                 float("Intensity", 1.4, 0.0, 8.0),
                 float("Cone angle", 35.0, 1.0, 89.0),
                 float("Falloff", 1.0, 0.0, 8.0),
+                choice("Light Shader", 0, &LIGHT_SHADER_CHOICES),
+                text("VEXpression", crate::light::DEFAULT_VEX_LIGHT),
+                choice("Shadow Shader", 0, &LIGHT_SHADOW_CHOICES),
+                text("Shadow VEXpression", crate::light::DEFAULT_VEX_SHADOW),
             ],
             eval: eval_obj_null,
         },
@@ -6088,7 +6132,7 @@ pub fn params_ui_subset(
                     ui.add(
                         egui::TextEdit::multiline(value)
                             .desired_rows(4)
-                            .desired_width(ui.available_width().max(140.0))
+                            .desired_width((ui.available_width() - 4.0).max(120.0))
                             .font(theme::body_small())
                             .hint_text("VEXpression"),
                     )
@@ -6108,6 +6152,94 @@ pub fn params_ui_subset(
             continue;
         }
 
+        // The light type has six choices, which is wider than the inspector;
+        // a compact drop-down keeps the snippet editors inside the pane.
+        if matches!(kind, NodeKind::Light | NodeKind::ObjLight) && index == 0 {
+            let options = schema.options;
+            let selected = values.ev(0).min(options.len().saturating_sub(1));
+            value_changed = param_row(ui, schema.label, |ui| {
+                let mut chosen = selected;
+                egui::ComboBox::from_id_salt(("light-type", index))
+                    .selected_text(options.get(selected).copied().unwrap_or(""))
+                    .width((ui.available_width() - 6.0).clamp(80.0, 150.0))
+                    .show_ui(ui, |ui| {
+                        for (option, label) in options.iter().enumerate() {
+                            ui.selectable_value(&mut chosen, option, *label);
+                        }
+                    });
+                if chosen != selected {
+                    if let Value::Enum(value) = &mut values.0[index] {
+                        *value = chosen;
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            changed |= value_changed;
+            continue;
+        }
+
+        // Lights and light objects get wrapped VEX light and shadow editors,
+        // each with the same flat status line as the material pane.
+        if matches!(kind, NodeKind::Light | NodeKind::ObjLight) {
+            let (shader_index, vex_index, shadow_index, shadow_vex_index) =
+                if kind == NodeKind::Light {
+                    (
+                        LIGHT_P_SHADER,
+                        LIGHT_P_VEX,
+                        LIGHT_P_SHADOW,
+                        LIGHT_P_SHADOW_VEX,
+                    )
+                } else {
+                    (
+                        OBJ_LIGHT_P_SHADER,
+                        OBJ_LIGHT_P_VEX,
+                        OBJ_LIGHT_P_SHADOW,
+                        OBJ_LIGHT_P_SHADOW_VEX,
+                    )
+                };
+            if index == vex_index || index == shadow_vex_index {
+                if let Value::Text(value) = &mut values.0[index] {
+                    value_changed = param_row(ui, schema.label, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(value)
+                                .desired_rows(if index == vex_index { 5 } else { 3 })
+                                .desired_width((ui.available_width() - 4.0).max(120.0))
+                                .font(theme::body_small())
+                                .hint_text("VEXpression"),
+                        )
+                        .changed()
+                    });
+                }
+                let selected = if index == vex_index {
+                    values.iv(shader_index) == 1
+                } else {
+                    values.iv(shadow_index) == 1
+                };
+                let (status, color) = if selected {
+                    let (source, label) = if index == vex_index {
+                        (values.string(vex_index).to_string(), "VEX Light")
+                    } else {
+                        (values.string(shadow_vex_index).to_string(), "VEX Shadow")
+                    };
+                    match crate::light::status(&source, label) {
+                        Some(error) => (error, theme::down()),
+                        None => ("No error".to_string(), theme::text_muted()),
+                    }
+                } else {
+                    ("No error".to_string(), theme::text_muted())
+                };
+                ui.label(
+                    egui::RichText::new(status)
+                        .font(theme::body_small())
+                        .color(color),
+                );
+                changed |= value_changed;
+                continue;
+            }
+        }
+
         // Material VEX snippets get a wrapped editor; the surface row also
         // carries the flat status line shown by the material pane.
         if kind == NodeKind::MatNetwork
@@ -6122,7 +6254,7 @@ pub fn params_ui_subset(
                             } else {
                                 4
                             })
-                            .desired_width(ui.available_width().max(140.0))
+                            .desired_width((ui.available_width() - 4.0).max(120.0))
                             .font(theme::body_small())
                             .hint_text("VEXpression"),
                     )

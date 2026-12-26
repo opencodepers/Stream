@@ -81,6 +81,8 @@ mod icons;
 mod imageio;
 #[path = "../src/import.rs"]
 mod import;
+#[path = "../src/light.rs"]
+mod light;
 #[path = "../src/logo.rs"]
 mod logo;
 #[path = "../src/lop.rs"]

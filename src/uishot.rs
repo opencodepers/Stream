@@ -464,6 +464,7 @@ mod tests {
             "cop",
             "mat",
             "vex-surface",
+            "vex-light",
             "top",
             "viewport",
             "main",

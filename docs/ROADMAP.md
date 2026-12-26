@@ -27,7 +27,7 @@ percentage is re-measured when it lands, not promised in advance.
 | LOP/USD | ASCII `.usda` mesh import; stage export with a mesh or point instancer, camera, lights and a `UsdPreviewSurface` material; no LOP network or stage editing | ~20% |
 | COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
 | VEX/VOPs/Python/hscript | a VEX interpreter (types, structs, control flow, functions, strings, dictionaries, 72 built-ins, geometry queries and creation, four run modes), a Python SOP and Python parameter expressions; no VOP networks or hscript | 15 of 23 audit rows are Done |
-| Shading, materials, textures | per-vertex `Cd` and `pscale`, one image texture in the still renderer; no shader graph | ~15% |
+| Shading, materials, textures | a 17 node shading graph, VEX Surface and bounded VEX Displacement, VEX Light and VEX Shadow on scene lights, per-vertex `Cd` and `pscale`, one image texture in the still renderer; no texture files in a shader, MaterialX or VOP shader network | ~30% |
 | Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG output and an optional path tracer with next-event estimation and 16 bounces; no shader graph or render farm | ~45% |
 | File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD meshes in; OBJ and ASCII USD out; scene JSON | ~7% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |

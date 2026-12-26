@@ -512,6 +512,96 @@ pub(super) fn run_surface_program(
     })
 }
 
+/// Run one compiled VEX light or shadow snippet on a single sample. The
+/// light colour is `@Cd`; the other inputs and outputs are point attributes
+/// with their defaults seeded so a snippet that changes nothing matches the
+/// plain light and the default shadow test.
+pub(super) fn run_light_program(
+    program: &Program,
+    input: &super::LightInput,
+    context: &RunContext,
+    node: &str,
+) -> Result<super::LightSample, VexError> {
+    let mut geometry = Geometry::default();
+    geometry.positions.push(input.point);
+    geometry.normals.push(input.normal.normalize_or(Vec3::Y));
+    geometry.colors.push(input.color);
+    geometry.pscale.push(1.0);
+    for name in ["Lpos", "lightpos", "lightP"] {
+        geometry
+            .attributes
+            .vectors
+            .insert(name.to_string(), vec![input.light_position]);
+    }
+    geometry
+        .attributes
+        .vectors
+        .insert("L".to_string(), vec![input.to_light.normalize_or(Vec3::Y)]);
+    geometry
+        .attributes
+        .floats
+        .insert("Ldist".to_string(), vec![input.distance]);
+    geometry
+        .attributes
+        .floats
+        .insert("intensity".to_string(), vec![input.intensity]);
+    geometry
+        .attributes
+        .floats
+        .insert("alpha".to_string(), vec![input.shadow]);
+    geometry
+        .attributes
+        .floats
+        .insert("cone".to_string(), vec![input.cone]);
+    geometry
+        .attributes
+        .floats
+        .insert("shadow".to_string(), vec![input.shadow]);
+    geometry
+        .attributes
+        .floats
+        .insert("raydepth".to_string(), vec![input.ray_depth]);
+    let bindings = bind_names(&program.attrs, &geometry, RunMode::Points);
+    let mut interp = Interp {
+        input: &geometry,
+        out: geometry.clone(),
+        mode: RunMode::Points,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        scopes: vec![HashMap::new()],
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let flow = interp.exec_block(&program.statements)?;
+    match flow {
+        Flow::Normal | Flow::Return(_) => {}
+        Flow::Break | Flow::Continue => {
+            return Err(interp.rt("break or continue outside a loop"));
+        }
+    }
+    let out = &interp.out;
+    let float = |name: &str, fallback: f32| {
+        out.attributes
+            .floats
+            .get(name)
+            .and_then(|column| column.first())
+            .copied()
+            .unwrap_or(fallback)
+    };
+    Ok(super::LightSample {
+        color: out.colors.first().copied().unwrap_or(input.color),
+        intensity: float("intensity", input.intensity),
+        alpha: float("alpha", input.shadow),
+        cone: float("cone", input.cone),
+        shadow: float("shadow", input.shadow),
+    })
+}
+
 /// Run one compiled COP program over every pixel. Each pixel gets a one point
 /// geometry so `@Cd` and `@A` use the normal VEX attribute path; `@input` is
 /// read from the COP sample instead. Pixels are collected only after every

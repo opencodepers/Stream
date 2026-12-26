@@ -10,6 +10,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::geometry::Geometry;
+use crate::light::CompiledLight;
 use crate::nodes::LightData;
 
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +206,7 @@ pub fn render_outputs(
     let ortho_half = camera.eye.distance(camera.target) * tan;
     let triangles = triangles(geometry, forward, right, up);
     let bvh = build_bvh(&triangles);
+    let compiled = crate::light::compile_lights(lights);
 
     let pixels = width * height;
     let mut color = vec![Vec3::ZERO; pixels];
@@ -240,7 +242,7 @@ pub fn render_outputs(
                         direction,
                         bvh.as_ref(),
                         &triangles,
-                        lights,
+                        &compiled,
                         settings,
                         seed,
                     )
@@ -250,7 +252,7 @@ pub fn render_outputs(
                         direction,
                         bvh.as_ref(),
                         &triangles,
-                        lights,
+                        &compiled,
                         settings,
                         seed,
                     )
@@ -533,7 +535,7 @@ fn shade(
     direction: Vec3,
     bvh: Option<&Bvh>,
     triangles: &[Triangle],
-    lights: &[LightData],
+    lights: &[CompiledLight],
     settings: &RenderSettings,
     seed: u32,
 ) -> Shaded {
@@ -580,16 +582,17 @@ fn shade(
         * 0.08;
     let mut direct = Vec3::ZERO;
     let mut ambient = Vec3::ZERO;
-    for (light_index, light) in lights.iter().take(4).enumerate() {
+    for (light_index, compiled_light) in lights.iter().take(4).enumerate() {
         // LIGHT_TYPES: 0 Point, 1 Spot, 2 Distant, 3 Area, 4 Ambient,
         // 5 Environment. Ambient and environment light every surface.
+        let light = &compiled_light.data;
         let light_seed = seed.wrapping_add((light_index as u32).wrapping_mul(0x9e37_79b9));
         match light.kind {
             0 | 1 => {
                 let offset = light.position - point;
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
-                let spot = if light.kind == 1 {
+                let default_cone = if light.kind == 1 {
                     smoothstep(
                         light.cone,
                         light.cone + 0.12,
@@ -598,30 +601,56 @@ fn shade(
                 } else {
                     1.0
                 };
-                if spot <= 0.0 {
+                let blocked = !visible(bvh, triangles, point, normal, light.position, distance);
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    to_light,
+                    distance,
+                    if blocked { 1.0 } else { 0.0 },
+                    default_cone,
+                    0.0,
+                );
+                let cone = if light.kind == 1 { terms.cone } else { 1.0 };
+                if terms.intensity <= 0.0 || cone <= 0.0 {
                     continue;
                 }
                 let diffuse = normal.dot(to_light).max(0.0);
                 let half_vector = (to_light + to_eye).normalize_or(Vec3::Y);
                 let specular = normal.dot(half_vector).max(0.0).powf(64.0) * 0.16;
-                if (diffuse <= 0.0 && specular <= 0.0)
-                    || !visible(bvh, triangles, point, normal, light.position, distance)
-                {
+                if diffuse <= 0.0 && specular <= 0.0 {
                     continue;
                 }
-                direct += light.color
+                direct += terms.color
                     * (diffuse + specular)
                     * attenuation(distance)
-                    * light.intensity
-                    * spot;
+                    * terms.intensity
+                    * cone
+                    * (1.0 - terms.shadow);
             }
             2 => {
                 let to_light = (-light.direction).normalize_or(Vec3::NEG_Y);
+                let blocked = !unblocked(bvh, triangles, point, normal, to_light);
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    to_light,
+                    0.0,
+                    if blocked { 1.0 } else { 0.0 },
+                    1.0,
+                    0.0,
+                );
                 let diffuse = normal.dot(to_light).max(0.0);
                 let half_vector = (to_light + to_eye).normalize_or(Vec3::Y);
                 let specular = normal.dot(half_vector).max(0.0).powf(64.0) * 0.16;
-                if unblocked(bvh, triangles, point, normal, to_light) {
-                    direct += light.color * (diffuse + specular) * light.intensity * 0.8;
+                if terms.intensity > 0.0 && (diffuse > 0.0 || specular > 0.0) {
+                    direct += terms.color
+                        * (diffuse + specular)
+                        * terms.intensity
+                        * 0.8
+                        * (1.0 - terms.shadow);
                 }
             }
             3 => {
@@ -644,18 +673,58 @@ fn shade(
                     let distance = offset.length().max(0.001);
                     let to_light = offset / distance;
                     let diffuse = normal.dot(to_light).max(0.0);
-                    if diffuse <= 0.0 || !visible(bvh, triangles, point, normal, source, distance) {
+                    if diffuse <= 0.0 {
                         continue;
                     }
-                    direct +=
-                        light.color * diffuse * attenuation(distance) * 0.25 * light.intensity;
+                    let blocked = !visible(bvh, triangles, point, normal, source, distance);
+                    let terms = crate::light::evaluate(
+                        compiled_light,
+                        point,
+                        normal,
+                        to_light,
+                        distance,
+                        if blocked { 1.0 } else { 0.0 },
+                        1.0,
+                        0.0,
+                    );
+                    if terms.intensity <= 0.0 {
+                        continue;
+                    }
+                    direct += terms.color
+                        * diffuse
+                        * attenuation(distance)
+                        * 0.25
+                        * terms.intensity
+                        * (1.0 - terms.shadow);
                 }
             }
-            4 => ambient += light.color * light.intensity * 0.22,
+            4 => {
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                );
+                ambient += terms.color * terms.intensity * 0.22;
+            }
             5 => {
-                let horizon = light.color * 0.06;
-                let zenith = light.color * 0.26;
-                ambient += horizon.lerp(zenith, normal.y * 0.5 + 0.5) * light.intensity;
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                );
+                let horizon = terms.color * 0.06;
+                let zenith = terms.color * 0.26;
+                ambient += horizon.lerp(zenith, normal.y * 0.5 + 0.5) * terms.intensity;
             }
             _ => {}
         }
@@ -687,7 +756,7 @@ fn trace_path(
     direction: Vec3,
     bvh: Option<&Bvh>,
     triangles: &[Triangle],
-    lights: &[LightData],
+    lights: &[CompiledLight],
     settings: &RenderSettings,
     seed: u32,
 ) -> Shaded {
@@ -737,6 +806,7 @@ fn trace_path(
             triangles,
             lights,
             seed.wrapping_add(bounce * 0x9e37_79b9),
+            bounce as f32,
         ) * throughput;
         // Russian roulette keeps long paths unbiased and bounded.
         if bounce >= 2 {
@@ -800,18 +870,20 @@ fn direct_light(
     base: Vec3,
     bvh: Option<&Bvh>,
     triangles: &[Triangle],
-    lights: &[LightData],
+    lights: &[CompiledLight],
     seed: u32,
+    ray_depth: f32,
 ) -> Vec3 {
     let mut direct = Vec3::ZERO;
-    for (index, light) in lights.iter().take(4).enumerate() {
+    for (index, compiled_light) in lights.iter().take(4).enumerate() {
+        let light = &compiled_light.data;
         let light_seed = seed.wrapping_add((index as u32).wrapping_mul(0x85eb_ca6b));
         match light.kind {
             0 | 1 => {
                 let offset = light.position - point;
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
-                let spot = if light.kind == 1 {
+                let default_cone = if light.kind == 1 {
                     smoothstep(
                         light.cone,
                         light.cone + 0.12,
@@ -820,21 +892,46 @@ fn direct_light(
                 } else {
                     1.0
                 };
+                let blocked = !visible(bvh, triangles, point, normal, light.position, distance);
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    to_light,
+                    distance,
+                    if blocked { 1.0 } else { 0.0 },
+                    default_cone,
+                    ray_depth,
+                );
+                let cone = if light.kind == 1 { terms.cone } else { 1.0 };
                 let cosine = normal.dot(to_light).max(0.0);
-                if spot <= 0.0
-                    || cosine <= 0.0
-                    || !visible(bvh, triangles, point, normal, light.position, distance)
-                {
+                if terms.intensity <= 0.0 || cone <= 0.0 || cosine <= 0.0 {
                     continue;
                 }
-                direct +=
-                    light.color * light.intensity * attenuation(distance) * cosine * spot * 0.35;
+                direct += terms.color
+                    * terms.intensity
+                    * attenuation(distance)
+                    * cosine
+                    * cone
+                    * 0.35
+                    * (1.0 - terms.shadow);
             }
             2 => {
                 let to_light = (-light.direction).normalize_or(Vec3::NEG_Y);
+                let blocked = !unblocked(bvh, triangles, point, normal, to_light);
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    to_light,
+                    0.0,
+                    if blocked { 1.0 } else { 0.0 },
+                    1.0,
+                    ray_depth,
+                );
                 let cosine = normal.dot(to_light).max(0.0);
-                if cosine > 0.0 && unblocked(bvh, triangles, point, normal, to_light) {
-                    direct += light.color * light.intensity * cosine * 0.35;
+                if terms.intensity > 0.0 && cosine > 0.0 {
+                    direct += terms.color * terms.intensity * cosine * 0.35 * (1.0 - terms.shadow);
                 }
             }
             3 => {
@@ -853,11 +950,43 @@ fn direct_light(
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
                 let cosine = normal.dot(to_light).max(0.0);
-                if cosine > 0.0 && visible(bvh, triangles, point, normal, source, distance) {
-                    direct += light.color * light.intensity * attenuation(distance) * cosine * 0.35;
+                if cosine <= 0.0 {
+                    continue;
                 }
+                let blocked = !visible(bvh, triangles, point, normal, source, distance);
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    to_light,
+                    distance,
+                    if blocked { 1.0 } else { 0.0 },
+                    1.0,
+                    ray_depth,
+                );
+                if terms.intensity <= 0.0 {
+                    continue;
+                }
+                direct += terms.color
+                    * terms.intensity
+                    * attenuation(distance)
+                    * cosine
+                    * 0.35
+                    * (1.0 - terms.shadow);
             }
-            4 => direct += light.color * light.intensity * 0.05,
+            4 => {
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    ray_depth,
+                );
+                direct += terms.color * terms.intensity * 0.05;
+            }
             _ => {}
         }
     }
@@ -1468,7 +1597,7 @@ mod tests {
         };
         let away = LightData {
             direction: Vec3::Z,
-            ..aimed
+            ..aimed.clone()
         };
         let settings = base_settings(32, 32);
         let lit = render(&geo, &camera, &[aimed], &settings);

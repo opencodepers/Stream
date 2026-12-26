@@ -4284,6 +4284,7 @@ impl App {
                 | "cop"
                 | "mat"
                 | "vex-surface"
+                | "vex-light"
                 | "top"
         ) {
             return None;
@@ -4992,6 +4993,17 @@ impl App {
                 app.selected = Some(material);
                 Some(Pane::MatNetwork)
             }
+            "vex-light" => {
+                // A torus over a floor lit by a VEX light and shadow snippet.
+                // The selected Light node shows both VEXpression editors and
+                // their flat status lines.
+                app.graph = crate::light::demo_graph();
+                let light = app
+                    .network_node(NodeKind::Light)
+                    .expect("the VEX light demo has a light");
+                app.selected = Some(light);
+                None
+            }
             "top" => {
                 // The default file/command graph cooks real work items.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
@@ -5195,14 +5207,26 @@ impl App {
                 fov_y: camera.fov_y,
             };
             let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
-            let (frame, _) = crate::matrender::render(
-                &[mesh],
-                &camera,
-                &crate::shader::preview_lights(),
-                glam::Vec3::splat(0.04),
-                width,
-                height,
-            );
+            let scene_lights = self.graph.scene_lights(self.timeline.frame);
+            let (frame, _) = if scene_lights.is_empty() {
+                crate::matrender::render(
+                    &[mesh],
+                    &camera,
+                    &crate::shader::preview_lights(),
+                    glam::Vec3::splat(0.04),
+                    width,
+                    height,
+                )
+            } else {
+                crate::matrender::render_lights(
+                    &[mesh],
+                    &camera,
+                    &scene_lights,
+                    glam::Vec3::ZERO,
+                    width,
+                    height,
+                )
+            };
             return Some(frame.to_rgba8());
         }
         let lights = self.demo_shot_lights();
@@ -5307,6 +5331,7 @@ impl App {
             "lop" => Some(Pane::LopNetwork),
             "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
             "mat" | "vex-surface" => Some(Pane::MatNetwork),
+            "vex-light" => Some(Pane::Parameters),
             "top" => Some(Pane::TopNetwork),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
@@ -5599,6 +5624,23 @@ mod tests {
                 node.params.0[crate::shader::P_VEXPRESSION] = Value::Text("@Cd = ;".to_string());
             }
             let shot = crate::uishot::shot(&mut app, "vex-surface", 800, 600).expect("shot");
+            let (colours, varied) = shot.variety();
+            assert!(colours > 8, "bad={bad} drew {colours} colours");
+            assert!(varied > 2_000, "bad={bad} painted {varied} pixels");
+        }
+    }
+
+    #[test]
+    fn vex_light_docs_shot_draws_with_and_without_a_snippet_error() {
+        use crate::nodes::Value;
+        for bad in [false, true] {
+            let mut app = App::docs("vex-light").expect("docs app");
+            if bad {
+                let id = app.network_node(NodeKind::Light).expect("light node");
+                let node = app.graph.node_mut(id).expect("light node");
+                node.params.0[crate::nodes::LIGHT_P_VEX] = Value::Text("@Cd = ;".to_string());
+            }
+            let shot = crate::uishot::shot(&mut app, "vex-light", 800, 600).expect("shot");
             let (colours, varied) = shot.variety();
             assert!(colours > 8, "bad={bad} drew {colours} colours");
             assert!(varied > 2_000, "bad={bad} painted {varied} pixels");

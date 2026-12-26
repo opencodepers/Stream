@@ -473,6 +473,83 @@ clamping, compile-error fallback, displacement clamp), `src/matrender.rs`
 (scene round trip) and `docs/shots/vex-surface/` (screenshots at 1440x900 and
 1280x800 plus `headless.png`).
 
+## VEX light and shadow shaders
+
+The Light and Light Object nodes have two VEX options. **Light Shader** is
+`Plain` (the default, so old scenes stay unchanged) or `VEX Light` with a
+**VEXpression** field. **Shadow Shader** is `Default` or `VEX Shadow` with a
+**Shadow VEXpression** field. Both compile through the same parser, cache and
+interpreter as every other VEX node (`src/vex/`); `src/light.rs` evaluates them
+once per light sample for the direct renderer and the material renderer.
+
+A VEX Light snippet runs at the shaded point and starts with the light's own
+colour and intensity:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `@P` | vector | shaded surface point |
+| `@N` | vector | normal at that point |
+| `@L` | vector | direction from the point to the light |
+| `@Ldist` | float | distance from the point to the light (0 for a distant light) |
+| `@Lpos` | vector | the light's own position; aliases `@lightpos` and `@lightP` |
+| `@Cd` | vector | light colour, starting at the light's current colour |
+| `@intensity` | float | light strength, starting at the light's current intensity |
+| `@alpha` | float | shadow strength, starting at the default shadow test (0 lit, 1 blocked) |
+| `@cone` | float | spot cone falloff, starting at the default cone factor (1 inside, 0 outside) |
+
+The snippet writes:
+
+- `@Cd`: the light colour.
+- `@intensity`: the light strength; clamped to at least 0.
+- `@alpha`: shadow strength, 0 no shadow and 1 full shadow, clamped to 0..1.
+- `@cone`: spot cone falloff, clamped to 0..1. It is used for Spot lights only
+  and ignored for Point, Distant, Area, Ambient and Environment lights. A
+  snippet can widen a spot beyond its Cone angle by raising `@cone`.
+
+```vex
+// Rings of colour and a distance falloff.
+float fall = 1.0 / (1.0 + 0.08 * @Ldist * @Ldist);
+float rings = 0.5 + 0.5 * sin(@Ldist * 4.0);
+@Cd = { 0.55 + 0.45 * rings, 0.25 + 0.65 * rings, 0.15 + 0.8 * (1.0 - rings) };
+@intensity = @intensity * 5.0 * fall;
+@alpha = clamp(@alpha * 0.9, 0.0, 1.0);
+@cone = clamp(@cone * 1.35, 0.0, 1.0);
+```
+
+A VEX Shadow snippet runs on the same light for each shadow ray sample with
+`@P`, `@N`, `@L`, `@Ldist`, `@raydepth` (0 for a camera-ray hit, the bounce
+index in the path tracer) and `@shadow` starting at the existing shadow test
+result (0 fully lit, 1 fully dark). It writes `@shadow`, clamped to 0..1. A
+snippet that sets `@shadow = @shadow;` matches the default shadows exactly:
+
+```vex
+// Band the shadow and soften it with ray depth.
+float band = 0.2 + 0.8 * (0.5 + 0.5 * sin(@P.x * 6.0 + @P.z * 5.0));
+@shadow = clamp(@shadow * band + 0.12 * @raydepth, 0.0, 1.0);
+```
+
+The renderer multiplies each light by `(1 - @shadow)` after the shadow and
+light snippets run. If both snippets are absent or change nothing, the light
+behaves as its plain colour and intensity with the default shadow test. A
+compile error reports once as `line L, column C: <message>`, runs nothing, falls
+back to the plain colour and intensity with default shadows, and shows `No
+error` or the error text in the light's Parameters pane in the same flat style
+as the material pane. Runtime errors fall back the same way for that sample.
+
+The light type, colour, intensity, position, target, cone angle, Light Shader
+choice, VEXpression, Shadow Shader choice and Shadow VEXpression all save and
+load with the scene. `src/render.rs` (the direct and path-traced still renderer)
+and `matrender::render_lights` (the material renderer used when a VEX Surface
+and scene lights are active) both call `light::evaluate`, so the Scene View
+preview and the headless render agree. `stream --vex-light <out.png>` writes the
+same floor-and-torus demo as the docs shot with no window.
+
+Proofs live in `src/light.rs` (inputs, outputs, shadow start value, identity
+shadow match, compile-error fallback, scene round trip, renderer checks in both
+paths), `src/app.rs` (docs shot with and without an error) and
+`docs/shots/vex-light/` (screenshots at 1440x900 and 1280x800 plus
+`headless.png`).
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -566,7 +643,9 @@ all six attributes, the surface input and `@uv`, compile and runtime error
 isolation, compile-once reuse and the scene save and load round trip. Shader
 tests cover the surface inputs and outputs, the plain-diffuse default, output
 clamping, compile-error fallback, the displacement clamp and the scene round
-trip. The test fixture covers every type,
+trip. `src/light.rs` adds the light and shadow inputs and outputs, the identity
+shadow snippet, compile-error fallback, the scene round trip and the direct and
+material renderer checks. The test fixture covers every type,
 every control-flow form, functions and defaults, the library, attribute reads
 and writes, all four run modes, the geometry queries, structs and the error
 cases (line/column compile errors, missing attribute, division by zero, array
@@ -582,10 +661,10 @@ runner compares attribute values and not point counts.
   points and primitives have data. DOP geometry creation and topology changes
   from VEX are also not applied; only existing points and primitives are
   updated.
-- **Light and shadow shaders:** surface and displacement VEX shaders work in
-  the material system, but there are no VEX light or shadow shaders, and the
-  VOP Network SOP still evaluates its graph directly rather than compiling to
-  VEX.
+- **VEX light builds:** light and shadow snippets work on the existing Light
+  and Light Object nodes, but there is no separate VEX light asset, no light
+  filter or photon shader, no sampled area-light VEX shape, and the VOP Network
+  SOP still evaluates its graph directly rather than compiling to VEX.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
 - **Fur and particles:** no fur CVEX and no VEX in the Python or HOM layer.

@@ -128,7 +128,7 @@ The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_emb
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are fixed-slot, not full shader graphs. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
+No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
 
 ## Install and run
 

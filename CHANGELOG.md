@@ -1,5 +1,45 @@
 # Changelog
 
+## [Unreleased]
+
+### VEX light and shadow shaders
+
+- **Lights:** the Light and Light Object nodes have a **Light Shader** choice
+  (`Plain` or `VEX Light`) with a `VEXpression`, and a **Shadow Shader** choice
+  (`Default` or `VEX Shadow`) with a shadow `VEXpression`. Both use the shared
+  VEX parser, cache and interpreter (`src/vex/`), evaluated by `src/light.rs`.
+- **Inputs and outputs:** a light snippet reads `@P`, `@N`, `@L`, `@Ldist`,
+  `@Lpos` (aliases `@lightpos`, `@lightP`), `@Cd` and `@intensity` starting at
+  the light's own colour and intensity, `@alpha` starting at the default shadow
+  test and `@cone` starting at the spot cone falloff, and writes `@Cd`,
+  `@intensity`, `@alpha` and `@cone` (spot lights only). A shadow snippet reads
+  `@P`, `@N`, `@L`, `@Ldist` and `@raydepth`, starts `@shadow` at the existing
+  shadow test result and writes `@shadow` (0 lit, 1 dark); a snippet that
+  changes nothing matches default shadows.
+- **Behaviour:** a compile error reports once, falls back to plain colour and
+  intensity with default shadows, and shows `No error` or the error line in the
+  light's Parameters pane. Light type, snippet and parameter values save and
+  load with the scene. Both renderers (`src/render.rs` and
+  `matrender::render_lights`) call the same evaluator, and the live Scene View
+  CPU overlay uses it when a VEX Surface or VEX light/shadow is active, so the
+  viewport preview agrees with the headless render.
+- **Docs and shots:** `docs/PARITY.md`, `docs/VEX.md`, `docs/MATERIALS.md`,
+  `docs/shots/vex-light/` (screenshots at 1440x900 and 1280x800 plus
+  `headless.png`), and `stream --vex-light <out.png>`.
+
+### VEX surface and displacement shaders
+
+- **Material Network:** a **Material Type** choice (`Graph` or `VEX Surface`)
+  with a `VEXpression`, and an optional **Displacement** choice with a second
+  VEXpression and a bounded **Displacement Scale** (0..1, default 0.25). The
+  surface and displacement snippets use the shared VEX parser, cache and
+  interpreter and run through the same `matrender` path as the material pane,
+  the Scene View preview and the headless render. A compile error reports once
+  and falls back to plain diffuse; the material pane and Parameters pane show
+  `No error` or the error line. The material saves with the scene.
+  `docs/shots/vex-surface/` holds the screenshots and `stream --vex-surface
+  <out.png>` renders the default VEX Surface on a torus.
+
 ## [0.5.0] - 2026-12-26
 
 Stream 0.5.0 completes the VEX context set. VEX now runs in SOPs (Attribute

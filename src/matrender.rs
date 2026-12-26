@@ -429,6 +429,266 @@ pub fn render(
     (frame, stats)
 }
 
+/// Shade every pixel with scene lights, including their VEX light and shadow
+/// snippets and shadow rays. This is the material-renderer path used when a
+/// VEX surface and scene lights are active, so the viewport and the headless
+/// render agree.
+pub fn render_lights(
+    meshes: &[Mesh],
+    camera: &Camera,
+    lights: &[crate::nodes::LightData],
+    ambient: Vec3,
+    width: u32,
+    height: u32,
+) -> (Frame, Stats) {
+    let started = Instant::now();
+    let compiled = crate::light::compile_lights(lights);
+    let first_dir = |point: Vec3| {
+        compiled
+            .first()
+            .map(|light| direction_to_light(&light.data, point))
+            .unwrap_or(Vec3::new(0.45, 0.75, 0.55).normalize())
+    };
+    let mut triangles = Vec::new();
+    let mut materials: Vec<SurfaceShader> = Vec::new();
+    for mesh in meshes {
+        let index = materials.len();
+        materials.push(mesh.material.clone());
+        let displaced = mesh.material.has_displacement();
+        let point = |position: Vec3, normal: Vec3, uv: Vec2| {
+            if !displaced {
+                return position;
+            }
+            let input = SurfaceInput {
+                position,
+                normal: normal.normalize_or(Vec3::Y),
+                uv,
+                view: (camera.eye - position).normalize_or(Vec3::Z),
+                light: first_dir(position),
+                color: Vec3::splat(0.8),
+            };
+            mesh.material.displace(&input)
+        };
+        for triangle in &mesh.triangles {
+            triangles.push(Triangle {
+                a: point(triangle.a, triangle.na, triangle.uv_a),
+                b: point(triangle.b, triangle.nb, triangle.uv_b),
+                c: point(triangle.c, triangle.nc, triangle.uv_c),
+                material: index,
+                ..*triangle
+            });
+        }
+    }
+    let bvh = build_bvh(&triangles);
+    let mut frame = Frame::new(width, height);
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let (origin, direction) = camera.ray(x, y, frame.width, frame.height);
+            let mut best = f32::MAX;
+            let mut hit = None;
+            if let Some(bvh) = &bvh {
+                intersect_node(bvh, &triangles, origin, direction, &mut best, &mut hit);
+            }
+            let color = match hit {
+                Some((index, distance, u, v)) => {
+                    let triangle = &triangles[index as usize];
+                    let w = 1.0 - u - v;
+                    let normal =
+                        (triangle.na * w + triangle.nb * u + triangle.nc * v).normalize_or(Vec3::Y);
+                    let uv = triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v;
+                    let position = origin + direction * distance;
+                    let surface = Surface::facing(position, normal, -direction, uv);
+                    let shaded =
+                        materials[triangle.material].eval_with_light(&surface, first_dir(position));
+                    shade_scene_lit(
+                        &shaded,
+                        &surface,
+                        &compiled,
+                        bvh.as_ref(),
+                        &triangles,
+                        ambient,
+                        0.0,
+                    )
+                }
+                None => Vec3::ZERO,
+            };
+            frame.values[y as usize * frame.width as usize + x as usize] = color;
+        }
+    }
+    let stats = Stats {
+        width: frame.width,
+        height: frame.height,
+        materials: materials.len(),
+        triangles: triangles.len(),
+        milliseconds: started.elapsed().as_secs_f32() * 1000.0,
+    };
+    (frame, stats)
+}
+
+fn direction_to_light(light: &crate::nodes::LightData, point: Vec3) -> Vec3 {
+    match light.kind {
+        0 | 1 | 3 => (light.position - point).try_normalize().unwrap_or(Vec3::Y),
+        2 => (-light.direction).try_normalize().unwrap_or(Vec3::NEG_Y),
+        _ => Vec3::Y,
+    }
+}
+
+fn occluded(
+    bvh: Option<&Node>,
+    triangles: &[Triangle],
+    origin: Vec3,
+    direction: Vec3,
+    max_distance: f32,
+) -> bool {
+    let Some(node) = bvh else {
+        return false;
+    };
+    let mut best = max_distance;
+    let mut hit = None;
+    intersect_node(node, triangles, origin, direction, &mut best, &mut hit);
+    hit.is_some_and(|(_, distance, _, _)| distance > 0.001)
+}
+
+fn scene_attenuation(distance: f32) -> f32 {
+    1.0 / (1.0 + 0.08 * distance + 0.025 * distance * distance)
+}
+
+fn scene_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn shade_scene_lit(
+    shaded: &Shaded,
+    surface: &Surface,
+    lights: &[crate::light::CompiledLight],
+    bvh: Option<&Node>,
+    triangles: &[Triangle],
+    ambient: Vec3,
+    ray_depth: f32,
+) -> Vec3 {
+    let point = surface.position;
+    let normal = surface.normal;
+    let shadow_origin = point + normal * 0.002;
+    let mut shade_lights: Vec<crate::shader::ShadeLight> = Vec::new();
+    let mut scene_ambient = ambient;
+    for compiled in lights.iter().take(4) {
+        let light = &compiled.data;
+        match light.kind {
+            0 | 1 => {
+                let offset = light.position - point;
+                let distance = offset.length().max(0.001);
+                let to_light = offset / distance;
+                let default_cone = if light.kind == 1 {
+                    scene_smoothstep(
+                        light.cone,
+                        light.cone + 0.12,
+                        (-to_light).dot(light.direction),
+                    )
+                } else {
+                    1.0
+                };
+                let blocked = occluded(bvh, triangles, shadow_origin, to_light, distance);
+                let terms = crate::light::evaluate(
+                    compiled,
+                    point,
+                    normal,
+                    to_light,
+                    distance,
+                    if blocked { 1.0 } else { 0.0 },
+                    default_cone,
+                    ray_depth,
+                );
+                let cone = if light.kind == 1 { terms.cone } else { 1.0 };
+                if terms.intensity > 0.0 && cone > 0.0 {
+                    shade_lights.push(crate::shader::ShadeLight {
+                        direction: to_light,
+                        color: terms.color,
+                        intensity: terms.intensity * scene_attenuation(distance) * cone,
+                        shadow: terms.shadow,
+                    });
+                }
+            }
+            2 => {
+                let to_light = (-light.direction).try_normalize().unwrap_or(Vec3::NEG_Y);
+                let blocked = occluded(bvh, triangles, shadow_origin, to_light, f32::MAX);
+                let terms = crate::light::evaluate(
+                    compiled,
+                    point,
+                    normal,
+                    to_light,
+                    0.0,
+                    if blocked { 1.0 } else { 0.0 },
+                    1.0,
+                    ray_depth,
+                );
+                if terms.intensity > 0.0 {
+                    shade_lights.push(crate::shader::ShadeLight {
+                        direction: to_light,
+                        color: terms.color,
+                        intensity: terms.intensity,
+                        shadow: terms.shadow,
+                    });
+                }
+            }
+            3 => {
+                let offset = light.position - point;
+                let distance = offset.length().max(0.001);
+                let to_light = offset / distance;
+                let blocked = occluded(bvh, triangles, shadow_origin, to_light, distance);
+                let terms = crate::light::evaluate(
+                    compiled,
+                    point,
+                    normal,
+                    to_light,
+                    distance,
+                    if blocked { 1.0 } else { 0.0 },
+                    1.0,
+                    ray_depth,
+                );
+                if terms.intensity > 0.0 {
+                    shade_lights.push(crate::shader::ShadeLight {
+                        direction: to_light,
+                        color: terms.color,
+                        intensity: terms.intensity * scene_attenuation(distance),
+                        shadow: terms.shadow,
+                    });
+                }
+            }
+            4 => {
+                let terms = crate::light::evaluate(
+                    compiled,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    ray_depth,
+                );
+                scene_ambient += terms.color * terms.intensity * 0.22;
+            }
+            5 => {
+                let terms = crate::light::evaluate(
+                    compiled,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    ray_depth,
+                );
+                let horizon = terms.color * 0.06;
+                let zenith = terms.color * 0.26;
+                scene_ambient += horizon.lerp(zenith, normal.y * 0.5 + 0.5) * terms.intensity;
+            }
+            _ => {}
+        }
+    }
+    crate::shader::shade_lit(shaded, surface, &shade_lights, scene_ambient)
+}
+
 // ---- geometry from the SOP side -----------------------------------------------
 
 /// The triangles of a SOP geometry, with its UVs where it has them and a planar

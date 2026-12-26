@@ -451,10 +451,10 @@ impl Viewport {
         size_px: [u32; 2],
         geometry: Option<Arc<Geometry>>,
     ) -> ViewportCallback {
-        let mut lights = [LightData::default(); 4];
+        let mut lights: [LightData; 4] = std::array::from_fn(|_| LightData::default());
         let mut light_count = 0;
         for light in self.lights.iter().take(4) {
-            lights[light_count] = *light;
+            lights[light_count] = light.clone();
             light_count += 1;
         }
         ViewportCallback {

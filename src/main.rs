@@ -42,6 +42,7 @@ mod heightfield;
 mod icons;
 mod imageio;
 mod import;
+mod light;
 mod logo;
 mod lop;
 #[cfg(test)]
@@ -149,6 +150,7 @@ fn main() -> eframe::Result<()> {
     let mut mat_bench = false;
     let mut mat_render: Option<String> = None;
     let mut vex_surface: Option<String> = None;
+    let mut vex_light: Option<String> = None;
     let mut mat_stage: Option<String> = None;
     let mut top_bench = false;
     let mut top_cook: Option<String> = None;
@@ -262,6 +264,12 @@ fn main() -> eframe::Result<()> {
             "--vex-surface" => {
                 if let Some(path) = args.get(index + 1) {
                     vex_surface = Some(path.clone());
+                }
+                index += 2;
+            }
+            "--vex-light" => {
+                if let Some(path) = args.get(index + 1) {
+                    vex_light = Some(path.clone());
                 }
                 index += 2;
             }
@@ -401,6 +409,7 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  --vex-surface <out.png> render the default VEX Surface material on a torus"
                 );
+                println!("  --vex-light <out.png>   render the VEX light and shadow demo scene");
 
                 println!("  --lop-bench     time a 10 node LOP graph and a flatten of 100 prims");
                 println!(
@@ -480,6 +489,13 @@ fn main() -> eframe::Result<()> {
     }
     if let Some(path) = vex_surface {
         if let Err(error) = vex_surface_render(&path, still.width, still.height) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some(path) = vex_light {
+        if let Err(error) = vex_light_render(&path, still.width, still.height) {
             eprintln!("{error}");
             std::process::exit(1);
         }
@@ -1117,6 +1133,42 @@ fn vex_surface_render(path: &str, width: u32, height: u32) -> Result<(), String>
     let output = std::path::PathBuf::from(path);
     frame.write_png(&output)?;
     println!("rendered {} ({}x{})", output.display(), width, height);
+    Ok(())
+}
+
+/// Render the VEX light and shadow demo scene without a window. It uses the
+/// same graph, camera and light as the docs shot, so the headless picture
+/// matches the Scene View.
+#[cfg(not(target_arch = "wasm32"))]
+fn vex_light_render(path: &str, width: u32, height: u32) -> Result<(), String> {
+    let mut graph = crate::light::demo_graph();
+    graph.set_frame(24.0);
+    let geometry = graph
+        .evaluate()
+        .ok_or_else(|| "the VEX light demo did not cook".to_string())?;
+    let lights = graph.scene_lights(24.0);
+    let mut viewport_camera = crate::viewport::Camera::default();
+    viewport_camera.frame(&geometry);
+    let camera = crate::render::RenderCamera {
+        eye: viewport_camera.eye(),
+        target: viewport_camera.target,
+        up: glam::Vec3::Y,
+        fov_y: viewport_camera.fov_y,
+        ortho: false,
+    };
+    let settings = crate::render::RenderSettings {
+        width,
+        height,
+        samples: 4,
+        denoise: true,
+        texture: None,
+        path_trace: false,
+        bounces: 4,
+    };
+    let output = crate::render::render_outputs(&geometry, &camera, &lights, &settings);
+    crate::png::write(std::path::Path::new(path), width, height, &output.beauty)
+        .map_err(|error| error.to_string())?;
+    println!("rendered {path} ({width}x{height})");
     Ok(())
 }
 

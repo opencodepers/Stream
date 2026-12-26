@@ -1,9 +1,10 @@
 # Materials and shaders
 
 A material in Stream is a graph of shading nodes or a VEX Surface snippet that
-runs per pixel. The model lives in `src/shader.rs`, VEX Surface and
-Displacement use the shared interpreter in `src/vex/`, the renderer that feeds
-it points lives in `src/matrender.rs`, and the material is edited in a Material
+runs per pixel. The model lives in `src/shader.rs`, VEX Surface,
+Displacement, VEX Light and VEX Shadow use the shared interpreter in
+`src/vex/` with light evaluation in `src/light.rs`, the renderer that feeds it
+points lives in `src/matrender.rs`, and the material is edited in a Material
 Network SOP node and its pane. It is our own model: it does not borrow the COP
 image model, and a material is not an image.
 
@@ -51,8 +52,12 @@ degrees off gives exactly 0.25, and a white surface gives 1.0. The frame is held
 in linear float and written to PNG clamped to 0..1 and multiplied by 255 with no
 tone map, so 0.5 is byte 128.
 
-There are no shadows, no global illumination, no environment light and no
-multiple bounces: two directional lights, one ray per pixel.
+`matrender::render` uses two directional preview lights with no shadows,
+global illumination, environment light or multiple bounces. The scene-light
+path `matrender::render_lights` and the direct still renderer `src/render.rs`
+trace shadow rays for scene lights and apply VEX Light and VEX Shadow snippets
+(see "VEX lights and shadows" below); there is no global illumination or
+ambient occlusion.
 
 ## The node set
 
@@ -161,6 +166,41 @@ plus Displacement snippet on a torus; `--width` and `--height` set the size.
 The VEX Displacement option is on the Material Network node only; stage
 `Material` prims still carry a shading graph, and there is no subdivision.
 
+## VEX lights and shadows
+
+The Light and Light Object nodes have a **Light Shader** choice (`Plain` or
+`VEX Light`) with a `VEXpression`, and a **Shadow Shader** choice (`Default` or
+`VEX Shadow`) with a shadow `VEXpression`. Both use the shared VEX parser,
+cache and interpreter, not a second parser. All values are in `docs/VEX.md`.
+
+For each shading point and light, the renderer first traces its normal shadow
+ray to get the existing shadow test result. A Shadow snippet, when selected,
+receives `@P`, `@N`, `@L`, `@Ldist`, `@raydepth` and starts `@shadow` at that
+result; it writes `@shadow` (0 fully lit, 1 fully dark). A VEX Light snippet
+runs next with `@P`, `@N`, `@L`, `@Ldist`, `@Lpos` (plus `@lightpos` and
+`@lightP` aliases), `@Cd` and `@intensity` started at the light's colour and
+intensity, `@alpha` at the shadow result and `@cone` at the spot cone falloff.
+It writes `@Cd`, `@intensity`, `@alpha` and `@cone`. `@cone` applies to Spot
+lights only; `@alpha` is the final shadow strength. The light contribution is
+scaled by `(1 - shadow)`.
+
+Both `src/render.rs` (direct and path-traced stills) and
+`matrender::render_lights` (the material renderer used when a VEX Surface and
+scene lights are active) call `light::evaluate` from `src/light.rs`, so the
+Scene View preview and the headless render agree. In the live Scene View the
+CPU overlay is used when a VEX Surface or VEX light/shadow is active; docs
+shots and headless stills use the same graph, camera and light. An empty or
+unchanged snippet matches the plain light and the default shadow test. A
+compile error reports once, falls back to plain colour and intensity with
+default shadows, and shows `No error` or the error line in the light's
+Parameters pane in the same flat style as the material pane. Light type, VEX
+choices, snippets and all light parameters save and load with the scene.
+
+`stream --vex-light <out.png>` renders the docs demo scene (a floor, a torus and
+a spot light with VEX light and shadow snippets) without a window. Screenshots
+at 1440x900 and 1280x800, plus the matching headless render, are in
+`docs/shots/vex-light/`.
+
 ## The renderer
 
 `matrender::render` takes meshes, a camera, lights, an ambient colour and a
@@ -169,6 +209,9 @@ applies any VEX Displacement to each triangle corner first, builds one flat
 triangle list, one BVH over it (median split, four triangles per leaf), traces
 one ray per pixel with Möller-Trumbore, interpolates the normal and UV from the
 hit, and shades with the first light's direction passed as `@L`.
+`matrender::render_lights` takes scene `LightData` instead of the preview rig,
+builds a BVH for shadow rays, evaluates the VEX light and shadow snippets and
+passes per-light shadow factors to `shader::shade_lit`.
 
 Two ways in:
 
@@ -268,7 +311,10 @@ The demo frames are `assets/demos/mat_sop.png` and
   node, not on stage materials. Geometry is otherwise shaded as it arrives.
 - No texture projection other than UV and the tangent frame.
 - No GPU and no threads: one CPU thread, one ray per pixel.
-- No shadows, ambient occlusion, environment light, motion blur or depth of
-  field.
+- No ambient occlusion, motion blur or depth of field. Scene-light shadow rays
+  and VEX shadows exist in the direct renderer and in `matrender::render_lights`;
+  the preview sphere's two-light rig has no shadows.
+- No separate VEX light asset, area-light VEX shape, light filter or photon
+  shader; VEX Light and VEX Shadow are options on the existing lights.
 - No Karma-class renderer: no path tracing, no light sampling, no importance
   sampling.

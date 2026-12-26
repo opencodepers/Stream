@@ -827,6 +827,27 @@ impl Graph {
         None
     }
 
+    /// The Light and Light Object nodes of the scene, resolved for `frame`.
+    /// No fallback rig is added; callers use this when they need to know
+    /// whether the scene has real lights.
+    pub fn scene_lights(&self, frame: f32) -> Vec<crate::nodes::LightData> {
+        self.nodes()
+            .into_iter()
+            .filter_map(|id| {
+                self.node(id).and_then(|node| {
+                    if node.kind == NodeKind::Light {
+                        Some(crate::nodes::light_data(&node.resolved(frame)))
+                    } else if node.kind == NodeKind::ObjLight {
+                        Some(crate::nodes::obj_light_data(&node.resolved(frame)))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .take(4)
+            .collect()
+    }
+
     /// True when adding `source -> dest` would create a cycle (including
     /// self connections).
     pub fn would_cycle(&self, source: NodeId, dest: NodeId) -> bool {

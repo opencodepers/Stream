@@ -174,14 +174,26 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
             fov_y: camera.fov_y,
         };
         let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
-        let (frame, _) = crate::matrender::render(
-            &[mesh],
-            &mat_camera,
-            &crate::shader::preview_lights(),
-            Vec3::splat(0.04),
-            width,
-            height,
-        );
+        let scene_lights = graph.scene_lights(request.frame);
+        let (frame, _) = if scene_lights.is_empty() {
+            crate::matrender::render(
+                &[mesh],
+                &mat_camera,
+                &crate::shader::preview_lights(),
+                Vec3::splat(0.04),
+                width,
+                height,
+            )
+        } else {
+            crate::matrender::render_lights(
+                &[mesh],
+                &mat_camera,
+                &scene_lights,
+                Vec3::ZERO,
+                width,
+                height,
+            )
+        };
         frame.write_png(&output_path)?;
         println!("rendered {} ({}x{})", output_path.display(), width, height);
         return Ok(());

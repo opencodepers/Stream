@@ -210,7 +210,32 @@ pub fn specular(normal: Vec3, view: Vec3, light: Vec3, f0: Vec3, roughness: f32)
 
 /// Shade one point: emission, then every light's diffuse and specular, then a
 /// flat ambient term.
+/// A light after the VEX light and shadow snippets ran, ready for shading.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadeLight {
+    pub direction: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+    /// Shadow strength: 0 fully lit, 1 fully dark.
+    pub shadow: f32,
+}
+
 pub fn shade(shaded: &Shaded, surface: &Surface, lights: &[Light], ambient: Vec3) -> Vec3 {
+    let lights: Vec<ShadeLight> = lights
+        .iter()
+        .map(|light| ShadeLight {
+            direction: light.direction,
+            color: light.color,
+            intensity: light.intensity,
+            shadow: 0.0,
+        })
+        .collect();
+    shade_lit(shaded, surface, &lights, ambient)
+}
+
+/// Shade with per-light shadow factors. A shadow of 0 leaves the light at full
+/// strength and 1 removes it.
+pub fn shade_lit(shaded: &Shaded, surface: &Surface, lights: &[ShadeLight], ambient: Vec3) -> Vec3 {
     let mut normal = shaded.normal.normalize_or(surface.normal);
     let view = surface.view.normalize_or(Vec3::Y);
     if normal.dot(view) < 0.0 {
@@ -222,7 +247,8 @@ pub fn shade(shaded: &Shaded, surface: &Surface, lights: &[Light], ambient: Vec3
     let mut color = shaded.emission + shaded.base_color * ambient * diffuse_weight;
     let f0 = shaded.f0();
     for light in lights {
-        if light.intensity <= 0.0 {
+        let strength = light.intensity * (1.0 - light.shadow.clamp(0.0, 1.0));
+        if strength <= 0.0 {
             continue;
         }
         let direction = light.direction.normalize_or(Vec3::Y);
@@ -230,8 +256,8 @@ pub fn shade(shaded: &Shaded, surface: &Surface, lights: &[Light], ambient: Vec3
         if ndl <= 0.0 {
             continue;
         }
-        let diffuse = shaded.base_color * (diffuse_weight * ndl * light.intensity);
-        let spec = specular(normal, view, direction, f0, shaded.roughness) * light.intensity;
+        let diffuse = shaded.base_color * (diffuse_weight * ndl * strength);
+        let spec = specular(normal, view, direction, f0, shaded.roughness) * strength;
         color += (diffuse + spec) * light.color;
     }
     // Opacity mixes the surface with black, which is what a matte render does.
