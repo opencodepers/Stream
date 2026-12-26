@@ -116,6 +116,8 @@ Stream is a native SOP workspace for procedural 3D, built with Rust, egui and
 wgpu. This is a pre-1.0 release; see the Status section of the README for the
 current limits.
 
+Build it in your browser: <https://opencodepers.github.io/Stream/>
+
 ### Downloads
 
 | Platform | Archive | Run |
@@ -132,6 +134,12 @@ fi
 
 if [ -n "$sources" ]; then
   printf '\nThe tagged source is attached as %s.\n' "$sources"
+fi
+
+if [ -f "$assets/SHA256SUMS.txt" ]; then
+  printf '\n### Checksums\n\n```\n'
+  cat "$assets/SHA256SUMS.txt"
+  printf '```\n'
 fi
 
 printf '\n'

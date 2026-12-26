@@ -439,6 +439,8 @@ pub struct App {
     top_shot_cook: Option<crate::top::Cook>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
+    /// Open the Help/About popup for its offscreen shot.
+    about_shot: bool,
     /// Warnings from pythonrc, ready and uiready startup scripts.
     startup_warnings: Vec<crate::python::StartupWarning>,
     /// Set after uiready.py has had its first chance to run.
@@ -599,6 +601,7 @@ impl App {
             last_tool: None,
             top_shot_cook: None,
             docs_shot: false,
+            about_shot: false,
             startup_warnings: Vec::new(),
             ui_ready_done: false,
             dock_width: 0.0,
@@ -2109,7 +2112,11 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(2.0);
                 let help = icons::icon_button(ui, Icon::Help, false, "Help");
-                egui::Popup::menu(&help).show(|ui| {
+                let mut help_popup = egui::Popup::menu(&help);
+                if self.about_shot {
+                    help_popup = help_popup.open(true);
+                }
+                help_popup.show(|ui| {
                     ui.set_width(340.0);
                     help_contents(ui);
                 });
@@ -4349,7 +4356,8 @@ impl App {
     pub fn docs(what: &str) -> Option<Self> {
         if !matches!(
             what,
-            "sop"
+            "about"
+                | "sop"
                 | "cvex"
                 | "cvex-fur"
                 | "hython-scene"
@@ -4383,6 +4391,7 @@ impl App {
         let mut app = Self::base();
         // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
         // its own, so the table and the node parameters are both in view.
+        app.about_shot = what == "about";
         app.docs_shot = !matches!(
             what,
             "pop-wrangle"
@@ -5563,6 +5572,7 @@ impl App {
                 app.selected = Some(schedule);
                 Some(Pane::TopNetwork)
             }
+            "about" => None,
             _ => unreachable!(),
         };
 
@@ -5835,6 +5845,7 @@ impl App {
     #[allow(dead_code)]
     pub fn pane_from_shot(name: &str) -> Option<Pane> {
         match name {
+            "about" => None,
             "viewport" => Some(Pane::SceneView),
             "animation" => Some(Pane::AnimationEditor),
             "composite" => Some(Pane::CompositeView),
@@ -5868,7 +5879,7 @@ impl App {
 
     #[allow(dead_code)]
     pub fn valid_shot(name: &str) -> bool {
-        name == "main" || Self::pane_from_shot(name).is_some()
+        name == "main" || name == "about" || Self::pane_from_shot(name).is_some()
     }
 }
 

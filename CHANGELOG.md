@@ -1,120 +1,35 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-12-26
 
-### Remaining SOPs output logical polygons
+Stream 0.6.0 adds VEX shaders, fur CVEX, a fuller Python pipeline, simulation constraints, a POP library and logical polygons across the SOP library.
 
-- **PolyWire:** Welds points by position before collecting logical edges, then emits four side quads and two cap quads per edge at default Sides 4. A default Box gives 12 wires, 96 points and 72 quads, with no face diagonals.
-- **PolySplit and PolyCut:** PolySplit divides each polygon into one quad per side around its centre, so a default Grid becomes 400 quads. PolyCut clips each logical polygon against the plane and keeps one polygon on each side; a default Box cut at Position 0 becomes 10 quads with no triangles.
-- **PolySoup:** Copies each logical polygon with its own points, so a default Grid becomes 100 separate quads with 400 points.
-- **PolyReduce:** Drops whole polygons to reach the percentage target and compacts points and attributes. A default Grid at 50 percent keeps 50 polygons, all quads.
-- **Boolean:** The BSP keeps whole input polygon rings instead of fanning polygons into triangles. Subtracting two default quad boxes offset by 0.8 on X returns 6 quads and 0 triangles. Triangles appear only from triangle inputs or when a cut clips a three-corner piece; this is documented in `docs/PYTHON.md`.
-- **Refine:** Splits every polygon at its edge midpoints and centre into one quad per side (a triangle becomes three quads), carries primitive attributes and groups forward, and keeps a default Grid at 441 points and 400 quads.
-- **Font:** Glyph contours become logical cap polygons on the front and back, with holes and counters kept as separate polygons; side walls are quads. Text "O" has two separate cap polygons per side.
-- **Deliberate triangle makers:** Triangulate 2D and TriDivide stay triangle makers on purpose. Their shelf and node tooltips say so, and `docs/PYTHON.md` documents them.
-- **Tests, docs and shots:** `tests/sop_polys.rs` has one test per SOP above plus the Boolean subtract, Font hole and PolyReduce quad checks. `docs/PYTHON.md` gains a polygon-outcome table and generator Font row; `docs/PARITY.md`, `README.md` and `CHANGELOG.md` are updated. `docs/shots/sop-polys/` holds the Boolean and PolyWire scene, 1440x900 and 1280x800 UI shots and `headless.png`.
+### VEX shaders
 
-### Logical polygons from every SOP
+- **Surface and displacement shaders:** Material Network can run a VEX Surface snippet and an optional VEX Displacement snippet with a bounded Displacement Scale, in the material pane, viewport and headless render.
+- **Light and shadow shaders:** Light and Light Object can run a VEX Light snippet and a VEX Shadow snippet, with compile errors shown in the pane and default lighting kept on error.
 
-- **Generator SOPs output polygons:** Grid, Box, Sphere, Torus, Tube, Cone, Circle, Capsule, Platonic Solid, Line, Path and Add write logical polygon, n-gon and polyline primitives. A default Grid is 100 quads with 121 points, a default Box is 6 quads, and a default Sphere is 720 quads plus 80 pole triangles. Dodecahedron outputs 12 pentagons, and the Platonic Solid default is the Tetrahedron (4 triangles).
-- **Topology modifiers keep polygons:** Subdivide keeps a quad grid all quads (400 quads from the default Grid) and uses the existing four-triangle rule for triangles; Smooth preserves topology; PolyBevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft and Skin keep or produce logical polygons. Triangulate is a new SOP that deliberately turns each polygon into independent triangles, two per quad.
-- **Consistent everywhere:** SOP-made polygon counts agree in HOM, VEX `primnum`/`nprims`/`primpoints()`, group fields, viewport picking, the headless renderer and scene JSON. Old scenes without topology still load as triangle primitives exactly as before. `tests/sop_quads.rs` proves the default Grid and Box counts, the Sphere quad and pole counts, Subdivide staying quads, Triangulate making 200 triangles from the Grid, and VEX visiting each SOP-made quad once.
-- **Docs and shots:** `docs/PYTHON.md` gains a table of default polygon counts for every generator SOP; `README.md`, `docs/PARITY.md` and `CHANGELOG.md` are updated. `docs/shots/sop-quads/` holds `build_scene.py`, `scene.json`, 1440x900 and 1280x800 UI shots and `headless.png` showing Grid, Box and Subdivide together with Geometry Detail reading 586 points and 506 polygon primitives.
+### Fur and Python
 
-### Logical polygons, generic createPrim and Python groups
+- **Fur CVEX:** The new Fur CVEX node runs one VEX snippet over Hair Guides ribbons and point curves, reads curve attributes and writes `@furscale` and custom attributes.
+- **hython and REPL:** `stream hython` runs scripts, `-c` code or an interactive REPL, can load and save scene JSON, and shares the app's embedded Python.
+- **Startup scripts:** `pythonrc.py`, `ready.py` and `uiready.py` run when Python starts, the app is ready and the first UI frame is drawn; errors show as status warnings and do not stop startup.
+- **HOM scene building and maths:** Python can create, wire, rename, move and destroy nodes, save and load scenes, and use `hou.Vector2`, `hou.Vector3` and `hou.Matrix4` as parameter and attribute values.
+- **Script-built geometry:** Python SOPs can create points, polygons, polylines, boxes and spheres, add attributes and run per primitive, point, vertex or number, with string, dict and string-array attributes shared with VEX.
 
-- **Polygons stay polygons:** Python-built quads and n-gons keep their logical topology in HOM, scene JSON, the viewport, the headless renderer and VEX. `primnum` and `nprims` count logical polygons, `primpoints()` and `primverts()` return the polygon's own points and vertices, and VEX primitive runs execute once per polygon. The GPU and headless renderers triangulate at draw time, keeping a triangle-to-polygon map for viewport picking and `prim` attributes. Polylines and points stay non-triangle primitives, and the scene JSON keys old scenes use keep their shape.
-- **Generic createPrim / addPrim:** `geo.createPrim(type, points=None)` and `geo.addPrim(...)` create `poly`, `polyline`, `mesh`, `tet`, `circle`, `sphere` and `tube`, matching the corresponding SOP defaults, and return the `Prim` for attributes. Shapes also write point `N`, `Ng` and `up` attributes; `geo.findPointAttrib(name)` returns the point `Attrib` or `None`.
-- **Groups in SOP fields:** `geo.addGroup(kind, name, members)` writes named point, prim, vertex or edge groups into geometry and scene JSON. Named point groups resolve by name in SOP group fields such as Delete's Group parameter, with the same result as numeric group syntax.
-- **Docs, shots and tests:** `docs/PYTHON.md` has quad and `createPrim` examples, `docs/PARITY.md`, `README.md`; `tests/poly_quads.rs` proves quad counts in HOM and after save/load, VEX `primpoints()` over a quad, viewport picking to the polygon, each `createPrim` type's counts and attributes, and named groups in a SOP field; `docs/shots/poly-quads/` has `build_scene.py`, `scene.json`, 1440x900 and 1280x800 UI shots and `headless.png`.
+### Simulation
 
-### Script-built geometry, Python SOP run modes and string attributes
+- **Simulation constraints:** The new Constraint Network SOP writes Pin, Hinge, Spring, Glue and Soft constraints, and RBD Solve and Cloth Solve read them and write `broken` back.
+- **POP node library:** POP Network gains POP Source, Force, Attractor, Collision, Replicate, Color, Sprite and Kill, with group filters and saved parameters.
 
-- **HOM geometry topology:** `geo.createPoints([(x, y, z), ...])` returns `hou.Point` objects (`position()`, `setPosition()`, `number()`, `attribValue`/`setAttribValue`); `geo.createPolygon(points)`, `createPoly(points)`, `createPolyline(points)` and `Prim.setVertex`/`addVertex` build topology; `createBox(size, center)` and `createSphere(radius, center, rows, cols)` append quick meshes and return `(points, prims)`; `geo.addAttrib(kind, name, default)` adds point, vertex, prim and detail attributes; `geo.points()`, `.prims()`, `.numPoints()`, `.numPrims()` and `.numVertices()` read the logical mesh. Logical primitives are kept beside the triangulated render/export copy and in scene JSON.
-- **Python SOP run modes:** `Run over` chooses Detail (default, unchanged), Primitives, Points, Vertices or Numbers. A For-Each style section has `Number of iterations` and `Merge`; per-run scripts get `prim`, `pt`, `vtx` or `num` plus `nprims` and `npoints`. `Merge` off resets to the input each pass; Numbers runs `0 .. iterations - 1`. A Python SOP with no input now builds geometry from scratch.
-- **String, dict and string-array attributes:** new typed columns on points, vertices and primitives, readable and writable from Python (`addAttrib`, `attribValue`, `setAttribValue`), saved to scene JSON, and read/written from VEX as `s@name`, `d@name`, `s[]@name` and dict member reads (`d@info.key`).
-- **Docs, shots and tests:** `docs/PYTHON.md` has three worked examples (triangle + box from scratch, point-run index lift, string/dict attributes written and read back), `docs/VEX.md`, `docs/PARITY.md`, `README.md`; `tests/python_geometry.rs` covers triangle/box counts, point-run movement, vertex-run iteration counts, string/dict/array save/load, VEX reads/writes and a headless box render; `docs/shots/python-geometry/` has `build_scene.py`, `scene.json`, 1440x900 and 1280x800 shots, and `headless.png`.
+### Geometry
 
-### Hython REPL, scene building and HOM maths
+- **Logical polygons everywhere:** Generators, topology modifiers and utility SOPs (PolyWire, PolySplit, PolyCut, PolySoup, PolyReduce, Boolean, Refine, Font glyphs and more) keep logical polygons, n-gons and polylines; Triangulate, Triangulate 2D and TriDivide stay triangle makers on purpose.
+- **Python-built topology and groups:** Python-built quads and n-gons keep their topology in HOM, scene JSON, VEX and the viewport, and `geo.createPrim` and `geo.addPrim` build common shapes.
 
-- **Interactive hython:** `stream hython` with no script starts a REPL with `>>> ` and `... ` prompts, one-line input and multi-line blocks ended by a blank line. Expression results print, an exception prints its traceback and the session continues, `Ctrl-D` exits, and input lines stay in `hou.replHistory()` (also `hou.history()`). It uses the same single CPython initialisation as the app.
-- **Scene save and load:** `hou.hipFile.save(path)` and `hou.hipFile.load(path)` read and write the repo's Stream scene JSON format. `stream hython script.py --scene in.json --save out.json` loads, runs and writes in one command. A scene saved by hython opens in the app.
-- **HOM scene building:** `node.createNode(type, name)` creates any Tab-menu type by label or common Houdini alias (`box`, `xform`, `geo`, `attribwrangle`, …), plus `destroy()`, `setInput(index, node)`, `input(index)`, `name()`, `path()`, `parent()`, `children()`, `moveTo(parent, name)` and `setDisplayFlag()`. `/obj` and subnetwork nodes (Geometry, Subnet, For-Each and other network nodes) hold children; destroying a node removes its wires.
-- **HOM maths:** `hou.Vector2`, `hou.Vector3` (components, indexing, add, subtract, multiply, dot, cross, length, `normalized()`) and `hou.Matrix4` (identity, matrix multiply and `transform()`/`m * v` for `Vector3`). `Vector3` works as a parameter value and as a geometry attribute value; `Vector2` works as a parameter and vector attribute value.
-- **Docs and shots:** `docs/PYTHON.md` has a worked Box + Transform Geometry script, `docs/PARITY.md`, `README.md`, tests in `tests/hython.rs` and `tests/python/49_vector_types.py`, and `docs/shots/hython-scene/` with 1440x900 and 1280x800 shots, the saved `scene.json`, `build_scene.py` and `repl.txt`.
+### Not in this release
 
-### Fur CVEX
-
-- **Fur CVEX node:** new `NodeKind::CvexFur` (`src/cvex.rs`, `src/vex/eval.rs`) runs one compiled VEX snippet over Hair Guides ribbons and point curves. Parameters: Context (Point/Curve), CVEX function (default `cvex_begin`, plus `fur_shader`, `disp_shader`, `surface_shader`), Group, Preserve Length and Seed. It binds `@P`, `@N`, `@v`, `@freq`, `@curveu`, `@curveid`, `@ptnum`, `@npoints`, `@curvenum`, `@ncurves`, `@curveLength`, writes `@furscale` and custom attributes, and writes curve columns back to the output geometry. Compile errors report the line and column and return the input unchanged. The node is in the Modify shelf and the New shelf, and saves with the scene.
-- **Tests and docs:** seven unit tests in `src/cvex.rs`, integration tests in `tests/cvex_fur.rs`, `docs/VEX.md`, `docs/PARITY.md`, `README.md`; shots in `docs/shots/cvex-fur/` (1440x900, 1280x800, `headless.png` and `scene.json`).
-
-### Simulation depth: constraints and the POP library
-
-- **Constraint Network SOP:** new `NodeKind::ConstraintNetwork` (`src/constraints.rs`) outputs constraint geometry between points with Pin, Hinge, Spring, Glue and Soft types. All settings are point attributes (`constraint_type`, targets, rest length, stiffness, damping, breaking impulse/distance, hinge axis and angle limits, falloff, `broken`) and all parameters save with the scene and edit in the Parameters pane.
-- **RBD Solve constraints:** input 2 accepts constraint geometry. The existing impulse solver now respects Pin, Hinge angle limits, Spring stiffness/damping, Glue impulse or distance breaking and Soft goals, and writes the `broken` attribute back on the result. Existing glue bonds and cache/resume stay unchanged.
-- **Cloth Solve constraints:** input 2 accepts constraint geometry. The existing PBD cloth solver respects Pin targets, Spring and Glue distance goals with distance breaking and `broken`, and Soft goals with per-point falloff grabs.
-- **POP library:** POP Network gains POP Source, POP Force (wind noise and vortex), POP Attractor, POP Collision (ground plane, stick on hit, `stuck`), POP Replicate, POP Color, POP Sprite and POP Kill (group, life, expression). Each has parameters, group filters, defaults, an Add node menu entry in the POP pane, scene save/load and checks in the per-frame chain. Result geometry adds `stuck`, `alpha`, `sprite` and `replicated`.
-- **Tests and docs:** unit tests in `src/constraints.rs`, `src/rigid.rs`, `src/cloth.rs` and `src/pop.rs`; integration tests `tests/sim_constraints.rs` and `tests/pop_library.rs`; `docs/PARITY.md`, `docs/DOP.md`, `docs/POP.md`, `README.md`; shots in `docs/shots/sim-constraints/` (1440x900, 1280x800, headless capture) and `docs/shots/pop-library/` (1440x900, 1280x800).
-
-### Python runner, startup scripts and HOM depth
-
-- **hython:** `stream hython script.py` and `stream hython -c "<code>"` run
-  Python with the same embedded CPython initialisation and `src/hou.py` as the
-  app, with no window or GPU. `--scene <path>` loads a scene JSON into the
-  session. Success exits 0 and an exception prints its traceback and exits 1.
-- **Startup scripts:** `pythonrc.py` runs at Python start, `ready.py` when the
-  app is ready and `uiready.py` after the first UI frame. They are looked up in
-  the user home `.stream` folder and next to the app. A traceback becomes a
-  status-bar warning (full traceback on hover), does not stop startup, and
-  changes made before the error still reach the scene. `--no-startup-scripts`
-  skips all three.
-- **HOM:** `Node.nodeType()` and `NodeType.category()`, parameter `set()` and
-  `ParmTuple.set()` write back into the graph, `hou.setFrame()`/
-  `Playbar.setFrame()` update the app timeline and scene frame, and
-  `playbar.playbackRange()` returns the real scene play range instead of a
-  constant.
-- **Docs and shots:** `docs/PARITY.md`, `docs/PYTHON.md`, `README.md`,
-  `tests/hython.rs`, `tests/python/47_hom_depth.py`, and
-  `docs/shots/python-runner/` with 1440x900 and 1280x800 screenshots plus the
-  console output of a hython run.
-
-### VEX light and shadow shaders
-
-- **Lights:** the Light and Light Object nodes have a **Light Shader** choice
-  (`Plain` or `VEX Light`) with a `VEXpression`, and a **Shadow Shader** choice
-  (`Default` or `VEX Shadow`) with a shadow `VEXpression`. Both use the shared
-  VEX parser, cache and interpreter (`src/vex/`), evaluated by `src/light.rs`.
-- **Inputs and outputs:** a light snippet reads `@P`, `@N`, `@L`, `@Ldist`,
-  `@Lpos` (aliases `@lightpos`, `@lightP`), `@Cd` and `@intensity` starting at
-  the light's own colour and intensity, `@alpha` starting at the default shadow
-  test and `@cone` starting at the spot cone falloff, and writes `@Cd`,
-  `@intensity`, `@alpha` and `@cone` (spot lights only). A shadow snippet reads
-  `@P`, `@N`, `@L`, `@Ldist` and `@raydepth`, starts `@shadow` at the existing
-  shadow test result and writes `@shadow` (0 lit, 1 dark); a snippet that
-  changes nothing matches default shadows.
-- **Behaviour:** a compile error reports once, falls back to plain colour and
-  intensity with default shadows, and shows `No error` or the error line in the
-  light's Parameters pane. Light type, snippet and parameter values save and
-  load with the scene. Both renderers (`src/render.rs` and
-  `matrender::render_lights`) call the same evaluator, and the live Scene View
-  CPU overlay uses it when a VEX Surface or VEX light/shadow is active, so the
-  viewport preview agrees with the headless render.
-- **Docs and shots:** `docs/PARITY.md`, `docs/VEX.md`, `docs/MATERIALS.md`,
-  `docs/shots/vex-light/` (screenshots at 1440x900 and 1280x800 plus
-  `headless.png`), and `stream --vex-light <out.png>`.
-
-### VEX surface and displacement shaders
-
-- **Material Network:** a **Material Type** choice (`Graph` or `VEX Surface`)
-  with a `VEXpression`, and an optional **Displacement** choice with a second
-  VEXpression and a bounded **Displacement Scale** (0..1, default 0.25). The
-  surface and displacement snippets use the shared VEX parser, cache and
-  interpreter and run through the same `matrender` path as the material pane,
-  the Scene View preview and the headless render. A compile error reports once
-  and falls back to plain diffuse; the material pane and Parameters pane show
-  `No error` or the error line. The material saves with the scene.
-  `docs/shots/vex-surface/` holds the screenshots and `stream --vex-surface
-  <out.png>` renders the default VEX Surface on a torus.
+- USD import/export, compiled VEX, and the full Houdini node set.
 
 ## [0.5.0] - 2026-12-26
 
