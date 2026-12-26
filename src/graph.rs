@@ -513,6 +513,54 @@ struct EvaluateMemo {
     result: Option<Arc<Geometry>>,
 }
 
+fn python_param_to_value(
+    value: &crate::python::ParamValue,
+    default: &nodes::Value,
+) -> Option<nodes::Value> {
+    use crate::python::ParamValue;
+    use nodes::Value;
+    match default {
+        Value::Float(_) => match value {
+            ParamValue::Float(value) => Some(Value::Float(*value as f32)),
+            ParamValue::Int(value) => Some(Value::Float(*value as f32)),
+            ParamValue::Bool(value) => Some(Value::Float(if *value { 1.0 } else { 0.0 })),
+            _ => None,
+        },
+        Value::Int(_) => match value {
+            ParamValue::Int(value) => Some(Value::Int(
+                (*value).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            )),
+            ParamValue::Float(value) => Some(Value::Int(value.round() as i32)),
+            ParamValue::Bool(value) => Some(Value::Int(*value as i32)),
+            _ => None,
+        },
+        Value::Bool(_) => match value {
+            ParamValue::Bool(value) => Some(Value::Bool(*value)),
+            ParamValue::Int(value) => Some(Value::Bool(*value != 0)),
+            ParamValue::Float(value) => Some(Value::Bool(*value != 0.0)),
+            _ => None,
+        },
+        Value::Enum(_) => match value {
+            ParamValue::Int(value) => Some(Value::Enum((*value).max(0) as usize)),
+            ParamValue::Float(value) => Some(Value::Enum(value.max(0.0).round() as usize)),
+            ParamValue::Bool(value) => Some(Value::Enum(*value as usize)),
+            _ => None,
+        },
+        Value::Text(_) => match value {
+            ParamValue::Text(value) => Some(Value::Text(value.clone())),
+            _ => None,
+        },
+        Value::Vec3(_) => match value {
+            ParamValue::Vec3(value) => Some(Value::Vec3(glam::Vec3::from_array(*value))),
+            _ => None,
+        },
+        Value::Color(_) => match value {
+            ParamValue::Vec3(value) => Some(Value::Color(glam::Vec3::from_array(*value))),
+            _ => None,
+        },
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct EvaluateKey {
     epoch: u64,
@@ -1408,6 +1456,16 @@ impl Graph {
 
     /// A snapshot of the graph for HOM calls made by a Python SOP.
     pub fn python_context(&self, id: NodeId) -> crate::python::Context {
+        self.build_python_context(Some(id))
+    }
+
+    /// A snapshot of the whole graph for hython and startup scripts.
+    pub fn hom_context(&self) -> crate::python::Context {
+        let id = self.display.or_else(|| self.g.node_indices().next());
+        self.build_python_context(id)
+    }
+
+    fn build_python_context(&self, id: Option<NodeId>) -> crate::python::Context {
         use crate::python::ParamValue;
         let mut nodes = Vec::new();
         let root = crate::python::NodeSnapshot {
@@ -1481,12 +1539,57 @@ impl Graph {
             });
         }
         crate::python::Context {
-            pwd: path_for(id),
+            pwd: id
+                .map(|value| path_for(value))
+                .unwrap_or_else(|| "/obj".to_string()),
             nodes,
             frame: self.frame,
             start: self.playback.start,
             end: self.playback.end,
         }
+    }
+
+    /// Write parameter sets and frame changes from a HOM script back into the
+    /// graph. Returns the number of parameters that changed.
+    pub fn apply_python_changes(&mut self, changes: &crate::python::ScriptChanges) -> usize {
+        let mut changed = 0;
+        for (path, name, value) in &changes.params {
+            let Some(id) = self.g.node_indices().find(|index| {
+                self.g
+                    .node_weight(*index)
+                    .is_some_and(|node| format!("/obj/{}", node.title) == *path)
+            }) else {
+                continue;
+            };
+            let Some(node) = self.g.node_weight(id) else {
+                continue;
+            };
+            let schema = nodes::def(node.kind);
+            let Some((param_index, param)) = schema
+                .params
+                .iter()
+                .enumerate()
+                .find(|(_, parameter)| parameter.label == name)
+            else {
+                continue;
+            };
+            let Some(converted) = python_param_to_value(value, &param.default) else {
+                continue;
+            };
+            if let Some(node) = self.node_mut(id) {
+                if let Some(slot) = node.params.0.get_mut(param_index) {
+                    *slot = converted;
+                } else {
+                    continue;
+                }
+            }
+            self.touch(id);
+            changed += 1;
+        }
+        if let Some(frame) = changes.frame {
+            self.set_frame(frame);
+        }
+        changed
     }
 
     /// The pure, per-node geometry operation at the current frame.

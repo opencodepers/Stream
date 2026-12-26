@@ -110,8 +110,8 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 315 parity audit rows, 147 Done and 168 Missing.
-- 808 tests passing.
+- 316 parity audit rows, 159 Done and 157 Missing.
+- 901 tests passing, 1 ignored.
 - 20 panes.
 - 166 shelf tools across 14 tabs, plus the New shelf with all 555 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
@@ -128,7 +128,7 @@ The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_emb
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no binary USD, no Python or HOM, no GPU COP, no Houdini Engine, no plugin SDK. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
+No farm, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a small HOM subset with hython, Python SOP, parameter expressions and startup scripts, but no panels, viewer states or interactive REPL. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
 
 ## Install and run
 
@@ -187,6 +187,25 @@ Describe a scene:
 ```sh
 stream info scene.json
 ```
+
+### Python: hython and startup scripts
+
+Run Python with the same `hou` module and no window or GPU:
+
+```sh
+stream hython script.py
+stream hython -c "import hou; print(hou.node('/obj').nodeType().category())"
+stream hython --scene scene.json -c "print(hou.node('/obj/Box').parm('Size').eval())"
+```
+
+`hython` exits 0 on success and 1 with a traceback on error. Startup scripts
+`pythonrc.py`, `ready.py` and `uiready.py` are read from `$HOME/.stream/` (or
+next to the app) and run at Python start, app ready and after the first UI
+frame; an error shows as a status-bar warning and startup continues. Add
+`--no-startup-scripts` to skip them. Screenshots and a hython console capture
+are in `docs/shots/python-runner/`.
+
+![The app after ready.py moved the tilt Transform and raised a warning](docs/shots/python-runner/1440x900.png)
 
 Render a still:
 

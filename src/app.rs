@@ -439,6 +439,10 @@ pub struct App {
     top_shot_cook: Option<crate::top::Cook>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
+    /// Warnings from pythonrc, ready and uiready startup scripts.
+    startup_warnings: Vec<crate::python::StartupWarning>,
+    /// Set after uiready.py has had its first chance to run.
+    ui_ready_done: bool,
     /// Window width the dock split was last set for.
     dock_width: f32,
 }
@@ -595,6 +599,8 @@ impl App {
             last_tool: None,
             top_shot_cook: None,
             docs_shot: false,
+            startup_warnings: Vec::new(),
+            ui_ready_done: false,
             dock_width: 0.0,
         }
     }
@@ -658,10 +664,69 @@ impl App {
         }
 
         app.viewport.camera.home(None);
+        app.startup_ready();
         if let Some(geometry) = app.graph.evaluate() {
             app.viewport.camera.frame(&geometry);
         }
         app
+    }
+
+    fn apply_script_changes(&mut self, changes: &crate::python::ScriptChanges) {
+        self.graph.apply_python_changes(changes);
+        if let Some(frame) = changes.frame {
+            self.timeline.frame = frame;
+            self.timeline.clamp();
+            self.graph.set_frame(self.timeline.frame);
+        }
+    }
+
+    fn collect_startup_warnings(&mut self) {
+        self.startup_warnings
+            .extend(crate::python::take_startup_warnings());
+    }
+
+    fn startup_ready_from(&mut self, path: Option<PathBuf>) {
+        self.graph.set_playback(self.timeline);
+        self.graph.set_frame(self.timeline.frame);
+        if let Some(path) = path {
+            let context = self.graph.hom_context();
+            let outcome =
+                crate::python::run_startup_file(crate::python::StartupKind::Ready, &path, &context);
+            self.apply_script_changes(&outcome.changes);
+        }
+        self.collect_startup_warnings();
+    }
+
+    fn startup_ready(&mut self) {
+        if !crate::python::startup_scripts_enabled() {
+            self.collect_startup_warnings();
+            return;
+        }
+        let path = crate::python::find_startup_script(crate::python::StartupKind::Ready);
+        self.startup_ready_from(path);
+    }
+
+    fn startup_uiready_from(&mut self, path: Option<PathBuf>) {
+        self.graph.set_playback(self.timeline);
+        self.graph.set_frame(self.timeline.frame);
+        if let Some(path) = path {
+            let context = self.graph.hom_context();
+            let outcome = crate::python::run_startup_file(
+                crate::python::StartupKind::UiReady,
+                &path,
+                &context,
+            );
+            self.apply_script_changes(&outcome.changes);
+        }
+        self.collect_startup_warnings();
+    }
+
+    fn startup_uiready(&mut self) {
+        if !crate::python::startup_scripts_enabled() {
+            return;
+        }
+        let path = crate::python::find_startup_script(crate::python::StartupKind::UiReady);
+        self.startup_uiready_from(path);
     }
 
     fn notify(&mut self, ctx: &egui::Context, message: impl Into<String>) {
@@ -2451,6 +2516,18 @@ impl App {
             ui.set_min_width(rect.width());
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(warning) = self.startup_warnings.last().cloned() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Warning: {}", warning.summary))
+                            .font(theme::body_small())
+                            .color(theme::warning()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(warning.traceback);
+                ui.add_space(8.0);
+            }
             ui.add(
                 egui::Label::new(
                     RichText::new(&self.hint)
@@ -4069,6 +4146,11 @@ impl eframe::App for App {
                 .layout(Layout::top_down(Align::Min)),
             |ui| self.workspace(ui),
         );
+        if !self.ui_ready_done {
+            self.ui_ready_done = true;
+            self.startup_uiready();
+            ui.ctx().request_repaint();
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let ctx = ui.ctx().clone();
@@ -4286,6 +4368,7 @@ impl App {
                 | "vex-surface"
                 | "vex-light"
                 | "top"
+                | "python-runner"
         ) {
             return None;
         }
@@ -5004,6 +5087,17 @@ impl App {
                 app.selected = Some(light);
                 None
             }
+            "python-runner" => {
+                // A box moved by ready.py; the selected Transform shows the
+                // parameter and frame the script changed.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, block, 1, Value::Int(16));
+                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [250.0, 0.0]);
+                docs_connect(&mut app.graph, block, tilt);
+                app.graph.set_display(Some(tilt));
+                app.selected = Some(tilt);
+                None
+            }
             "top" => {
                 // The default file/command graph cooks real work items.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
@@ -5055,6 +5149,9 @@ impl App {
         // gives the detail pane the height it needs to show the whole picture.
         app.main_dock = build_docs_dock(detail);
         app.graph.set_frame(24.0);
+        if what == "python-runner" {
+            app.startup_ready();
+        }
         if let Some(geometry) = app.graph.evaluate() {
             app.viewport.camera.frame(&geometry);
         }
@@ -5333,6 +5430,7 @@ impl App {
             "mat" | "vex-surface" => Some(Pane::MatNetwork),
             "vex-light" => Some(Pane::Parameters),
             "top" => Some(Pane::TopNetwork),
+            "python-runner" => Some(Pane::Parameters),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -5675,6 +5773,111 @@ mod tests {
         );
         app_shelf_frame(ctx, app, start + 0.2, vec![pointer_button(center, true)]);
         app_shelf_frame(ctx, app, start + 0.3, vec![pointer_button(center, false)])
+    }
+
+    #[test]
+    fn hom_node_parm_and_frame_change_the_scene() {
+        crate::python::init();
+        assert!(crate::python::available(), "Python must be available");
+        let mut graph = Graph::new();
+        let block = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let tilt = graph.add_node(NodeKind::Transform, [240.0, 0.0]);
+        graph.connect(block, tilt, 0);
+        graph.set_display(Some(tilt));
+        graph.set_playback(Playback {
+            start: 1.0,
+            end: 60.0,
+            fps: 24.0,
+            frame: 24.0,
+        });
+        graph.set_frame(24.0);
+        let before = graph.evaluate().expect("box geometry").positions[0].x;
+        let context = graph.hom_context();
+        let script = "import hou\n\
+node = hou.node('/obj/Transform')\n\
+assert node.nodeType().category() == 'Sop'\n\
+assert hou.node('/obj').nodeType().category() == 'Object'\n\
+node.parm('Translate').set((2.5, 1.0, 0.0))\n\
+hou.setFrame(12.0)\n\
+assert hou.playbar.playbackRange() == (1.0, 60.0)\n\
+assert hou.frame() == 12.0\n";
+        let run = crate::python::run_script(script, "<scene test>", &context, None);
+        assert!(run.result.is_ok(), "script failed: {:?}", run.result);
+        assert_eq!(graph.apply_python_changes(&run.changes), 1);
+        let node = graph.node(tilt).expect("tilt node");
+        assert_eq!(
+            node.params.v(0),
+            glam::Vec3::new(2.5, 1.0, 0.0),
+            "parm set must write the Translate parameter"
+        );
+        let after = graph.evaluate().expect("moved geometry").positions[0].x;
+        assert!(
+            (after - before - 2.5).abs() < 1e-4,
+            "the scene geometry must move with the parameter (before {before}, after {after})"
+        );
+        assert_eq!(
+            graph.hom_context().frame,
+            12.0,
+            "setFrame must update the scene frame"
+        );
+    }
+
+    #[test]
+    fn startup_script_error_leaves_the_app_starting() {
+        crate::python::init();
+        let folder = std::env::temp_dir().join(format!(
+            "stream-startup-error-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.subsec_nanos())
+        ));
+        std::fs::create_dir_all(&folder).expect("create startup folder");
+        let script = folder.join("ready.py");
+        std::fs::write(
+            &script,
+            "import hou\n\
+hou.node('/obj/Transform').parm('Translate').set((1.5, 0.5, 0.0))\n\
+raise RuntimeError('ready script boom')\n",
+        )
+        .expect("write ready.py");
+        let _ = crate::python::take_startup_warnings();
+        let mut app = App::headless();
+        let block = app.graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let tilt = app.graph.add_node(NodeKind::Transform, [240.0, 0.0]);
+        app.graph.connect(block, tilt, 0);
+        app.graph.set_display(Some(tilt));
+        app.selected = Some(tilt);
+
+        app.startup_ready_from(Some(script));
+
+        assert!(
+            app.startup_warnings
+                .iter()
+                .any(|warning| warning.summary.contains("ready.py")
+                    && warning.summary.contains("ready script boom")),
+            "app warnings were: {:?}",
+            app.startup_warnings
+        );
+        assert!(
+            app.startup_warnings.iter().any(|warning| warning
+                .traceback
+                .contains("Traceback (most recent call last)")),
+            "the full traceback must be kept"
+        );
+        assert_eq!(
+            app.graph.node(tilt).expect("tilt node").params.v(0),
+            glam::Vec3::new(1.5, 0.5, 0.0),
+            "changes made before the error must still reach the scene"
+        );
+        assert!(app.graph.evaluate().is_some(), "the app graph still cooks");
+        assert_eq!(
+            app.selected,
+            Some(tilt),
+            "the app is still usable after the warning"
+        );
+        let _ = crate::python::take_startup_warnings();
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -1,0 +1,7 @@
+$ stream hython --scene assets/demos/hero.json --no-startup-scripts -c "import hou; n = hou.node(\"/obj/place_slab\"); print(\"node\", n.path(), n.nodeType().category()); print(\"Translate before\", n.parm(\"Translate\").eval()); n.parm(\"Translate\").set((1.0, 2.0, 3.0)); print(\"Translate after\", n.parm(\"Translate\").eval()); print(\"frame before\", hou.frame(), \"range\", hou.playbar.playbackRange()); hou.setFrame(48.0); print(\"frame after\", hou.frame())"
+Python: 3.12.3 (main, Dec 15 2026, 18:28:39) [GCC 13.3.0]
+node /obj/place_slab Sop
+Translate before (-1.5, 0.44999998807907104, 0.0)
+Translate after [1.0, 2.0, 3.0]
+frame before 24.0 range (1.0, 120.0)
+frame after 48.0

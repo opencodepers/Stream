@@ -466,6 +466,7 @@ mod tests {
             "vex-surface",
             "vex-light",
             "top",
+            "python-runner",
             "viewport",
             "main",
         ];

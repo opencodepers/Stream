@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+### Python runner, startup scripts and HOM depth
+
+- **hython:** `stream hython script.py` and `stream hython -c "<code>"` run
+  Python with the same embedded CPython initialisation and `src/hou.py` as the
+  app, with no window or GPU. `--scene <path>` loads a scene JSON into the
+  session. Success exits 0 and an exception prints its traceback and exits 1.
+- **Startup scripts:** `pythonrc.py` runs at Python start, `ready.py` when the
+  app is ready and `uiready.py` after the first UI frame. They are looked up in
+  the user home `.stream` folder and next to the app. A traceback becomes a
+  status-bar warning (full traceback on hover), does not stop startup, and
+  changes made before the error still reach the scene. `--no-startup-scripts`
+  skips all three.
+- **HOM:** `Node.nodeType()` and `NodeType.category()`, parameter `set()` and
+  `ParmTuple.set()` write back into the graph, `hou.setFrame()`/
+  `Playbar.setFrame()` update the app timeline and scene frame, and
+  `playbar.playbackRange()` returns the real scene play range instead of a
+  constant.
+- **Docs and shots:** `docs/PARITY.md`, `docs/PYTHON.md`, `README.md`,
+  `tests/hython.rs`, `tests/python/47_hom_depth.py`, and
+  `docs/shots/python-runner/` with 1440x900 and 1280x800 screenshots plus the
+  console output of a hython run.
+
 ### VEX light and shadow shaders
 
 - **Lights:** the Light and Light Object nodes have a **Light Shader** choice

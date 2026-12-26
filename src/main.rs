@@ -100,8 +100,11 @@ mod vop_scenarios;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
-    python::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let no_startup_scripts = args.iter().any(|arg| arg == "--no-startup-scripts");
+    python::init();
+    python::set_startup_scripts_enabled(!no_startup_scripts);
+    let _ = python::run_startup(python::StartupKind::PythonRc, &python::Context::empty());
     if args.iter().any(|arg| arg == "--mcp") {
         if let Err(error) = run_mcp() {
             eprintln!("{error}");
@@ -110,6 +113,16 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if let Some(command) = args.first().cloned() {
+        if command == "hython" {
+            match cli_hython(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         let result = match command.as_str() {
             "cook" => cli_cook(&args),
             "export" => cli_export(&args),
@@ -416,6 +429,10 @@ fn main() -> eframe::Result<()> {
                     "  --lop-flatten <graph.json> <out.usda>  cook a LOP graph, flatten it and write the file"
                 );
                 println!("  --python-script <path>  run a Python SOP script headlessly and exit");
+                println!("  --no-startup-scripts    skip pythonrc.py, ready.py and uiready.py");
+                println!(
+                    "  hython [--scene <path>] (-c <code> | <script.py>)  run Python with HOM"
+                );
                 return Ok(());
             }
             _ => index += 1,
@@ -614,6 +631,81 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, shot, scene_path)))),
     )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_hython(args: &[String]) -> Result<i32, String> {
+    let mut code: Option<String> = None;
+    let mut script: Option<std::path::PathBuf> = None;
+    let mut scene: Option<std::path::PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--no-startup-scripts" => index += 1,
+            "--scene" => {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("hython --scene needs a path".to_string());
+                };
+                scene = Some(std::path::PathBuf::from(path));
+                index += 2;
+            }
+            "-c" => {
+                let Some(text) = args.get(index + 1) else {
+                    return Err("hython -c needs code".to_string());
+                };
+                if code.is_some() || script.is_some() {
+                    return Err("hython takes either a script or -c, not both".to_string());
+                }
+                code = Some(text.clone());
+                index += 2;
+            }
+            "-h" | "--help" => {
+                println!("stream hython [--scene <path>] (-c <code> | <script.py>)");
+                return Ok(0);
+            }
+            flag if flag.starts_with('-') && code.is_none() && script.is_none() => {
+                return Err(format!("unknown hython argument {flag}"));
+            }
+            arg => {
+                if script.is_none() && code.is_none() {
+                    script = Some(std::path::PathBuf::from(arg));
+                } else if let Some(extra) = args.get(index + 1) {
+                    let _ = extra;
+                }
+                index += 1;
+            }
+        }
+    }
+    let (source, filename) = match (code, script) {
+        (Some(code), None) => (code, "<hython -c>".to_string()),
+        (None, Some(path)) => {
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            (source, path.display().to_string())
+        }
+        (Some(_), Some(_)) => {
+            return Err("hython takes either a script or -c, not both".to_string());
+        }
+        (None, None) => return Err("hython needs a script path or -c <code>".to_string()),
+    };
+    let mut graph = if let Some(path) = scene {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let (graph, _) = graph::Graph::from_scene_json(&text)?;
+        graph
+    } else {
+        graph::Graph::new()
+    };
+    let context = graph.hom_context();
+    let run = python::run_script(&source, &filename, &context, None);
+    let _ = graph.apply_python_changes(&run.changes);
+    match run.result {
+        Ok(()) => Ok(0),
+        Err(traceback) => {
+            eprintln!("{traceback}");
+            Ok(1)
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

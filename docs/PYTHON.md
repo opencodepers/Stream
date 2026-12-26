@@ -4,7 +4,7 @@ Stream embeds CPython with pyo3. There is no separate `python.exe` process; the
 interpreter lives in the app. A small `hou` module makes simple Houdini scripts
 run unchanged.
 
-Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (46 scripts).
+Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (47 scripts) and `tests/hython.rs`.
 
 ## Python version
 
@@ -28,8 +28,8 @@ Windows cannot load the app at all; this build cannot hide a missing DLL.
 
 ## The `hou` module
 
-64 calls are implemented. Anything else raises `hou.OperationError` with the
-missing name, for example `hou.Node.intersect is not implemented`.
+A growing subset is implemented. Anything else raises `hou.OperationError` with
+the missing name, for example `hou.Node.intersect is not implemented`.
 
 ### Nodes
 
@@ -39,6 +39,7 @@ missing name, for example `hou.Node.intersect is not implemented`.
 | `hou.node("/")`, `hou.node("/obj")` | root and object folder |
 | `hou.pwd()`, `hou.parent()`, `hou.root()` | current and parent nodes |
 | `node.name()`, `.path()`, `.type()` | identity |
+| `node.nodeType()` | node type with `.name()` and `.category()` (`Sop`, `Object`, `Manager`, …) |
 | `node.parm(name)` | one parameter; missing names raise |
 | `node.parmTuple(name)` | parameter tuple |
 | `node.inputs()`, `.outputs()` | connected nodes |
@@ -50,8 +51,10 @@ missing name, for example `hou.Node.intersect is not implemented`.
 ### Parameters
 
 `parm.eval()`, `.evalAsFloat()`, `.set(value)`, `.name()`,
-`.parmTemplate()`. A set changes the in-cook snapshot; it does not write a new
-value back into the saved scene.
+`.parmTemplate()` and `hou.parm("/obj/node/Parm")`. In the app a set writes the
+new value back into the graph (so the Parameters pane and the cooked geometry
+change), and in hython it changes the in-memory scene. A Python SOP cook still
+sees its own temporary snapshot.
 
 ### Geometry
 
@@ -71,9 +74,11 @@ value back into the saved scene.
 
 ### Frame and playbar
 
-`hou.frame()`, `hou.time()`, `hou.playbar.frame()`, `.setFrame()`, `.fps()`,
-`.playbackRange()`. The range comes from the real scene playbar through
-`Graph::set_playback`, not a constant.
+`hou.frame()`, `hou.setFrame(frame)`, `hou.time()`, `hou.playbar.frame()`,
+`.setFrame()`, `.fps()`, `.playbackRange()`. The range comes from the real
+scene playbar through `Graph::set_playback`, not a constant. A frame change in
+a startup script updates the app timeline and the graph frame; in hython it
+updates the session scene.
 
 ## Python SOP
 
@@ -165,28 +170,70 @@ Python pays for building `Point` objects, one Python call per position read and
 write, and converting the geometry in and out. VEX runs inside the interpreter
 with no boundary crossing. This is the cost of the boundary.
 
+## hython
+
+`stream hython` runs Python with the same `hou` module and no window or GPU:
+
+```sh
+stream hython script.py
+stream hython -c "import hou; print(hou.node('/obj').nodeType().category())"
+stream hython --scene scene.json -c "print(hou.node('/obj/Box').parm('Size').eval())"
+```
+
+It shares the one embedded CPython initialisation and `src/hou.py` with the
+app. Standard output is the script's output, a normal return exits 0, and an
+exception prints its traceback to stderr and exits 1. `--scene <path>` loads a
+scene JSON into the in-memory hython session so scripts can read nodes and set
+parameters without the UI; `--no-startup-scripts` skips startup scripts.
+
+```text
+$ stream hython --no-startup-scripts -c "import hou; print('hython', hou.frame(), hou.playbar.playbackRange(), hou.node('/obj').nodeType().category())"
+Python: 3.12.10 ...
+hython 1.0 (1.0, 240.0) Object
+```
+
+## Startup scripts
+
+At Python start, app ready and after the first UI frame Stream looks for these
+scripts in `$HOME/.stream/` (or `%USERPROFILE%\.stream\` on Windows), then in
+`.stream/` and directly next to the executable:
+
+| Script | When it runs |
+| --- | --- |
+| `pythonrc.py` | when Python starts, before the app window |
+| `ready.py` | when the app has loaded its scene and is ready |
+| `uiready.py` | after the UI has drawn its first frame |
+
+A traceback in any startup script becomes a warning line in the status bar
+(with the full traceback on hover), does not stop startup, and parameter or
+frame changes made before the error still reach the scene. `--no-startup-scripts`
+skips all three for tests.
+
+![The app after ready.py changed the tilt Transform and raised a warning](shots/python-runner/1440x900.png)
+
 ## Tests
 
-`tests/python/` has 46 scripts with assertions inside the file. The runner
+`tests/python/` has 47 scripts with assertions inside the file. The runner
 starts the context, runs the script, and treats a raised exception as failure
 unless the file starts with `# @error <text>`. Covered: root and node lookup,
-missing nodes, parm read/write/float/tuple, inputs and outputs, cook, errors,
-frame and time, playbar, pwd/parent/children, points and prims, P and Cd,
-position writes, add and read float/vector/int attributes, missing attributes,
-createPoint, primitive attributes and position, a full move-and-write
-pipeline, a grid pipeline through the graph, tracebacks, and an
-unimplemented call.
+missing nodes, parm read/write/float/tuple, `nodeType().category()`, inputs and
+outputs, cook, errors, frame and time, `setFrame`, playbar and `playbackRange`,
+pwd/parent/children, points and prims, P and Cd, position writes, add and read
+float/vector/int attributes, missing attributes, createPoint, primitive
+attributes and position, a full move-and-write pipeline, a grid pipeline
+through the graph, tracebacks, and an unimplemented call. `tests/hython.rs`
+spawns the binary to check `-c`, script files, exit codes and the bad-snippet
+traceback.
 
 ## What HOM still cannot do
 
 - No `hou.Geometry` topology creation (`createPrim`, `addPrim`).
 - No node creation, deletion, wiring or parameter templates with full types.
-- No parameter `set()` write-back to the scene.
 - No `hou.Vector3`, `hou.Matrix4`, groups, bundles, selections or viewport.
 - No Python panels, viewer states, PDG (`pdg`), Houdini Engine (`hapi`) or
   HScript.
-- No `hython` REPL; only one-shot `--python-script`.
-- No startup scripts (`pythonrc.py`, `ready.py`).
+- No interactive hython REPL; hython runs one script file or `-c` snippet.
+- No scene save from hython (`hipFile`).
 - No geometry attributes of type string or dict, and no string arrays as
   attributes.
 - The Python SOP has no For-Each or per-point run mode, matching Houdini.

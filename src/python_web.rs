@@ -50,7 +50,92 @@ impl Context {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct ScriptChanges {
+    pub params: Vec<(String, String, ParamValue)>,
+    pub frame: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct ScriptRun {
+    pub result: Result<(), String>,
+    pub changes: ScriptChanges,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct StartupWarning {
+    pub summary: String,
+    pub traceback: String,
+}
+
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct StartupOutcome {
+    pub warnings: Vec<StartupWarning>,
+    pub changes: ScriptChanges,
+    pub ran: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum StartupKind {
+    PythonRc,
+    Ready,
+    UiReady,
+}
+
+impl StartupKind {
+    pub fn script_name(self) -> &'static str {
+        match self {
+            StartupKind::PythonRc => "pythonrc.py",
+            StartupKind::Ready => "ready.py",
+            StartupKind::UiReady => "uiready.py",
+        }
+    }
+}
+
 pub fn init() {}
+
+pub fn startup_scripts_enabled() -> bool {
+    false
+}
+
+pub fn set_startup_scripts_enabled(_enabled: bool) {}
+
+pub fn take_startup_warnings() -> Vec<StartupWarning> {
+    Vec::new()
+}
+
+pub fn find_startup_script(_kind: StartupKind) -> Option<std::path::PathBuf> {
+    None
+}
+
+pub fn run_startup(_kind: StartupKind, _context: &Context) -> StartupOutcome {
+    StartupOutcome::default()
+}
+
+pub fn run_startup_file(
+    _kind: StartupKind,
+    _path: &std::path::Path,
+    _context: &Context,
+) -> StartupOutcome {
+    StartupOutcome::default()
+}
+
+pub fn run_script(
+    _script: &str,
+    _filename: &str,
+    _context: &Context,
+    _shared_key: Option<&str>,
+) -> ScriptRun {
+    ScriptRun {
+        result: Err(status_text()),
+        changes: ScriptChanges::default(),
+    }
+}
 
 pub fn available() -> bool {
     false

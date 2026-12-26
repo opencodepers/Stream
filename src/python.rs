@@ -8,6 +8,8 @@
 
 use std::cell::RefCell;
 use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use glam::Vec3;
@@ -93,6 +95,52 @@ struct Status {
 
 static STATUS: OnceLock<Status> = OnceLock::new();
 static HOU: OnceLock<Py<PyModule>> = OnceLock::new();
+static STARTUP_ENABLED: AtomicBool = AtomicBool::new(true);
+static STARTUP_WARNINGS: Mutex<Vec<StartupWarning>> = Mutex::new(Vec::new());
+
+/// Parameter writes and frame changes a script made through HOM. The app
+/// writes them back into the graph; hython keeps them in its scene.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptChanges {
+    pub params: Vec<(String, String, ParamValue)>,
+    pub frame: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScriptRun {
+    pub result: Result<(), String>,
+    pub changes: ScriptChanges,
+}
+
+#[derive(Clone, Debug)]
+pub struct StartupWarning {
+    pub summary: String,
+    pub traceback: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StartupOutcome {
+    pub warnings: Vec<StartupWarning>,
+    pub changes: ScriptChanges,
+    pub ran: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupKind {
+    PythonRc,
+    Ready,
+    UiReady,
+}
+
+impl StartupKind {
+    pub fn script_name(self) -> &'static str {
+        match self {
+            StartupKind::PythonRc => "pythonrc.py",
+            StartupKind::Ready => "ready.py",
+            StartupKind::UiReady => "uiready.py",
+        }
+    }
+}
 
 /// `hou` keeps the current geometry, node and frame in module globals, and
 /// CPython can switch to another thread between bytecodes. Without this lock
@@ -651,6 +699,264 @@ pub fn eval_expression(source: &str, frame: f32, spare: &[(String, f32)]) -> Res
             .extract::<f64>()
             .map_err(|error| format!("the expression is not a number: {error}"))
     })
+}
+
+/// Run a free-standing Python script (hython, pythonrc, ready, uiready).
+/// Parameter sets and frame changes are returned even when the script raised.
+pub fn run_script(
+    script: &str,
+    filename: &str,
+    context: &Context,
+    shared_key: Option<&str>,
+) -> ScriptRun {
+    if !available() {
+        return ScriptRun {
+            result: Err(status_text()),
+            changes: ScriptChanges::default(),
+        };
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let module = match module(py) {
+            Ok(module) => module,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(python_error(error)),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let state = match script_state(py, context) {
+            Ok(state) => state,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let key = shared_key.map(str::to_string);
+        let result = match module.call_method1("_run_script", (script, filename, state, key)) {
+            Ok(result) => result,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let status: String = match result.get_item(0).and_then(|value| value.extract()) {
+            Ok(status) => status,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let payload: String = result
+            .get_item(1)
+            .and_then(|value| value.extract())
+            .unwrap_or_else(|error| format!("{error}"));
+        let changes = result
+            .get_item(2)
+            .ok()
+            .and_then(|value| parse_changes(&value).ok())
+            .unwrap_or_default();
+        ScriptRun {
+            result: if status == "ok" { Ok(()) } else { Err(payload) },
+            changes,
+        }
+    })
+}
+
+fn script_state<'py>(py: Python<'py>, context: &Context) -> PyResult<Bound<'py, PyDict>> {
+    let state = PyDict::new(py);
+    state.set_item("pwd", context.pwd.as_str())?;
+    state.set_item("frame", context.frame as f64)?;
+    state.set_item("start", context.start as f64)?;
+    state.set_item("end", context.end as f64)?;
+    let nodes = PyDict::new(py);
+    for node in &context.nodes {
+        nodes.set_item(node.path.as_str(), node_to_py(py, node)?)?;
+    }
+    state.set_item("nodes", nodes)?;
+    Ok(state)
+}
+
+fn parse_changes(value: &Bound<'_, PyAny>) -> Result<ScriptChanges, String> {
+    let mut changes = ScriptChanges::default();
+    let table = value.cast::<PyDict>().map_err(|error| error.to_string())?;
+    for (key, item) in table.iter() {
+        let key: String = key.extract::<String>().map_err(|error| error.to_string())?;
+        if key == "frame" {
+            changes.frame = Some(item.extract::<f32>().map_err(|error| error.to_string())?);
+        } else if key == "params" {
+            let params = item.cast::<PyDict>().map_err(|error| error.to_string())?;
+            for (path, values) in params.iter() {
+                let path: String = path
+                    .extract::<String>()
+                    .map_err(|error| error.to_string())?;
+                let values = values.cast::<PyDict>().map_err(|error| error.to_string())?;
+                for (name, raw) in values.iter() {
+                    let name: String = name
+                        .extract::<String>()
+                        .map_err(|error| error.to_string())?;
+                    changes
+                        .params
+                        .push((path.clone(), name, param_from_py(&raw)?));
+                }
+            }
+        }
+    }
+    Ok(changes)
+}
+
+fn param_from_py(value: &Bound<'_, PyAny>) -> Result<ParamValue, String> {
+    if let Ok(value) = value.extract::<bool>() {
+        return Ok(ParamValue::Bool(value));
+    }
+    if let Ok(value) = value.extract::<i64>() {
+        return Ok(ParamValue::Int(value));
+    }
+    if let Ok(value) = value.extract::<f64>() {
+        return Ok(ParamValue::Float(value));
+    }
+    if let Ok(value) = value.extract::<String>() {
+        return Ok(ParamValue::Text(value));
+    }
+    if let Ok(values) = value.extract::<Vec<f64>>() {
+        if values.len() == 3 {
+            return Ok(ParamValue::Vec3([
+                values[0] as f32,
+                values[1] as f32,
+                values[2] as f32,
+            ]));
+        }
+        if values.len() == 2 {
+            return Ok(ParamValue::Vec3([values[0] as f32, 0.0, values[1] as f32]));
+        }
+    }
+    Err(format!(
+        "unsupported parameter value type: {}",
+        value.get_type()
+    ))
+}
+
+pub fn startup_scripts_enabled() -> bool {
+    STARTUP_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_startup_scripts_enabled(enabled: bool) {
+    STARTUP_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return Some(PathBuf::from(home));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE")
+        && !profile.is_empty()
+    {
+        return Some(PathBuf::from(profile));
+    }
+    let drive = std::env::var_os("HOMEDRIVE")?;
+    let path = std::env::var_os("HOMEPATH")?;
+    Some(PathBuf::from(drive).join(path))
+}
+
+/// Look up startup scripts in the user's home `.stream` folder, then in and
+/// next to the executable's folder.
+pub fn startup_script_paths(kind: StartupKind) -> Vec<PathBuf> {
+    let name = kind.script_name();
+    let mut folders = Vec::new();
+    if let Some(home) = home_dir() {
+        folders.push(home.join(".stream"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(folder) = exe.parent()
+    {
+        folders.push(folder.join(".stream"));
+        folders.push(folder.to_path_buf());
+    }
+    folders
+        .into_iter()
+        .map(|folder| folder.join(name))
+        .collect()
+}
+
+pub fn find_startup_script(kind: StartupKind) -> Option<PathBuf> {
+    startup_script_paths(kind)
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+pub fn take_startup_warnings() -> Vec<StartupWarning> {
+    let mut guard = STARTUP_WARNINGS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    std::mem::take(&mut *guard)
+}
+
+fn record_startup_warning(name: &str, traceback: String) -> StartupWarning {
+    let last = traceback
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("script failed")
+        .trim()
+        .to_string();
+    let summary = format!("{name}: {last}");
+    let warning = StartupWarning { summary, traceback };
+    STARTUP_WARNINGS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .push(warning.clone());
+    warning
+}
+
+/// Run one startup script from a specific path.
+pub fn run_startup_file(kind: StartupKind, path: &Path, context: &Context) -> StartupOutcome {
+    let name = kind.script_name();
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            let warning =
+                record_startup_warning(name, format!("could not read {}: {error}", path.display()));
+            eprintln!("warning: {}", warning.summary);
+            return StartupOutcome {
+                warnings: vec![warning],
+                changes: ScriptChanges::default(),
+                ran: true,
+            };
+        }
+    };
+    let filename = path.display().to_string();
+    let run = run_script(&source, &filename, context, Some("startup"));
+    let mut warnings = Vec::new();
+    if let Err(traceback) = run.result {
+        let warning = record_startup_warning(name, traceback);
+        eprintln!("warning: {}", warning.summary);
+        warnings.push(warning);
+    }
+    StartupOutcome {
+        warnings,
+        changes: run.changes,
+        ran: true,
+    }
+}
+
+/// Find and run the startup script for `kind`. Missing scripts are not errors.
+pub fn run_startup(kind: StartupKind, context: &Context) -> StartupOutcome {
+    if !startup_scripts_enabled() {
+        return StartupOutcome::default();
+    }
+    let Some(path) = find_startup_script(kind) else {
+        return StartupOutcome::default();
+    };
+    run_startup_file(kind, &path, context)
 }
 
 #[cfg(test)]

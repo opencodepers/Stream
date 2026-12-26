@@ -217,13 +217,13 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | Python runtime | Python 3.11 and 3.10 builds | Embedded CPython 3.12.10 through pyo3, auto-initialised, version shown at start (`src/python.rs`) | Done | - |
-| HOM API | `hou` modules for every context | Small subset: node, parm, parmTuple, geometry, frame, time, cook and display flag (`src/hou.py`, `src/python.rs`, `tests/python/`) | Done | - |
+| HOM API | `hou` modules for every context | Small subset: node lookup and `nodeType().category()`, parm read and write back to the scene, parmTuple, geometry, frame and `setFrame()`, time, playbar `playbackRange()`, cook and display flag (`src/hou.py`, `src/python.rs`, `tests/python/`) | Done | - |
 | Python SOP | Script a SOP in Python | Runs once over the input geometry, returns new geometry, traceback in the parameter pane (`src/nodes.rs`, `tests/python/`) | Done | - |
 | Python parameter expressions | Per-parameter language switch | `hou.`, `ch()`, `chs()`, `$F` and `$T` beside the old expressions; inline errors (`src/expr.rs`, `src/python.rs`) | Done | - |
-| Startup scripts | pythonrc.py, ready.py, uiready.py | None | Missing | S |
+| Startup scripts | pythonrc.py, ready.py, uiready.py | `pythonrc.py` at Python start, `ready.py` when the app is ready and `uiready.py` after the first UI frame, looked up in the user home `.stream` folder and next to the app; a traceback shows as a warning and startup continues; `--no-startup-scripts` skips them (`src/python.rs`, `src/app.rs`) | Done | - |
 | Python panels | Custom Qt panels | None | Missing | L |
 | Python viewer states | `hou.ViewerState`, handles, selectors | None | Missing | XL |
-| hython shell | Standalone Python with HOM | None | Missing | M |
+| hython shell | Standalone Python with HOM | `stream hython [--scene <path>] script.py` and `stream hython -c "<code>"` run the same embedded CPython and `hou` module with no window or GPU, exit 0 on success and 1 with a traceback on error (`src/main.rs`, `src/python.rs`) | Done | - |
 | PDG Python API | `pdg` module | None | Missing | L |
 | Houdini Engine Python | `hapi` wrapper | None | Missing | XL |
 | HScript | Documented command language | None | Missing | XL |
@@ -567,7 +567,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
 | VEX | 22 | 3 |
-| Python and expressions | 6 | 14 |
+| Python and expressions | 8 | 12 |
 | LOPs and USD | 10 | 11 |
 | COPs | 5 | 7 |
 | CHOPs | 4 | 7 |
@@ -578,9 +578,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **157** | **159** |
+| **Total** | **159** | **157** |
 
-Total rows: **316**. Done: **157**. Missing: **159**.
+Total rows: **316**. Done: **159**. Missing: **157**.
 
 The five largest gaps in plain terms:
 
@@ -597,8 +597,9 @@ The five largest gaps in plain terms:
    light and shadow shaders on the Light and Light Object nodes.
    Still missing: fur CVEX and compiled code. The VOP Network SOP still
    evaluates its graph directly, not as VEX code.
-3. Python and a small HOM subset exist, but there are no panels, viewer states,
-   PDG, Houdini Engine or HScript.
+3. Python has a small HOM subset, hython, Python SOP, parameter expressions and
+   the three startup scripts, but there are no panels, viewer states, PDG,
+   Houdini Engine or HScript.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
    solver has structural and bend constraints and pin sets, the fluid solver is
    SPH particles with a surface mesh, and the rigid solver has fractured pieces

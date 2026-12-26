@@ -42,6 +42,31 @@ class _NodeType(str):
     def name(self):
         return str(self)
 
+    def category(self):
+        kind = str(self)
+        if kind == "root":
+            return "Manager"
+        if kind == "obj":
+            return "Object"
+        for label, category in (
+            ("Dop Network", "Dop"),
+            ("Pop Network", "Pop"),
+            ("Fem Network", "Dop"),
+            ("Vop Network", "Vop"),
+            ("Chop Network", "Chop"),
+            ("Lop Network", "Lop"),
+            ("Cop Network", "Cop"),
+            ("Mat Network", "Shop"),
+            ("Top Network", "Top"),
+            ("Camera", "Object"),
+            ("Light", "Object"),
+        ):
+            if kind == label:
+                return category
+        if "SOP" in kind or kind in ("Python", "Python SOP"):
+            return "Sop"
+        return "Sop"
+
 
 class _Namespace:
     pass
@@ -403,6 +428,7 @@ class Parm:
         if isinstance(value, (list, tuple)):
             value = list(value)
         _node_data(self._path)["params"][self._name] = value
+        _dirty.setdefault(self._path, {})[self._name] = _copy_value(value)
 
     def parmTemplate(self):
         value = self.eval()
@@ -417,6 +443,12 @@ class ParmTuple:
     def __init__(self, path, name):
         self._path = path
         self._name = name
+
+    def set(self, value):
+        if isinstance(value, (list, tuple)):
+            value = list(value)
+        _node_data(self._path)["params"][self._name] = value
+        _dirty.setdefault(self._path, {})[self._name] = _copy_value(value)
 
     def name(self):
         return self._name
@@ -458,6 +490,9 @@ class Node:
 
     def type(self):
         return _NodeType(_node_data(self._path).get("kind", "unknown"))
+
+    def nodeType(self):
+        return self.type()
 
     def geometry(self):
         if self._path != _pwd:
@@ -521,8 +556,9 @@ class Playbar:
         return _frame
 
     def setFrame(self, frame):
-        global _frame
+        global _frame, _frame_dirty
         _frame = float(frame)
+        _frame_dirty = True
 
     def fps(self):
         return 24.0
@@ -531,7 +567,7 @@ class Playbar:
         return _frame / 24.0
 
     def playbackRange(self):
-        return (1.0, 120.0)
+        return (float(_start), float(_end))
 
     def __getattr__(self, name):
         raise OperationError("hou.Playbar.%s is not implemented" % name)
@@ -547,6 +583,9 @@ _frame = 1.0
 _start = 1.0
 _end = 120.0
 _spare = {}
+_dirty = {}
+_frame_dirty = False
+_script_namespaces = {}
 
 
 def _node_data(path):
@@ -592,8 +631,9 @@ def time():
 
 
 def setFrame(frame):
-    global _frame
+    global _frame, _frame_dirty
     _frame = float(frame)
+    _frame_dirty = True
 
 
 def appendSessionModule():
@@ -627,13 +667,27 @@ def parmTuple(path):
 
 
 def _begin(state):
-    global _nodes, _pwd, _geometry, _frame, _start, _end
+    global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty
     _nodes = state.get("nodes", {})
     _pwd = state.get("pwd", "/obj/python1")
     _geometry = Geometry(state.get("geometry", {}))
     _frame = float(state.get("frame", 1.0))
     _start = float(state.get("start", 1.0))
     _end = float(state.get("end", 120.0))
+    _dirty = {}
+    _frame_dirty = False
+
+
+def _take_changes():
+    global _dirty, _frame_dirty
+    changes = {
+        "params": {path: dict(params) for path, params in _dirty.items()}
+    }
+    if _frame_dirty:
+        changes["frame"] = float(_frame)
+    _dirty = {}
+    _frame_dirty = False
+    return changes
 
 
 def _finish():
@@ -651,6 +705,43 @@ def _run_sop(script, state):
     finally:
         global _geometry
         _geometry = None
+
+
+def _run_script(script, filename, state, key=None):
+    """Run pythonrc, ready, uiready or a hython script in the shared HOM."""
+    global _geometry
+    _begin(state)
+    if key is None:
+        namespace = {
+            "hou": sys.modules[__name__],
+            "__name__": "__main__",
+            "__file__": filename,
+        }
+    else:
+        namespace = _script_namespaces.setdefault(
+            key,
+            {"hou": sys.modules[__name__], "__name__": "__main__"},
+        )
+        namespace["__file__"] = filename
+    status = "ok"
+    payload = ""
+    try:
+        exec(compile(script, filename, "exec"), namespace)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            status = "error"
+            payload = "SystemExit: %r" % (exc.code,)
+    except BaseException:
+        status = "error"
+        payload = traceback.format_exc()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    changes = _take_changes()
+    _geometry = None
+    return (status, payload, changes)
 
 
 def _eval_expression(source, frame_value, spare):
