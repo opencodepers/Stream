@@ -53,6 +53,18 @@ pub struct ChopSample {
     pub rate: f32,
 }
 
+/// The pixel position inside a COP cook, used by `$X`, `$Y`, `$W`, `$H`,
+/// `$U` and `$V`, and by `@input` in a VEX Filter COP.
+#[derive(Clone, Copy, Debug)]
+pub struct CopSample {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// The original input pixel, when the node is a VEX Filter.
+    pub input: Option<[f32; 4]>,
+}
+
 /// Values supplied to one run: the playhead and named channels for `ch()`.
 #[derive(Clone, Debug, Default)]
 pub struct RunContext {
@@ -61,6 +73,8 @@ pub struct RunContext {
     pub channels: Vec<(String, f64)>,
     /// Present only in a CHOP cook.
     pub chop: Option<ChopSample>,
+    /// Present only in a COP cook.
+    pub cop: Option<CopSample>,
 }
 
 /// A declared VEX type.
@@ -416,6 +430,11 @@ fn current_frame() -> f32 {
     FRAME.with(|slot| slot.get())
 }
 
+/// The time in seconds at the current frame, used by `$T` in a COP cook.
+pub fn current_time() -> f32 {
+    current_frame() / 24.0
+}
+
 fn current_channels() -> Vec<(String, f64)> {
     CHANNELS.with(|slot| slot.borrow().clone())
 }
@@ -433,6 +452,7 @@ pub fn run_mode(
         time: frame / 24.0,
         channels: current_channels(),
         chop: None,
+        cop: None,
     };
     let result = run_with(source, geometry, mode, &context);
     match &result {
@@ -453,6 +473,25 @@ pub struct ChopRun<'a> {
 }
 
 // `node` names the snippet in errors; the CHOP runner sets it to VEX CHOP.
+
+/// Run a VEX COP snippet over every pixel. With no input pixels this is a VEX
+/// Generator; with input pixels it is a VEX Filter. Each pixel starts with its
+/// input colour and alpha in `@Cd` and `@A`, and the filter also exposes the
+/// original input pixel in `@input`. The result is one RGBA pixel per input,
+/// row major, and a failed snippet returns no pixels so the input is unchanged.
+pub fn run_cop(
+    source: &str,
+    width: u32,
+    height: u32,
+    input: Option<&[[f32; 4]]>,
+    time: f32,
+    node: &str,
+) -> Result<Vec<[f32; 4]>, VexError> {
+    let width = width.max(1);
+    let height = height.max(1);
+    let program = compile_cached(source)?;
+    eval::run_cop_program(&program, width, height, input, time, node)
+}
 
 fn chop_compile_error(error: VexError, offset: usize) -> VexError {
     match error {

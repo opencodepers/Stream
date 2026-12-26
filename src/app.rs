@@ -4273,6 +4273,8 @@ impl App {
                 | "fem"
                 | "vop"
                 | "vex-chops"
+                | "vex-cops"
+                | "vex-cops-generator"
                 | "chop"
                 | "lop"
                 | "cop"
@@ -4284,7 +4286,15 @@ impl App {
         let mut app = Self::base();
         // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
         // its own, so the table and the node parameters are both in view.
-        app.docs_shot = !matches!(what, "pop-wrangle" | "pop-vop" | "vex-dops" | "vex-chops");
+        app.docs_shot = !matches!(
+            what,
+            "pop-wrangle"
+                | "pop-vop"
+                | "vex-dops"
+                | "vex-chops"
+                | "vex-cops"
+                | "vex-cops-generator"
+        );
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
             start: 1.0,
@@ -4803,6 +4813,74 @@ impl App {
                 app.selected = Some(clay);
                 Some(Pane::LopNetwork)
             }
+            "vex-cops" | "vex-cops-generator" => {
+                // A VEX Generator makes a gradient and a VEX Filter refines it.
+                // The selected node's order picks which snippet the pane shows.
+                use crate::cop::{CopNode, Graph as CopGraph};
+                let generator = CopNode {
+                    id: 1,
+                    kind: "VEX Generator".to_string(),
+                    name: "gen".to_string(),
+                    inputs: vec![],
+                    values: vec![],
+                    text: "float w = 0.5 + 0.5 * sin($U * 8.0 + $T * 6.2832); @Cd = { $U, $V, w };"
+                        .to_string(),
+                };
+                let filter = CopNode {
+                    id: 2,
+                    kind: "VEX Filter".to_string(),
+                    name: "filter".to_string(),
+                    inputs: vec![Some(1)],
+                    values: vec![],
+                    text: "vector s = @input; @Cd = s * 0.5 + @Cd * 0.25 + { 0.2, 0.1, 0.0 }; @A = 0.9;"
+                        .to_string(),
+                };
+                let nodes = if what == "vex-cops-generator" {
+                    vec![generator, filter]
+                } else {
+                    vec![filter, generator]
+                };
+                let cop_graph = CopGraph {
+                    nodes,
+                    output: Some(2),
+                };
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
+                let plate = docs_add(&mut app.graph, "plate", NodeKind::CopNetwork, [250.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    plate,
+                    crate::cop::P_NAME,
+                    Value::Text("vex".to_string()),
+                );
+                docs_set(&mut app.graph, plate, crate::cop::P_WIDTH, Value::Int(256));
+                docs_set(&mut app.graph, plate, crate::cop::P_HEIGHT, Value::Int(192));
+                docs_set(
+                    &mut app.graph,
+                    plate,
+                    crate::cop::P_GRAPH,
+                    Value::Text(cop_graph.to_text()),
+                );
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.16, 0.46, 0.66)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.96, 0.7, 0.36)),
+                );
+                docs_connect(&mut app.graph, ring, plate);
+                docs_connect(&mut app.graph, plate, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(plate);
+                Some(Pane::CopNetwork)
+            }
             "cop" => {
                 // The COP preview is the picture; the paint node gives the viewport colour.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
@@ -5148,7 +5226,7 @@ impl App {
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),
             "lop" => Some(Pane::LopNetwork),
-            "cop" => Some(Pane::CopNetwork),
+            "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
             "mat" => Some(Pane::MatNetwork),
             "top" => Some(Pane::TopNetwork),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),

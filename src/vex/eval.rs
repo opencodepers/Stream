@@ -124,6 +124,106 @@ pub(super) fn run_program(
     Ok(interp.out)
 }
 
+/// Run one compiled COP program over every pixel. Each pixel gets a one point
+/// geometry so `@Cd` and `@A` use the normal VEX attribute path; `@input` is
+/// read from the COP sample instead. Pixels are collected only after every
+/// sample succeeds, so a runtime error leaves the caller's input untouched.
+pub(super) fn run_cop_program(
+    program: &Program,
+    width: u32,
+    height: u32,
+    input: Option<&[[f32; 4]]>,
+    time: f32,
+    node: &str,
+) -> Result<Vec<[f32; 4]>, VexError> {
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let index = y as usize * width as usize + x as usize;
+            let source = input
+                .and_then(|pixels| pixels.get(index).copied())
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let mut geometry = Geometry::default();
+            geometry.positions.push(Vec3::ZERO);
+            geometry
+                .colors
+                .push(Vec3::new(source[0], source[1], source[2]));
+            geometry
+                .attributes
+                .floats
+                .insert("A".to_string(), vec![source[3]]);
+            let bindings = bind_names(&program.attrs, &geometry, RunMode::Points);
+            let mut interp = Interp {
+                input: &geometry,
+                out: geometry.clone(),
+                mode: RunMode::Points,
+                elem: 0,
+                context: RunContext {
+                    frame: time * 24.0,
+                    time,
+                    channels: Vec::new(),
+                    chop: None,
+                    cop: Some(super::CopSample {
+                        x,
+                        y,
+                        width,
+                        height,
+                        input: input.map(|_| source),
+                    }),
+                },
+                node: node.to_string(),
+                bindings,
+                functions: &program.functions,
+                structs: &program.structs,
+                scopes: vec![HashMap::new()],
+                depth: 0,
+                iterations: 0,
+                rand_state: 0x9E37_79B9_7F4A_7C15,
+            };
+            // The geometry has one point, so the interpreter works on element
+            // 0; a runtime error still names the pixel that failed.
+            let flow = match interp.exec_block(&program.statements) {
+                Ok(flow) => flow,
+                Err(VexError::Runtime {
+                    message,
+                    node: name,
+                    ..
+                }) => {
+                    return Err(VexError::Runtime {
+                        message,
+                        node: name,
+                        element: Some(index),
+                    });
+                }
+                Err(other) => return Err(other),
+            };
+            match flow {
+                Flow::Normal | Flow::Return(_) => {}
+                Flow::Break | Flow::Continue => {
+                    return Err(VexError::Runtime {
+                        message: "break or continue outside a loop".to_string(),
+                        node: node.to_string(),
+                        element: Some(index),
+                    });
+                }
+            }
+            let color = interp.out.colors.first().copied().unwrap_or(Vec3::ZERO);
+            let alpha = interp
+                .out
+                .attributes
+                .floats
+                .get("A")
+                .and_then(|column| column.first())
+                .copied()
+                .unwrap_or(1.0);
+            pixels.push([color.x, color.y, color.z, alpha]);
+        }
+    }
+    Ok(pixels)
+}
+
 fn is_channel_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
@@ -185,6 +285,7 @@ pub(super) fn run_chop_program(
                 count,
                 rate: settings.rate,
             }),
+            cop: None,
         };
         interp.elem = sample;
         interp.iterations = 0;
@@ -627,11 +728,44 @@ impl<'a> Interp<'a> {
                         .chop
                         .map(|sample| Value::Float(sample.count as f64))
                         .ok_or_else(|| self.rt("$NC is only available in a CHOP")),
-                    "$V" => self
+                    "$V" => {
+                        if let Some(cop) = self.context.cop {
+                            let span = cop.height.saturating_sub(1).max(1);
+                            return Ok(Value::Float(cop.y as f64 / span as f64));
+                        }
+                        self.context
+                            .chop
+                            .map(|sample| Value::Float(sample.rate as f64))
+                            .ok_or_else(|| self.rt("$V is only available in a CHOP"))
+                    }
+                    "$X" => self
                         .context
-                        .chop
-                        .map(|sample| Value::Float(sample.rate as f64))
-                        .ok_or_else(|| self.rt("$V is only available in a CHOP")),
+                        .cop
+                        .map(|cop| Value::Float(cop.x as f64))
+                        .ok_or_else(|| self.rt("$X is only available in a COP")),
+                    "$Y" => self
+                        .context
+                        .cop
+                        .map(|cop| Value::Float(cop.y as f64))
+                        .ok_or_else(|| self.rt("$Y is only available in a COP")),
+                    "$W" => self
+                        .context
+                        .cop
+                        .map(|cop| Value::Float(cop.width as f64))
+                        .ok_or_else(|| self.rt("$W is only available in a COP")),
+                    "$H" => self
+                        .context
+                        .cop
+                        .map(|cop| Value::Float(cop.height as f64))
+                        .ok_or_else(|| self.rt("$H is only available in a COP")),
+                    "$U" => self
+                        .context
+                        .cop
+                        .map(|cop| {
+                            let span = cop.width.saturating_sub(1).max(1);
+                            Value::Float(cop.x as f64 / span as f64)
+                        })
+                        .ok_or_else(|| self.rt("$U is only available in a COP")),
                     other if other.starts_with('$') => {
                         let channel = &other[1..];
                         self.context
@@ -853,6 +987,18 @@ impl<'a> Interp<'a> {
             .bindings
             .get(index as usize)
             .ok_or_else(|| self.rt("bad attribute reference"))?;
+        if let Binding::Custom(_, name, _) = binding {
+            if name == "input" && self.context.cop.is_some() {
+                let pixel = self
+                    .context
+                    .cop
+                    .and_then(|cop| cop.input)
+                    .ok_or_else(|| self.rt("@input is only available in a VEX Filter COP"))?;
+                return Ok(Value::Vec4(Vec4::new(
+                    pixel[0], pixel[1], pixel[2], pixel[3],
+                )));
+            }
+        }
         let element = self.elem;
         match binding {
             Binding::P => self.point_position(element).map(Value::Vec3),
@@ -968,6 +1114,11 @@ impl<'a> Interp<'a> {
             .get(index as usize)
             .cloned()
             .ok_or_else(|| self.rt("bad attribute reference"))?;
+        if let Binding::Custom(_, name, _) = &binding {
+            if name == "input" && self.context.cop.is_some() {
+                return Err(self.rt("@input is read-only"));
+            }
+        }
         let element = self.elem;
         match binding {
             Binding::P => {

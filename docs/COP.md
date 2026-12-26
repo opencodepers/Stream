@@ -75,6 +75,8 @@ the first input does not have.
 | Switch | a, b | Input | Passes one input |
 | Merge | a, b, c, d | none | Takes the planes a later input has and an earlier one does not |
 | Subnet | input | Nested graph | Runs a nested COP graph on its input |
+| VEX Generator | none | VEXpression | Runs VEX once per pixel to set `@Cd` and `@A` and makes a new RGBA float image at the cook size |
+| VEX Filter | input | VEXpression | Runs VEX once per pixel to read and write `@Cd` and `@A`, with the original pixel in read-only `@input`; keeps the input resolution and extra planes |
 
 Every node does real work on real samples: a node whose input is missing is an
 error, and a wire that would close a loop is reported instead of cooked.
@@ -96,6 +98,44 @@ error, and a wire that would close a loop is reported instead of cooked.
   it lands between.
 - **Resize** maps output pixel `x` to source `(x + 0.5) * in / out - 0.5`.
 
+## VEX Generator and VEX Filter
+
+Both VEX nodes use the shared VEX interpreter and one `VEXpression` field. They
+run once per pixel:
+
+- **VEX Generator** makes an RGBA `Float` picture at the network Width and
+  Height. `@Cd` starts at `{0, 0, 0}` and `@A` starts at `1`. The snippet sets
+  `@Cd` (red, green, blue) and `@A` (alpha).
+- **VEX Filter** takes its input image at the input's resolution. `@Cd` and
+  `@A` start with that pixel's colour and alpha, and the snippet reads and
+  writes them to make the result. `@input` holds the original pixel as a
+  read-only `vector4` (red, green, blue, alpha), so the snippet can keep the
+  source after changing `@Cd`. Planes other than R, G, B and A pass through
+  unchanged.
+
+The available variables are `$X`, `$Y` (pixel column and row, top row first),
+`$W`, `$H` (image width and height), `$U = $X / ($W - 1)`, `$V = $Y / ($H - 1)`
+and `$T` (scene frame / 24 seconds).
+
+```vex
+// VEX Generator
+float w = 0.5 + 0.5 * sin($U * 8.0 + $T * 6.2832);
+@Cd = { $U, $V, w };
+@A = 1.0;
+```
+
+```vex
+// VEX Filter
+vector src = @input;
+@Cd = src * 0.6 + @Cd * 0.25 + { 0.15, 0.05, 0.0 };
+@A = @A * 0.9;
+```
+
+A bad snippet leaves the input image unchanged. The COP pane shows `No error`
+or the error line under the selected VEX node, and an error also appears above
+the preview (`pixel (x, y): <message>` for a runtime error, `line L, column C:
+<message>` for a compile error). Both nodes save and reload with the scene.
+
 ## What the PNG reader and writer cover
 
 - **Written:** 8-bit RGBA PNG, deflate stored blocks, one file per node.
@@ -113,11 +153,12 @@ error, and a wire that would close a loop is reported instead of cooked.
   A and any extra plane;
 - every plane's min, max and mean, and the files a ROP node wrote;
 - the node list with its wires, the selected node's name, path, values and
-  inputs, an add node menu and the output node.
+  inputs, VEXpression and a `No error` or error line for a VEX node, an add node
+  menu and the output node.
 
 ## Tests
 
-Twelve tests, and 22 scenario files in `tests/cop/`. The scenario runner reads
+Sixteen tests, and 23 scenario files in `tests/cop/`. The scenario runner reads
 every file, cooks the graph in it, and compares samples with hand numbers.
 
 | File | Proves |
@@ -134,12 +175,14 @@ every file, cooks the graph in it, and compares samples with hand numbers.
 | `color_correct.json` | brightness, contrast and gamma give the hand numbers, and alpha is untouched |
 | `file.json` | a `File` node reads a real PNG, so 255 becomes 1.0 |
 | `png_round_trip.json` | a ROP writes a PNG, a `File` node reads it, and every sample comes back within half a level |
+| `vex_cops.json` | a VEX Generator and a VEX Filter match hand numbers for `$U`, `$V`, `$X`, `$Y`, `$W`, `$H`, `@Cd`, `@A` and `@input` |
 | `cycle_error.json`, `unknown_node.json` | a loop is reported, and an unknown node is named |
 
 The unit tests in `src/cop.rs` check the same arithmetic directly: the kernel
 weights of a blur of one interior pixel, the four composite operations, the ramp
-ends, the half pixel transform, the PNG round trip, and that every node kind
-cooks a non-empty picture.
+ends, the half pixel transform, the PNG round trip, the VEX pixel variables,
+filter input and output, a bad VEX snippet leaving the input unchanged, the VEX
+scene round trip, and that every node kind cooks a non-empty picture.
 
 ## Measured numbers
 
@@ -174,7 +217,7 @@ on one thread with no vectorisation beyond what the compiler finds.
 - No keyer, no LUT, no HSV, no level, no clamp or fit, no sharpen, no defocus,
   no dilate or erode, no convolve, no pattern or shape, no text, no sprite, no
   texture, no warp or corner pin, no lens distort, no denoise, no tile or
-  environment node, no COP VEX, no ONNX.
+  environment node, no ONNX.
 - No slap comp: the Composite View pane is still a placeholder.
 - Only 8-bit PNG, no EXR, no image sequence and no frame substitution.
 - No render delegate and no Hydra or Karma hand off.

@@ -194,7 +194,7 @@ tests in `src/vex/tests.rs`.
 | VEX in POPs | POP Wrangle and VOP | A POP Wrangle node runs a VEX snippet over particles with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`; a POP VOP node holds a JSON graph with P, v, N, Cd, age, life and mass input nodes, Math, Noise, Mix and Ramp nodes and output nodes for P, v, N and Cd. The VOP graph compiles to VEX and runs through the same particle path as the Wrangle, with the same result and the same error text. Both have a group filter (`src/pop.rs`, `src/pop_vop.rs`, `docs/POP.md`) | Done | - |
 | VEX in DOPs | Geometry and gas field wrangles | A VEX Microsolver in the DOP chain runs once per step, after the object solvers, over points or primitives (volumes are selectable but report that the solver has no volume data yet). It exposes `@P`, `@v`, `@mass`, `@orient` (Euler radians), `@w`, `@force` and the object's field attributes such as `ripple`, `wave_velocity`, `wire_tension` and `dop_prev` for read and write, with a group filter (All, Rigid, Wire, Ripple, Static). A force written on one step is applied by the rigid solver on the next step; edits go back to the object and field values reach the next step. Compile and runtime errors leave the whole step unchanged and are shown in the DOP pane with the step number. The microsolver is a normal chain node and saves with the scene (`src/dop.rs`, `src/panes.rs`, `docs/DOP.md`, `docs/VEX.md`, `docs/shots/vex-dops/`) | Done | - |
 | VEX in CHOPs | VEX CHOP | A VEX CHOP node runs a channel declaration line and `VEXpression` once per sample over the network range with `$T`, `$FF`, `$C`, `$NC` and `$V`, reading optional input channels by name (or `$name` / `ch("name")`) and modifying, adding to or replacing them; errors are shown in the CHOP pane as `No error` or `sample N: <message>` and leave the input channels unchanged (`src/chop.rs`, `src/vex/`, `src/panes.rs`, `docs/VEX.md`, `docs/CHOP.md`, `docs/shots/vex-chops/`) | Done | - |
-| VEX in COPs | VEX generator and filter | Missing: there is no VEX generator or VEX filter COP, and the COP Network has no VEX code path | Missing | L |
+| VEX in COPs | VEX generator and filter | VEX Generator makes an RGBA float image from a snippet at the network cook size, and VEX Filter runs a snippet once per pixel on an input image. Both use the shared VEX interpreter with `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`; the generator sets `@Cd` and `@A`, and the filter reads and writes `@Cd` and `@A` and reads the original pixel in `@input` (vector4 RGBA, read-only). Errors show in the COP pane as `No error` or the error text and leave the input image unchanged. Both nodes are normal COP chain nodes and save with the scene (`src/cop.rs`, `src/vex/`, `src/panes.rs`, `docs/VEX.md`, `docs/COP.md`, `docs/shots/vex-cops/`) | Done | - |
 | CVEX context | Snippet and fur CVEX | Missing: there is no CVEX snippet context, no CVEX runner and no fur CVEX | Missing | L |
 | VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
 | VOP node library | About 500 VOP and VEX nodes | 18 VOP SOP nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos, Pow) evaluated directly, and 15 POP VOP nodes (P, v, N, Cd, age, life, mass, Math, Noise, Mix, Ramp, Output P, Output v, Output N, Output Cd) compiled to VEX. No wrangle, texture, geometry, volume or shading VOP, no subnetwork, and the VOP SOP graph does not compile to VEX (`src/vop.rs`, `src/pop_vop.rs`) | Missing | XL |
@@ -272,12 +272,12 @@ with its own layer and prim model (`src/lop.rs`), a stage exporter
 Houdini 20.5 has the legacy COP2 network and the new GPU Copernicus COP
 (beta in 20.5, production work continued in 21). Stream has a COP Network SOP
 node with an image model of its own (`src/cop.rs`): a picture is a resolution, a
-sample depth and a list of planes of float samples, and 14 nodes filter it on the
-CPU. The Composite View pane is still an empty placeholder.
+sample depth and a list of planes of float samples, and 16 nodes make or filter
+it on the CPU, including VEX Generator and VEX Filter. The Composite View pane is still an empty placeholder.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| COP network context | Node graph for 2D/3D image layers | One COP Network SOP node holding an ordered graph of 14 image operators: an image has a resolution, an 8-bit or 32-bit float depth and a list of planes, each a float sample per pixel, and the graph cooks it (`src/cop.rs`, `tests/cop/*.json`, `docs/COP.md`) | Done | - |
+| COP network context | Node graph for 2D/3D image layers | One COP Network SOP node holding an ordered graph of 16 image operators: an image has a resolution, an 8-bit or 32-bit float depth and a list of planes, each a float sample per pixel, and the graph cooks it (`src/cop.rs`, `tests/cop/*.json`, `docs/COP.md`) | Done | - |
 | Copernicus COP | GPU, 2D+3D, ONNX, slap comp | None | Missing | XL |
 | Compositing operators | Over, merge, color correct, blur, key | Composite with Over, Add, Multiply and Screen and a straight alpha; Color Correct with brightness, contrast, gamma and saturation; a separable Gaussian Blur with a radius in pixels; Transform 2D, Crop, Resize, Merge, Switch and Subnet. No keyer (`src/cop.rs`, `tests/cop/composite_*.json`, `blur_pixel.json`, `color_correct.json`, `transform_half.json`) | Done | - |
 | 2D layers and extra planes | Layer types with depth and geometry | An image holds R, G, B, A and any further plane a node adds, so `depth` and `mask` travel through a filter and a Merge; no 3D layer, no geometry and no layer stack with its own transform (`src/cop.rs`, `tests/cop/merge_planes.json`) | Done | - |
@@ -285,7 +285,7 @@ CPU. The Composite View pane is still an empty placeholder.
 | GPU rasterizer | Vulkan geometry rasterizer | None | Missing | L |
 | ONNX inference | ML nodes in Copernicus | None | Missing | L |
 | Slap comp viewer | Compare renders beside the viewport | None | Missing | M |
-| COP VEX | VEX generator and filter | None | Missing | L |
+| COP VEX | VEX generator and filter | A VEX Generator COP and a VEX Filter COP run one shared VEX snippet per pixel with `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`; `@Cd` and `@A` are writable and the filter also reads the original pixel as `@input`; errors show in the COP pane and leave the input image unchanged (`src/cop.rs`, `src/vex/`, `tests/cop/vex_cops.json`, `docs/VEX.md`, `docs/shots/vex-cops/`) | Done | - |
 | PNG image input and output | EXR and other image input/output | A File node reads an 8-bit PNG (grey, RGB and their alpha forms, every filter type) and a ROP File Output node writes one; writing then reading gives the samples back within half a level (`src/png.rs`, `src/cop.rs`, `tests/cop/file.json`, `png_round_trip.json`) | Done | - |
 | EXR, 16-bit and image sequences | Half float and float EXR, 16-bit PNG, `$F` sequences | None: 8-bit PNG only, one file, no frame substitution | Missing | M |
 | Composite View pane | Working viewer | Placeholder empty state | Missing | M |
@@ -564,10 +564,10 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
-| VEX | 18 | 6 |
+| VEX | 19 | 5 |
 | Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
-| COPs | 4 | 8 |
+| COPs | 5 | 7 |
 | CHOPs | 4 | 7 |
 | TOPs and the farm | 6 | 10 |
 | Materials and shaders | 7 | 18 |
@@ -576,9 +576,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **151** | **164** |
+| **Total** | **153** | **162** |
 
-Total rows: **315**. Done: **151**. Missing: **164**.
+Total rows: **315**. Done: **153**. Missing: **162**.
 
 The five largest gaps in plain terms:
 
@@ -590,8 +590,8 @@ The five largest gaps in plain terms:
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, plus
    POP Wrangle, a POP VOP network that compiles to VEX, a VEX Microsolver
-   in the DOP chain and a VEX CHOP. Still missing: VEX for COPs and CVEX,
-   compiled code and shaders. The VOP Network SOP still evaluates its graph directly, not as
+   in the DOP chain, a VEX CHOP and VEX Generator and Filter COPs. Still missing:
+   CVEX, compiled code and shaders. The VOP Network SOP still evaluates its graph directly, not as
    VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.

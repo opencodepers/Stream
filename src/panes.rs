@@ -6005,15 +6005,21 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut current = node.text.clone();
+                                let vex = matches!(
+                                    kind,
+                                    cop::CopKind::VexGenerator | cop::CopKind::VexFilter
+                                );
                                 let hint = if kind == cop::CopKind::Subnet {
                                     "a nested COP graph in JSON"
+                                } else if vex {
+                                    "a VEX snippet, for example @Cd = { $U, $V, 0.5 };"
                                 } else {
                                     "a .png path"
                                 };
                                 if ui
                                     .add(
                                         egui::TextEdit::singleline(&mut current)
-                                            .desired_width(200.0)
+                                            .desired_width(if vex { 660.0 } else { 200.0 })
                                             .hint_text(hint)
                                             .font(theme::body_small()),
                                     )
@@ -6022,6 +6028,16 @@ impl PaneViewer<'_> {
                                     text = Some(current);
                                 }
                             });
+                            if matches!(kind, cop::CopKind::VexGenerator | cop::CopKind::VexFilter)
+                            {
+                                let (line, color) = match cop::last_vex_error() {
+                                    Some(error) => (error, theme::down()),
+                                    None => ("No error".to_string(), theme::text_muted()),
+                                };
+                                ui.label(
+                                    RichText::new(line).font(theme::body_small()).color(color),
+                                );
+                            }
                         }
                         let names = kind.input_names();
                         for slot in 0..names.len() {

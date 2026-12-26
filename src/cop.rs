@@ -51,8 +51,11 @@
 //!
 //! Only 8-bit PNG is read and written. There is no `.exr`, no `.rat`, no 16-bit
 //! PNG, no palette PNG, no interlaced PNG and no image sequence (`foo.$F4.png`).
-//! There is no GPU, no ONNX, no VEX, no 3D layer, no keyer, no LUT and no
-//! render delegate; see `docs/COP.md`.
+//! - `VEX Generator` and `VEX Filter` run the shared VEX interpreter once per
+//!   pixel with `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`.
+//!
+//! There is no GPU, no ONNX, no 3D layer, no keyer, no LUT and no render
+//! delegate; see `docs/COP.md`.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -314,10 +317,12 @@ pub enum CopKind {
     Switch,
     Merge,
     Subnet,
+    VexGenerator,
+    VexFilter,
 }
 
 impl CopKind {
-    pub const ALL: [CopKind; 14] = [
+    pub const ALL: [CopKind; 16] = [
         CopKind::Constant,
         CopKind::Ramp,
         CopKind::Noise,
@@ -332,6 +337,8 @@ impl CopKind {
         CopKind::Switch,
         CopKind::Merge,
         CopKind::Subnet,
+        CopKind::VexGenerator,
+        CopKind::VexFilter,
     ];
 
     pub fn name(self) -> &'static str {
@@ -350,6 +357,8 @@ impl CopKind {
             CopKind::Switch => "Switch",
             CopKind::Merge => "Merge",
             CopKind::Subnet => "Subnet",
+            CopKind::VexGenerator => "VEX Generator",
+            CopKind::VexFilter => "VEX Filter",
         }
     }
 
@@ -366,7 +375,11 @@ impl CopKind {
 
     pub fn input_names(self) -> &'static [&'static str] {
         match self {
-            CopKind::Constant | CopKind::Ramp | CopKind::Noise | CopKind::File => &[],
+            CopKind::Constant
+            | CopKind::Ramp
+            | CopKind::Noise
+            | CopKind::File
+            | CopKind::VexGenerator => &[],
             CopKind::Composite => &["bg", "fg"],
             CopKind::Switch => &["a", "b"],
             CopKind::Merge => &["a", "b", "c", "d"],
@@ -395,7 +408,9 @@ impl CopKind {
             CopKind::Crop => vec![0.0, 0.0, 0.0, 0.0],
             CopKind::Resize => vec![512.0, 512.0],
             CopKind::Switch => vec![0.0],
-            CopKind::Merge | CopKind::Subnet => Vec::new(),
+            CopKind::Merge | CopKind::Subnet | CopKind::VexGenerator | CopKind::VexFilter => {
+                Vec::new()
+            }
         }
     }
 
@@ -413,7 +428,12 @@ impl CopKind {
                 "To B",
             ],
             CopKind::Noise => &["Amplitude", "Frequency", "Seed", "Type"],
-            CopKind::File | CopKind::RopFileOutput | CopKind::Merge | CopKind::Subnet => &[],
+            CopKind::File
+            | CopKind::RopFileOutput
+            | CopKind::Merge
+            | CopKind::Subnet
+            | CopKind::VexGenerator
+            | CopKind::VexFilter => &[],
             CopKind::ColorCorrect => &["Brightness", "Contrast", "Gamma", "Saturation"],
             CopKind::Blur => &["Radius (px)"],
             CopKind::Composite => &["Operation", "Opacity"],
@@ -442,6 +462,7 @@ impl CopKind {
         match self {
             CopKind::File | CopKind::RopFileOutput => Some("Path"),
             CopKind::Subnet => Some("Nested graph"),
+            CopKind::VexGenerator | CopKind::VexFilter => Some("VEXpression"),
             _ => None,
         }
     }
@@ -463,6 +484,8 @@ impl CopKind {
             CopKind::Switch => "switch",
             CopKind::Merge => "merge",
             CopKind::Subnet => "subnet",
+            CopKind::VexGenerator => "vexgen",
+            CopKind::VexFilter => "vexfilter",
         }
     }
 }
@@ -603,7 +626,11 @@ impl Graph {
             name: String::new(),
             inputs: vec![None; kind.input_names().len()],
             values: kind.defaults(),
-            text: String::new(),
+            text: match kind {
+                CopKind::VexGenerator => "@Cd = { $U, $V, 0.5 }; @A = 1.0;".to_string(),
+                CopKind::VexFilter => "@Cd = @Cd * 0.5; @A = @A * 0.5;".to_string(),
+                _ => String::new(),
+            },
         };
         if let Some(previous) = self.nodes.last().map(|node| node.id) {
             for slot in 0..node.inputs.len() {
@@ -820,6 +847,7 @@ thread_local! {
     static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static LAST_IMAGE: RefCell<Option<Image>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_VEX_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub fn last_report() -> Option<Report> {
@@ -832,6 +860,19 @@ pub fn last_image() -> Option<Image> {
 
 pub fn last_error() -> Option<String> {
     LAST_ERROR.with(|error| error.borrow().clone())
+}
+
+/// The last VEX COP error, or `None` when the last snippet ran cleanly.
+pub fn last_vex_error() -> Option<String> {
+    LAST_VEX_ERROR.with(|error| error.borrow().clone())
+}
+
+fn record_vex_error(message: &str) {
+    LAST_VEX_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
+}
+
+fn clear_vex_error() {
+    LAST_VEX_ERROR.with(|slot| *slot.borrow_mut() = None);
 }
 
 fn plane_stats(image: &Image) -> Vec<PlaneReport> {
@@ -862,6 +903,7 @@ fn plane_stats(image: &Image) -> Vec<PlaneReport> {
 
 /// Cook a graph at a size.
 pub fn run(graph: &Graph, settings: &Settings) -> Result<(Image, Report), String> {
+    clear_vex_error();
     let program = graph.compile()?;
     let started = Instant::now();
     let mut writes = Vec::new();
@@ -1179,6 +1221,19 @@ fn eval_step(
             }
             merged.ok_or_else(|| format!("COP node {} (Merge) has no input", step.id))
         }
+        CopKind::VexGenerator | CopKind::VexFilter => {
+            match eval_vex_cop(step, inputs, settings, base) {
+                Ok(image) => Ok(image),
+                Err(error) => {
+                    record_vex_error(&error);
+                    Err(format!(
+                        "COP node {} ({}): {error}",
+                        step.id,
+                        step.kind.name()
+                    ))
+                }
+            }
+        }
         CopKind::Subnet => {
             if depth >= 8 {
                 return Err("COP Network nests Subnets too deeply".to_string());
@@ -1197,6 +1252,83 @@ fn eval_step(
             let picture = input_or(inputs, 0, base);
             run_program(&program, settings, picture, depth + 1, writes)
         }
+    }
+}
+
+/// Run one VEX COP step. The generator makes a new picture at the cook size;
+/// the filter keeps its input resolution and every extra plane. A failed
+/// snippet returns an error and no picture, so the input image stays unchanged.
+fn eval_vex_cop(
+    step: &Step,
+    inputs: &[Option<&Image>],
+    settings: &Settings,
+    base: Option<&Image>,
+) -> Result<Image, String> {
+    let filter = step.kind == CopKind::VexFilter;
+    let source = if filter {
+        Some(input_or(inputs, 0, base).ok_or_else(|| "has no image on its input".to_string())?)
+    } else {
+        None
+    };
+    let (width, height) = match source {
+        Some(image) => (image.width, image.height),
+        None => (settings.width, settings.height),
+    };
+    let input_pixels: Option<Vec<[f32; 4]>> = source.map(|image| {
+        let mut pixels = Vec::with_capacity(image.pixels());
+        for y in 0..image.height {
+            for x in 0..image.width {
+                pixels.push(image.color(x, y));
+            }
+        }
+        pixels
+    });
+    let node = if filter {
+        "VEX Filter"
+    } else {
+        "VEX Generator"
+    };
+    let output = crate::vex::run_cop(
+        &step.text,
+        width,
+        height,
+        input_pixels.as_deref(),
+        crate::vex::current_time(),
+        node,
+    )
+    .map_err(|error| cop_vex_error(error, width))?;
+    let mut image = match source {
+        Some(input) => input.clone(),
+        None => Image::new(width, height, Depth::Float),
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = output
+                .get(y as usize * width as usize + x as usize)
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            for (index, name) in ["R", "G", "B", "A"].iter().enumerate() {
+                if image.has_plane(name) {
+                    image.set(name, x, y, pixel[index]);
+                }
+            }
+        }
+    }
+    Ok(image)
+}
+
+fn cop_vex_error(error: crate::vex::VexError, width: u32) -> String {
+    match error {
+        crate::vex::VexError::Runtime {
+            message,
+            element: Some(index),
+            ..
+        } => format!(
+            "pixel ({}, {}): {message}",
+            index % width.max(1) as usize,
+            index / width.max(1) as usize
+        ),
+        other => other.to_string(),
     }
 }
 
@@ -1752,6 +1884,232 @@ mod tests {
         let resized = small.resampled(2, 2);
         assert_eq!((resized.width, resized.height), (2, 2));
         assert_eq!(resized.at("G", 1, 1), Some(0.25));
+    }
+
+    fn vex_node(id: u32, kind: CopKind, inputs: Vec<Option<u32>>, text: &str) -> CopNode {
+        let mut node = node(id, kind, inputs, vec![]);
+        node.text = text.to_string();
+        node
+    }
+
+    #[test]
+    fn a_vex_generator_makes_pixels_from_cop_variables() {
+        crate::vex::set_frame(48.0);
+        let graph = Graph {
+            nodes: vec![vex_node(
+                1,
+                CopKind::VexGenerator,
+                vec![],
+                "@Cd = { $U, $V, ($X + $Y) / ($W + $H) }; @A = $T * 0.25;",
+            )],
+            output: Some(1),
+        };
+        let (image, report) = run(&graph, &settings(4, 2)).unwrap();
+        assert_eq!((image.width, image.height), (4, 2));
+        assert_eq!(image.plane_names(), vec!["R", "G", "B", "A"]);
+        assert_eq!(image.depth, Depth::Float);
+        // U = x / (W - 1), V = y / (H - 1), and $T = frame / 24 = 2.
+        let corner = image.color(3, 1);
+        assert!((corner[0] - 1.0).abs() < 1e-6);
+        assert!((corner[1] - 1.0).abs() < 1e-6);
+        assert!((corner[2] - 4.0 / 6.0).abs() < 1e-6);
+        assert!((corner[3] - 0.5).abs() < 1e-6);
+        let middle = image.color(1, 0);
+        assert!((middle[0] - 1.0 / 3.0).abs() < 1e-6);
+        assert!((middle[1] - 0.0).abs() < 1e-6);
+        assert!((middle[2] - 1.0 / 6.0).abs() < 1e-6);
+        assert_eq!(report.planes.len(), 4);
+        assert!(last_vex_error().is_none(), "a good snippet leaves no error");
+    }
+
+    #[test]
+    fn a_vex_filter_reads_and_writes_the_input_pixel() {
+        let generator = vex_node(
+            1,
+            CopKind::VexGenerator,
+            vec![],
+            "@Cd = { 0.2, 0.4, 0.8 }; @A = 0.6;",
+        );
+        let filter = vex_node(
+            2,
+            CopKind::VexFilter,
+            vec![Some(1)],
+            "vector src = @input; @Cd = @Cd * 0.5 + src * 0.5 + { 0.4 * $U, 0.0, 0.0 }; @A = @A * 0.5 + @input.a * 0.25;",
+        );
+        let graph = Graph {
+            nodes: vec![generator, filter],
+            output: Some(2),
+        };
+        let (image, _) = run(&graph, &settings(3, 1)).unwrap();
+        // @Cd and @input both start at the input pixel, so it survives the
+        // average; the last pixel adds 0.4 to red, and alpha is 0.45.
+        let first = image.color(0, 0);
+        assert!((first[0] - 0.2).abs() < 1e-6);
+        assert!((first[1] - 0.4).abs() < 1e-6);
+        assert!((first[2] - 0.8).abs() < 1e-6);
+        assert!((first[3] - 0.45).abs() < 1e-6);
+        let last = image.color(2, 0);
+        assert!((last[0] - 0.6).abs() < 1e-6);
+        assert!((last[1] - 0.4).abs() < 1e-6);
+        assert!((last[2] - 0.8).abs() < 1e-6);
+        assert!((last[3] - 0.45).abs() < 1e-6);
+        assert!(last_vex_error().is_none());
+
+        // Extra planes and the input resolution pass through a filter unchanged.
+        let mut generator = vex_node(1, CopKind::VexGenerator, vec![], "@Cd = { 1.0, 0.0, 0.0 };");
+        generator.kind = CopKind::Constant.name().to_string();
+        generator.values = vec![1.0, 0.0, 0.0, 1.0, 0.5, 2.0];
+        let filter = vex_node(2, CopKind::VexFilter, vec![Some(1)], "@Cd = @Cd * 0.5;");
+        let (image, _) = run(
+            &Graph {
+                nodes: vec![generator, filter],
+                output: Some(2),
+            },
+            &settings(6, 5),
+        )
+        .unwrap();
+        assert_eq!((image.width, image.height), (6, 5));
+        assert_eq!(image.at("R", 2, 2), Some(0.5));
+        assert_eq!(image.at("depth", 2, 2), Some(0.5));
+    }
+
+    #[test]
+    fn a_bad_vex_cop_leaves_the_input_image_unchanged() {
+        let generator = vex_node(
+            1,
+            CopKind::VexGenerator,
+            vec![],
+            "@Cd = { $U, 0.25, 0.75 }; @A = 0.5;",
+        );
+        let baseline = run(
+            &Graph {
+                nodes: vec![generator.clone()],
+                output: Some(1),
+            },
+            &settings(4, 3),
+        )
+        .unwrap()
+        .0;
+        let runtime = vex_node(
+            2,
+            CopKind::VexFilter,
+            vec![Some(1)],
+            "float bad = 1.0 / 0.0; @Cd = { bad, bad, bad };",
+        );
+        let error = run(
+            &Graph {
+                nodes: vec![generator.clone(), runtime],
+                output: Some(2),
+            },
+            &settings(4, 3),
+        )
+        .unwrap_err();
+        assert!(error.contains("VEX Filter"), "{error}");
+        assert!(error.contains("pixel (0, 0)"), "{error}");
+        assert!(error.contains("division by zero"), "{error}");
+        let line = last_vex_error().expect("the VEX error line is recorded");
+        assert!(line.contains("pixel (0, 0)"), "{line}");
+
+        let compile = vex_node(2, CopKind::VexFilter, vec![Some(1)], "@Cd = ;");
+        let error = run(
+            &Graph {
+                nodes: vec![generator.clone(), compile],
+                output: Some(2),
+            },
+            &settings(4, 3),
+        )
+        .unwrap_err();
+        assert!(error.contains("line 1"), "{error}");
+        assert!(last_vex_error().is_some());
+
+        // Reading @input in a generator is an error, not a silent zero.
+        let generated = vex_node(1, CopKind::VexGenerator, vec![], "@Cd = @input;");
+        let error = run(
+            &Graph {
+                nodes: vec![generated],
+                output: Some(1),
+            },
+            &settings(2, 2),
+        )
+        .unwrap_err();
+        assert!(error.contains("@input is only available"), "{error}");
+
+        let again = run(
+            &Graph {
+                nodes: vec![generator],
+                output: Some(1),
+            },
+            &settings(4, 3),
+        )
+        .unwrap()
+        .0;
+        assert_eq!(baseline, again, "the input image must stay unchanged");
+    }
+
+    #[test]
+    fn the_vex_cops_save_and_reload_with_the_scene() {
+        let graph = Graph {
+            nodes: vec![
+                vex_node(
+                    1,
+                    CopKind::VexGenerator,
+                    vec![],
+                    "@Cd = { $U, $V, 0.5 + 0.5 * sin($T * 6.2832) }; @A = 1.0;",
+                ),
+                vex_node(
+                    2,
+                    CopKind::VexFilter,
+                    vec![Some(1)],
+                    "vector src = @input; @Cd = @Cd * 0.5 + src * 0.25; @A = 0.8;",
+                ),
+            ],
+            output: Some(2),
+        };
+        let mut params = crate::nodes::defaults(crate::nodes::NodeKind::CopNetwork);
+        params.0[P_NAME] = crate::nodes::Value::Text("plate".to_string());
+        params.0[P_WIDTH] = crate::nodes::Value::Int(16);
+        params.0[P_HEIGHT] = crate::nodes::Value::Int(12);
+        params.0[P_GRAPH] = crate::nodes::Value::Text(graph.to_text());
+        let mut scene = crate::graph::Graph::new();
+        let ring = scene.add_node(crate::nodes::NodeKind::Torus, [0.0, 0.0]);
+        let plate = scene.add_node_with(
+            "plate".to_string(),
+            crate::nodes::NodeKind::CopNetwork,
+            params,
+            Default::default(),
+            [250.0, 0.0],
+        );
+        assert!(scene.connect(ring, plate, 0));
+        let tint = scene.add_node(crate::nodes::NodeKind::Color, [500.0, 0.0]);
+        assert!(scene.connect(plate, tint, 0));
+        scene.set_display(Some(tint));
+        scene.set_frame(24.0);
+        scene.evaluate().expect("first scene cook");
+        let first_image =
+            last_image().unwrap_or_else(|| panic!("the COP network cooked: {:?}", last_error()));
+        let first_report = last_report().expect("the COP report");
+        assert_eq!((first_image.width, first_image.height), (16, 12));
+        assert!(first_image.at("R", 15, 0).unwrap() > 0.0);
+        let text = scene
+            .to_scene_json(&crate::anim::Playback::default())
+            .expect("scene json");
+        let (mut reloaded, _) = crate::graph::Graph::from_scene_json(&text).expect("scene parses");
+        reloaded.set_frame(24.0);
+        reloaded.evaluate().expect("reloaded scene cook");
+        let second_image = last_image().expect("the reloaded COP network cooked");
+        let second_report = last_report().expect("the reloaded COP report");
+        assert_eq!(first_image, second_image);
+        assert_eq!(first_report.nodes, second_report.nodes);
+        let saved = reloaded
+            .node(plate)
+            .expect("reloaded COP node")
+            .params
+            .string(P_GRAPH);
+        assert_eq!(Graph::parse(&saved).unwrap(), graph);
+        let saved_graph = Graph::parse(&saved).unwrap();
+        assert_eq!(saved_graph.node(2).unwrap().kind, "VEX Filter");
+        assert!(saved_graph.node(2).unwrap().text.contains("@input"));
+        assert!(last_vex_error().is_none());
     }
 
     #[test]

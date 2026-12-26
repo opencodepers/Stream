@@ -1,10 +1,11 @@
 # VEX
 
 Stream has a real VEX interpreter for the Attribute Wrangle SOP, the POP
-Wrangle and VOP nodes, the DOP VEX Microsolver and the VEX CHOP. It parses a
-snippet once, then runs it over points, primitives, vertices, the detail, DOP
-steps or CHOP samples. It is not a Houdini compiler, but it covers the
-language that most wrangles use.
+Wrangle and VOP nodes, the DOP VEX Microsolver, the VEX CHOP and the VEX
+Generator and VEX Filter COPs. It parses a snippet once, then runs it over
+points, primitives, vertices, the detail, DOP steps, CHOP samples or COP
+pixels. It is not a Houdini compiler, but it covers the language that most
+wrangles use.
 
 Source: `src/vex/lexer.rs`, `src/vex/ast.rs`, `src/vex/eval.rs`,
 `src/vex/stdlib.rs`. Tests: `tests/vex/` and `src/vex/tests.rs`.
@@ -300,6 +301,69 @@ also appears above the result list. The VEX node is a normal chain node and
 saves and reloads with the scene. Its proofs live in `src/chop.rs` and
 `tests/chop/vex_chop.json`; screenshots are in `docs/shots/vex-chops/`.
 
+## VEX in COPs
+
+The COP Network has two VEX nodes, both with one **VEXpression** field:
+
+- **VEX Generator** has no input. It makes a new RGBA 32-bit float picture at
+the network's Width and Height and runs the snippet once per pixel. The pixel
+starts black and opaque (`@Cd = {0, 0, 0}`, `@A = 1`), and the snippet sets
+`@Cd` (red, green, blue) and `@A` (alpha).
+- **VEX Filter** takes one input image and runs the snippet once per pixel at
+the input's resolution. The pixel starts with the input colour in `@Cd` and
+the input alpha in `@A`; the snippet reads and writes those to form the result.
+The original input pixel is always readable as `@input`, so a snippet can keep
+the source after it changes `@Cd`. Input planes other than R, G, B and A pass
+through unchanged.
+
+These variables are available in both nodes:
+
+| Variable | Meaning |
+| --- | --- |
+| `$X` | pixel column, 0 on the left |
+| `$Y` | pixel row, 0 on the top |
+| `$W` | image width in pixels |
+| `$H` | image height in pixels |
+| `$U` | normalised column, `$X / ($W - 1)`, 0 to 1 |
+| `$V` | normalised row, `$Y / ($H - 1)`, 0 to 1 |
+| `$T` | current time in seconds, scene frame / 24 |
+
+These pixel values are readable and writable in both nodes:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `@Cd` | vector | red, green and blue; starts at 0, 0, 0 in a generator and at the input colour in a filter |
+| `@A` | float | alpha; starts at 1 in a generator and at the input alpha in a filter |
+| `@input` | vector4 | original input pixel red, green, blue and alpha; filter only, read-only |
+
+The pixel values are not clamped: they stay whatever float the snippet writes,
+as the rest of the COP pipeline does. A filter reads a `vector` from `@input`
+with a normal cast such as `vector src = @input;`, or reads one channel with
+`@input.r`, `@input.g`, `@input.b` or `@input.a`. The generator has no input,
+so reading `@input` there is a runtime error.
+
+```vex
+// VEX Generator: a moving colour gradient across U and V.
+float w = 0.5 + 0.5 * sin($U * 8.0 + $T * 6.2832);
+@Cd = { $U, $V, w };
+@A = 1.0;
+```
+
+```vex
+// VEX Filter: keep most of the source and warm the result.
+vector src = @input;
+@Cd = src * 0.6 + @Cd * 0.25 + { 0.15, 0.05, 0.0 };
+@A = @A * 0.9;
+```
+
+A compile or runtime error leaves the input image unchanged and stops the
+network cook. The COP pane shows `No error` or the error line under the selected
+VEX node (`pixel (x, y): <message>` for a runtime error, `line L, column C:
+<message>` for a compile error), and the error also appears above the preview.
+Both nodes are normal COP chain nodes and save and reload with the scene. Their
+proofs live in `src/cop.rs` and `tests/cop/vex_cops.json`; screenshots are in
+`docs/shots/vex-cops/`.
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -398,8 +462,6 @@ runner compares attribute values and not point counts.
 
 ## What VEX still cannot do
 
-- **VEX in COPs:** there is no VEX generator or VEX filter COP. The COP
-  Network builds pixels from its fixed nodes, without VEX code.
 - **CVEX:** there is no CVEX snippet context, no CVEX runner and no fur CVEX.
 - **DOP volumes:** the VEX Microsolver has a Volumes choice, but the DOP
   solver has no gas or volume fields, so a volume run returns an error; only

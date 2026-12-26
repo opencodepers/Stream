@@ -455,6 +455,7 @@ mod tests {
             "pop-vop",
             "vex-dops",
             "vex-chops",
+            "vex-cops",
             "fem",
             "vop",
             "chop",

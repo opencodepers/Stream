@@ -62,6 +62,7 @@ fn context() -> RunContext {
             ("ramp_end".to_string(), 3.0),
         ],
         chop: None,
+        cop: None,
     }
 }
 

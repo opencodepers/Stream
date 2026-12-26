@@ -1533,6 +1533,10 @@ impl Graph {
             crate::python::set_context(self.python_context(id));
         }
 
+        if node.kind == NodeKind::CopNetwork {
+            crate::vex::set_frame(self.frame);
+        }
+
         // VEX reads the playhead and the node's spare channels.
         if node.kind == NodeKind::AttributeWrangle {
             crate::vex::set_frame(self.frame);

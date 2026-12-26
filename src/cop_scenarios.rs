@@ -422,6 +422,8 @@ fn every_cop_node_cooks_a_picture() {
         text: match kind {
             CopKind::File => input.clone(),
             CopKind::RopFileOutput => output.clone(),
+            CopKind::VexGenerator => "@Cd = { 0.5, 0.25, 0.75 }; @A = 1.0;".to_string(),
+            CopKind::VexFilter => "@Cd = @Cd * 0.5; @A = @input.a;".to_string(),
             _ => String::new(),
         },
     };
