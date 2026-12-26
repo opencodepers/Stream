@@ -129,12 +129,13 @@ fn main() -> eframe::Result<()> {
             "export" => cli_export(&args),
             "parm" => cli_parm(&args),
             "info" => cli_info(&args),
+            "pick" => cli_pick(&args),
             "shot" => cli_shot(&args),
             _ => Ok(()),
         };
         if matches!(
             command.as_str(),
-            "cook" | "export" | "parm" | "info" | "shot"
+            "cook" | "export" | "parm" | "info" | "pick" | "shot"
         ) {
             match result {
                 Ok(()) => return Ok(()),
@@ -2336,6 +2337,63 @@ fn cli_cook(args: &[String]) -> Result<(), String> {
         geometry.point_count(),
         geometry.prim_count()
     );
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_pick(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut frame = 1.0f32;
+    let mut at = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--frame" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    frame = value;
+                }
+                index += 2;
+            }
+            "--at" => {
+                if index + 3 >= args.len() {
+                    return Err("pick: --at needs x y z".to_string());
+                }
+                let x = args[index + 1]
+                    .parse::<f32>()
+                    .map_err(|_| "pick: bad x".to_string())?;
+                let y = args[index + 2]
+                    .parse::<f32>()
+                    .map_err(|_| "pick: bad y".to_string())?;
+                let z = args[index + 3]
+                    .parse::<f32>()
+                    .map_err(|_| "pick: bad z".to_string())?;
+                at = Some(glam::Vec3::new(x, y, z));
+                index += 4;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "pick: missing scene file".to_string())?;
+    let at = at.ok_or_else(|| "pick: missing --at x y z".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("pick: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("pick: {error}"))?;
+    graph.set_playback(playback);
+    graph.set_frame(frame);
+    let geometry = graph
+        .evaluate()
+        .ok_or_else(|| "pick: the display node produced no geometry".to_string())?;
+    if let Some(prim) = crate::viewport::Viewport::pick_primitive_at(&geometry, at) {
+        println!("prim {prim}");
+    } else {
+        println!("prim none");
+    }
     Ok(())
 }
 

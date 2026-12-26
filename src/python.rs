@@ -676,6 +676,12 @@ fn valid_topology(geometry: &Geometry) -> Option<Topology> {
     let topology = geometry.topology.as_ref()?;
     let mut expected = Vec::new();
     for prim in &topology.prims {
+        if !prim.triangles.is_empty() {
+            for tri in &prim.triangles {
+                expected.extend_from_slice(tri);
+            }
+            continue;
+        }
         match prim.kind.as_str() {
             "polygon" | "poly" if prim.points.len() >= 3 => {
                 for index in 1..prim.points.len() - 1 {
@@ -686,7 +692,7 @@ fn valid_topology(geometry: &Geometry) -> Option<Topology> {
                     ]);
                 }
             }
-            "polyline" | "point" => {}
+            "polyline" | "line" | "point" => {}
             _ => return None,
         }
     }
@@ -698,16 +704,39 @@ fn topology_rows(
     topo: &Topology,
     vertices: &mut usize,
 ) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    let total_triangles: usize = topo
+        .prims
+        .iter()
+        .map(crate::geometry::TopologyPrim::triangle_count)
+        .sum();
     let mut prim_rows = Vec::with_capacity(topo.prims.len());
     let mut vertex_rows = Vec::new();
     let mut triangle = 0;
     let mut corner = 0;
+    let mut placeholder = total_triangles;
     for prim in &topo.prims {
         let base_vertex = *vertices;
         let count = prim.points.len();
         vertex_rows.resize(base_vertex + count, None);
         let mut first = None;
-        if matches!(prim.kind.as_str(), "polygon" | "poly") && count >= 3 {
+        if !prim.triangles.is_empty() {
+            first = Some(triangle);
+            for tri in &prim.triangles {
+                for point in tri {
+                    let local = prim
+                        .points
+                        .iter()
+                        .position(|index| index == point)
+                        .unwrap_or(0);
+                    let logical = base_vertex + local;
+                    if vertex_rows[logical].is_none() {
+                        vertex_rows[logical] = Some(corner);
+                    }
+                    corner += 1;
+                }
+                triangle += 1;
+            }
+        } else if matches!(prim.kind.as_str(), "polygon" | "poly") && count >= 3 {
             for index in 1..count - 1 {
                 if first.is_none() {
                     first = Some(triangle);
@@ -722,6 +751,10 @@ fn topology_rows(
                 }
                 triangle += 1;
             }
+        }
+        if first.is_none() {
+            first = Some(placeholder);
+            placeholder += 1;
         }
         prim_rows.push(first);
         *vertices = base_vertex + count;
@@ -836,6 +869,9 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
             let row = PyDict::new(py);
             row.set_item("kind", prim.kind.as_str())?;
             row.set_item("points", prim.points.clone())?;
+            if !prim.triangles.is_empty() {
+                row.set_item("triangles", prim.triangles.clone())?;
+            }
             prims.append(row)?;
         }
         data.set_item("prims", prims)?;
@@ -911,6 +947,48 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
         attrs.set_item(owner, table)?;
     }
     data.set_item("attrs", attrs)?;
+    let groups = PyDict::new(py);
+    let point_groups = PyDict::new(py);
+    for (name, members) in &geometry.groups.points {
+        point_groups.set_item(name.as_str(), members.clone())?;
+    }
+    groups.set_item("point", point_groups)?;
+    let prim_groups = PyDict::new(py);
+    if topology.is_some() {
+        for (name, members) in &geometry.prim_groups {
+            prim_groups.set_item(name.as_str(), members.clone())?;
+        }
+    } else {
+        for (name, members) in &geometry.prim_groups {
+            prim_groups.set_item(name.as_str(), members.clone())?;
+        }
+    }
+    groups.set_item("prim", prim_groups)?;
+    let vertex_groups = PyDict::new(py);
+    if let Some(topo) = &geometry.topology {
+        let mut base = 0usize;
+        for (name, members) in &geometry.vertex_groups.corners {
+            let mut logical = Vec::new();
+            for member in members {
+                if let Some((prim, corner)) = geometry.render_corner_location(*member as usize) {
+                    let start: usize = topo.prims[..prim]
+                        .iter()
+                        .map(|record| record.points.len())
+                        .sum();
+                    logical.push((start + corner) as u32);
+                }
+            }
+            let _ = &mut base;
+            vertex_groups.set_item(name.as_str(), logical)?;
+        }
+    }
+    groups.set_item("vertex", vertex_groups)?;
+    let edge_groups = PyDict::new(py);
+    for (name, members) in &geometry.edge_groups.edges {
+        edge_groups.set_item(name.as_str(), members.clone())?;
+    }
+    groups.set_item("edge", edge_groups)?;
+    data.set_item("groups", groups)?;
     Ok(data)
 }
 
@@ -1101,13 +1179,25 @@ fn geometry_from_py(
                 .ok_or_else(|| "primitive record has no points".to_string())?
                 .extract::<Vec<u32>>()
                 .map_err(|e| e.to_string())?;
-            records.push(TopologyPrim { kind, points });
+            let triangles: Vec<[u32; 3]> =
+                match row.get_item("triangles").map_err(|e| e.to_string())? {
+                    Some(value) => value
+                        .extract::<Vec<[u32; 3]>>()
+                        .map_err(|e| e.to_string())?,
+                    None => Vec::new(),
+                };
+            records.push(TopologyPrim {
+                kind,
+                points,
+                triangles,
+            });
         }
         out.topology = Some(Topology { prims: records });
     } else {
         out.topology = None;
     }
     let normals_missing = out.normals.len() != out.positions.len();
+    let mut normals_from_python = false;
     out.colors.resize(out.positions.len(), Vec3::ONE);
     out.normals.resize(out.positions.len(), Vec3::Y);
     out.pscale.resize(out.positions.len(), 1.0);
@@ -1130,7 +1220,10 @@ fn geometry_from_py(
                 "point" => match column {
                     Column::Float(values) if name == "pscale" => out.pscale = values,
                     Column::Vector(values) if name == "Cd" => out.colors = values,
-                    Column::Vector(values) if name == "N" => out.normals = values,
+                    Column::Vector(values) if name == "N" => {
+                        out.normals = values;
+                        normals_from_python = true;
+                    }
                     Column::Float(values) => {
                         out.attributes.floats.insert(name, values);
                     }
@@ -1226,7 +1319,61 @@ fn geometry_from_py(
             }
         }
     }
-    if normals_missing && !out.positions.is_empty() {
+    out.groups = crate::attributes::Groups::default();
+    out.prim_groups.clear();
+    out.vertex_groups = crate::attributes::VertexGroups::default();
+    out.edge_groups = crate::attributes::EdgeGroups::default();
+    if let Some(groups) = data.get_item("groups").map_err(|e| e.to_string())? {
+        let groups = groups.cast::<PyDict>().map_err(|e| e.to_string())?;
+        if let Some(table) = groups.get_item("point").map_err(|e| e.to_string())? {
+            let table = table.cast::<PyDict>().map_err(|e| e.to_string())?;
+            for (name, value) in table.iter() {
+                let name = name.extract::<String>().map_err(|e| e.to_string())?;
+                let members = value.extract::<Vec<u32>>().map_err(|e| e.to_string())?;
+                out.groups.points.insert(name, members);
+            }
+        }
+        if let Some(table) = groups.get_item("prim").map_err(|e| e.to_string())? {
+            let table = table.cast::<PyDict>().map_err(|e| e.to_string())?;
+            for (name, value) in table.iter() {
+                let name = name.extract::<String>().map_err(|e| e.to_string())?;
+                let members = value.extract::<Vec<u32>>().map_err(|e| e.to_string())?;
+                out.prim_groups.insert(name, members);
+            }
+        }
+        if let Some(table) = groups.get_item("vertex").map_err(|e| e.to_string())? {
+            let table = table.cast::<PyDict>().map_err(|e| e.to_string())?;
+            for (name, value) in table.iter() {
+                let name = name.extract::<String>().map_err(|e| e.to_string())?;
+                let logical = value.extract::<Vec<u32>>().map_err(|e| e.to_string())?;
+                let corners: Vec<u32> = logical
+                    .iter()
+                    .filter_map(|vertex| out.logical_vertex_corner(*vertex as usize))
+                    .map(|corner| corner as u32)
+                    .collect();
+                out.vertex_groups.corners.insert(name, corners);
+            }
+        }
+        if let Some(table) = groups.get_item("edge").map_err(|e| e.to_string())? {
+            let table = table.cast::<PyDict>().map_err(|e| e.to_string())?;
+            for (name, value) in table.iter() {
+                let name = name.extract::<String>().map_err(|e| e.to_string())?;
+                let members = value
+                    .extract::<Vec<[u32; 2]>>()
+                    .map_err(|e| e.to_string())?;
+                out.edge_groups.edges.insert(name, members);
+            }
+        }
+    }
+    if !out.positions.is_empty()
+        && (normals_missing
+            || !normals_from_python
+            || out.normals.len() != out.positions.len()
+            || out
+                .normals
+                .iter()
+                .all(|normal| normal.length_squared() <= 1e-12))
+    {
         out.compute_normals();
     }
     Ok(out)

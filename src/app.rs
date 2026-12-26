@@ -4354,6 +4354,7 @@ impl App {
                 | "cvex-fur"
                 | "hython-scene"
                 | "python-geometry"
+                | "poly-quads"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4453,6 +4454,27 @@ impl App {
                     .find(|&id| app.graph.node(id).is_some_and(|node| node.title == "move"));
                 app.network.fit = true;
                 None
+            }
+            "poly-quads" => {
+                // The scene built by docs/shots/poly-quads/build_scene.py: a
+                // Python SOP makes 25 flat-shaded quads with createPrim("poly").
+                // The detail spreadsheet shows Points 100 and Primitives 25,
+                // one primitive per quad.
+                let text = include_str!("../docs/shots/poly-quads/scene.json");
+                let (graph, playback) =
+                    Graph::from_scene_json(text).expect("the poly-quads shot scene loads");
+                app.graph = graph;
+                app.timeline = playback;
+                app.graph.set_playback(playback);
+                app.graph.set_frame(playback.frame);
+                app.selected = app
+                    .graph
+                    .nodes()
+                    .into_iter()
+                    .find(|&id| app.graph.node(id).is_some_and(|node| node.title == "quads"));
+                app.network.fit = true;
+                app.spreadsheet_mode = SpreadsheetMode::Detail;
+                Some(Pane::GeometrySpreadsheet)
             }
             "cvex-fur" => {
                 // A sphere covered with ribbon hair guides. A Fur CVEX node
@@ -5791,6 +5813,7 @@ impl App {
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
             "cvex" | "cvex-fur" | "hython-scene" | "python-geometry" => Some(Pane::Parameters),
+            "poly-quads" => Some(Pane::GeometrySpreadsheet),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),

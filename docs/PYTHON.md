@@ -81,7 +81,10 @@ value with its third component zero.
 ### Geometry
 
 A Python SOP can build topology from scratch. `hou.Geometry` keeps the logical
-polygons and polylines, and the renderer receives a triangulated copy.
+polygons and polylines. The viewport, the headless renderer and VEX SOPs see
+the same logical primitives: a quad is one polygon with four points, not two
+triangles. The GPU and headless renderers triangulate only at draw time, and
+picking maps each triangle back to its polygon.
 
 | Call | Behaviour |
 | --- | --- |
@@ -91,8 +94,11 @@ polygons and polylines, and the renderer receives a triangulated copy.
 | `geo.createPoint()`, `.addPoint(position)` | append one point |
 | `geo.createPolygon(points)`, `.createPoly(points)` | create a polygon primitive, optionally with its points |
 | `geo.createPolyline(points)` | create a polyline primitive |
+| `geo.createPrim(type, points=None)`, `.addPrim(type, points=None)` | create `poly`, `polyline`, `mesh`, `tet`, `circle`, `sphere` or `tube` and return its `Prim` |
 | `geo.createBox(size, center)` | append an 8-point, 6-quad box; returns `(points, prims)` |
 | `geo.createSphere(radius, center, rows, cols)` | append a sphere mesh; returns `(points, prims)` |
+| `geo.addGroup(kind, name, members=None)` | add a named point, prim, vertex or edge group |
+| `geo.findPointAttrib(name)` | return the point `Attrib`, or `None` when it does not exist |
 | `point.position()`, `.setPosition(p)`, `.number()` | point access |
 | `point.attribValue(name)`, `.setAttribValue(name, value)` | point attributes |
 | `prim.points()`, `.vertices()`, `.numVertices()`, `.position()` | primitive access |
@@ -135,6 +141,64 @@ assert len(box_points) == 8 and len(box_prims) == 6
 The node output has 11 points and 7 logical primitives. For rendering and the
 other SOPs it triangulates to 3 + 12 triangles. Run it headlessly with
 `stream cook scene.json` and open the scene in the app to see the mesh.
+
+### Worked example: a quad stays one polygon
+
+```python
+import hou
+
+geo = hou.pwd().geometry()
+pts = geo.createPoints([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)])
+quad = geo.createPolygon(pts)
+
+assert geo.numPoints() == 4
+assert geo.numPrims() == 1          # one quad, not two triangles
+assert len(quad.points()) == 4
+```
+
+Counts stay 4 points and 1 primitive after `hou.hipFile.save` and a later load.
+A VEX SOP in **Primitives** mode runs the snippet once over that quad, with
+`primnum == 0`, `nprims == 1`, `primpoints(0, primnum)` returning all four
+point numbers and `primverts(0, primnum)` returning its four vertices. Picking
+the second triangle of the quad in the viewport still selects primitive 0.
+
+### Worked example: createPrim shapes, point attributes and groups
+
+```python
+import hou
+
+geo = hou.pwd().geometry()
+
+# Every call returns the Prim, so its attributes can be set.
+quad = geo.createPrim("poly", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)])
+line = geo.addPrim("polyline", [(0.0, 2.0, 0.0), (1.0, 2.0, 0.0), (2.0, 2.0, 0.0)])
+tetra = geo.createPrim("tet")
+grid = geo.createPrim("mesh")
+disc = geo.createPrim("circle")
+ball = geo.createPrim("sphere")
+pipe = geo.createPrim("tube")
+
+geo.addAttrib(hou.attribType.Prim, "part", "")
+quad.setAttribValue("part", "floor")
+
+# createPrim shapes add N, Ng and up on their points.
+assert geo.findPointAttrib("N") is not None
+assert geo.findPointAttrib("Ng") is not None
+assert geo.findPointAttrib("up") is not None
+
+# Point groups are visible by name in every SOP group field.
+geo.addGroup("point", "floor_corners", [quad.points()[0], quad.points()[2]])
+```
+
+`mesh` matches the Grid SOP's default 14 x 14 size and 40 rows (1681 points,
+one logical mesh primitive), `tet` is a regular four-point tetrahedron,
+`circle` matches the Circle SOP's 64-segment default (65 points), `sphere` the
+Sphere SOP's default 0.35 radius and 20 subdivisions (861 points), and `tube`
+the Tube SOP's 0.6 radius, 2.0 height, 48 segments and caps (194 points). A
+`poly` or `polyline` accepts existing `Point` objects or position tuples. The
+returned primitive attributes save and load, and named groups resolve in
+fields such as Delete's **Group** parameter, the same as numeric group
+specifications.
 
 ### Worked example: move every point by its index with a point-run Python SOP
 
@@ -259,6 +323,16 @@ index. The selected node shows **Run over** set to **Points**:
 
 `docs/shots/python-geometry/` has `scene.json`, `build_scene.py` that made it,
 the two UI shots and a headless render in `headless.png`.
+
+The poly-quads shots show 25 flat-shaded quads written by a Python SOP with
+`createPrim("poly")`. The Geometry Spreadsheet detail view reads **Points 100**
+and **Primitives 25**, one primitive per quad:
+
+![25 script-built quads with flat shading, the Python SOP parameters and the geometry detail reading 25 primitives](shots/poly-quads/1440x900.png)
+
+![The same poly-quads scene at 1280x800](shots/poly-quads/1280x800.png)
+
+![Headless render of the 25 flat-shaded quads](shots/poly-quads/headless.png)
 
 The returned geometry becomes the node output. On error the node returns its
 input unchanged, and the parameter pane shows the full traceback with the
@@ -422,17 +496,27 @@ the scene in a second run, `--scene`/`--save`, `destroy()`, and vector and
 matrix maths. `tests/python_geometry.rs` checks topology creation (triangle and
 box point/primitive counts), point-run movement, vertex-run iteration counts,
 string/dict/string-array save and load, VEX reads and writes of those types,
-and a headless render of a box built in Python.
+and a headless render of a box built in Python. `tests/poly_quads.rs` checks
+that a Python quad stays 4 points and 1 polygon after save/load, that VEX
+primitives mode runs once and reads four `primpoints()`, that viewport picking
+maps back to the logical polygon, the counts and N/Ng/up attributes of every
+`createPrim` type, and named point groups in a SOP group field.
 
 ## What HOM still cannot do
 
-- `createPolygon`, `createPoly`, `createPolyline`, `createBox` and
-  `createSphere` cover the common topology builders; there is no generic
-  `createPrim`/`addPrim` for every primitive type, no NURBS/Bezier/volume or
-  packed primitives, and no group or connectivity attributes.
-- Logical polygons are kept in HOM and scene JSON, but VEX SOP runs and the
-  viewport still work on the triangulated copy, so a quad counts as two
-  primitives there.
+- `createPolygon`, `createPoly`, `createPolyline`, `createPrim`, `addPrim`,
+  `createBox` and `createSphere` cover polygon, polyline and primitive-shape
+  builders; there are no NURBS/Bezier/volume or packed primitives, no hex or
+  point primitive type, and no constraint/connectivity attributes such as
+  `class`, `connectivity` or `component`.
+- Groups can be created with `addGroup` and are resolved by name in SOP group
+  fields, but group sets (`pointGroups()`, `primGroups()`) and editable group
+  objects are not exposed, and edge/vertex groups are stored without a full
+  Houdini ordered-group model.
+- Logical polygons are preserved through Python SOPs, save/load, VEX and the
+  viewport, but procedural SOPs such as Grid and Box still output triangle
+  soup, and many geometry SOPs rebuild triangle topology rather than editing
+  logical polygons in place.
 - Node creation covers every Tab-menu type and common Houdini alias, but
   parameter templates are still a short summary rather than full Houdini
   template objects, and node type categories are inferred from names.

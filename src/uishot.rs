@@ -453,6 +453,7 @@ mod tests {
             "cvex-fur",
             "hython-scene",
             "python-geometry",
+            "poly-quads",
             "dop",
             "pop",
             "pop-wrangle",

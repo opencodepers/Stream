@@ -573,15 +573,7 @@ impl Viewport {
 
     /// Every unique undirected edge in the displayed triangles.
     pub fn mesh_edges(geometry: &Geometry) -> Vec<(u32, u32)> {
-        let mut edges = Vec::with_capacity(geometry.indices.len());
-        for tri in geometry.indices.chunks_exact(3) {
-            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                edges.push((a.min(b), a.max(b)));
-            }
-        }
-        edges.sort_unstable();
-        edges.dedup();
-        edges
+        geometry.logical_edges()
     }
 
     fn prim_corners(
@@ -589,13 +581,15 @@ impl Viewport {
         rect: egui::Rect,
         geometry: &Geometry,
         prim: u32,
-    ) -> Option<[egui::Pos2; 3]> {
-        let start = prim as usize * 3;
-        let tri = geometry.indices.get(start..start + 3)?;
-        let mut corners = [egui::Pos2::ZERO; 3];
-        for (slot, index) in tri.iter().enumerate() {
-            let position = geometry.positions.get(*index as usize)?;
-            corners[slot] = self.screen_position(rect, *position)?;
+    ) -> Option<Vec<egui::Pos2>> {
+        let points = geometry.logical_prim_points(prim as usize)?;
+        if points.len() < 2 {
+            return None;
+        }
+        let mut corners = Vec::with_capacity(points.len());
+        for index in points {
+            let position = geometry.positions.get(index as usize)?;
+            corners.push(self.screen_position(rect, *position)?);
         }
         Some(corners)
     }
@@ -611,11 +605,12 @@ impl Viewport {
                 .into_iter()
                 .map(|(a, b)| ComponentHit::Edge(a, b))
                 .collect(),
-            ComponentMode::Primitives => (0..(geometry.indices.len() / 3) as u32)
+            ComponentMode::Primitives => (0..geometry.logical_prim_count() as u32)
                 .map(ComponentHit::Primitive)
                 .collect(),
-            ComponentMode::Vertices => (0..geometry.indices.len() as u32)
-                .map(|index| ComponentHit::Vertex(index / 3, index % 3))
+            ComponentMode::Vertices => (0..geometry.logical_vertex_count())
+                .filter_map(|vertex| geometry.logical_vertex_location(vertex))
+                .map(|(prim, corner)| ComponentHit::Vertex(prim as u32, corner as u32))
                 .collect(),
         }
     }
@@ -629,17 +624,11 @@ impl Viewport {
                 let second = geometry.positions.get(b as usize)?;
                 Some((*first + *second) * 0.5)
             }
-            ComponentHit::Primitive(prim) => {
-                let start = prim as usize * 3;
-                let tri = geometry.indices.get(start..start + 3)?;
-                let a = geometry.positions.get(tri[0] as usize)?;
-                let b = geometry.positions.get(tri[1] as usize)?;
-                let c = geometry.positions.get(tri[2] as usize)?;
-                Some((*a + *b + *c) / 3.0)
-            }
+            ComponentHit::Primitive(prim) => geometry.logical_prim_centroid(prim as usize),
             ComponentHit::Vertex(prim, corner) => {
-                let index = geometry.indices.get(prim as usize * 3 + corner as usize)?;
-                geometry.positions.get(*index as usize).copied()
+                let index = geometry.logical_vertex_index(prim as usize, corner as usize)?;
+                let point = geometry.logical_vertex_point(index)?;
+                geometry.positions.get(point as usize).copied()
             }
         }
     }
@@ -665,7 +654,23 @@ impl Viewport {
             };
             let distance = match hit {
                 ComponentHit::Primitive(prim) => match self.prim_corners(rect, geometry, prim) {
-                    Some(corners) if point_in_triangle(pointer, corners) => 0.0,
+                    Some(corners) if corners.len() < 3 => screen.distance(pointer) * 2.0,
+                    Some(corners)
+                        if point_in_triangle(pointer, [corners[0], corners[1], corners[2]]) =>
+                    {
+                        0.0
+                    }
+                    Some(corners)
+                        if corners.len() > 3
+                            && (1..corners.len() - 1).any(|index| {
+                                point_in_triangle(
+                                    pointer,
+                                    [corners[0], corners[index], corners[index + 1]],
+                                )
+                            }) =>
+                    {
+                        0.0
+                    }
                     _ => screen.distance(pointer) * 2.0,
                 },
                 _ => screen.distance(pointer),
@@ -675,6 +680,19 @@ impl Viewport {
             }
         }
         best.map(|(_, hit)| hit)
+    }
+
+    /// Pick the logical primitive under a world-space point, for CLI and
+    /// automation checks of polygon picking.
+    pub fn pick_primitive_at(geometry: &Geometry, position: Vec3) -> Option<u32> {
+        let mut viewport = Viewport::default();
+        viewport.mode = ComponentMode::Primitives;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0));
+        let screen = viewport.screen_position(rect, position)?;
+        match viewport.pick_component(rect, geometry, screen, 2.0) {
+            Some(ComponentHit::Primitive(prim)) => Some(prim),
+            _ => None,
+        }
     }
 
     /// The components whose centre lands inside `area`, Houdini's marquee.
@@ -845,20 +863,31 @@ impl Viewport {
                     let Some(corners) = self.prim_corners(rect, geometry, *prim) else {
                         continue;
                     };
-                    painter.add(egui::Shape::convex_polygon(
-                        corners.to_vec(),
-                        theme::accent().gamma_multiply(0.32),
-                        egui::Stroke::new(1.5, theme::accent()),
-                    ));
+                    if corners.len() >= 3 {
+                        painter.add(egui::Shape::convex_polygon(
+                            corners,
+                            theme::accent().gamma_multiply(0.32),
+                            egui::Stroke::new(1.5, theme::accent()),
+                        ));
+                    } else if corners.len() == 2 {
+                        painter.line_segment(
+                            [corners[0], corners[1]],
+                            egui::Stroke::new(2.5, theme::accent()),
+                        );
+                    }
                 }
             }
             ComponentMode::Vertices => {
                 for (prim, corner) in self.picked_vertices.iter().take(4000) {
-                    let Some(index) = geometry.indices.get(*prim as usize * 3 + *corner as usize)
+                    let Some(vertex) =
+                        geometry.logical_vertex_index(*prim as usize, *corner as usize)
                     else {
                         continue;
                     };
-                    let Some(position) = geometry.positions.get(*index as usize) else {
+                    let Some(index) = geometry.logical_vertex_point(vertex) else {
+                        continue;
+                    };
+                    let Some(position) = geometry.positions.get(index as usize) else {
                         continue;
                     };
                     if let Some(screen) = self.screen_position(rect, *position) {

@@ -568,12 +568,16 @@ class Geometry:
         self._prims = []
         if "prims" in data:
             for record in data.get("prims", []):
-                self._prims.append(
-                    {
-                        "kind": str(record.get("kind", "polygon")),
-                        "points": [int(index) for index in record.get("points", [])],
-                    }
-                )
+                prim = {
+                    "kind": str(record.get("kind", "polygon")),
+                    "points": [int(index) for index in record.get("points", [])],
+                }
+                triangles = record.get("triangles", [])
+                if triangles:
+                    prim["triangles"] = [
+                        [int(index) for index in triangle] for triangle in triangles
+                    ]
+                self._prims.append(prim)
         else:
             indices = list(data.get("indices", []))
             for base in range(0, len(indices) - 2, 3):
@@ -590,6 +594,11 @@ class Geometry:
                     "kind": column["kind"],
                     "values": [_copy_value(value) for value in column["values"]],
                 }
+        self._groups = {"point": {}, "prim": {}, "vertex": {}, "edge": {}}
+        for owner, table in data.get("groups", {}).items():
+            if owner in self._groups:
+                for name, members in table.items():
+                    self._groups[owner][str(name)] = _copy_value(members)
 
     # ---- attributes ---------------------------------------------------------
 
@@ -806,6 +815,434 @@ class Geometry:
             self._sync_vertex_attrs()
         return result
 
+    def _ensure_point_attr(self, name, kind="vector"):
+        if name not in self._attrs["point"]:
+            default = [0.0, 0.0, 0.0] if kind == "vector" else 0.0 if kind == "float" else 0
+            self._attrs["point"][name] = {
+                "kind": kind,
+                "values": [_copy_value(default) for _ in self._positions],
+            }
+        column = self._attrs["point"][name]
+        if column["kind"] == "vector":
+            default = [0.0, 0.0, 0.0]
+        elif column["kind"] == "float":
+            default = 0.0
+        else:
+            default = 0
+        while len(column["values"]) < len(self._positions):
+            column["values"].append(_copy_value(default))
+        del column["values"][len(self._positions):]
+        return column
+
+    def _set_shape_point_attrs(self, indices, normals, ngs=None, ups=None):
+        if not indices:
+            return
+        for name in ("N", "Ng", "up"):
+            self._ensure_point_attr(name, "vector")
+        ngs = ngs if ngs is not None else normals
+        if ups is None:
+            ups = []
+            for normal in normals:
+                up = [0.0, 1.0, 0.0]
+                dot = normal[0] * up[0] + normal[1] * up[1] + normal[2] * up[2]
+                if abs(dot) > 0.95:
+                    up = [0.0, 0.0, 1.0]
+                    dot = normal[2]
+                length = math.sqrt(sum(value * value for value in normal)) or 1.0
+                unit = [value / length for value in normal]
+                orth = [up[axis] - unit[axis] * dot for axis in range(3)]
+                size = math.sqrt(sum(value * value for value in orth)) or 1.0
+                ups.append([value / size for value in orth])
+        for slot, point in enumerate(indices):
+            if point < 0 or point >= len(self._positions):
+                continue
+            self._attrs["point"]["N"]["values"][point] = _copy_value(normals[slot])
+            self._attrs["point"]["Ng"]["values"][point] = _copy_value(ngs[slot])
+            self._attrs["point"]["up"]["values"][point] = _copy_value(ups[slot])
+
+    @staticmethod
+    def _normal_of(a, b, c):
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
+        length = math.sqrt(sum(value * value for value in n))
+        if length <= 1e-12:
+            return [0.0, 1.0, 0.0]
+        return [value / length for value in n]
+
+    @staticmethod
+    def _newell_normal(positions):
+        nx = ny = nz = 0.0
+        count = len(positions)
+        if count < 3:
+            return [0.0, 1.0, 0.0]
+        for index in range(count):
+            a = positions[index]
+            b = positions[(index + 1) % count]
+            nx += (a[1] - b[1]) * (a[2] + b[2])
+            ny += (a[2] - b[2]) * (a[0] + b[0])
+            nz += (a[0] - b[0]) * (a[1] + b[1])
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length <= 1e-12:
+            return [0.0, 1.0, 0.0]
+        return [nx / length, ny / length, nz / length]
+
+    def _input_point_numbers(self, points):
+        numbers = []
+        for item in points or []:
+            if isinstance(item, Point):
+                numbers.append(item.number())
+            elif isinstance(item, int) and not isinstance(item, bool):
+                numbers.append(self._point_index(item))
+            else:
+                numbers.append(self.addPoint(item).number())
+        return numbers
+
+    def _shape_circle(self):
+        segments = 64
+        radius = 1.0
+        positions = [[0.0, 0.0, 0.0]]
+        normals = [[0.0, 1.0, 0.0]]
+        for index in range(segments):
+            angle = 2.0 * math.pi * index / segments
+            positions.append([math.cos(angle) * radius, 0.0, math.sin(angle) * radius])
+            normals.append([0.0, 1.0, 0.0])
+        triangles = []
+        for index in range(segments):
+            a = 1 + index
+            b = 1 + ((index + 1) % segments)
+            triangles.append([0, b, a])
+        return self._composite_prim("circle", positions, normals, triangles)
+
+    def _shape_sphere(self):
+        radius = 0.35
+        rings = 20
+        segments = 40
+        positions = []
+        normals = []
+        for j in range(rings + 1):
+            theta = math.pi * j / rings
+            for i in range(segments + 1):
+                phi = 2.0 * math.pi * i / segments
+                direction = [
+                    math.sin(theta) * math.cos(phi),
+                    math.cos(theta),
+                    math.sin(theta) * math.sin(phi),
+                ]
+                positions.append([value * radius for value in direction])
+                normals.append(direction)
+        stride = segments + 1
+        triangles = []
+        for j in range(rings):
+            for i in range(segments):
+                a = j * stride + i
+                b = a + 1
+                c = a + stride
+                d = c + 1
+                if j > 0:
+                    triangles.append([a, b, d])
+                if j + 1 < rings:
+                    triangles.append([a, d, c])
+        return self._composite_prim("sphere", positions, normals, triangles)
+
+    def _shape_tube(self):
+        radius = 0.6
+        height = 2.0
+        segments = 48
+        half = height * 0.5
+        positions = []
+        normals = []
+        for ring in range(2):
+            y = -half if ring == 0 else half
+            for index in range(segments):
+                angle = 2.0 * math.pi * index / segments
+                sin, cos = math.sin(angle), math.cos(angle)
+                positions.append([cos * radius, y, sin * radius])
+                normals.append([cos, 0.0, sin])
+        triangles = []
+        for index in range(segments):
+            a = index
+            b = (index + 1) % segments
+            c = a + segments
+            d = b + segments
+            triangles.append([a, c, d])
+            triangles.append([a, d, b])
+        top = len(positions)
+        positions.append([0.0, half, 0.0])
+        normals.append([0.0, 1.0, 0.0])
+        bottom = len(positions)
+        positions.append([0.0, -half, 0.0])
+        normals.append([0.0, -1.0, 0.0])
+        top_base = len(positions)
+        for index in range(segments):
+            angle = 2.0 * math.pi * index / segments
+            sin, cos = math.sin(angle), math.cos(angle)
+            positions.append([cos * radius, half, sin * radius])
+            normals.append([0.0, 1.0, 0.0])
+        bottom_base = len(positions)
+        for index in range(segments):
+            angle = 2.0 * math.pi * index / segments
+            sin, cos = math.sin(angle), math.cos(angle)
+            positions.append([cos * radius, -half, sin * radius])
+            normals.append([0.0, -1.0, 0.0])
+        for index in range(segments):
+            a = index
+            b = (index + 1) % segments
+            triangles.append([top, top_base + b, top_base + a])
+            triangles.append([bottom, bottom_base + a, bottom_base + b])
+        return self._composite_prim("tube", positions, normals, triangles)
+
+    def _shape_mesh(self, points):
+        if points is None:
+            size = 14.0
+            rows = 40
+            positions = []
+            for j in range(rows + 1):
+                for i in range(rows + 1):
+                    positions.append(
+                        [(i / rows - 0.5) * size, 0.0, (j / rows - 0.5) * size]
+                    )
+            stride = rows + 1
+            triangles = []
+            for j in range(rows):
+                for i in range(rows):
+                    a = j * stride + i
+                    b = a + 1
+                    c = a + stride
+                    d = c + 1
+                    triangles.append([a, c, d])
+                    triangles.append([a, d, b])
+            normals = [[0.0, 1.0, 0.0] for _ in positions]
+            return self._composite_prim("mesh", positions, normals, triangles)
+        numbers = self._input_point_numbers(points)
+        positions = [list(self._positions[index]) for index in numbers]
+        count = len(positions)
+        triangles = []
+        side = int(round(math.sqrt(count))) if count > 0 else 0
+        if count == 4:
+            triangles = [[0, 1, 2], [0, 2, 3]]
+        elif side >= 2 and side * side == count:
+            for j in range(side - 1):
+                for i in range(side - 1):
+                    a = j * side + i
+                    b = a + 1
+                    c = a + side
+                    d = c + 1
+                    triangles.append([a, c, d])
+                    triangles.append([a, d, b])
+        elif count >= 3:
+            for index in range(1, count - 1):
+                triangles.append([0, index, index + 1])
+        normal = self._newell_normal(positions)
+        normals = [normal for _ in positions]
+        return self._composite_prim("mesh", positions, normals, triangles)
+
+    def _shape_tet(self, points):
+        existing = None
+        if points is None:
+            charge = 1.0 / math.sqrt(3.0)
+            positions = [
+                [charge, charge, charge],
+                [-charge, -charge, charge],
+                [-charge, charge, -charge],
+                [charge, -charge, -charge],
+            ]
+        else:
+            existing = self._input_point_numbers(points)
+            if len(existing) != 4:
+                raise OperationError("createPrim('tet') needs exactly four points")
+            positions = [list(self._positions[index]) for index in existing]
+        center = [sum(row[axis] for row in positions) / 4.0 for axis in range(3)]
+        faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+        triangles = []
+        face_normals = []
+        for face in faces:
+            a, b, c = positions[face[0]], positions[face[1]], positions[face[2]]
+            normal = Geometry._normal_of(a, b, c)
+            mid = [(a[axis] + b[axis] + c[axis]) / 3.0 - center[axis] for axis in range(3)]
+            if normal[0] * mid[0] + normal[1] * mid[1] + normal[2] * mid[2] < 0.0:
+                face = [face[0], face[2], face[1]]
+                normal = [-value for value in normal]
+            triangles.append(face)
+            face_normals.append(normal)
+        normals = []
+        ngs = []
+        for index in range(4):
+            offsets = [value - center[axis] for axis, value in enumerate(positions[index])]
+            length = math.sqrt(sum(value * value for value in offsets)) or 1.0
+            normals.append([value / length for value in offsets])
+            adjacent = [
+                face_normals[slot] for slot, face in enumerate(faces) if index in face
+            ]
+            total = [sum(normal[axis] for normal in adjacent) for axis in range(3)]
+            size = math.sqrt(sum(value * value for value in total)) or 1.0
+            ngs.append([value / size for value in total])
+        if existing is None:
+            base = len(self._positions)
+            for position in positions:
+                self.addPoint(position)
+            points_list = list(range(base, base + 4))
+        else:
+            points_list = list(existing)
+        self._prims.append(
+            {
+                "kind": "tet",
+                "points": points_list,
+                "triangles": [
+                    [points_list[a], points_list[b], points_list[c]]
+                    for a, b, c in triangles
+                ],
+            }
+        )
+        self._sync_prim_attrs()
+        self._sync_vertex_attrs()
+        self._set_shape_point_attrs(points_list, normals, ngs)
+        return Prim(self, len(self._prims) - 1)
+
+    def _composite_prim(self, kind, positions, normals, triangles):
+        base = len(self._positions)
+        for position in positions:
+            self.addPoint(position)
+        points = list(range(base, base + len(positions)))
+        global_triangles = [
+            [base + tri[0], base + tri[1], base + tri[2]] for tri in triangles
+        ]
+        record = {"kind": kind, "points": points, "triangles": global_triangles}
+        self._prims.append(record)
+        self._sync_prim_attrs()
+        self._sync_vertex_attrs()
+        self._set_shape_point_attrs(points, normals)
+        return Prim(self, len(self._prims) - 1)
+
+    def createPrim(self, prim_type, points=None, **kwargs):
+        kind = str(prim_type).strip().lower().rsplit(".", 1)[-1]
+        if kind in ("poly", "polygon"):
+            numbers = self._input_point_numbers(points)
+            prim = self._new_prim("polygon", numbers)
+            positions = [self._positions[index] for index in numbers]
+            normal = self._newell_normal(positions)
+            if numbers:
+                self._set_shape_point_attrs(
+                    numbers, [normal for _ in numbers], [normal for _ in numbers]
+                )
+            return prim
+        if kind in ("polyline", "line"):
+            numbers = self._input_point_numbers(points)
+            prim = self._new_prim("polyline", numbers)
+            if numbers:
+                normal = [0.0, 1.0, 0.0]
+                self._set_shape_point_attrs(
+                    numbers, [normal for _ in numbers], [normal for _ in numbers]
+                )
+            return prim
+        if kind in ("mesh", "grid"):
+            return self._shape_mesh(points)
+        if kind in ("tet", "tetrahedron"):
+            return self._shape_tet(points)
+        if kind == "circle":
+            return self._shape_circle()
+        if kind == "sphere":
+            return self._shape_sphere()
+        if kind == "tube":
+            return self._shape_tube()
+        raise OperationError(
+            "createPrim does not support primitive type %r; use poly, polyline, mesh, tet, circle, sphere or tube"
+            % (prim_type,)
+        )
+
+    def addPrim(self, prim_type, points=None, **kwargs):
+        return self.createPrim(prim_type, points, **kwargs)
+
+    def addGroup(self, kind, name, points_or_prims=None):
+        if isinstance(kind, _AttribKind):
+            label = kind._name.lower()
+        else:
+            label = str(kind).strip().lower().rsplit(".", 1)[-1]
+        owner = {
+            "point": "point",
+            "points": "point",
+            "prim": "prim",
+            "primitive": "prim",
+            "prims": "prim",
+            "vertex": "vertex",
+            "vertices": "vertex",
+            "edge": "edge",
+            "edges": "edge",
+        }.get(label)
+        if owner is None:
+            raise OperationError("addGroup kind must be point, prim, vertex or edge")
+        name = str(name).strip()
+        if not name:
+            raise OperationError("addGroup needs a name")
+        if owner == "edge":
+            members = []
+            if isinstance(points_or_prims, str):
+                for token in points_or_prims.replace(",", " ").split():
+                    if "-" not in token:
+                        continue
+                    first, second = token.split("-", 1)
+                    try:
+                        a, b = int(first), int(second)
+                    except ValueError:
+                        continue
+                    if a != b:
+                        members.append([min(a, b), max(a, b)])
+            else:
+                for item in points_or_prims or []:
+                    if isinstance(item, (list, tuple)) and len(item) == 2:
+                        a, b = int(item[0]), int(item[1])
+                        if a != b:
+                            members.append([min(a, b), max(a, b)])
+            pairs = sorted(set(tuple(pair) for pair in members))
+            self._groups["edge"][name] = [list(pair) for pair in pairs]
+            return None
+        if points_or_prims is None:
+            members = list(range(self._count(owner)))
+        elif isinstance(points_or_prims, str):
+            spec = points_or_prims.strip()
+            if spec in ("", "*"):
+                members = list(range(self._count(owner)))
+            else:
+                members = []
+                for token in spec.replace(",", " ").split():
+                    if "-" in token:
+                        first, second = token.split("-", 1)
+                        try:
+                            a, b = int(first), int(second)
+                        except ValueError:
+                            continue
+                        members.extend(range(min(a, b), max(a, b) + 1))
+                    else:
+                        try:
+                            members.append(int(token))
+                        except ValueError:
+                            continue
+        else:
+            members = []
+            for item in points_or_prims:
+                if isinstance(item, (Point, Prim)):
+                    members.append(item.number())
+                else:
+                    members.append(int(item))
+        limit = self._count(owner)
+        members = sorted(set(int(index) for index in members if 0 <= int(index) < limit))
+        self._groups[owner][name] = members
+        return None
+
+    def findPointAttrib(self, name):
+        name = str(name)
+        if name == "P":
+            return Attrib("P", "vector", 3)
+        if name in ("Cd", "N"):
+            return Attrib(name, "vector", 3)
+        if name == "pscale":
+            return Attrib(name, "float", 1)
+        column = self._attrs["point"].get(name)
+        if column is None:
+            return None
+        kind = column["kind"]
+        return Attrib(name, kind, 3 if kind == "vector" else 1)
+
     def createPolygon(self, points=None):
         return self._new_prim("polygon", points)
 
@@ -912,8 +1349,16 @@ class Geometry:
         for prim in self._prims:
             points = prim["points"]
             count = len(points)
+            triangles = prim.get("triangles", [])
             tris = 0
-            if prim["kind"] != "polyline" and count >= 3:
+            if triangles:
+                tris = len(triangles)
+                for tri in triangles:
+                    indices.extend(tri)
+                    for point in tri:
+                        local = points.index(point) if point in points else 0
+                        vertex_corner_map.append(vertex_base + local)
+            elif prim["kind"] != "polyline" and count >= 3:
                 tris = count - 2
                 for index in range(1, count - 1):
                     indices.extend([points[0], points[index], points[index + 1]])
@@ -935,8 +1380,15 @@ class Geometry:
                     expanded = []
                     for row_index, value in enumerate(values):
                         count = prim_tri_counts[row_index] if row_index < len(prim_tri_counts) else 0
+                        if count <= 0:
+                            continue
                         for _ in range(count):
                             expanded.append(_copy_value(value))
+                    for row_index, value in enumerate(values):
+                        count = prim_tri_counts[row_index] if row_index < len(prim_tri_counts) else 1
+                        if count > 0:
+                            continue
+                        expanded.append(_copy_value(value))
                     values = expanded
                 elif owner == "vertex":
                     values = [
@@ -959,10 +1411,22 @@ class Geometry:
             "positions": [list(position) for position in self._positions],
             "indices": indices,
             "prims": [
-                {"kind": prim["kind"], "points": list(prim["points"])}
+                {
+                    "kind": prim["kind"],
+                    "points": list(prim["points"]),
+                    **(
+                        {"triangles": [list(tri) for tri in prim["triangles"]]}
+                        if prim.get("triangles")
+                        else {}
+                    ),
+                }
                 for prim in self._prims
             ],
             "attrs": attrs,
+            "groups": {
+                owner: {name: _copy_value(members) for name, members in table.items()}
+                for owner, table in self._groups.items()
+            },
         }
 
     def __getattr__(self, name):

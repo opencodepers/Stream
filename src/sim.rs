@@ -256,7 +256,7 @@ fn pin_mask(geometry: &Geometry, spec: &str) -> Vec<bool> {
         }
         return pins;
     }
-    for member in crate::attributes::parse_group(spec, geometry.positions.len()) {
+    for member in geometry.point_group(spec) {
         if let Some(flag) = pins.get_mut(member as usize) {
             *flag = true;
         }

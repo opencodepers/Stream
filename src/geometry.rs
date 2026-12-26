@@ -49,6 +49,68 @@ impl Bounds {
 pub struct TopologyPrim {
     pub kind: String,
     pub points: Vec<u32>,
+    /// Explicit render triangles for composite primitives (tet, mesh, circle,
+    /// sphere, tube). Empty for a polygon, whose triangles are a fan of its
+    /// points, and for a polyline, which has no triangles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl TopologyPrim {
+    pub fn is_polyline(&self) -> bool {
+        matches!(self.kind.as_str(), "polyline" | "line")
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        if !self.triangles.is_empty() {
+            return self.triangles.len();
+        }
+        if self.is_polyline() || self.kind == "point" || self.points.len() < 3 {
+            return 0;
+        }
+        self.points.len() - 2
+    }
+
+    /// The triangles this primitive contributes to the render stream.
+    pub fn render_triangles(&self) -> Vec<[u32; 3]> {
+        if !self.triangles.is_empty() {
+            return self.triangles.clone();
+        }
+        if self.is_polyline() || self.kind == "point" || self.points.len() < 3 {
+            return Vec::new();
+        }
+        (1..self.points.len() - 1)
+            .map(|index| [self.points[0], self.points[index], self.points[index + 1]])
+            .collect()
+    }
+
+    /// Boundary edges of a polygon or segments of a polyline. Composite
+    /// primitives use the edges of their explicit triangles instead.
+    pub fn edges(&self) -> Vec<(u32, u32)> {
+        let mut edges = Vec::new();
+        let mut add = |a: u32, b: u32| {
+            if a != b {
+                edges.push((a.min(b), a.max(b)));
+            }
+        };
+        if !self.triangles.is_empty() {
+            for tri in &self.triangles {
+                add(tri[0], tri[1]);
+                add(tri[1], tri[2]);
+                add(tri[2], tri[0]);
+            }
+        } else if self.is_polyline() {
+            for pair in self.points.windows(2) {
+                add(pair[0], pair[1]);
+            }
+        } else if self.points.len() >= 2 {
+            for index in 0..self.points.len() {
+                let next = (index + 1) % self.points.len();
+                add(self.points[index], self.points[next]);
+            }
+        }
+        edges
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -161,9 +223,370 @@ impl Geometry {
         self.indices.len() / 3
     }
 
+    /// Logical primitives: polygons and polylines from a Python SOP, or one
+    /// triangle per primitive for triangle soup.
+    pub fn logical_prim_count(&self) -> usize {
+        self.active_topology()
+            .map(|topology| topology.prims.len())
+            .unwrap_or_else(|| self.tri_count())
+    }
+
+    /// The topology sidecar, only while its triangles still describe the
+    /// render stream. Geometry edits that rebuild `indices` fall back to
+    /// triangle primitives instead of reporting stale polygons.
+    pub fn active_topology(&self) -> Option<&Topology> {
+        let topology = self.topology.as_ref()?;
+        let triangles: usize = topology
+            .prims
+            .iter()
+            .map(TopologyPrim::triangle_count)
+            .sum();
+        (triangles == self.tri_count()).then_some(topology)
+    }
+
+    /// Number of primitive attribute rows: render triangles plus one
+    /// placeholder row for each logical primitive with no triangles (a
+    /// polyline or point primitive).
+    pub fn prim_storage_count(&self) -> usize {
+        let triangles = self.tri_count();
+        let mut placeholders = 0usize;
+        if let Some(topology) = self.active_topology() {
+            for record in &topology.prims {
+                match record.kind.as_str() {
+                    "polyline" | "line" | "point" => placeholders += 1,
+                    _ => {
+                        if record.triangle_count() == 0 {
+                            placeholders += 1;
+                        }
+                    }
+                }
+            }
+        }
+        triangles + placeholders
+    }
+
+    /// Primitive attribute rows for one logical primitive.
+    pub fn prim_storage_rows(&self, prim: usize) -> Option<Vec<usize>> {
+        if let Some(topology) = self.active_topology() {
+            if prim >= topology.prims.len() {
+                return None;
+            }
+            let (start, count) = self.prim_triangle_span(prim)?;
+            if count > 0 {
+                return Some((start..start + count).collect());
+            }
+            let mut placeholder = self.tri_count();
+            for record in &topology.prims[..prim] {
+                if record.triangle_count() == 0 {
+                    placeholder += 1;
+                }
+            }
+            return Some(vec![placeholder]);
+        }
+        (prim < self.tri_count()).then_some(vec![prim])
+    }
+
+    /// First storage row for a logical primitive's attributes.
+    pub fn prim_storage_row(&self, prim: usize) -> Option<usize> {
+        self.prim_storage_rows(prim)?.first().copied()
+    }
+
+    /// First triangle and triangle count for a logical primitive.
+    pub fn prim_triangle_span(&self, prim: usize) -> Option<(usize, usize)> {
+        if let Some(topology) = self.active_topology() {
+            if prim >= topology.prims.len() {
+                return None;
+            }
+            let start: usize = topology.prims[..prim]
+                .iter()
+                .map(TopologyPrim::triangle_count)
+                .sum();
+            Some((start, topology.prims[prim].triangle_count()))
+        } else if prim < self.tri_count() {
+            Some((prim, 1))
+        } else {
+            None
+        }
+    }
+
+    /// Point indices of a logical primitive, or of one render triangle.
+    pub fn logical_prim_points(&self, prim: usize) -> Option<Vec<u32>> {
+        if let Some(topology) = self.active_topology() {
+            return topology.prims.get(prim).map(|record| record.points.clone());
+        }
+        let start = prim.checked_mul(3)?;
+        self.indices.get(start..start + 3).map(|tri| tri.to_vec())
+    }
+
+    /// Triangle index for each render triangle's logical primitive.
+    pub fn triangle_to_prim(&self) -> Vec<usize> {
+        let mut map = Vec::with_capacity(self.tri_count());
+        if let Some(topology) = self.active_topology() {
+            for (prim, record) in topology.prims.iter().enumerate() {
+                for _ in 0..record.triangle_count() {
+                    map.push(prim);
+                }
+            }
+        }
+        if map.len() != self.tri_count() {
+            return (0..self.tri_count()).collect();
+        }
+        map
+    }
+
+    pub fn logical_prim_centroid(&self, prim: usize) -> Option<Vec3> {
+        let points = self.logical_prim_points(prim)?;
+        if points.is_empty() {
+            return None;
+        }
+        let mut center = Vec3::ZERO;
+        let mut count = 0usize;
+        for point in points {
+            if let Some(position) = self.positions.get(point as usize) {
+                center += *position;
+                count += 1;
+            }
+        }
+        (count > 0).then(|| center / count as f32)
+    }
+
+    /// Newell normal of the primitive's point ring, or the summed render
+    /// triangle normal for a composite primitive with no point ring.
+    pub fn logical_prim_normal(&self, prim: usize) -> Option<Vec3> {
+        let topology = self.active_topology();
+        let record = topology.and_then(|topology| topology.prims.get(prim));
+        if let Some(record) = record {
+            if record.kind == "polygon" || record.kind == "poly" {
+                let points = &record.points;
+                let mut normal = Vec3::ZERO;
+                for index in 0..points.len() {
+                    let a = self.positions.get(points[index] as usize).copied()?;
+                    let b = self
+                        .positions
+                        .get(points[(index + 1) % points.len()] as usize)
+                        .copied()?;
+                    normal += Vec3::new(
+                        (a.y - b.y) * (a.z + b.z),
+                        (a.z - b.z) * (a.x + b.x),
+                        (a.x - b.x) * (a.y + b.y),
+                    );
+                }
+                if normal.length_squared() > 0.0 {
+                    return Some(normal.normalize_or_zero());
+                }
+            }
+            let mut normal = Vec3::ZERO;
+            for tri in record.render_triangles() {
+                let a = self.positions.get(tri[0] as usize).copied()?;
+                let b = self.positions.get(tri[1] as usize).copied()?;
+                let c = self.positions.get(tri[2] as usize).copied()?;
+                normal += (b - a).cross(c - a);
+            }
+            return Some(normal.normalize_or_zero());
+        }
+        let (start, _) = self.prim_triangle_span(prim)?;
+        let base = start * 3;
+        let a = self
+            .positions
+            .get(*self.indices.get(base)? as usize)
+            .copied()?;
+        let b = self
+            .positions
+            .get(*self.indices.get(base + 1)? as usize)
+            .copied()?;
+        let c = self
+            .positions
+            .get(*self.indices.get(base + 2)? as usize)
+            .copied()?;
+        Some((b - a).cross(c - a).normalize_or_zero())
+    }
+
+    /// Number of logical vertices: polygon corners, polyline points, or
+    /// triangle corners when there is no topology sidecar.
+    pub fn logical_vertex_count(&self) -> usize {
+        self.active_topology()
+            .map(|topology| topology.prims.iter().map(|prim| prim.points.len()).sum())
+            .unwrap_or(self.indices.len())
+    }
+
+    /// The primitive and local corner of a logical vertex.
+    pub fn logical_vertex_location(&self, vertex: usize) -> Option<(usize, usize)> {
+        if let Some(topology) = self.active_topology() {
+            let mut base = 0;
+            for (prim, record) in topology.prims.iter().enumerate() {
+                let count = record.points.len();
+                if vertex < base + count {
+                    return Some((prim, vertex - base));
+                }
+                base += count;
+            }
+            return None;
+        }
+        (vertex < self.indices.len()).then_some((vertex / 3, vertex % 3))
+    }
+
+    /// Index into the render stream for a logical vertex.
+    pub fn logical_vertex_point(&self, vertex: usize) -> Option<u32> {
+        if let Some(topology) = self.active_topology() {
+            let (prim, corner) = self.logical_vertex_location(vertex)?;
+            topology
+                .prims
+                .get(prim)
+                .and_then(|record| record.points.get(corner))
+                .copied()
+        } else {
+            self.indices.get(vertex).copied()
+        }
+    }
+
+    /// First triangle-corner index for a logical vertex, so vertex
+    /// attributes stored on render corners keep working.
+    pub fn logical_vertex_corner(&self, vertex: usize) -> Option<usize> {
+        let topology = self.active_topology()?;
+        let (prim, corner) = self.logical_vertex_location(vertex)?;
+        let record = topology.prims.get(prim)?;
+        if !record.triangles.is_empty() {
+            let point = *record.points.get(corner)?;
+            let base = self.prim_triangle_span(prim)?.0;
+            for (offset, tri) in record.triangles.iter().enumerate() {
+                if let Some(slot) = tri.iter().position(|index| *index == point) {
+                    return Some((base + offset) * 3 + slot);
+                }
+            }
+            return None;
+        }
+        if record.points.len() < 3 {
+            return None;
+        }
+        let base = self.prim_triangle_span(prim)?.0;
+        if corner == 0 {
+            Some(base * 3)
+        } else if corner < record.points.len() - 1 {
+            Some(base * 3 + corner)
+        } else {
+            let last = base + record.points.len() - 3;
+            Some(last * 3 + 2)
+        }
+    }
+
+    /// Logical vertex from a primitive and local corner.
+    pub fn logical_vertex_index(&self, prim: usize, corner: usize) -> Option<usize> {
+        if let Some(topology) = self.active_topology() {
+            let record = topology.prims.get(prim)?;
+            if corner >= record.points.len() {
+                return None;
+            }
+            let base: usize = topology.prims[..prim]
+                .iter()
+                .map(|record| record.points.len())
+                .sum();
+            Some(base + corner)
+        } else if prim * 3 + corner < self.indices.len() {
+            Some(prim * 3 + corner)
+        } else {
+            None
+        }
+    }
+
+    /// Logical primitive and corner for a render triangle corner.
+    pub fn render_corner_location(&self, corner: usize) -> Option<(usize, usize)> {
+        let topology = self.active_topology()?;
+        let tri = corner / 3;
+        let slot = corner % 3;
+        let mut base = 0;
+        for (prim, record) in topology.prims.iter().enumerate() {
+            let count = record.triangle_count();
+            if tri < base + count {
+                let local_tri = tri - base;
+                let point = *record.render_triangles().get(local_tri)?.get(slot)?;
+                let local_corner = record
+                    .points
+                    .iter()
+                    .position(|index| *index == point)
+                    .unwrap_or(0);
+                return Some((prim, local_corner));
+            }
+            base += count;
+        }
+        None
+    }
+
+    /// Unique undirected edges of the logical primitives.
+    pub fn logical_edges(&self) -> Vec<(u32, u32)> {
+        let mut edges = Vec::new();
+        if let Some(topology) = self.active_topology() {
+            for record in &topology.prims {
+                edges.extend(record.edges());
+            }
+        } else {
+            for tri in self.indices.chunks_exact(3) {
+                for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                    if a != b {
+                        edges.push((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+
     /// Number of primitive attribute rows.
     pub fn prim_count(&self) -> usize {
-        self.tri_count()
+        self.logical_prim_count()
+    }
+
+    /// Resolve a group field saved on the geometry: a named point group,
+    /// otherwise the usual numeric Houdini range syntax.
+    pub fn point_group(&self, spec: &str) -> Vec<u32> {
+        crate::attributes::resolve_group(spec, self.point_count(), &self.groups.points)
+    }
+
+    pub fn prim_group(&self, spec: &str) -> Vec<u32> {
+        crate::attributes::resolve_group(spec, self.logical_prim_count(), &self.prim_groups)
+    }
+
+    pub fn vertex_group(&self, spec: &str) -> Vec<u32> {
+        let groups: std::collections::BTreeMap<String, Vec<u32>> = self
+            .vertex_groups
+            .corners
+            .iter()
+            .map(|(name, members)| {
+                (
+                    name.clone(),
+                    members
+                        .iter()
+                        .filter_map(|corner| {
+                            self.render_corner_location(*corner as usize)
+                                .map(|(prim, corner)| {
+                                    let base: usize = self
+                                        .active_topology()
+                                        .map(|topology| {
+                                            topology.prims[..prim]
+                                                .iter()
+                                                .map(|record| record.points.len())
+                                                .sum()
+                                        })
+                                        .unwrap_or(prim * 3);
+                                    (base + corner) as u32
+                                })
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        crate::attributes::resolve_group(spec, self.logical_vertex_count(), &groups)
+    }
+
+    pub fn edge_group(&self, spec: &str) -> Vec<[u32; 2]> {
+        let edges = self.unique_edges();
+        for name in spec.split_whitespace() {
+            if let Some(members) = self.edge_groups.edges.get(name) {
+                return members.clone();
+            }
+        }
+        crate::attributes::parse_edge_group(spec, &edges, self.point_count())
     }
 
     /// Number of detail attribute rows: one for a non-empty geometry.
@@ -228,41 +651,23 @@ impl Geometry {
     /// this order, so an edge group is stable across triangle order.
     pub fn unique_edges(&self) -> Vec<[u32; 2]> {
         let mut edges = BTreeSet::new();
-        for tri in self.indices.chunks_exact(3) {
-            if tri
-                .iter()
-                .any(|index| *index as usize >= self.point_count())
-            {
+        for (a, b) in self.logical_edges() {
+            if a as usize >= self.point_count() || b as usize >= self.point_count() {
                 continue;
             }
-            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                if a == b {
-                    continue;
-                }
-                edges.insert(if a < b { [a, b] } else { [b, a] });
-            }
+            edges.insert([a, b]);
         }
         edges.into_iter().collect()
     }
 
     pub fn wireframe_indices(&self) -> Vec<u32> {
-        if self.indices.is_empty() {
+        if self.indices.is_empty() && self.active_topology().is_none() {
             return Vec::new();
         }
-        let mut edges = Vec::with_capacity(self.indices.len() * 2);
-        let mut seen = std::collections::HashSet::with_capacity(self.indices.len() * 2);
-        for tri in self.indices.chunks_exact(3) {
-            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                let key = if a < b {
-                    ((a as u64) << 32) | b as u64
-                } else {
-                    ((b as u64) << 32) | a as u64
-                };
-                if seen.insert(key) {
-                    edges.push(a);
-                    edges.push(b);
-                }
-            }
+        let mut edges = Vec::new();
+        for (a, b) in self.logical_edges() {
+            edges.push(a);
+            edges.push(b);
         }
         edges
     }
@@ -304,6 +709,9 @@ impl Geometry {
             if let Some(topology) = out.topology.as_mut() {
                 for prim in &mut topology.prims {
                     prim.points.reverse();
+                    for tri in &mut prim.triangles {
+                        tri.swap(1, 2);
+                    }
                 }
             }
             out.reverse_vertex_corners();
@@ -1236,7 +1644,7 @@ pub fn group_expand(geo: &Geometry, spec: &str, name: &str, steps: i32) -> Geome
         return out;
     }
     let mut members = vec![false; points];
-    for index in crate::attributes::parse_group(spec, points) {
+    for index in geo.point_group(spec) {
         if let Some(slot) = members.get_mut(index as usize) {
             *slot = true;
         }
@@ -1496,7 +1904,7 @@ pub fn poly_extrude(geo: &Geometry, spec: &str, distance: f32) -> Geometry {
     let mut member = vec![true; points];
     if !spec.trim().is_empty() {
         member = vec![false; points];
-        for index in crate::attributes::parse_group(spec, points) {
+        for index in geo.point_group(spec) {
             if let Some(slot) = member.get_mut(index as usize) {
                 *slot = true;
             }
@@ -1741,7 +2149,7 @@ pub fn poly_cap(geo: &Geometry, spec: &str) -> Geometry {
     let mut member = vec![true; points];
     if !spec.trim().is_empty() {
         member = vec![false; points];
-        for index in crate::attributes::parse_group(spec, points) {
+        for index in geo.point_group(spec) {
             if let Some(slot) = member.get_mut(index as usize) {
                 *slot = true;
             }
@@ -2016,7 +2424,7 @@ pub fn delete_points(geo: &Geometry, spec: &str) -> Geometry {
     if spec.trim().is_empty() {
         return geo.clone();
     }
-    let doomed = crate::attributes::parse_group(spec, count);
+    let doomed = geo.point_group(spec);
     if doomed.is_empty() {
         return geo.clone();
     }
@@ -2084,6 +2492,77 @@ pub fn delete_points(geo: &Geometry, spec: &str) -> Geometry {
         kept.sort_unstable();
         kept.dedup();
         out.groups.points.insert(name.clone(), kept);
+    }
+    if let Some(topology) = geo.active_topology().cloned() {
+        let mut prims = Vec::new();
+        for prim in topology.prims {
+            if !prim.triangles.is_empty() {
+                let mut triangles = Vec::new();
+                for tri in &prim.triangles {
+                    let mapped = [
+                        remap.get(tri[0] as usize).copied().unwrap_or(u32::MAX),
+                        remap.get(tri[1] as usize).copied().unwrap_or(u32::MAX),
+                        remap.get(tri[2] as usize).copied().unwrap_or(u32::MAX),
+                    ];
+                    if mapped.iter().all(|index| *index != u32::MAX) {
+                        triangles.push(mapped);
+                    }
+                }
+                if !triangles.is_empty() {
+                    let mut points = Vec::new();
+                    for point in &prim.points {
+                        let mapped = remap.get(*point as usize).copied().unwrap_or(u32::MAX);
+                        if mapped != u32::MAX && !points.contains(&mapped) {
+                            points.push(mapped);
+                        }
+                    }
+                    prims.push(TopologyPrim {
+                        kind: prim.kind,
+                        points,
+                        triangles,
+                    });
+                }
+            } else if prim.is_polyline() {
+                let points: Vec<u32> = prim
+                    .points
+                    .iter()
+                    .filter_map(|point| {
+                        remap
+                            .get(*point as usize)
+                            .copied()
+                            .filter(|mapped| *mapped != u32::MAX)
+                    })
+                    .collect();
+                if points.len() >= 2 {
+                    prims.push(TopologyPrim {
+                        kind: prim.kind,
+                        points,
+                        triangles: Vec::new(),
+                    });
+                }
+            } else {
+                let mapped: Option<Vec<u32>> = prim
+                    .points
+                    .iter()
+                    .map(|point| {
+                        remap
+                            .get(*point as usize)
+                            .copied()
+                            .filter(|mapped| *mapped != u32::MAX)
+                    })
+                    .collect();
+                if let Some(points) = mapped {
+                    if points.len() >= 3 {
+                        prims.push(TopologyPrim {
+                            kind: prim.kind,
+                            points,
+                            triangles: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+        out.topology = Some(Topology { prims });
     }
     out
 }
@@ -2407,7 +2886,7 @@ pub fn dissolve(geo: &Geometry, group: &str, distance: f32) -> Geometry {
     if count == 0 || geo.indices.is_empty() || distance <= f32::EPSILON {
         return geo.clone();
     }
-    let members = crate::attributes::parse_group(group, count);
+    let members = geo.point_group(group);
     let selected = |index: u32| members.binary_search(&index).is_ok();
     let mut parent: Vec<u32> = (0..count as u32).collect();
     fn find(parent: &mut [u32], mut index: u32) -> u32 {

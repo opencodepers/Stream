@@ -898,7 +898,10 @@ pub fn hole(geo: &Geometry, spec: &str) -> Geometry {
     if spec.trim().is_empty() || geo.tri_count() == 0 {
         return geo.clone();
     }
-    let removed: HashSet<u32> = attributes::parse_group(spec, geo.tri_count())
+    let removed: HashSet<u32> = geo
+        .prim_group(spec)
+        .into_iter()
+        .collect::<HashSet<u32>>()
         .into_iter()
         .collect();
     let mut kept = Vec::with_capacity(geo.tri_count());

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Logical polygons, generic createPrim and Python groups
+
+- **Polygons stay polygons:** Python-built quads and n-gons keep their logical topology in HOM, scene JSON, the viewport, the headless renderer and VEX. `primnum` and `nprims` count logical polygons, `primpoints()` and `primverts()` return the polygon's own points and vertices, and VEX primitive runs execute once per polygon. The GPU and headless renderers triangulate at draw time, keeping a triangle-to-polygon map for viewport picking and `prim` attributes. Polylines and points stay non-triangle primitives, and the scene JSON keys old scenes use keep their shape.
+- **Generic createPrim / addPrim:** `geo.createPrim(type, points=None)` and `geo.addPrim(...)` create `poly`, `polyline`, `mesh`, `tet`, `circle`, `sphere` and `tube`, matching the corresponding SOP defaults, and return the `Prim` for attributes. Shapes also write point `N`, `Ng` and `up` attributes; `geo.findPointAttrib(name)` returns the point `Attrib` or `None`.
+- **Groups in SOP fields:** `geo.addGroup(kind, name, members)` writes named point, prim, vertex or edge groups into geometry and scene JSON. Named point groups resolve by name in SOP group fields such as Delete's Group parameter, with the same result as numeric group syntax.
+- **Docs, shots and tests:** `docs/PYTHON.md` has quad and `createPrim` examples, `docs/PARITY.md`, `README.md`; `tests/poly_quads.rs` proves quad counts in HOM and after save/load, VEX `primpoints()` over a quad, viewport picking to the polygon, each `createPrim` type's counts and attributes, and named groups in a SOP field; `docs/shots/poly-quads/` has `build_scene.py`, `scene.json`, 1440x900 and 1280x800 UI shots and `headless.png`.
+
 ### Script-built geometry, Python SOP run modes and string attributes
 
 - **HOM geometry topology:** `geo.createPoints([(x, y, z), ...])` returns `hou.Point` objects (`position()`, `setPosition()`, `number()`, `attribValue`/`setAttribValue`); `geo.createPolygon(points)`, `createPoly(points)`, `createPolyline(points)` and `Prim.setVertex`/`addVertex` build topology; `createBox(size, center)` and `createSphere(radius, center, rows, cols)` append quick meshes and return `(points, prims)`; `geo.addAttrib(kind, name, default)` adds point, vertex, prim and detail attributes; `geo.points()`, `.prims()`, `.numPoints()`, `.numPrims()` and `.numVertices()` read the logical mesh. Logical primitives are kept beside the triangulated render/export copy and in scene JSON.

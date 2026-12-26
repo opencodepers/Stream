@@ -1768,7 +1768,7 @@ fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return out;
     }
     let points = out.point_count();
-    let indices = attributes::parse_group(p.string(2), points);
+    let indices = out.point_group(p.string(2));
     out.attributes.set_float(name, points, &indices, p.f(1));
     out
 }
@@ -2208,20 +2208,19 @@ fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let class = p.ev(2);
     match class {
         1 => {
-            let indices = attributes::parse_group(p.string(1), out.prim_count());
+            let indices = out.prim_group(p.string(1));
             out.prim_groups.insert(name.to_string(), indices);
         }
         2 => {
-            let indices = attributes::parse_group(p.string(1), out.indices.len());
+            let indices = out.vertex_group(p.string(1));
             out.vertex_groups.corners.insert(name.to_string(), indices);
         }
         3 => {
-            let edges = out.unique_edges();
-            let members = attributes::parse_edge_group(p.string(1), &edges, out.point_count());
+            let members = out.edge_group(p.string(1));
             out.edge_groups.edges.insert(name.to_string(), members);
         }
         _ => {
-            let indices = attributes::parse_group(p.string(1), out.point_count());
+            let indices = out.point_group(p.string(1));
             out.groups.points.insert(name.to_string(), indices);
         }
     }

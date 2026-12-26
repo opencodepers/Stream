@@ -395,6 +395,8 @@ impl<'a> Interp<'a> {
             "point" => self.read_geometry_point(&args),
             "prim" => self.read_geometry_prim(&args),
             "vertex" => self.read_geometry_vertex(&args),
+            "primpoints" => self.prim_points_fn(&args),
+            "primverts" => self.prim_verts_fn(&args),
             "npoints" => {
                 let input = self.input_index(&args)?;
                 let _ = input;
@@ -403,7 +405,7 @@ impl<'a> Interp<'a> {
             "nprims" => {
                 let input = self.input_index(&args)?;
                 let _ = input;
-                Ok(Value::Int(self.input.tri_count() as i64))
+                Ok(Value::Int(self.input.logical_prim_count() as i64))
             }
             "setpointattrib" => self.set_point_attrib(&args),
             "setprimattrib" => self.set_prim_attrib(&args),
@@ -500,7 +502,7 @@ impl<'a> Interp<'a> {
         self.input_index(args)?;
         let name = self.str(args, 1)?.to_string();
         let index = self.num(self.arg(args, 2, "primuv needs a primitive number")?)? as usize;
-        if index >= self.input.tri_count() {
+        if index >= self.input.logical_prim_count() {
             return Err(self.rt(format!("primitive {index} does not exist")));
         }
         let uv = self.vec2(self.arg(args, 3, "primuv needs a uv position")?)?;
@@ -510,6 +512,10 @@ impl<'a> Interp<'a> {
             );
         }
         let corners = prim_point_indices(self.input, index);
+        if corners.len() < 3 {
+            return Err(self.rt(format!("primitive {index} has no surface to sample")));
+        }
+        let corners = [corners[0], corners[1], corners[2]];
         let weights = [1.0 - uv.x - uv.y, uv.x, uv.y];
         let sample_vectors = |values: &[Vec3]| -> Result<Vec3, VexError> {
             if values.len() <= corners.iter().copied().max().unwrap_or(0) {
@@ -593,6 +599,48 @@ impl<'a> Interp<'a> {
         Ok(Value::Int(index as i64))
     }
 
+    fn prim_points_fn(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let index = self.num(self.arg(args, 1, "primpoints needs a primitive number")?)?;
+        if index < 0.0 || index as usize >= self.input.logical_prim_count() {
+            return Err(self.rt(format!("primitive {index} does not exist")));
+        }
+        let points = self
+            .input
+            .logical_prim_points(index as usize)
+            .unwrap_or_default();
+        Ok(Value::Array(
+            points
+                .into_iter()
+                .map(|point| Value::Int(point as i64))
+                .collect(),
+        ))
+    }
+
+    fn prim_verts_fn(&mut self, args: &[Value]) -> Result<Value, VexError> {
+        self.input_index(args)?;
+        let index = self.num(self.arg(args, 1, "primverts needs a primitive number")?)?;
+        if index < 0.0 || index as usize >= self.input.logical_prim_count() {
+            return Err(self.rt(format!("primitive {index} does not exist")));
+        }
+        let prim = index as usize;
+        let mut base = 0usize;
+        let count = if let Some(topology) = self.input.active_topology() {
+            for record in &topology.prims[..prim] {
+                base += record.points.len();
+            }
+            topology.prims[prim].points.len()
+        } else {
+            base = prim * 3;
+            3
+        };
+        Ok(Value::Array(
+            (base..base + count)
+                .map(|vertex| Value::Int(vertex as i64))
+                .collect(),
+        ))
+    }
+
     fn read_geometry_point(&mut self, args: &[Value]) -> Result<Value, VexError> {
         self.input_index(args)?;
         let name = self.str(args, 1)?.to_string();
@@ -611,36 +659,26 @@ impl<'a> Interp<'a> {
         self.input_index(args)?;
         let name = self.str(args, 1)?.to_string();
         let index = self.num(self.arg(args, 2, "prim() needs an index")?)? as usize;
-        if index >= self.input.tri_count() {
+        if index >= self.input.logical_prim_count() {
             return Err(self.rt(format!("primitive {index} does not exist")));
         }
-        let value =
-            match name.as_str() {
-                "P" => {
-                    let points = prim_point_indices(&self.input, index);
-                    let mut center = Vec3::ZERO;
-                    for point in points {
-                        center += self
-                            .input
-                            .positions
-                            .get(point)
-                            .copied()
-                            .ok_or_else(|| self.rt(format!("point {point} does not exist")))?;
-                    }
-                    Value::Vec3(center / 3.0)
-                }
-                "N" => {
-                    let points = prim_point_indices(&self.input, index);
-                    let a = self.input.positions[points[0]];
-                    let b = self.input.positions[points[1]];
-                    let c = self.input.positions[points[2]];
-                    Value::Vec3((b - a).cross(c - a).normalize_or_zero())
-                }
-                "Cd" => read_custom(&self.input.prim_attributes, &name, index)
-                    .map_err(|m| self.rt(m))?,
-                other => read_custom(&self.input.prim_attributes, other, index)
-                    .map_err(|m| self.rt(m))?,
-            };
+        let row = self.input.prim_storage_row(index).unwrap_or(index);
+        let value = match name.as_str() {
+            "P" => Value::Vec3(
+                self.input
+                    .logical_prim_centroid(index)
+                    .ok_or_else(|| self.rt(format!("primitive {index} does not exist")))?,
+            ),
+            "N" => Value::Vec3(
+                self.input
+                    .logical_prim_normal(index)
+                    .ok_or_else(|| self.rt(format!("primitive {index} does not exist")))?,
+            ),
+            "Cd" => read_custom(&self.input.prim_attributes, &name, row).map_err(|m| self.rt(m))?,
+            other => {
+                read_custom(&self.input.prim_attributes, other, row).map_err(|m| self.rt(m))?
+            }
+        };
         match args.get(3) {
             Some(component) => {
                 let component = self.num(component)? as usize;
@@ -654,27 +692,28 @@ impl<'a> Interp<'a> {
         self.input_index(args)?;
         let name = self.str(args, 1)?.to_string();
         let index = self.num(self.arg(args, 2, "vertex() needs an index")?)? as usize;
-        if index >= self.input.indices.len() {
+        if index >= self.input.logical_vertex_count() {
             return Err(self.rt(format!("vertex {index} does not exist")));
         }
+        let point = self
+            .input
+            .logical_vertex_point(index)
+            .map(|point| point as usize)
+            .unwrap_or(index);
+        let corner = self.input.logical_vertex_corner(index).unwrap_or(index);
         let value = match name.as_str() {
-            "P" => {
-                let point = self.input.indices[index] as usize;
-                Value::Vec3(
-                    self.input
-                        .positions
-                        .get(point)
-                        .copied()
-                        .ok_or_else(|| self.rt(format!("point {point} does not exist")))?,
-                )
-            }
-            "Cd" | "N" | "uv" => read_custom(&self.input.vertex_attributes, &name, index)
-                .or_else(|_| {
-                    read_point_named(&self.input, &name, self.input.indices[index] as usize)
-                })
+            "P" => Value::Vec3(
+                self.input
+                    .positions
+                    .get(point)
+                    .copied()
+                    .ok_or_else(|| self.rt(format!("point {point} does not exist")))?,
+            ),
+            "Cd" | "N" | "uv" => read_custom(&self.input.vertex_attributes, &name, corner)
+                .or_else(|_| read_point_named(&self.input, &name, point))
                 .map_err(|m| self.rt(m))?,
             other => {
-                read_custom(&self.input.vertex_attributes, other, index).map_err(|m| self.rt(m))?
+                read_custom(&self.input.vertex_attributes, other, corner).map_err(|m| self.rt(m))?
             }
         };
         match args.get(3) {
@@ -731,15 +770,28 @@ impl<'a> Interp<'a> {
         let name = self.str(args, 1)?.to_string();
         let index = self.num(self.arg(args, 2, "setprimattrib needs an index")?)? as usize;
         let value = self.arg(args, 3, "setprimattrib needs a value")?.clone();
-        let count = self.out.tri_count();
+        let count = self.out.logical_prim_count();
         if index >= count {
             return Err(self.rt(format!("primitive {index} does not exist")));
         }
         if name == "P" || name == "N" {
             return Err(self.rt(format!("{name} is read-only on a primitive")));
         }
-        write_custom_at(&mut self.out.prim_attributes, &name, index, count, &value)
+        let rows = self
+            .out
+            .prim_storage_rows(index)
+            .unwrap_or_else(|| vec![index]);
+        let storage_count = self.out.prim_storage_count();
+        for row in rows {
+            write_custom_at(
+                &mut self.out.prim_attributes,
+                &name,
+                row,
+                storage_count,
+                &value,
+            )
             .map_err(|m| self.rt(m))?;
+        }
         Ok(Value::Int(1))
     }
 
@@ -748,15 +800,23 @@ impl<'a> Interp<'a> {
         let name = self.str(args, 1)?.to_string();
         let index = self.num(self.arg(args, 2, "setvertexattrib needs an index")?)? as usize;
         let value = self.arg(args, 3, "setvertexattrib needs a value")?.clone();
-        let count = self.out.indices.len();
+        let count = self.out.logical_vertex_count();
         if index >= count {
             return Err(self.rt(format!("vertex {index} does not exist")));
         }
         if name == "P" {
             return Err(self.rt("P is read-only on a vertex; set it on the point"));
         }
-        write_custom_at(&mut self.out.vertex_attributes, &name, index, count, &value)
-            .map_err(|m| self.rt(m))?;
+        let corner = self.out.logical_vertex_corner(index).unwrap_or(index);
+        let storage_count = self.out.indices.len();
+        write_custom_at(
+            &mut self.out.vertex_attributes,
+            &name,
+            corner,
+            storage_count,
+            &value,
+        )
+        .map_err(|m| self.rt(m))?;
         Ok(Value::Int(1))
     }
 
@@ -1108,12 +1168,13 @@ fn read_point_named(geometry: &Geometry, name: &str, index: usize) -> Result<Val
     }
 }
 
-fn prim_point_indices(geometry: &Geometry, index: usize) -> [usize; 3] {
-    [
-        geometry.indices[index * 3] as usize,
-        geometry.indices[index * 3 + 1] as usize,
-        geometry.indices[index * 3 + 2] as usize,
-    ]
+fn prim_point_indices(geometry: &Geometry, index: usize) -> Vec<usize> {
+    geometry
+        .logical_prim_points(index)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|point| point as usize)
+        .collect()
 }
 
 fn write_custom_at(
@@ -1294,8 +1355,13 @@ pub(super) fn intersect_mesh(geometry: &Geometry, origin: Vec3, direction: Vec3)
             .map(|hit| distance < hit.distance)
             .unwrap_or(true)
         {
+            let logical = geometry
+                .triangle_to_prim()
+                .get(prim)
+                .copied()
+                .unwrap_or(prim);
             best = Some(Hit {
-                prim,
+                prim: logical,
                 point: origin + direction * distance,
                 uv: Vec2::new(u, v),
                 distance,
@@ -1317,8 +1383,13 @@ pub(super) fn closest_point(geometry: &Geometry, origin: Vec3) -> Option<Hit> {
             .map(|hit| distance < hit.distance)
             .unwrap_or(true)
         {
+            let logical = geometry
+                .triangle_to_prim()
+                .get(prim)
+                .copied()
+                .unwrap_or(prim);
             best = Some(Hit {
-                prim,
+                prim: logical,
                 point,
                 uv: Vec2::new(u, v),
                 distance,
@@ -1375,14 +1446,11 @@ fn closest_on_triangle(a: Vec3, b: Vec3, c: Vec3, point: Vec3) -> (Vec3, f32, f3
 /// Points on the other end of an edge from `point`, once each, in order.
 pub(super) fn neighbour_points(geometry: &Geometry, point: usize) -> Vec<i64> {
     let mut found = Vec::new();
-    for prim in 0..geometry.tri_count() {
-        let corners = prim_point_indices(geometry, prim);
-        if corners.contains(&point) {
-            for corner in corners {
-                if corner != point {
-                    found.push(corner as i64);
-                }
-            }
+    for (a, b) in geometry.logical_edges() {
+        if a as usize == point {
+            found.push(b as i64);
+        } else if b as usize == point {
+            found.push(a as i64);
         }
     }
     found.sort_unstable();

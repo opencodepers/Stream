@@ -8124,8 +8124,8 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
 }
 
 fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
-    let corner_count = geometry.indices.len();
-    let shown = corner_count.min(400);
+    let vertex_count = geometry.logical_vertex_count();
+    let shown = vertex_count.min(400);
     let floats: Vec<String> = geometry.vertex_attributes.floats.keys().cloned().collect();
     let vectors: Vec<String> = geometry.vertex_attributes.vectors.keys().cloned().collect();
     let groups: Vec<String> = geometry.vertex_groups.corners.keys().cloned().collect();
@@ -8157,11 +8157,15 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                             }
                             ui.end_row();
                             for index in 0..shown {
-                                let point = geometry.indices[index];
+                                let corner = geometry.logical_vertex_corner(index).unwrap_or(index);
+                                let (prim, local) = geometry
+                                    .logical_vertex_location(index)
+                                    .unwrap_or((index / 3, index % 3));
+                                let point = geometry.logical_vertex_point(index).unwrap_or(0);
                                 for value in [
                                     format!("{index}"),
-                                    format!("{}", index / 3),
-                                    format!("{}", index % 3),
+                                    format!("{prim}"),
+                                    format!("{local}"),
                                     format!("{point}"),
                                 ] {
                                     spreadsheet_value(ui, &value);
@@ -8169,21 +8173,21 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 for name in &floats {
                                     let value = geometry
                                         .vertex_attributes
-                                        .float(name, index)
+                                        .float(name, corner)
                                         .unwrap_or(0.0);
                                     spreadsheet_value(ui, &format!("{value:.3}"));
                                 }
                                 for name in &vectors {
                                     let value = geometry
                                         .vertex_attributes
-                                        .vector(name, index)
+                                        .vector(name, corner)
                                         .unwrap_or(glam::Vec3::ZERO);
                                     spreadsheet_value(ui, &format!("{:.3}", value.x));
                                     spreadsheet_value(ui, &format!("{:.3}", value.y));
                                     spreadsheet_value(ui, &format!("{:.3}", value.z));
                                 }
                                 for name in &groups {
-                                    let value = if geometry.vertex_groups.is_member(name, index) {
+                                    let value = if geometry.vertex_groups.is_member(name, corner) {
                                         "•"
                                     } else {
                                         ""
@@ -8193,10 +8197,10 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ui.end_row();
                             }
                         });
-                    if shown < corner_count {
+                    if shown < vertex_count {
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!("Showing {shown} of {corner_count} vertices",))
+                            RichText::new(format!("Showing {shown} of {vertex_count} vertices",))
                                 .font(theme::micro())
                                 .color(theme::text_muted()),
                         );
@@ -8260,7 +8264,8 @@ fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
 }
 
 fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
-    let rows = geometry.tri_count().min(400);
+    let prim_count = geometry.logical_prim_count();
+    let rows = prim_count.min(400);
     egui::ScrollArea::both()
         .id_salt("primitives-spreadsheet")
         .auto_shrink([false, false])
@@ -8273,7 +8278,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                         .min_col_width(74.0)
                         .spacing(Vec2::new(18.0, 3.0))
                         .show(ui, |ui| {
-                            for title in ["Primitive", "Vertex A", "Vertex B", "Vertex C"] {
+                            for title in ["Primitive", "Kind", "Points"] {
                                 ui.label(
                                     RichText::new(title)
                                         .font(theme::label_small())
@@ -8282,13 +8287,16 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                             }
                             ui.end_row();
                             for index in 0..rows {
-                                let tri = &geometry.indices[index * 3..index * 3 + 3];
-                                for value in [
-                                    format!("{index}"),
-                                    format!("{}", tri[0]),
-                                    format!("{}", tri[1]),
-                                    format!("{}", tri[2]),
-                                ] {
+                                let kind = geometry
+                                    .active_topology()
+                                    .and_then(|topology| topology.prims.get(index))
+                                    .map(|record| record.kind.clone())
+                                    .unwrap_or_else(|| "triangle".to_string());
+                                let count = geometry
+                                    .logical_prim_points(index)
+                                    .map(|points| points.len())
+                                    .unwrap_or(0);
+                                for value in [format!("{index}"), kind, format!("{count}")] {
                                     ui.label(
                                         RichText::new(value)
                                             .font(theme::mono(theme::FONT_MONO))
@@ -8298,15 +8306,12 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ui.end_row();
                             }
                         });
-                    if rows < geometry.tri_count() {
+                    if rows < prim_count {
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "Showing {rows} of {} primitives",
-                                geometry.tri_count()
-                            ))
-                            .font(theme::micro())
-                            .color(theme::text_muted()),
+                            RichText::new(format!("Showing {rows} of {prim_count} primitives",))
+                                .font(theme::micro())
+                                .color(theme::text_muted()),
                         );
                     }
                 });
@@ -8403,7 +8408,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
             }
             for (name, value) in [
                 ("Points", geometry.point_count().to_string()),
-                ("Primitives", geometry.tri_count().to_string()),
+                ("Primitives", geometry.prim_count().to_string()),
                 (
                     "Bounds min",
                     format!(

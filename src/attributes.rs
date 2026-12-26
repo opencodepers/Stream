@@ -497,6 +497,31 @@ pub fn parse_edge_group(spec: &str, edges: &[[u32; 2]], point_count: usize) -> V
 /// ranges in either direction, and tokens mix with commas or spaces. Values are
 /// clamped to the geometry and duplicates collapse, so a spec pasted from a
 /// larger mesh still names the points that exist instead of failing.
+/// Resolve a named group before falling back to numeric range syntax. A name
+/// wins over parsing so a group called `top` or `left` works in every SOP
+/// group field, the way Houdini resolves group names.
+pub fn resolve_group(
+    spec: &str,
+    count: usize,
+    groups: &std::collections::BTreeMap<String, Vec<u32>>,
+) -> Vec<u32> {
+    let trimmed = spec.trim();
+    let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if !name.is_empty() {
+        if let Some(members) = groups.get(name) {
+            let mut indices: Vec<u32> = members
+                .iter()
+                .copied()
+                .filter(|index| (*index as usize) < count)
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            return indices;
+        }
+    }
+    parse_group(spec, count)
+}
+
 pub fn parse_group(spec: &str, count: usize) -> Vec<u32> {
     if count == 0 {
         return Vec::new();

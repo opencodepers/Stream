@@ -888,8 +888,8 @@ pub(super) fn run_chop_program(
 fn element_count(mode: RunMode, geometry: &Geometry) -> usize {
     match mode {
         RunMode::Points => geometry.positions.len(),
-        RunMode::Primitives => geometry.tri_count(),
-        RunMode::Vertices => geometry.indices.len(),
+        RunMode::Primitives => geometry.logical_prim_count(),
+        RunMode::Vertices => geometry.logical_vertex_count(),
         RunMode::Detail => {
             usize::from(!geometry.positions.is_empty() || !geometry.indices.is_empty())
         }
@@ -1356,6 +1356,25 @@ impl<'a> Interp<'a> {
                     return Ok(var.value.clone());
                 }
                 match name.as_str() {
+                    "ptnum" => return Ok(Value::Int(self.elem as i64)),
+                    "numpt" => return Ok(Value::Int(self.out.positions.len() as i64)),
+                    "numprim" => return Ok(Value::Int(self.out.logical_prim_count() as i64)),
+                    "primnum" => {
+                        let value = match self.mode {
+                            RunMode::Primitives => self.elem as i64,
+                            RunMode::Vertices => self
+                                .out
+                                .logical_vertex_location(self.elem)
+                                .map(|(prim, _)| prim as i64)
+                                .unwrap_or(-1),
+                            _ => -1,
+                        };
+                        return Ok(Value::Int(value));
+                    }
+                    "vtxnum" | "vtx" | "elemnum" => return Ok(Value::Int(self.elem as i64)),
+                    _ => {}
+                }
+                match name.as_str() {
                     "PI" | "M_PI" => Ok(Value::Float(std::f64::consts::PI)),
                     "E" => Ok(Value::Float(std::f64::consts::E)),
                     "TAU" => Ok(Value::Float(std::f64::consts::TAU)),
@@ -1649,31 +1668,39 @@ impl<'a> Interp<'a> {
             }
         }
         let element = self.elem;
+        let point_element = if self.mode == RunMode::Vertices {
+            self.out
+                .logical_vertex_point(element)
+                .map(|point| point as usize)
+                .unwrap_or(element)
+        } else {
+            element
+        };
         match binding {
-            Binding::P => self.point_position(element).map(Value::Vec3),
+            Binding::P => self.point_position(point_element).map(Value::Vec3),
             Binding::Cd => self
                 .out
                 .colors
-                .get(element)
+                .get(point_element)
                 .copied()
                 .map(Value::Vec3)
                 .ok_or_else(|| self.rt("Cd is missing on this point")),
             Binding::N => self
                 .out
                 .normals
-                .get(element)
+                .get(point_element)
                 .copied()
                 .map(Value::Vec3)
                 .ok_or_else(|| self.rt("N is missing on this point")),
             Binding::Pscale => Ok(Value::Float(
-                self.out.pscale.get(element).copied().unwrap_or(0.0) as f64,
+                self.out.pscale.get(point_element).copied().unwrap_or(0.0) as f64,
             )),
             Binding::Uv => self
                 .out
                 .attributes
                 .vectors
                 .get("uv")
-                .and_then(|column| column.get(element))
+                .and_then(|column| column.get(point_element))
                 .copied()
                 .map(Value::Vec3)
                 .ok_or_else(|| self.rt("no uv point attribute")),
@@ -1699,9 +1726,14 @@ impl<'a> Interp<'a> {
             Binding::Numpt => Ok(Value::Int(self.out.positions.len() as i64)),
             Binding::Primnum => Ok(Value::Int(match self.mode {
                 RunMode::Primitives => element as i64,
+                RunMode::Vertices => self
+                    .out
+                    .logical_vertex_location(element)
+                    .map(|(prim, _)| prim as i64)
+                    .unwrap_or(-1),
                 _ => -1,
             })),
-            Binding::Numprim => Ok(Value::Int(self.out.tri_count() as i64)),
+            Binding::Numprim => Ok(Value::Int(self.out.logical_prim_count() as i64)),
             Binding::Vtxnum => Ok(Value::Int(element as i64)),
             Binding::Elemnum => Ok(Value::Int(element as i64)),
             Binding::Frame => Ok(Value::Float(self.context.frame as f64)),
@@ -1715,7 +1747,14 @@ impl<'a> Interp<'a> {
 
     fn read_custom(&self, class: Class, name: &str, kind: AttrKind) -> Result<Value, VexError> {
         let attributes = attributes_for(&self.out, class);
-        let element = self.elem;
+        let element = match class {
+            Class::Prim => self.out.prim_storage_row(self.elem).unwrap_or(self.elem),
+            Class::Vertex => self
+                .out
+                .logical_vertex_corner(self.elem)
+                .unwrap_or(self.elem),
+            _ => self.elem,
+        };
         let missing = || {
             self.rt(format!(
                 "no {class_name} attribute {name}",
@@ -1798,7 +1837,7 @@ impl<'a> Interp<'a> {
                         }
                     }
                     RunMode::Vertices => {
-                        if let Some(point) = self.out.indices.get(element).copied() {
+                        if let Some(point) = self.out.logical_vertex_point(element) {
                             if let Some(slot) = self.out.positions.get_mut(point as usize) {
                                 *slot = position;
                             }
@@ -1829,7 +1868,15 @@ impl<'a> Interp<'a> {
             }
             Binding::N => {
                 let normal = value.as_vec3().map_err(|message| self.rt(message))?;
-                if let Some(slot) = self.out.normals.get_mut(element) {
+                let point = if self.mode == RunMode::Vertices {
+                    self.out
+                        .logical_vertex_point(element)
+                        .map(|point| point as usize)
+                        .unwrap_or(element)
+                } else {
+                    element
+                };
+                if let Some(slot) = self.out.normals.get_mut(point) {
                     *slot = normal;
                 }
                 Ok(())
@@ -1901,11 +1948,23 @@ impl<'a> Interp<'a> {
     ) -> Result<(), VexError> {
         let count = match class {
             Class::Point => self.out.positions.len(),
-            Class::Vertex => self.out.indices.len(),
-            Class::Prim => self.out.tri_count(),
+            Class::Vertex => self.out.logical_vertex_count(),
+            Class::Prim => self.out.logical_prim_count(),
             Class::Detail => 1,
         };
         let element = if class == Class::Detail { 0 } else { self.elem };
+        let targets: Vec<usize> = match class {
+            Class::Prim => self
+                .out
+                .prim_storage_rows(element)
+                .unwrap_or_else(|| vec![element]),
+            Class::Vertex => self
+                .out
+                .logical_vertex_corner(element)
+                .map(|corner| vec![corner])
+                .unwrap_or_else(|| vec![element]),
+            _ => vec![element],
+        };
         enum Prepared {
             Float(f32),
             Vec(Vec3),
@@ -2024,19 +2083,36 @@ impl<'a> Interp<'a> {
                 }
             },
         };
+        let storage_count = match class {
+            Class::Prim => self.out.prim_storage_count(),
+            Class::Vertex => self.out.indices.len(),
+            _ => count,
+        };
         let attributes = attributes_for_mut(&mut self.out, class);
-        match prepared {
-            Prepared::Float(value) => {
-                set_float_column(&mut attributes.floats, name, count, element, value)
+        for target in targets {
+            match &prepared {
+                Prepared::Float(value) => {
+                    set_float_column(&mut attributes.floats, name, storage_count, target, *value)
+                }
+                Prepared::Vec(value) => {
+                    set_vector_column(&mut attributes.vectors, name, storage_count, target, *value)
+                }
+                Prepared::Array(row) => {
+                    attributes.set_array(name, storage_count, target, row.clone())
+                }
+                Prepared::VecArray(row) => {
+                    attributes.set_vector_array(name, storage_count, target, row.clone())
+                }
+                Prepared::Str(value) => {
+                    attributes.set_string(name, storage_count, target, value.clone())
+                }
+                Prepared::Dict(value) => {
+                    attributes.set_dict(name, storage_count, target, value.clone())
+                }
+                Prepared::StrArray(value) => {
+                    attributes.set_string_array(name, storage_count, target, value.clone())
+                }
             }
-            Prepared::Vec(value) => {
-                set_vector_column(&mut attributes.vectors, name, count, element, value)
-            }
-            Prepared::Array(row) => attributes.set_array(name, count, element, row),
-            Prepared::VecArray(row) => attributes.set_vector_array(name, count, element, row),
-            Prepared::Str(value) => attributes.set_string(name, count, element, value),
-            Prepared::Dict(value) => attributes.set_dict(name, count, element, value),
-            Prepared::StrArray(value) => attributes.set_string_array(name, count, element, value),
         }
         Ok(())
     }
@@ -2319,33 +2395,25 @@ impl<'a> Interp<'a> {
             .ok_or_else(|| self.rt(format!("point {point} does not exist")))
     }
 
-    pub(super) fn prim_points(&self, prim: usize) -> Result<[usize; 3], VexError> {
-        let base = prim * 3;
-        if base + 2 >= self.out.indices.len() {
-            return Err(self.rt(format!("primitive {prim} does not exist")));
+    pub(super) fn prim_points(&self, prim: usize) -> Result<Vec<usize>, VexError> {
+        if let Some(points) = self.out.logical_prim_points(prim) {
+            if prim < self.out.logical_prim_count() {
+                return Ok(points.into_iter().map(|point| point as usize).collect());
+            }
         }
-        Ok([
-            self.out.indices[base] as usize,
-            self.out.indices[base + 1] as usize,
-            self.out.indices[base + 2] as usize,
-        ])
+        Err(self.rt(format!("primitive {prim} does not exist")))
     }
 
     pub(super) fn prim_centroid(&self, prim: usize) -> Result<Vec3, VexError> {
-        let points = self.prim_points(prim)?;
-        let mut center = Vec3::ZERO;
-        for point in points {
-            center += self.point_position(point)?;
-        }
-        Ok(center / 3.0)
+        self.out
+            .logical_prim_centroid(prim)
+            .ok_or_else(|| self.rt(format!("primitive {prim} does not exist")))
     }
 
     pub(super) fn prim_normal(&self, prim: usize) -> Result<Vec3, VexError> {
-        let points = self.prim_points(prim)?;
-        let a = self.point_position(points[0])?;
-        let b = self.point_position(points[1])?;
-        let c = self.point_position(points[2])?;
-        Ok((b - a).cross(c - a).normalize_or_zero())
+        self.out
+            .logical_prim_normal(prim)
+            .ok_or_else(|| self.rt(format!("primitive {prim} does not exist")))
     }
 
     pub(super) fn random(&mut self) -> f64 {

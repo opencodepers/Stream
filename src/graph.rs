@@ -2287,7 +2287,7 @@ fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
             .collect()
     };
     match mode {
-        1 => triangles(&crate::attributes::parse_group(group, input.point_count()))
+        1 => triangles(&input.prim_group(group))
             .iter()
             .map(|tri| {
                 let mut points = tri.to_vec();
@@ -2297,7 +2297,7 @@ fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
             })
             .collect(),
         2 => {
-            let tris = triangles(&crate::attributes::parse_group(group, input.point_count()));
+            let tris = triangles(&input.prim_group(group));
             connected_triangles(input.point_count(), tris)
                 .into_iter()
                 .map(|tris| {
@@ -2309,7 +2309,8 @@ fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
                 })
                 .collect()
         }
-        _ => crate::attributes::parse_group(group, input.point_count())
+        _ => input
+            .point_group(group)
             .into_iter()
             .map(|point| extract_piece(input, &[point], &[]))
             .collect(),

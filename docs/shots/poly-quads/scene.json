@@ -1,0 +1,48 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "quads",
+      "kind": "PythonSop",
+      "params": [
+        {
+          "Text": "import math\ngeo = hou.pwd().geometry()\ncount = 5\nstep = 1.2\nhalf = 0.72\nfor iz in range(count):\n    for ix in range(count):\n        cx = (ix - (count - 1) / 2.0) * step\n        cz = (iz - (count - 1) / 2.0) * step\n        base = 0.38 * math.sin(cx * 0.9) * math.cos(cz * 0.85) + 0.16 * math.cos(cx * 0.6 + cz * 0.4)\n        sx = 0.38 * 0.9 * math.cos(cx * 0.9) * math.cos(cz * 0.85) - 0.16 * 0.6 * math.sin(cx * 0.6 + cz * 0.4)\n        sz = -0.38 * 0.85 * math.sin(cx * 0.9) * math.sin(cz * 0.85) - 0.16 * 0.4 * math.sin(cx * 0.6 + cz * 0.4)\n        corners = []\n        for dx, dz in ((-half, -half), (-half, half), (half, half), (half, -half)):\n            x = cx + dx\n            z = cz + dz\n            y = base + sx * dx + sz * dz\n            corners.append((x, y, z))\n        prim = geo.createPrim(\"poly\", corners)\n        tone = 0.5 + 0.5 * math.sin(cx * 0.7 + cz * 0.5)\n        color = hou.Vector3(0.16 + 0.28 * tone, 0.42 + 0.26 * tone, 0.72 - 0.18 * tone)\n        for point in prim.points():\n            point.setAttribValue(\"Cd\", color)\nif geo.numPoints() != 100 or geo.numPrims() != 25:\n    raise RuntimeError(\"expected 25 quads, got %d points and %d prims\" % (geo.numPoints(), geo.numPrims()))\n"
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Int": 1
+        },
+        {
+          "Bool": true
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    }
+  ],
+  "edges": [],
+  "display": 0,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 240.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}
