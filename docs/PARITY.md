@@ -123,7 +123,7 @@ triangle meshes.
 Houdini: DOP networks with solver objects, constraints, microsolvers, cached
 state and GPU/OpenCL paths. Stream: a DOP Network node (`src/dop.rs`) that
 holds solver objects with their own transform, mass, velocity and lifetime,
-runs an ordered chain of seven microsolvers on them, writes one JSON state file
+runs an ordered chain of eight microsolvers on them, writes one JSON state file
 per frame and resumes from it bit for bit; beside it the standalone solver
 SOPs, the per-frame File Cache, wire colliders and plasticity, and a POP
 Network node (`src/pop.rs`) that holds a particle stream, runs an ordered chain
@@ -133,7 +133,7 @@ POP node library beyond those six nodes yet.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| DOP network context | Separate DOP graph with objects and data | One DOP Network SOP node with two inputs: objects keep a transform, mass, velocity and lifetime, the fixed chain Spawn, Gravity, Wind, Ripple, Wire, Rigid Body, Lifetime runs in order, and the whole state of a frame is saved and resumed (`src/dop.rs`, `tests/dop/*.json`, `docs/DOP.md`) | Done | - |
+| DOP network context | Separate DOP graph with objects and data | One DOP Network SOP node with two inputs: objects keep a transform, mass, velocity and lifetime, the fixed chain Spawn, Gravity, Wind, Ripple, Wire, Rigid Body, VEX Microsolver, Lifetime runs in order, and the whole state of a frame is saved and resumed (`src/dop.rs`, `tests/dop/*.json`, `docs/DOP.md`) | Done | - |
 | Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`); Fluid Solve and Cloth Solve write and resume `fluid.NNNN.fluid` and `cloth.NNNN.cloth` state files with a matching bake and resume check (`src/fluid.rs`, `src/cloth.rs`); RBD Solve writes and resumes `rigid.NNNN.rbd` state files the same way (`src/rigid.rs`) | Done | - |
 | RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`); Fracture, Glue, RBD Solve and Collision Ground add fractured pieces with mass from volume, vertex contacts against a ground plane and a sphere, piece bounding sphere contacts, restitution, friction, damping and cached `rigid.NNNN.rbd` state (`src/fracture.rs`, `src/rigid.rs`) | Done | - |
 | Voronoi fracture | Voronoi fracture of a closed mesh into pieces with glue | Fracture clips an input mesh into seeded Voronoi cells with jitter, clustering, impact-point bias and a minimum piece volume, and writes one point group per piece plus a `piece` id and `centroid` attribute; Fracture Points puts one point at each centroid (`src/fracture.rs`) | Done | - |
@@ -192,10 +192,10 @@ tests in `src/vex/tests.rs`.
 | String handling | Strings, sprintf, split | concat, sprintf, strlen, find, substr, split, join, tostring (`src/vex/stdlib.rs`) | Done | - |
 | Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
 | VEX in POPs | POP Wrangle and VOP | A POP Wrangle node runs a VEX snippet over particles with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`; a POP VOP node holds a JSON graph with P, v, N, Cd, age, life and mass input nodes, Math, Noise, Mix and Ramp nodes and output nodes for P, v, N and Cd. The VOP graph compiles to VEX and runs through the same particle path as the Wrangle, with the same result and the same error text. Both have a group filter (`src/pop.rs`, `src/pop_vop.rs`, `docs/POP.md`) | Done | - |
-| VEX in DOPs | Geometry and gas field wrangles | Missing: the DOP chain has no VEX microsolver and no gas field wrangle | Missing | L |
-| VEX in CHOPs | VEX CHOP | Missing: there is no VEX CHOP node or channel snippet | Missing | L |
-| VEX in COPs | VEX generator and filter | Missing: there is no VEX generator or VEX filter COP | Missing | L |
-| CVEX context | Snippet and fur CVEX | Missing: there is no CVEX snippet context and no fur CVEX | Missing | L |
+| VEX in DOPs | Geometry and gas field wrangles | A VEX Microsolver in the DOP chain runs once per step, after the object solvers, over points or primitives (volumes are selectable but report that the solver has no volume data yet). It exposes `@P`, `@v`, `@mass`, `@orient` (Euler radians), `@w`, `@force` and the object's field attributes such as `ripple`, `wave_velocity`, `wire_tension` and `dop_prev` for read and write, with a group filter (All, Rigid, Wire, Ripple, Static). A force written on one step is applied by the rigid solver on the next step; edits go back to the object and field values reach the next step. Compile and runtime errors leave the whole step unchanged and are shown in the DOP pane with the step number. The microsolver is a normal chain node and saves with the scene (`src/dop.rs`, `src/panes.rs`, `docs/DOP.md`, `docs/VEX.md`, `docs/shots/vex-dops/`) | Done | - |
+| VEX in CHOPs | VEX CHOP | Missing: there is no VEX CHOP node or channel snippet, and the CHOP Network still evaluates its fixed channel chain instead of VEX code | Missing | L |
+| VEX in COPs | VEX generator and filter | Missing: there is no VEX generator or VEX filter COP, and the COP Network has no VEX code path | Missing | L |
+| CVEX context | Snippet and fur CVEX | Missing: there is no CVEX snippet context, no CVEX runner and no fur CVEX | Missing | L |
 | VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
 | VOP node library | About 500 VOP and VEX nodes | 18 VOP SOP nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos, Pow) evaluated directly, and 15 POP VOP nodes (P, v, N, Cd, age, life, mass, Math, Noise, Mix, Ramp, Output P, Output v, Output N, Output Cd) compiled to VEX. No wrangle, texture, geometry, volume or shading VOP, no subnetwork, and the VOP SOP graph does not compile to VEX (`src/vop.rs`, `src/pop_vop.rs`) | Missing | XL |
 | VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
@@ -564,7 +564,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
-| VEX | 16 | 8 |
+| VEX | 17 | 7 |
 | Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
 | COPs | 4 | 8 |
@@ -576,9 +576,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **147** | **168** |
+| **Total** | **149** | **166** |
 
-Total rows: **315**. Done: **148**. Missing: **167**.
+Total rows: **315**. Done: **149**. Missing: **166**.
 
 The five largest gaps in plain terms:
 
@@ -589,18 +589,19 @@ The five largest gaps in plain terms:
    graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, plus
-   POP Wrangle and a POP VOP network that compiles to VEX. Still missing: VEX
-   for DOPs, CHOPs, COPs and CVEX, compiled code and shaders. The VOP Network
-   SOP still evaluates its graph directly, not as VEX code.
+   POP Wrangle, a POP VOP network that compiles to VEX and a VEX Microsolver
+   in the DOP chain. Still missing: VEX for CHOPs, COPs and CVEX, compiled code
+   and shaders. The VOP Network SOP still evaluates its graph directly, not as
+   VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
    solver has structural and bend constraints and pin sets, the fluid solver is
    SPH particles with a surface mesh, and the rigid solver has fractured pieces
    with glue bonds, a ground plane and a sphere collider. The DOP network
-   has no constraints, no gas fields, one solver per object kind and no VEX
-   microsolver, and the POP network has eight nodes, a VEX Wrangle and a VOP
-   network, but no particle collision.
+   has no constraints, no gas fields, one solver per object kind and a VEX
+   microsolver but no volume data for it to run over, and the POP network has
+   eight nodes, a VEX Wrangle and a VOP network, but no particle collision.
 5. Materials are a graph of 17 nodes that run per pixel, but there is no
    texture sampling inside a shader, no MaterialX, no IOR glass, no subsurface,
    no layers and no Karma-class renderer; output is still PNG only.

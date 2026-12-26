@@ -4269,6 +4269,7 @@ impl App {
                 | "pop"
                 | "pop-wrangle"
                 | "pop-vop"
+                | "vex-dops"
                 | "fem"
                 | "vop"
                 | "chop"
@@ -4280,9 +4281,9 @@ impl App {
             return None;
         }
         let mut app = Self::base();
-        // The POP Wrangle and POP VOP docs shots render the POP Network pane on
-        // its own, so the particle table and the node parameters are both in view.
-        app.docs_shot = !matches!(what, "pop-wrangle" | "pop-vop");
+        // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
+        // its own, so the table and the node parameters are both in view.
+        app.docs_shot = !matches!(what, "pop-wrangle" | "pop-vop" | "vex-dops");
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
             start: 1.0,
@@ -4343,6 +4344,42 @@ impl App {
                 );
                 let sim = docs_add(&mut app.graph, "sim", NodeKind::DopNetwork, [500.0, 0.0]);
                 docs_set(&mut app.graph, sim, crate::dop::P_FRAME, Value::Int(24));
+                docs_connect(&mut app.graph, block, lift);
+                docs_connect(&mut app.graph, lift, sim);
+                app.graph.set_display(Some(sim));
+                app.selected = Some(sim);
+                Some(Pane::DopNetwork)
+            }
+            "vex-dops" => {
+                // A block dropped by a rigid-body solve, with a VEX microsolver
+                // that adds an upward force and sideways speed every step. After
+                // 24 steps the block has drifted and spun away from the plain fall.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    block,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.2, 1.2, 1.2)),
+                );
+                docs_set(&mut app.graph, block, 1, Value::Int(12));
+                let lift = docs_add(&mut app.graph, "lift", NodeKind::Transform, [250.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    lift,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 2.4, 0.0)),
+                );
+                let sim = docs_add(&mut app.graph, "sim", NodeKind::DopNetwork, [500.0, 0.0]);
+                docs_set(&mut app.graph, sim, crate::dop::P_FRAME, Value::Int(24));
+                docs_set(&mut app.graph, sim, crate::dop::P_VEX_ON, Value::Bool(true));
+                docs_set(
+                    &mut app.graph,
+                    sim,
+                    crate::dop::P_VEX_CODE,
+                    Value::Text(
+                        "@force += {0, 9.5, 0}; @v.x += 0.4; @w = {0, 1.2, 0};".to_string(),
+                    ),
+                );
                 docs_connect(&mut app.graph, block, lift);
                 docs_connect(&mut app.graph, lift, sim);
                 app.graph.set_display(Some(sim));
@@ -5019,6 +5056,7 @@ impl App {
             "motionfx" => Some(Pane::MotionFxView),
             "dop" => Some(Pane::DopNetwork),
             "pop" | "pop-wrangle" | "pop-vop" => Some(Pane::PopNetwork),
+            "vex-dops" => Some(Pane::DopNetwork),
             "fem" => Some(Pane::FemNetwork),
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),

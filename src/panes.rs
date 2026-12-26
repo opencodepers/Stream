@@ -3445,6 +3445,15 @@ impl PaneViewer<'_> {
                             Some(params),
                         );
                     }
+                    if *name == "VEX Microsolver" {
+                        let (line, color) = match dop::last_vex_error() {
+                            Some((step, message)) => {
+                                (format!("step {step}: {message}"), theme::down())
+                            }
+                            None => ("No error".to_string(), theme::text_muted()),
+                        };
+                        ui.label(RichText::new(line).font(theme::body_small()).color(color));
+                    }
                 }
                 if chain.is_empty() {
                     ui.label(

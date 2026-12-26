@@ -1,8 +1,9 @@
 # VEX
 
-Stream has a real VEX interpreter for the Attribute Wrangle SOP. It parses a
-snippet once, then runs it over points, primitives, vertices or the detail. It
-is not a Houdini compiler, but it covers the language that most wrangles use.
+Stream has a real VEX interpreter for the Attribute Wrangle SOP, the POP
+Wrangle and VOP nodes, and the DOP VEX Microsolver. It parses a snippet once,
+then runs it over points, primitives, vertices or the detail. It is not a
+Houdini compiler, but it covers the language that most wrangles use.
 
 Source: `src/vex/lexer.rs`, `src/vex/ast.rs`, `src/vex/eval.rs`,
 `src/vex/stdlib.rs`. Tests: `tests/vex/` and `src/vex/tests.rs`.
@@ -194,6 +195,55 @@ The Attribute Wrangle node has a **Run Over** parameter:
 | Vertices | every triangle corner | `@P` reads the corner's point; `@Cd` is a vertex attribute |
 | Detail | once | `@P` and `@N` are unavailable; use detail attributes |
 
+## VEX in DOPs
+
+The DOP Network has a **VEX Microsolver** chain node. It runs once per step,
+after Rigid Body and before Lifetime, with `VEXpression`, a **VEX run over**
+choice (Points, Primitives, Volumes) and a **VEX group** filter (All, Rigid,
+Wire, Ripple, Static). It uses the same interpreter and built-ins as the SOP
+and POP contexts.
+
+For each selected object the snippet runs over its geometry. Rigid and static
+geometry is moved to world space first. These attributes are readable and
+writable:
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `@P` | vector | world point position; writing it moves the object |
+| `@v` | vector | object velocity |
+| `@mass` | float | object mass |
+| `@orient` | vector | orientation as Euler XYZ radians (Stream stores Euler angles; Houdini uses a vector4 quaternion) |
+| `@w` | vector | angular velocity |
+| `@force` | vector | extra force for the next Rigid Body step (`force / mass * dt`, then cleared) |
+| `@dop_id` | float | object id |
+
+Field values keep their own names: `@ripple` and `@wave_velocity` on a ripple
+object, `@wire_tension`, `@wire_rest`, `@dop_prev` and `@dop_base` on a wire
+object. Writing them stores the new values on the object geometry, and the
+next step uses them. `@Cd`, `@N`, `@uv` and the other point attributes work
+too.
+
+```vex
+// Hover a rigid body and push it sideways every step.
+@force += {0, 9.5, 0};
+@v.x += 0.4;
+@w = {0, 1.2, 0};
+```
+
+A primitive run exposes the same object attributes on the primitive class
+and copies point field attributes to each primitive for reading. A volume run
+reports `no volume data on the selected objects` because the DOP solver has
+no gas volumes yet.
+
+A compile or runtime error discards the whole microsolver run for that step,
+leaving the simulation identical to a cook without the microsolver. The DOP
+pane shows `step N: <message>` under the VEX Microsolver heading and the error
+also appears above the object table. The simulation keeps cooking later
+steps. The proofs live in `src/dop.rs`: a force changes the next step and the
+final position, an error leaves the state bit for bit equal, solver data and
+primitive runs work, and the microsolver saves and reloads with the scene.
+Screenshots are in `docs/shots/vex-dops/`.
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -292,9 +342,23 @@ runner compares attribute values and not point counts.
 
 ## What VEX still cannot do
 
-- No POP, DOP, CHOP, COP, CVEX or shader contexts; only SOP wrangles, and only
-  input 0 is wired to the queries.
-- No VOP networks or compiled shaders.
+- **VEX in CHOPs:** there is no VEX CHOP node and no channel snippet. Channels
+  are built by the fixed CHOP chain and cannot run VEX code yet.
+- **VEX in COPs:** there is no VEX generator or VEX filter COP. The COP
+  Network builds pixels from its fixed nodes, without VEX code.
+- **CVEX:** there is no CVEX snippet context, no CVEX runner and no fur CVEX.
+- **DOP volumes:** the VEX Microsolver has a Volumes choice, but the DOP
+  solver has no gas or volume fields, so a volume run returns an error; only
+  points and primitives have data. DOP geometry creation and topology changes
+  from VEX are also not applied; only existing points and primitives are
+  updated.
+- **Shaders:** no surface, displacement, light or shadow VEX shaders. There
+  are POP VOP networks and the VOP Network SOP, but no compiled shaders, and the
+  VOP Network SOP still evaluates its graph directly.
+- **Geometry queries:** only input 0 is wired to the queries in a SOP
+  wrangle; DOP snippets have no geometry query input yet.
+- **Fur and particles:** no hair or fur VEX, and no VEX in the Python or HOM
+  layer.
 - No machine code: the tree is cached and interpreted, so VEX runs slower than
   compiled Houdini VEX on the same snippet.
 - `primuv` reads a value only; writing a point through `primuv` is not

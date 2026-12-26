@@ -29,6 +29,7 @@ Parameters, in sheet order:
 | Rigid Body | Rigid on/off, Restitution, Friction, Floor, Iterations |
 | Spawn | Spawn on/off, frame, count, position, radius, mass, lifetime |
 | Lifetime | Lifetime on/off, rate |
+| VEX Microsolver | VEX microsolver on/off, VEXpression, VEX run over (Points, Primitives, Volumes), VEX group (All, Rigid, Wire, Ripple, Static) |
 | Cache | Cache path, Resume, Write, Frame |
 
 `Radius` 0 takes the radius from the object's own points. `Lifetime` 0 means
@@ -85,15 +86,60 @@ kinds it owns:
    result back.
 5. **Wire** rebuilds a `WireCable` from `dop_base`, the current points,
    `dop_prev` and `wire_rest`, steps it one frame, and stores the result.
-6. **Rigid Body** integrates position and rotation, resolves the floor, then
-   the static colliders, then body-body contacts, with restitution and
+6. **Rigid Body** applies any extra force left by the VEX microsolver from the
+   previous step, then integrates position and rotation, resolves the floor,
+   then the static colliders, then body-body contacts, with restitution and
    friction. A rebound slower than two gravity steps is dropped, so a body
    rests on the floor instead of jittering.
-7. **Lifetime** subtracts `rate * dt` from every finite lifetime and removes
+7. **VEX Microsolver** runs one VEX snippet once over the selected objects,
+   in the same chain order as the other solvers (see below).
+8. **Lifetime** subtracts `rate * dt` from every finite lifetime and removes
    the objects that reach zero.
 
-Steps 1 to 3 are forces; 4 to 6 are the object solvers; 7 is cleanup. The
-order is fixed so two cooks of the same frame agree.
+Steps 1 to 3 are forces; 4 to 6 are the object solvers; 7 is the VEX
+microsolver; 8 is cleanup. The order is fixed so two cooks of the same frame
+agree.
+
+## The VEX microsolver
+
+The **VEX Microsolver** is a normal chain node, turned on with `VEX
+microsolver`. It runs once per step, after Rigid Body and before Lifetime, and
+uses the same VEX interpreter as the Attribute Wrangle SOP and the POP nodes.
+
+- **VEXpression** holds the snippet.
+- **VEX run over** selects **Points**, **Primitives** or **Volumes**. Points
+  and Primitives read the object geometry that the solver already has. Volumes
+  is selectable for parity, but the DOP solver has no volume fields yet, so a
+  volume run reports that error and changes nothing.
+- **VEX group** filters the objects: **All**, **Rigid**, **Wire**, **Ripple** or
+  **Static**.
+
+The solver state is exposed on every point (and copied to the primitive class
+in a primitive run) as readable and writable attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `@P` | world position of the point; writing it moves the object. A rigid or static object is re-centred on the new centroid, so a position write reaches the next step. |
+| `@v` | object velocity; writing it changes the next Rigid Body integration |
+| `@mass` | object mass; writing it changes body-body contact response |
+| `@orient` | object orientation as Euler XYZ radians (Houdini uses a vector4 quaternion; Stream stores Euler angles here) |
+| `@w` | angular velocity |
+| `@force` | extra force for the rigid solver. It is added to velocity on the next step as `force / mass * dt`, then cleared |
+| `@dop_id` | object id, read-only in practice |
+
+The object's own field attributes stay available by name. A ripple object
+exposes `@ripple` (height) and `@wave_velocity`; a wire object exposes
+`@wire_tension`, `@wire_rest`, `@dop_prev` and `@dop_base`; every object keeps
+`@Cd`, `@N`, `@uv` and any custom attribute. Writing a field attribute stores
+it back on the object geometry, so the next Ripple or Wire step uses the new
+values.
+
+The snippet runs on a copy of the state. A compile error, a runtime error or
+a call on a missing attribute discards the copy and leaves the step exactly as
+it would be without the microsolver. The DOP pane shows the error under the
+VEX Microsolver heading with the step number, for example `step 12: ...`, and
+shows `No error` when the last run was clean. The error does not stop the
+simulation; later steps still cook.
 
 ## Saving and resuming
 
@@ -160,16 +206,20 @@ workspace:
 - the object table of the last cook: id, name, kind, mass, speed, lifetime and
   position,
 - each microsolver in chain order with only the parameters it owns, using the
-  same parameter widgets as the Parameters pane.
+  same parameter widgets as the Parameters pane,
+- the VEX Microsolver VEX field, run-over and group controls, with its error
+  line underneath (the step number and message, or `No error`).
 
 The pane reads `dop::last_state()`, the state of the most recent DOP cook on
 that thread, so it always shows what the node actually produced.
 
 ## Tests
 
-Ten unit tests in `src/dop.rs` and one scenario runner in
+Thirteen unit tests in `src/dop.rs` and one scenario runner in
 `src/dop_scenarios.rs` cover the settle, the resume, the sphere and box
-colliders, spawn, lifetime, the bridge and a damaged state file. The runner
+colliders, spawn, lifetime, the bridge, a damaged state file, the VEX
+microsolver force and error cases, its solver data attributes, primitive runs
+and its scene round trip. The runner
 reads every `tests/dop/*.json` file, so adding a case is adding a file.
 
 ## Measured numbers
@@ -199,7 +249,8 @@ and back on every frame.
 - No gas fields, no volume collision, no SDF colliders.
 - No POPs: the chain has objects, not particles. There is no birth, event or
   stream operator.
-- No VEX or Python microsolver; parameters are the only input.
+- No VEX volume data (gas fields) yet, so the VEX Microsolver's Volumes run
+  over reports an error; no Python microsolver.
 - No subdata, no data bindings between objects, no simulation groups or
   takes.
 - State files are JSON, not Houdini's binary `.sim`, and a resume needs the

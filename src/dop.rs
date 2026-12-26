@@ -21,10 +21,12 @@ use crate::geometry::Geometry;
 use crate::nodes::{Value, Values};
 use crate::sim::RippleField;
 use crate::sop_labs::WireCable;
+use crate::vex::{self, RunMode};
 
 thread_local! {
     static LAST_STATE: RefCell<Option<DopState>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_VEX_ERROR: RefCell<Option<(i32, String)>> = const { RefCell::new(None) };
 }
 
 /// The state of the most recent DOP cook, for the DOP Network pane.
@@ -38,6 +40,19 @@ pub fn last_error() -> Option<String> {
 
 pub fn clear_last_error() {
     LAST_ERROR.with(|error| *error.borrow_mut() = None);
+}
+
+/// The last VEX microsolver error, with the step it happened on.
+pub fn last_vex_error() -> Option<(i32, String)> {
+    LAST_VEX_ERROR.with(|error| error.borrow().clone())
+}
+
+fn clear_vex_error() {
+    LAST_VEX_ERROR.with(|error| *error.borrow_mut() = None);
+}
+
+fn record_vex_error(step: i32, message: &str) {
+    LAST_VEX_ERROR.with(|slot| *slot.borrow_mut() = Some((step, message.to_string())));
 }
 
 fn record_error(message: &str) {
@@ -86,6 +101,9 @@ pub struct DopObject {
     pub rotation: Vec3,
     pub velocity: Vec3,
     pub angular_velocity: Vec3,
+    /// Extra force for the rigid body solver, cleared when it is applied.
+    #[serde(default)]
+    pub force: Vec3,
     pub mass: f32,
     /// Seconds left before the object is removed; `None` never expires.
     pub lifetime: Option<f32>,
@@ -172,6 +190,83 @@ pub struct RigidSettings {
     pub iterations: u32,
 }
 
+/// What a VEX microsolver runs over. DOP objects hold points and primitives;
+/// there are no volume fields yet, so a volume run reports an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VexDomain {
+    Points,
+    Primitives,
+    Volumes,
+}
+
+impl VexDomain {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => VexDomain::Primitives,
+            2 => VexDomain::Volumes,
+            _ => VexDomain::Points,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VexDomain::Points => "Points",
+            VexDomain::Primitives => "Primitives",
+            VexDomain::Volumes => "Volumes",
+        }
+    }
+}
+
+/// Which objects a DOP microsolver acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DopGroup {
+    All,
+    Rigid,
+    Wire,
+    Ripple,
+    Static,
+}
+
+impl DopGroup {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => DopGroup::Rigid,
+            2 => DopGroup::Wire,
+            3 => DopGroup::Ripple,
+            4 => DopGroup::Static,
+            _ => DopGroup::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DopGroup::All => "All",
+            DopGroup::Rigid => "Rigid",
+            DopGroup::Wire => "Wire",
+            DopGroup::Ripple => "Ripple",
+            DopGroup::Static => "Static",
+        }
+    }
+
+    pub fn accepts(self, kind: ObjectKind) -> bool {
+        match self {
+            DopGroup::All => true,
+            DopGroup::Rigid => kind == ObjectKind::Rigid,
+            DopGroup::Wire => kind == ObjectKind::Wire,
+            DopGroup::Ripple => kind == ObjectKind::Ripple,
+            DopGroup::Static => kind == ObjectKind::Static,
+        }
+    }
+}
+
+/// A VEX microsolver: runs one snippet each step over the selected objects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VexSettings {
+    pub code: String,
+    pub run_over: VexDomain,
+    pub group: DopGroup,
+}
+
 /// One step in the chain. The chain runs in the order the solvers are listed,
 /// and the DOP pane shows the same order.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +277,7 @@ pub enum MicroSolver {
     Ripple(RippleSettings),
     Wire(WireSettings),
     Rigid(RigidSettings),
+    Vex(VexSettings),
     Lifetime(f32),
 }
 
@@ -194,6 +290,7 @@ impl MicroSolver {
             MicroSolver::Ripple(_) => "Ripple",
             MicroSolver::Wire(_) => "Wire",
             MicroSolver::Rigid(_) => "Rigid Body",
+            MicroSolver::Vex(_) => "VEX Microsolver",
             MicroSolver::Lifetime(_) => "Lifetime",
         }
     }
@@ -208,6 +305,7 @@ impl MicroSolver {
             MicroSolver::Ripple(_) => "Ripple",
             MicroSolver::Wire(_) => "Wire",
             MicroSolver::Rigid(_) => "Rigid",
+            MicroSolver::Vex(_) => "Vex",
             MicroSolver::Lifetime(_) => "Lifetime",
         }
     }
@@ -221,6 +319,7 @@ impl MicroSolver {
             MicroSolver::Ripple(_) => &RIPPLE_PARAMS,
             MicroSolver::Wire(_) => &WIRE_PARAMS,
             MicroSolver::Rigid(_) => &RIGID_PARAMS,
+            MicroSolver::Vex(_) => &VEX_PARAMS,
             MicroSolver::Lifetime(_) => &LIFETIME_PARAMS,
         }
     }
@@ -268,7 +367,12 @@ pub const P_CACHE: usize = 37;
 pub const P_RESUME: usize = 38;
 pub const P_WRITE: usize = 39;
 pub const P_FRAME: usize = 40;
+pub const P_VEX_ON: usize = 41;
+pub const P_VEX_CODE: usize = 42;
+pub const P_VEX_RUN: usize = 43;
+pub const P_VEX_GROUP: usize = 44;
 
+pub const VEX_PARAMS: [usize; 4] = [P_VEX_ON, P_VEX_CODE, P_VEX_RUN, P_VEX_GROUP];
 pub const GRAVITY_PARAMS: [usize; 2] = [P_GRAVITY_ON, P_GRAVITY];
 pub const WIND_PARAMS: [usize; 3] = [P_WIND_ON, P_WIND, P_DRAG];
 pub const RIPPLE_PARAMS: [usize; 6] = [
@@ -298,6 +402,10 @@ pub const SPAWN_PARAMS: [usize; 7] = [
     P_SPAWN_LIFETIME,
 ];
 pub const LIFETIME_PARAMS: [usize; 2] = [P_LIFETIME_ON, P_LIFETIME_RATE];
+
+/// The point and primitive attributes a VEX microsolver injects from the solver
+/// state. They are read by the snippet and copied back to the object after it.
+const VEX_STATE_ATTRS: [&str; 6] = ["v", "force", "w", "orient", "mass", "dop_id"];
 
 // ---- collisions ---------------------------------------------------------------
 
@@ -469,6 +577,17 @@ fn optional_seconds(value: f32) -> Option<f32> {
 impl Network {
     pub fn from_values(values: &Values) -> Self {
         let mut solvers = Vec::new();
+        if values.bv(P_SPAWN_ON) {
+            solvers.push(MicroSolver::Spawn(SpawnSettings {
+                frame: values.iv(P_SPAWN_FRAME).max(1),
+                count: values.iv(P_SPAWN_COUNT).clamp(1, 64) as u32,
+                position: vector(values, P_SPAWN_POSITION),
+                radius: values.f(P_SPAWN_RADIUS).max(0.01),
+                mass: values.f(P_SPAWN_MASS).max(0.001),
+                velocity: Vec3::ZERO,
+                lifetime: optional_seconds(values.f(P_SPAWN_LIFETIME)),
+            }));
+        }
         if values.bv(P_GRAVITY_ON) {
             solvers.push(MicroSolver::Gravity(vector(values, P_GRAVITY)));
         }
@@ -504,15 +623,11 @@ impl Network {
                 iterations: values.iv(P_ITERATIONS).clamp(1, 32) as u32,
             }));
         }
-        if values.bv(P_SPAWN_ON) {
-            solvers.push(MicroSolver::Spawn(SpawnSettings {
-                frame: values.iv(P_SPAWN_FRAME).max(1),
-                count: values.iv(P_SPAWN_COUNT).clamp(1, 64) as u32,
-                position: vector(values, P_SPAWN_POSITION),
-                radius: values.f(P_SPAWN_RADIUS).max(0.01),
-                mass: values.f(P_SPAWN_MASS).max(0.001),
-                velocity: Vec3::ZERO,
-                lifetime: optional_seconds(values.f(P_SPAWN_LIFETIME)),
+        if values.bv(P_VEX_ON) {
+            solvers.push(MicroSolver::Vex(VexSettings {
+                code: values.string(P_VEX_CODE).to_string(),
+                run_over: VexDomain::from_index(values.iv(P_VEX_RUN).max(0) as usize),
+                group: DopGroup::from_index(values.iv(P_VEX_GROUP).max(0) as usize),
             }));
         }
         if values.bv(P_LIFETIME_ON) {
@@ -593,6 +708,7 @@ impl Network {
                     rotation: Vec3::ZERO,
                     velocity: Vec3::ZERO,
                     angular_velocity: Vec3::ZERO,
+                    force: Vec3::ZERO,
                     mass: if self.kind == ObjectKind::Static {
                         0.0
                     } else {
@@ -628,6 +744,7 @@ impl Network {
                     rotation: Vec3::ZERO,
                     velocity: Vec3::ZERO,
                     angular_velocity: Vec3::ZERO,
+                    force: Vec3::ZERO,
                     mass: self.mass,
                     lifetime: self.lifetime,
                     radius: 0.0,
@@ -661,6 +778,7 @@ impl Network {
                     rotation: Vec3::ZERO,
                     velocity: Vec3::ZERO,
                     angular_velocity: Vec3::ZERO,
+                    force: Vec3::ZERO,
                     mass: self.mass,
                     lifetime: self.lifetime,
                     radius: 0.0,
@@ -700,6 +818,7 @@ impl Network {
         self.step_ripple(state, dt, sources);
         self.step_wire(state, dt);
         self.step_rigid(state, dt, frame);
+        self.step_vex(state, frame);
         self.apply_lifetime(state, dt);
         state.frame = frame;
     }
@@ -856,6 +975,10 @@ impl Network {
             if object.kind != ObjectKind::Rigid || object.mass <= 0.0 {
                 continue;
             }
+            if object.force.length_squared() > 0.0 {
+                object.velocity += object.force / object.mass.max(1e-6) * dt;
+                object.force = Vec3::ZERO;
+            }
             object.position += object.velocity * dt;
             object.rotation += object.angular_velocity * dt;
             let mut touching = false;
@@ -968,6 +1091,45 @@ impl Network {
         }
     }
 
+    /// Run the VEX microsolver once for this step. The snippet runs over every
+    /// object accepted by the group filter, in chain order. All edits go to a
+    /// copy of the state and are kept only when every object succeeds, so a
+    /// compile or runtime error leaves the simulation unchanged.
+    fn step_vex(&self, state: &mut DopState, frame: i32) {
+        let settings = match self.solver("Vex") {
+            Some(MicroSolver::Vex(settings)) => settings.clone(),
+            _ => return,
+        };
+        if settings.code.trim().is_empty() {
+            return;
+        }
+        let mode = match settings.run_over {
+            VexDomain::Points => RunMode::Points,
+            VexDomain::Primitives => RunMode::Primitives,
+            VexDomain::Volumes => {
+                if state
+                    .objects
+                    .iter()
+                    .any(|object| settings.group.accepts(object.kind))
+                {
+                    record_vex_error(frame, "no volume data on the selected objects");
+                }
+                return;
+            }
+        };
+        let mut candidate = state.clone();
+        for object in &mut candidate.objects {
+            if !settings.group.accepts(object.kind) {
+                continue;
+            }
+            if let Err(error) = run_object_vex(object, &settings.code, mode, frame) {
+                record_vex_error(frame, &error);
+                return;
+            }
+        }
+        *state = candidate;
+    }
+
     fn apply_lifetime(&self, state: &mut DopState, dt: f32) {
         let rate = match self.solver("Lifetime") {
             Some(MicroSolver::Lifetime(rate)) => *rate,
@@ -985,6 +1147,316 @@ impl Network {
             None => true,
         });
     }
+}
+
+// ---- VEX microsolver ----------------------------------------------------------
+
+fn point_field_names(geometry: &Geometry) -> Vec<String> {
+    geometry
+        .attributes
+        .floats
+        .keys()
+        .chain(geometry.attributes.vectors.keys())
+        .filter(|name| !VEX_STATE_ATTRS.contains(&name.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn average_vec3(values: Option<&Vec<Vec3>>, len: usize) -> Option<Vec3> {
+    let values = values?;
+    let mut sum = Vec3::ZERO;
+    let mut count = 0usize;
+    for value in values.iter().take(len) {
+        if value.is_finite() {
+            sum += *value;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f32)
+}
+
+fn average_float(values: Option<&Vec<f32>>, len: usize) -> Option<f32> {
+    let values = values?;
+    let mut sum = 0.0f32;
+    let mut count = 0usize;
+    for value in values.iter().take(len) {
+        if value.is_finite() {
+            sum += *value;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f32)
+}
+
+/// Build the geometry a VEX microsolver runs over. Rigid and static geometry is
+/// moved to world space, and the solver state is added as attributes: `v`,
+/// `force`, `w`, `orient`, `mass` and `dop_id`. Field attributes the object
+/// already has, such as `ripple`, `wave_velocity`, `wire_tension` and
+/// `dop_prev`, stay in place. In a primitive run they are copied to the
+/// primitive class so the snippet can read them there too.
+fn object_vex_geometry(object: &DopObject, mode: RunMode) -> (Geometry, Vec<String>) {
+    let mut geometry = object.geometry.clone();
+    let rigid = matches!(object.kind, ObjectKind::Rigid | ObjectKind::Static);
+    if rigid {
+        let rotation = object.rotation_matrix();
+        for position in &mut geometry.positions {
+            *position = rotation * *position + object.position;
+        }
+        for normal in &mut geometry.normals {
+            *normal = rotation * *normal;
+        }
+    }
+    match mode {
+        RunMode::Points => {
+            let count = geometry.positions.len();
+            geometry
+                .attributes
+                .vectors
+                .insert("v".to_string(), vec![object.velocity; count]);
+            geometry
+                .attributes
+                .vectors
+                .insert("force".to_string(), vec![object.force; count]);
+            geometry
+                .attributes
+                .vectors
+                .insert("w".to_string(), vec![object.angular_velocity; count]);
+            geometry
+                .attributes
+                .vectors
+                .insert("orient".to_string(), vec![object.rotation; count]);
+            geometry
+                .attributes
+                .floats
+                .insert("mass".to_string(), vec![object.mass; count]);
+            geometry
+                .attributes
+                .floats
+                .insert("dop_id".to_string(), vec![object.id as f32; count]);
+            (geometry, Vec::new())
+        }
+        RunMode::Primitives => {
+            let count = geometry.tri_count();
+            let fields = point_field_names(&geometry);
+            for name in &fields {
+                if let Some(values) = geometry.attributes.floats.get(name) {
+                    let mut column = vec![0.0f32; count];
+                    for (tri, slot) in column.iter_mut().enumerate() {
+                        let point = geometry.indices.get(tri * 3).copied().unwrap_or(0) as usize;
+                        *slot = values.get(point).copied().unwrap_or(0.0);
+                    }
+                    geometry.prim_attributes.floats.insert(name.clone(), column);
+                } else if let Some(values) = geometry.attributes.vectors.get(name) {
+                    let mut column = vec![Vec3::ZERO; count];
+                    for (tri, slot) in column.iter_mut().enumerate() {
+                        let point = geometry.indices.get(tri * 3).copied().unwrap_or(0) as usize;
+                        *slot = values.get(point).copied().unwrap_or(Vec3::ZERO);
+                    }
+                    geometry
+                        .prim_attributes
+                        .vectors
+                        .insert(name.clone(), column);
+                }
+            }
+            geometry
+                .prim_attributes
+                .vectors
+                .insert("v".to_string(), vec![object.velocity; count]);
+            geometry
+                .prim_attributes
+                .vectors
+                .insert("force".to_string(), vec![object.force; count]);
+            geometry
+                .prim_attributes
+                .vectors
+                .insert("w".to_string(), vec![object.angular_velocity; count]);
+            geometry
+                .prim_attributes
+                .vectors
+                .insert("orient".to_string(), vec![object.rotation; count]);
+            geometry
+                .prim_attributes
+                .floats
+                .insert("mass".to_string(), vec![object.mass; count]);
+            geometry
+                .prim_attributes
+                .floats
+                .insert("dop_id".to_string(), vec![object.id as f32; count]);
+            (geometry, fields)
+        }
+        _ => (geometry, Vec::new()),
+    }
+}
+
+/// Run the snippet on one object and copy the result back. A VEX error is
+/// returned before anything in `object` is changed.
+fn run_object_vex(
+    object: &mut DopObject,
+    code: &str,
+    mode: RunMode,
+    frame: i32,
+) -> Result<(), String> {
+    let (geometry, fields) = object_vex_geometry(object, mode);
+    vex::set_frame(frame as f32);
+    vex::set_node_name("DOP VEX Microsolver");
+    let result = vex::run_mode(code, &geometry, mode).map_err(|error| error.to_string())?;
+    let rigid = matches!(object.kind, ObjectKind::Rigid | ObjectKind::Static);
+    let rotation = object.rotation_matrix();
+    let inverse = rotation.conjugate();
+    match mode {
+        RunMode::Points => {
+            let count = object.geometry.point_count().min(result.positions.len());
+            if result.positions != geometry.positions {
+                if rigid {
+                    let mut centre = Vec3::ZERO;
+                    let mut used = 0usize;
+                    for world in result.positions.iter().take(object.geometry.point_count()) {
+                        if world.is_finite() {
+                            centre += *world;
+                            used += 1;
+                        }
+                    }
+                    if used > 0 {
+                        centre /= used as f32;
+                        object.position = centre;
+                    }
+                    for index in 0..count {
+                        let world = result.positions[index];
+                        if world.is_finite() {
+                            object.geometry.positions[index] = inverse * (world - object.position);
+                        }
+                    }
+                } else {
+                    for index in 0..count {
+                        let world = result.positions[index];
+                        if world.is_finite() {
+                            object.geometry.positions[index] = world;
+                        }
+                    }
+                }
+            }
+            if result.normals != geometry.normals {
+                for index in 0..count {
+                    if let Some(normal) =
+                        result.normals.get(index).copied().filter(|n| n.is_finite())
+                    {
+                        if let Some(slot) = object.geometry.normals.get_mut(index) {
+                            *slot = if rigid { inverse * normal } else { normal };
+                        }
+                    }
+                }
+            }
+            for index in 0..count {
+                if let Some(color) = result.colors.get(index).copied().filter(|c| c.is_finite()) {
+                    if let Some(slot) = object.geometry.colors.get_mut(index) {
+                        *slot = color;
+                    }
+                }
+                if let Some(scale) = result.pscale.get(index).copied().filter(|s| s.is_finite()) {
+                    if let Some(slot) = object.geometry.pscale.get_mut(index) {
+                        *slot = scale;
+                    }
+                }
+            }
+            if let Some(velocity) = average_vec3(result.attributes.vectors.get("v"), count) {
+                object.velocity = velocity;
+            }
+            if let Some(force) = average_vec3(result.attributes.vectors.get("force"), count) {
+                object.force = force;
+            }
+            if let Some(angular) = average_vec3(result.attributes.vectors.get("w"), count) {
+                object.angular_velocity = angular;
+            }
+            if let Some(orient) = average_vec3(result.attributes.vectors.get("orient"), count) {
+                object.rotation = orient;
+            }
+            if let Some(mass) = average_float(result.attributes.floats.get("mass"), count) {
+                object.mass = mass.max(0.0);
+            }
+            let mut attributes = result.attributes;
+            for name in VEX_STATE_ATTRS {
+                attributes.floats.remove(name);
+                attributes.vectors.remove(name);
+                attributes.arrays.remove(name);
+                attributes.vector_arrays.remove(name);
+            }
+            object.geometry.attributes = attributes;
+            object.geometry.prim_attributes = result.prim_attributes;
+            object.geometry.detail_attributes = result.detail_attributes;
+        }
+        RunMode::Primitives => {
+            let count = object.geometry.tri_count().min(result.tri_count());
+            if let Some(velocity) = average_vec3(result.prim_attributes.vectors.get("v"), count) {
+                object.velocity = velocity;
+            }
+            if let Some(force) = average_vec3(result.prim_attributes.vectors.get("force"), count) {
+                object.force = force;
+            }
+            if let Some(angular) = average_vec3(result.prim_attributes.vectors.get("w"), count) {
+                object.angular_velocity = angular;
+            }
+            if let Some(orient) = average_vec3(result.prim_attributes.vectors.get("orient"), count)
+            {
+                object.rotation = orient;
+            }
+            if let Some(mass) = average_float(result.prim_attributes.floats.get("mass"), count) {
+                object.mass = mass.max(0.0);
+            }
+            let mut prim = result.prim_attributes;
+            for name in VEX_STATE_ATTRS {
+                prim.floats.remove(name);
+                prim.vectors.remove(name);
+                prim.arrays.remove(name);
+                prim.vector_arrays.remove(name);
+            }
+            let point_count = object.geometry.point_count();
+            for name in fields {
+                if let Some(values) = prim.floats.remove(&name) {
+                    let mut column = object
+                        .geometry
+                        .attributes
+                        .floats
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| vec![0.0; point_count]);
+                    column.resize(point_count, 0.0);
+                    for tri in 0..count.min(values.len()) {
+                        if let Some(point) = object.geometry.indices.get(tri * 3) {
+                            if let Some(slot) = column.get_mut(*point as usize) {
+                                if values[tri].is_finite() {
+                                    *slot = values[tri];
+                                }
+                            }
+                        }
+                    }
+                    object.geometry.attributes.floats.insert(name, column);
+                } else if let Some(values) = prim.vectors.remove(&name) {
+                    let mut column = object
+                        .geometry
+                        .attributes
+                        .vectors
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| vec![Vec3::ZERO; point_count]);
+                    column.resize(point_count, Vec3::ZERO);
+                    for tri in 0..count.min(values.len()) {
+                        if let Some(point) = object.geometry.indices.get(tri * 3) {
+                            if let Some(slot) = column.get_mut(*point as usize) {
+                                if values[tri].is_finite() {
+                                    *slot = values[tri];
+                                }
+                            }
+                        }
+                    }
+                    object.geometry.attributes.vectors.insert(name, column);
+                }
+            }
+            object.geometry.prim_attributes = prim;
+            object.geometry.detail_attributes = result.detail_attributes;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // ---- geometry helpers ---------------------------------------------------------
@@ -1133,6 +1605,7 @@ pub fn cook(
     target: i32,
 ) -> Result<Cook, String> {
     let target = target.max(1);
+    clear_vex_error();
     if (network.write || network.resume) && network.cache.trim().is_empty() {
         return Err(
             "DOP Network has no cache path; set one, or turn Write and Resume off".to_string(),
@@ -1280,6 +1753,9 @@ pub fn evaluate(inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
         Ok(cook) => {
             LAST_STATE.with(|state| *state.borrow_mut() = Some(cook.state.clone()));
             clear_last_error();
+            if let Some((step, message)) = last_vex_error() {
+                record_error(&format!("VEX Microsolver, step {step}: {message}"));
+            }
             let mut geometry = state_to_geometry(&cook.state);
             geometry.detail_attributes.floats.insert(
                 "dop_resumed".to_string(),
@@ -1517,5 +1993,125 @@ mod tests {
         let error = load_state(&directory, 4).expect_err("damaged file");
         assert!(error.contains("dop.0004.dop"), "{error}");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn vex_network(code: &str) -> Network {
+        let mut network = falling_network();
+        network.solvers.push(MicroSolver::Vex(VexSettings {
+            code: code.to_string(),
+            run_over: VexDomain::Points,
+            group: DopGroup::All,
+        }));
+        network
+    }
+
+    #[test]
+    fn a_vex_microsolver_changes_the_next_step_and_the_final_state() {
+        let baseline = falling_network();
+        let scripted = vex_network("@force += {12.0, 0.0, 0.0};");
+        let base_one = cook(&baseline, &[falling_ball()], &[], 1).expect("base 1");
+        let vex_one = cook(&scripted, &[falling_ball()], &[], 1).expect("vex 1");
+        assert_eq!(
+            base_one.state.objects[0].position, vex_one.state.objects[0].position,
+            "a force written on step 1 must act on step 2"
+        );
+        let vex_two = cook(&scripted, &[falling_ball()], &[], 2).expect("vex 2");
+        assert!(
+            vex_two.state.objects[0].position.x > vex_one.state.objects[0].position.x + 1e-3,
+            "the force must move the body on the next step, x = {}",
+            vex_two.state.objects[0].position.x
+        );
+        let base_end = cook(&baseline, &[falling_ball()], &[], 12).expect("base end");
+        let vex_end = cook(&scripted, &[falling_ball()], &[], 12).expect("vex end");
+        let gap = base_end.state.objects[0]
+            .position
+            .distance(vex_end.state.objects[0].position);
+        assert!(gap > 0.1, "the two simulations must end apart, gap = {gap}");
+    }
+
+    #[test]
+    fn a_vex_microsolver_error_leaves_the_simulation_unchanged() {
+        let baseline = falling_network();
+        for code in ["@v += {1.0, 0.0, 0.0}; missing_function();", "@force += ;"] {
+            let broken = vex_network(code);
+            let base = cook(&baseline, &[falling_ball()], &[], 6).expect("base");
+            let errored = cook(&broken, &[falling_ball()], &[], 6).expect("errored");
+            assert_eq!(
+                serde_json::to_string(&base.state).expect("base json"),
+                serde_json::to_string(&errored.state).expect("errored json"),
+                "an error must leave the state identical for {code:?}"
+            );
+            let (step, message) = last_vex_error().expect("the error is recorded");
+            assert_eq!(step, 6, "the error names the step it happened on");
+            assert!(!message.is_empty(), "the error text is empty");
+        }
+    }
+
+    #[test]
+    fn the_vex_microsolver_exposes_solver_data_and_primitive_runs() {
+        let mut network = falling_network();
+        network.solvers.push(MicroSolver::Vex(VexSettings {
+            code: "@v = {1.0, 2.0, 3.0}; @mass = 4.0; @w = {0.0, 0.5, 0.0}; @orient = {0.1, 0.2, 0.3};".to_string(),
+            run_over: VexDomain::Points,
+            group: DopGroup::Rigid,
+        }));
+        let result = cook(&network, &[falling_ball()], &[], 1).expect("cook");
+        let object = &result.state.objects[0];
+        assert_eq!(object.velocity, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(object.mass, 4.0);
+        assert!((object.angular_velocity - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-6);
+        assert!((object.rotation - Vec3::new(0.1, 0.2, 0.3)).length() < 1e-6);
+
+        let mut primitives = falling_network();
+        primitives.solvers.push(MicroSolver::Vex(VexSettings {
+            code: "@force += {12.0, 0.0, 0.0};".to_string(),
+            run_over: VexDomain::Primitives,
+            group: DopGroup::All,
+        }));
+        let veg_end = cook(&primitives, &[falling_ball()], &[], 12).expect("primitives");
+        let base_end = cook(&falling_network(), &[falling_ball()], &[], 12).expect("base");
+        assert!(
+            veg_end.state.objects[0].position.x > base_end.state.objects[0].position.x + 1e-3,
+            "a primitive run must change the body too"
+        );
+    }
+
+    #[test]
+    fn the_vex_microsolver_saves_and_reloads_with_the_scene() {
+        let mut params = crate::nodes::defaults(crate::nodes::NodeKind::DopNetwork);
+        params.0[P_FRAME] = Value::Int(4);
+        params.0[P_VEX_ON] = Value::Bool(true);
+        params.0[P_VEX_CODE] = Value::Text("@force += {0, 9.5, 0}; @v.x += 0.4;".to_string());
+        params.0[P_VEX_RUN] = Value::Int(0);
+        params.0[P_VEX_GROUP] = Value::Int(0);
+        let mut scene = crate::graph::Graph::new();
+        let block = scene.add_node(crate::nodes::NodeKind::Box, [0.0, 0.0]);
+        let sim = scene.add_node(crate::nodes::NodeKind::DopNetwork, [250.0, 0.0]);
+        assert!(scene.connect(block, sim, 0));
+        scene.node_mut(sim).expect("DOP node").params = params;
+        scene.set_display(Some(sim));
+        scene.set_frame(4.0);
+        let first = scene.evaluate().expect("first cook");
+        let text = scene
+            .to_scene_json(&crate::anim::Playback::default())
+            .expect("scene json");
+        let (mut reloaded, _) = crate::graph::Graph::from_scene_json(&text).expect("scene parses");
+        reloaded.set_frame(4.0);
+        let second = reloaded.evaluate().expect("second cook");
+        assert_eq!(first.positions, second.positions);
+        assert_eq!(first.normals, second.normals);
+        let reloaded_params = &reloaded.node(sim).expect("reloaded DOP node").params;
+        assert!(reloaded_params.bv(P_VEX_ON));
+        assert_eq!(
+            reloaded_params.string(P_VEX_CODE),
+            "@force += {0, 9.5, 0}; @v.x += 0.4;"
+        );
+        assert_eq!(reloaded_params.iv(P_VEX_RUN), 0);
+        assert_eq!(reloaded_params.iv(P_VEX_GROUP), 0);
+        let network = Network::from_values(reloaded_params);
+        assert!(
+            matches!(network.solvers.last(), Some(MicroSolver::Vex(settings)) if settings.code == "@force += {0, 9.5, 0}; @v.x += 0.4;"),
+            "the VEX microsolver is part of the reloaded chain"
+        );
     }
 }
