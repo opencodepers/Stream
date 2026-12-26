@@ -3854,7 +3854,23 @@ for point in geo.points():
             kind: NodeKind::MatNetwork,
             label: "Material Network",
             category: Category::Modifier,
-            params: vec![text("Name", "mat"), text("Material graph", "")],
+            params: vec![
+                text("Name", "mat"),
+                text("Material graph", ""),
+                choice("Material Type", 0, &["Graph", "VEX Surface"]),
+                text("VEXpression", crate::shader::DEFAULT_VEX_SURFACE),
+                choice("Displacement", 0, &["None", "VEX"]),
+                text(
+                    "Displacement VEXpression",
+                    crate::shader::DEFAULT_VEX_DISPLACEMENT,
+                ),
+                float(
+                    "Displacement Scale",
+                    crate::shader::DEFAULT_DISPLACEMENT_SCALE,
+                    0.0,
+                    crate::shader::MAX_DISPLACEMENT_SCALE,
+                ),
+            ],
             eval: eval_mat_network,
         },
         NodeDef {
@@ -6081,6 +6097,46 @@ pub fn params_ui_subset(
                 let (status, color) = match crate::cvex::last_error() {
                     Some(error) => (error, theme::down()),
                     None => ("No error".to_string(), theme::text_muted()),
+                };
+                ui.label(
+                    egui::RichText::new(status)
+                        .font(theme::body_small())
+                        .color(color),
+                );
+            }
+            changed |= value_changed;
+            continue;
+        }
+
+        // Material VEX snippets get a wrapped editor; the surface row also
+        // carries the flat status line shown by the material pane.
+        if kind == NodeKind::MatNetwork
+            && (index == crate::shader::P_VEXPRESSION || index == crate::shader::P_DISPLACEMENT)
+        {
+            if let Value::Text(value) = &mut values.0[index] {
+                value_changed = param_row(ui, schema.label, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(value)
+                            .desired_rows(if index == crate::shader::P_VEXPRESSION {
+                                5
+                            } else {
+                                4
+                            })
+                            .desired_width(ui.available_width().max(140.0))
+                            .font(theme::body_small())
+                            .hint_text("VEXpression"),
+                    )
+                    .changed()
+                });
+            }
+            if index == crate::shader::P_VEXPRESSION {
+                let (status, color) = if values.iv(crate::shader::P_TYPE) == 1 {
+                    match crate::shader::compile_values(values) {
+                        Err(error) => (error, theme::down()),
+                        Ok(_) => ("No error".to_string(), theme::text_muted()),
+                    }
+                } else {
+                    ("No error".to_string(), theme::text_muted())
                 };
                 ui.label(
                     egui::RichText::new(status)

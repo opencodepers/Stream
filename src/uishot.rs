@@ -463,6 +463,7 @@ mod tests {
             "lop",
             "cop",
             "mat",
+            "vex-surface",
             "top",
             "viewport",
             "main",

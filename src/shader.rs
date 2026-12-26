@@ -43,12 +43,14 @@
 //!
 //! There is no MaterialX file, no UsdShade file read or write, no transmission
 //! or refracted glass, no subsurface scattering, no texture file, no layer or
-//! mask stack, no displacement, no GPU and no threads. See `docs/MATERIALS.md`.
+//! mask stack, no GPU and no threads. VEX Surface and VEX Displacement snippets
+//! run through the existing VEX interpreter (`src/vex/`). See `docs/MATERIALS.md`.
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::nodes::Values;
+use crate::vex::{SurfaceInput, SurfaceProgram};
 
 // ---- the surface and what a material answers ----------------------------------
 
@@ -753,7 +755,8 @@ impl Program {
     }
 }
 
-/// A compiled material: either a graph, or one fixed answer.
+/// A compiled material: a graph, a VEX Surface snippet with optional VEX
+/// Displacement, or one fixed answer.
 #[derive(Clone, Debug)]
 pub struct SurfaceShader {
     source: Source,
@@ -762,6 +765,11 @@ pub struct SurfaceShader {
 #[derive(Clone, Debug)]
 enum Source {
     Graph(Program),
+    Vex {
+        surface: Option<SurfaceProgram>,
+        displacement: Option<SurfaceProgram>,
+        displacement_scale: f32,
+    },
     Fixed(Shaded),
 }
 
@@ -801,15 +809,109 @@ impl SurfaceShader {
         }
     }
 
+    /// Compile a VEX Surface snippet with an optional VEX Displacement
+    /// snippet. An empty snippet is plain diffuse; an empty displacement
+    /// snippet does not move the surface. The scale is clamped to the hard
+    /// limit so a bad snippet cannot blow a mesh apart.
+    pub fn compile_vex(
+        surface: &str,
+        displacement: &str,
+        displacement_scale: f32,
+    ) -> Result<SurfaceShader, String> {
+        let surface = if surface.trim().is_empty() {
+            None
+        } else {
+            Some(
+                SurfaceProgram::compile(surface, "VEX Surface")
+                    .map_err(|error| error.to_string())?,
+            )
+        };
+        let displacement = if displacement.trim().is_empty() {
+            None
+        } else {
+            Some(
+                SurfaceProgram::compile(displacement, "VEX Displacement")
+                    .map_err(|error| error.to_string())?,
+            )
+        };
+        let displacement_scale = if displacement_scale.is_finite() {
+            displacement_scale.clamp(0.0, MAX_DISPLACEMENT_SCALE)
+        } else {
+            0.0
+        };
+        Ok(SurfaceShader {
+            source: Source::Vex {
+                surface,
+                displacement,
+                displacement_scale,
+            },
+        })
+    }
+
     pub fn steps(&self) -> usize {
         match &self.source {
             Source::Graph(program) => program.steps(),
+            Source::Vex { .. } => 1,
             Source::Fixed(_) => 0,
+        }
+    }
+
+    pub fn is_vex(&self) -> bool {
+        matches!(self.source, Source::Vex { .. })
+    }
+
+    pub fn has_displacement(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Vex {
+                displacement: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// The displaced point for a VEX Displacement snippet. The delta from the
+    /// input point is clamped to the material's bounded scale; a runtime error
+    /// or a non-finite result leaves the point where it was.
+    pub fn displace(&self, input: &SurfaceInput) -> Vec3 {
+        let Source::Vex {
+            displacement: Some(program),
+            displacement_scale,
+            ..
+        } = &self.source
+        else {
+            return input.position;
+        };
+        let scale = if displacement_scale.is_finite() {
+            displacement_scale.clamp(0.0, MAX_DISPLACEMENT_SCALE)
+        } else {
+            0.0
+        };
+        if scale <= 0.0 {
+            return input.position;
+        }
+        let Ok(sample) = program.run(input) else {
+            return input.position;
+        };
+        let delta = sample.position - input.position;
+        if !delta.is_finite() {
+            return input.position;
+        }
+        let length = delta.length();
+        if length > scale && length > 1e-8 {
+            input.position + delta * (scale / length)
+        } else {
+            input.position + delta
         }
     }
 
     /// Evaluate the material at a point.
     pub fn eval(&self, surface: &Surface) -> Shaded {
+        self.eval_with_light(surface, Vec3::new(0.45, 0.75, 0.55).normalize())
+    }
+
+    /// Evaluate the material at a point with the direction to one light.
+    pub fn eval_with_light(&self, surface: &Surface, light: Vec3) -> Shaded {
         match &self.source {
             Source::Fixed(shaded) => Shaded {
                 normal: surface.normal,
@@ -821,6 +923,59 @@ impl SurfaceShader {
                     return Shaded::default();
                 };
                 program.surface(input, surface, 0)
+            }
+            Source::Vex {
+                surface: program, ..
+            } => {
+                let plain = Shaded {
+                    normal: surface.normal,
+                    ..Shaded::diffuse(Vec3::splat(0.8))
+                };
+                let Some(program) = program else {
+                    return plain;
+                };
+                let input = SurfaceInput {
+                    position: surface.position,
+                    normal: surface.normal,
+                    uv: surface.uv,
+                    view: surface.view.normalize_or(Vec3::Y),
+                    light: light.normalize_or(Vec3::Y),
+                    color: Vec3::splat(0.8),
+                };
+                let Ok(sample) = program.run(&input) else {
+                    return plain;
+                };
+                let finite_vec = |value: Vec3| {
+                    Vec3::new(
+                        if value.x.is_finite() { value.x } else { 0.0 },
+                        if value.y.is_finite() { value.y } else { 0.0 },
+                        if value.z.is_finite() { value.z } else { 0.0 },
+                    )
+                };
+                let refl = if sample.refl.is_finite() {
+                    sample.refl.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let rough = if sample.rough.is_finite() {
+                    sample.rough.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let alpha = if sample.alpha.is_finite() {
+                    sample.alpha.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                Shaded {
+                    normal: surface.normal,
+                    base_color: finite_vec(sample.color),
+                    roughness: rough,
+                    metallic: 0.0,
+                    specular: refl,
+                    emission: finite_vec(sample.emit),
+                    opacity: alpha,
+                }
             }
         }
     }
@@ -1083,6 +1238,32 @@ pub fn principled_graph(color: Vec3, roughness: f32, metallic: f32, specular: f3
 // ---- the node parameter side --------------------------------------------------
 
 pub const P_GRAPH: usize = 1;
+pub const P_TYPE: usize = 2;
+pub const P_VEXPRESSION: usize = 3;
+pub const P_DISPLACE: usize = 4;
+pub const P_DISPLACEMENT: usize = 5;
+pub const P_DISPLACEMENT_SCALE: usize = 6;
+pub const MAX_DISPLACEMENT_SCALE: f32 = 1.0;
+pub const DEFAULT_DISPLACEMENT_SCALE: f32 = 0.25;
+
+/// The VEX Surface snippet a fresh material starts with. It uses `@P`, `@N`,
+/// `@uv`, `@I` and the interpreter's `noise`, and sets every output.
+pub const DEFAULT_VEX_SURFACE: &str = r#"// Surface colour varies with UV and 3D noise.
+float n = noise(@P * 2.2);
+float rim = pow(1.0 - clamp(dot(@N, @I), 0.0, 1.0), 2.0);
+@Cd = { 0.18 + 0.35 * @uv.x, 0.3 + 0.4 * n, 0.72 - 0.3 * @N.y };
+@refl = 0.75;   // specular strength
+@rough = 0.2;   // roughness
+@emit = { 0.35, 0.12, 0.04 } * rim;
+@alpha = 1.0;
+"#;
+
+/// The VEX Displacement snippet a fresh material carries. It writes `@P`
+/// along `@N`; the material's scale clamps how far it can move a point.
+pub const DEFAULT_VEX_DISPLACEMENT: &str = r#"// Push the point along its normal.
+float bumps = sin(@P.x * 4.0) * cos(@P.z * 4.0);
+@P += @N * 0.12 * bumps;
+"#;
 
 /// Compile the graph of a node.
 pub fn graph_from_values(values: &Values) -> Graph {
@@ -1095,14 +1276,253 @@ pub fn store_graph(values: &mut Values, graph: &Graph) {
     }
 }
 
-/// The material a node's parameters hold.
+/// The material a node's parameters hold: a graph, or a VEX Surface with
+/// optional VEX Displacement. Old nodes have no type slot and stay graphs.
 pub fn compile(values: &Values) -> Result<SurfaceShader, String> {
-    SurfaceShader::compile(&graph_from_values(values))
+    compile_values(values)
+}
+
+pub fn compile_values(values: &Values) -> Result<SurfaceShader, String> {
+    if values.iv(P_TYPE) == 1 {
+        let scale = if values.len() > P_DISPLACEMENT_SCALE {
+            values.f(P_DISPLACEMENT_SCALE)
+        } else {
+            DEFAULT_DISPLACEMENT_SCALE
+        };
+        let displacement = if values.iv(P_DISPLACE) == 1 {
+            values.string(P_DISPLACEMENT)
+        } else {
+            ""
+        };
+        SurfaceShader::compile_vex(values.string(P_VEXPRESSION), displacement, scale)
+    } else {
+        SurfaceShader::compile(&graph_from_values(values))
+    }
+}
+
+/// Compile a node's material, falling back to plain diffuse when anything is
+/// wrong. The error is returned once so the material pane can show it; a VEX
+/// compile error never runs.
+pub fn compile_material(values: &Values) -> (SurfaceShader, Option<String>) {
+    match compile_values(values) {
+        Ok(material) => (material, None),
+        Err(error) => (
+            SurfaceShader::fixed(Shaded::diffuse(Vec3::splat(0.8))),
+            Some(error),
+        ),
+    }
+}
+
+/// A cache key for the full material parameter list, so the preview and scene
+/// rebuild when the snippet, type, displacement or graph changes.
+pub fn material_key(values: &Values) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for value in &values.0 {
+        match value {
+            crate::nodes::Value::Float(value) => {
+                0u8.hash(&mut hasher);
+                value.to_bits().hash(&mut hasher);
+            }
+            crate::nodes::Value::Int(value) => {
+                1u8.hash(&mut hasher);
+                value.hash(&mut hasher);
+            }
+            crate::nodes::Value::Bool(value) => {
+                2u8.hash(&mut hasher);
+                value.hash(&mut hasher);
+            }
+            crate::nodes::Value::Vec3(value) | crate::nodes::Value::Color(value) => {
+                3u8.hash(&mut hasher);
+                value.x.to_bits().hash(&mut hasher);
+                value.y.to_bits().hash(&mut hasher);
+                value.z.to_bits().hash(&mut hasher);
+            }
+            crate::nodes::Value::Enum(value) => {
+                4u8.hash(&mut hasher);
+                value.hash(&mut hasher);
+            }
+            crate::nodes::Value::Text(value) => {
+                5u8.hash(&mut hasher);
+                value.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// Two lights shared by the material preview, the scene view and headless
+/// VEX material renders so the same material gives the same picture.
+pub fn preview_lights() -> [Light; 2] {
+    [
+        Light::new(Vec3::new(0.45, 0.75, 0.55).normalize(), Vec3::ONE, 1.1),
+        Light::new(Vec3::new(-0.6, 0.2, 0.2).normalize(), Vec3::ONE, 0.35),
+    ]
+}
+
+/// The standard preview camera for a unit sphere at the origin.
+pub fn preview_camera() -> crate::matrender::Camera {
+    crate::matrender::Camera {
+        eye: Vec3::new(0.0, 0.0, 3.4),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_y: 40f32.to_radians(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vex_surface_reads_inputs_and_sets_outputs() {
+        let source = r#"
+@Cd = @P * 0.05 + @N * 0.1 + @uv * 0.2 + @I * 0.3 + @L * 0.4;
+@refl = 0.7;
+@rough = 0.25;
+@emit = { 0.1, 0.2, 0.3 };
+@alpha = 0.6;
+"#;
+        let material = SurfaceShader::compile_vex(source, "", 0.25).expect("compile");
+        let surface = Surface::facing(
+            Vec3::new(0.3, 0.5, -0.2),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.2, 0.3, 0.9),
+            Vec2::new(0.25, 0.75),
+        );
+        let light = Vec3::new(0.0, 0.0, 1.0);
+        let shaded = material.eval_with_light(&surface, light);
+        let expected = surface.position * 0.05
+            + surface.normal * 0.1
+            + Vec3::new(surface.uv.x, surface.uv.y, 0.0) * 0.2
+            + surface.view * 0.3
+            + light * 0.4;
+        assert!((shaded.base_color - expected).length() < 1e-4);
+        assert!((shaded.specular - 0.7).abs() < 1e-5);
+        assert!((shaded.roughness - 0.25).abs() < 1e-5);
+        assert!((shaded.emission - Vec3::new(0.1, 0.2, 0.3)).length() < 1e-5);
+        assert!((shaded.opacity - 0.6).abs() < 1e-5);
+        assert_eq!(shaded.metallic, 0.0);
+        assert_eq!(shaded.normal, surface.normal);
+
+        // @L is the light direction passed to the shading call.
+        let light_material =
+            SurfaceShader::compile_vex("@Cd = @L * 0.5;", "", 0.25).expect("compile");
+        let from_z = light_material.eval_with_light(&surface, Vec3::Z);
+        assert!((from_z.base_color - Vec3::new(0.0, 0.0, 0.5)).length() < 1e-5);
+        let from_x = light_material.eval_with_light(&surface, Vec3::X);
+        assert!((from_x.base_color - Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn vex_surface_that_sets_nothing_is_plain_diffuse() {
+        let surface = Surface::facing(
+            Vec3::new(0.2, 0.1, 0.4),
+            Vec3::Y,
+            Vec3::Z,
+            Vec2::new(0.5, 0.5),
+        );
+        for source in ["", "float unused = 2.0 + 3.0;"] {
+            let material = SurfaceShader::compile_vex(source, "", 0.25).expect("compile");
+            let shaded = material.eval(&surface);
+            let plain = Shaded::diffuse(Vec3::splat(0.8));
+            assert_eq!(shaded.base_color, plain.base_color);
+            assert_eq!(shaded.specular, 0.0);
+            assert_eq!(shaded.roughness, 1.0);
+            assert_eq!(shaded.metallic, 0.0);
+            assert_eq!(shaded.emission, Vec3::ZERO);
+            assert_eq!(shaded.opacity, 1.0);
+            assert_eq!(shaded.normal, surface.normal);
+        }
+    }
+
+    #[test]
+    fn vex_surface_has_noise_math_and_clamps_outputs() {
+        let source = r#"
+float n = noise(@P * 3.0);
+@Cd = { n, sin(@P.x * 5.0) * 0.5 + 0.5, pow(clamp(@uv.x, 0.0, 1.0), 2.0) };
+@refl = 5.0;
+@rough = -2.0;
+@emit = @Cd * 0.25;
+@alpha = 4.0;
+"#;
+        let material = SurfaceShader::compile_vex(source, "", 0.25).expect("compile");
+        let a = Surface::facing(
+            Vec3::new(0.1, 0.2, 0.3),
+            Vec3::Y,
+            Vec3::Z,
+            Vec2::new(0.4, 0.5),
+        );
+        let b = Surface::facing(
+            Vec3::new(1.7, -0.4, 0.8),
+            Vec3::Y,
+            Vec3::Z,
+            Vec2::new(0.8, 0.2),
+        );
+        let first = material.eval(&a);
+        let second = material.eval(&b);
+        assert!(first.base_color.is_finite());
+        assert!(first.emission.is_finite());
+        assert!((first.base_color - second.base_color).length() > 1e-4);
+        assert!((first.base_color.z - 0.16).abs() < 1e-5);
+        assert_eq!(first.specular, 1.0);
+        assert_eq!(first.roughness, 0.0);
+        assert_eq!(first.opacity, 1.0);
+    }
+
+    #[test]
+    fn vex_compile_error_falls_back_to_plain_diffuse_and_reports_once() {
+        use crate::nodes::{NodeKind, Value};
+        let mut values = crate::nodes::defaults(NodeKind::MatNetwork);
+        values.0[P_TYPE] = Value::Enum(1);
+        values.0[P_VEXPRESSION] = Value::Text("this is not valid vex !!!".to_string());
+        let error = compile_values(&values).expect_err("bad snippet must not compile");
+        assert!(error.contains("line"), "{error}");
+        let (material, reported) = compile_material(&values);
+        assert_eq!(reported.as_deref(), Some(error.as_str()));
+        let surface = Surface::facing(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec2::ZERO);
+        let shaded = material.eval(&surface);
+        let plain = Shaded::diffuse(Vec3::splat(0.8));
+        assert_eq!(shaded.base_color, plain.base_color);
+        assert_eq!(shaded.specular, 0.0);
+        assert_eq!(shaded.roughness, 1.0);
+        // A valid snippet reports no error.
+        values.0[P_VEXPRESSION] = Value::Text("@Cd = { 1.0, 0.0, 0.0 };".to_string());
+        let (material, reported) = compile_material(&values);
+        assert!(reported.is_none());
+        assert_eq!(material.eval(&surface).base_color, Vec3::X);
+    }
+
+    #[test]
+    fn vex_displacement_clamps_delta_and_scale() {
+        let huge = SurfaceShader::compile_vex("", "@P += @N * 100.0;", 5.0).expect("compile");
+        let input = SurfaceInput {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Y,
+            ..SurfaceInput::default()
+        };
+        let moved = huge.displace(&input);
+        assert!((moved - input.position).length() <= MAX_DISPLACEMENT_SCALE + 1e-5);
+        assert!((moved - input.position).length() > MAX_DISPLACEMENT_SCALE - 1e-4);
+        let capped = SurfaceShader::compile_vex("", "@P += @N * 100.0;", 0.25).expect("compile");
+        assert!((capped.displace(&input) - (input.position + Vec3::Y * 0.25)).length() < 1e-5);
+        let zero = SurfaceShader::compile_vex("", "@P += @N * 100.0;", 0.0).expect("compile");
+        assert_eq!(zero.displace(&input), input.position);
+        // A snippet that does not write @P leaves the point alone.
+        let quiet = SurfaceShader::compile_vex("", "float x = 1.0;", 0.5).expect("compile");
+        assert_eq!(quiet.displace(&input), input.position);
+        // A runtime error leaves the point alone too.
+        let broken = SurfaceShader::compile_vex("", "@P += @N * v@;", 0.5);
+        assert!(broken.is_err());
+        let empty = SurfaceShader::compile_vex("", "", 0.5).expect("compile");
+        assert!(!empty.has_displacement());
+        assert!(capped.has_displacement());
+        assert_eq!(
+            huge.eval(&Surface::facing(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec2::ZERO))
+                .base_color,
+            Vec3::splat(0.8)
+        );
+    }
 
     fn graph(nodes: Vec<ShaderNode>, output: u32) -> Graph {
         Graph {

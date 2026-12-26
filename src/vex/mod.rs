@@ -478,6 +478,81 @@ impl CvexProgram {
     }
 }
 
+/// One shading point fed to a VEX surface or displacement shader.
+#[derive(Clone, Debug)]
+pub struct SurfaceInput {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+    pub view: Vec3,
+    pub light: Vec3,
+    pub color: Vec3,
+}
+
+impl Default for SurfaceInput {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            normal: Vec3::Y,
+            uv: Vec2::ZERO,
+            view: Vec3::Z,
+            light: Vec3::Y,
+            color: Vec3::splat(0.8),
+        }
+    }
+}
+
+/// The point values after a surface or displacement snippet ran. Missing
+/// outputs keep the plain diffuse defaults: `refl = 0`, `rough = 1`,
+/// `emit = 0`, `alpha = 1`.
+#[derive(Clone, Debug)]
+pub struct SurfaceSample {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub refl: f32,
+    pub rough: f32,
+    pub emit: Vec3,
+    pub alpha: f32,
+}
+
+/// A compiled VEX surface or displacement shader. The snippet uses the same
+/// parser, cache and interpreter as every other VEX node; one point is set up
+/// per shading sample with `@P`, `@N`, `@uv`, `@I`, `@L` and `@Cd`.
+#[derive(Clone)]
+pub struct SurfaceProgram {
+    program: Rc<ast::Program>,
+    node: String,
+}
+
+impl fmt::Debug for SurfaceProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SurfaceProgram")
+            .field("node", &self.node)
+            .finish()
+    }
+}
+
+impl SurfaceProgram {
+    pub fn compile(source: &str, node: &str) -> Result<SurfaceProgram, VexError> {
+        Ok(SurfaceProgram {
+            program: compile_cached(source)?,
+            node: node.to_string(),
+        })
+    }
+
+    pub fn run(&self, input: &SurfaceInput) -> Result<SurfaceSample, VexError> {
+        let frame = current_frame();
+        let context = RunContext {
+            frame,
+            time: frame / 24.0,
+            channels: current_channels(),
+            chop: None,
+            cop: None,
+        };
+        eval::run_surface_program(&self.program, input, &context, &self.node)
+    }
+}
+
 /// Compile and run a snippet over the chosen elements with the current frame
 /// and spare channels. The app calls this from the wrangle node.
 pub fn run_mode(

@@ -410,6 +410,69 @@ or the error line under the snippet. The node and its snippet save and reload
 with the scene. Proofs live in `src/cvex.rs`; screenshots are in
 `docs/shots/cvex/`.
 
+## VEX surface and displacement shaders
+
+The Material Network node has a **Material Type** choice. `Graph` (the default,
+so old scenes stay unchanged) uses the shading graph. `VEX Surface` replaces the
+graph with one VEX **VEXpression** field, compiled once through the same parser,
+cache and interpreter as every other VEX node. There is no second parser and no
+second renderer: the material still evaluates to the same `Shaded` answer and
+draws through `src/matrender.rs`.
+
+These values are available to a surface snippet:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `@P` | vector | shading point position |
+| `@N` | vector | surface normal |
+| `@uv` | vector | texture coordinate; `z` is 0 |
+| `@I` | vector | view direction, from the point to the eye |
+| `@L` | vector | direction to the first light |
+| `@Cd` | vector | surface colour; starts at `{0.8, 0.8, 0.8}` |
+| `@refl` | float | specular strength output; starts at 0, clamped to 0..1 |
+| `@rough` | float | roughness output; starts at 1, clamped to 0..1 |
+| `@emit` | vector | emission output; starts at zero |
+| `@alpha` | float | opacity output; starts at 1, clamped to 0..1 |
+
+The standard noise, math, vector and other library functions are available.
+`@refl` scales the dielectric reflectance, `@rough` sets the GGX roughness,
+`@emit` adds emission and `@alpha` sets opacity. A snippet that sets nothing (or
+an empty snippet) gives a plain diffuse surface of colour 0.8. Non-finite
+outputs are clamped to safe defaults.
+
+```vex
+float n = noise(@P * 2.2);
+float rim = pow(1.0 - clamp(dot(@N, @I), 0.0, 1.0), 2.0);
+@Cd = { 0.18 + 0.35 * @uv.x, 0.3 + 0.4 * n, 0.72 - 0.3 * @N.y };
+@refl = 0.75;
+@rough = 0.2;
+@emit = { 0.35, 0.12, 0.04 } * rim;
+@alpha = 1.0;
+```
+
+A compile error reports once as `line L, column C: <message>`, runs nothing and
+falls back to plain diffuse. The material pane shows `No error` or the error
+line in the same flat style as the CHOP and COP panes. The material, its type,
+snippet and parameters save and reload with the scene.
+
+The **Displacement** choice adds a second VEXpression that runs over each
+triangle corner before shading. It writes `@P` along `@N` using the same
+inputs. The move is the difference between the returned and original `@P`,
+clamped to the **Displacement Scale** parameter (0..1, default 0.25), so a bad
+snippet cannot blow the mesh apart; a scale of 0 leaves the geometry unchanged
+and a runtime error or non-finite result keeps the point where it was. Original
+normals are kept. The pane and preview sphere, the Scene View and the headless
+render all use `matrender`, the same material values and the same two-light
+preview camera rig, so the same material gives the same picture in them.
+`stream --vex-surface <out.png>` writes that default VEX Surface material on a
+torus with no window (`--width` and `--height` choose the size).
+
+Proofs live in `src/shader.rs` (inputs, outputs, plain diffuse default, output
+clamping, compile-error fallback, displacement clamp), `src/matrender.rs`
+(light direction and clamped displacement in the renderer), `src/graph.rs`
+(scene round trip) and `docs/shots/vex-surface/` (screenshots at 1440x900 and
+1280x800 plus `headless.png`).
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -500,7 +563,10 @@ int a = 2 + 3 * 4;
 `src/vex/tests.rs` runs every file on a three-point triangle and compares each
 `name@index` against the output geometry. `src/cvex.rs` adds the CVEX runner:
 all six attributes, the surface input and `@uv`, compile and runtime error
-isolation, compile-once reuse and the scene save and load round trip. The test fixture covers every type,
+isolation, compile-once reuse and the scene save and load round trip. Shader
+tests cover the surface inputs and outputs, the plain-diffuse default, output
+clamping, compile-error fallback, the displacement clamp and the scene round
+trip. The test fixture covers every type,
 every control-flow form, functions and defaults, the library, attribute reads
 and writes, all four run modes, the geometry queries, structs and the error
 cases (line/column compile errors, missing attribute, division by zero, array
@@ -516,9 +582,10 @@ runner compares attribute values and not point counts.
   points and primitives have data. DOP geometry creation and topology changes
   from VEX are also not applied; only existing points and primitives are
   updated.
-- **Shaders:** no surface, displacement, light or shadow VEX shaders. There
-  are POP VOP networks and the VOP Network SOP, but no compiled shaders, and the
-  VOP Network SOP still evaluates its graph directly.
+- **Light and shadow shaders:** surface and displacement VEX shaders work in
+  the material system, but there are no VEX light or shadow shaders, and the
+  VOP Network SOP still evaluates its graph directly rather than compiling to
+  VEX.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
 - **Fur and particles:** no fur CVEX and no VEX in the Python or HOM layer.

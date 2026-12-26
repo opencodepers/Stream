@@ -801,6 +801,32 @@ impl Graph {
             .map(|edge| edge.source())
     }
 
+    /// The VEX Surface material feeding the display node, if one is wired in
+    /// upstream. Old graph materials and scenes with no material return `None`.
+    pub fn active_vex_material(&self, frame: f32) -> Option<crate::shader::SurfaceShader> {
+        let root = self.display?;
+        let mut stack = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if node.kind == NodeKind::MatNetwork {
+                let values = node.resolved(frame);
+                if values.iv(crate::shader::P_TYPE) == 1 {
+                    return Some(crate::shader::compile_material(&values).0);
+                }
+            }
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                stack.push(edge.source());
+            }
+        }
+        None
+    }
+
     /// True when adding `source -> dest` would create a cycle (including
     /// self connections).
     pub fn would_cycle(&self, source: NodeId, dest: NodeId) -> bool {
@@ -2157,6 +2183,94 @@ for index, point in enumerate(geo.points()):
         assert_eq!(restored_playback.start, playback.start);
         assert_eq!(restored_playback.end, playback.end);
         assert_eq!(restored_playback.fps, playback.fps);
+    }
+
+    #[test]
+    fn vex_material_snippet_and_displacement_round_trip_with_the_scene() {
+        use crate::nodes::Value;
+        let mut graph = Graph::new();
+        let ring = graph.add_node(NodeKind::Torus, [0.0, 0.0]);
+        let mat = graph.add_node(NodeKind::MatNetwork, [250.0, 0.0]);
+        graph.connect(ring, mat, 0);
+        graph.set_display(Some(mat));
+        let snippet = "@Cd = { @uv.x, noise(@P * 2.0), 0.4 };\n@refl = 0.8;\n@rough = 0.3;";
+        let displacement = "@P += @N * 0.2 * sin(@P.y * 5.0);";
+        {
+            let node = graph.node_mut(mat).expect("material node");
+            node.params.0[crate::shader::P_TYPE] = Value::Enum(1);
+            node.params.0[crate::shader::P_VEXPRESSION] = Value::Text(snippet.to_string());
+            node.params.0[crate::shader::P_DISPLACE] = Value::Enum(1);
+            node.params.0[crate::shader::P_DISPLACEMENT] = Value::Text(displacement.to_string());
+            node.params.0[crate::shader::P_DISPLACEMENT_SCALE] = Value::Float(0.4);
+        }
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (restored, _) = Graph::from_scene_json(&text).expect("load scene");
+        let node = restored.node(mat).expect("material node");
+        assert_eq!(node.params.0[crate::shader::P_TYPE], Value::Enum(1));
+        assert_eq!(
+            node.params.0[crate::shader::P_VEXPRESSION],
+            Value::Text(snippet.to_string())
+        );
+        assert_eq!(node.params.0[crate::shader::P_DISPLACE], Value::Enum(1));
+        assert_eq!(
+            node.params.0[crate::shader::P_DISPLACEMENT],
+            Value::Text(displacement.to_string())
+        );
+        assert_eq!(
+            node.params.0[crate::shader::P_DISPLACEMENT_SCALE],
+            Value::Float(0.4)
+        );
+        let material = restored
+            .active_vex_material(1.0)
+            .expect("restored VEX material");
+        assert!(material.is_vex());
+        assert!(material.has_displacement());
+        let surface = crate::shader::Surface::facing(
+            glam::Vec3::new(0.1, 0.2, 0.3),
+            glam::Vec3::Y,
+            glam::Vec3::Z,
+            glam::Vec2::new(0.5, 0.25),
+        );
+        let shaded = material.eval(&surface);
+        assert_eq!(shaded.base_color.x, 0.5);
+        assert!((shaded.base_color.z - 0.4).abs() < 1e-5);
+        assert!((shaded.specular - 0.8).abs() < 1e-5);
+        assert!((shaded.roughness - 0.3).abs() < 1e-5);
+    }
+
+    #[test]
+    fn old_graph_material_is_not_a_vex_material() {
+        use crate::nodes::Value;
+        let mut graph = Graph::new();
+        let box_node = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let mat = graph.add_node(NodeKind::MatNetwork, [250.0, 0.0]);
+        graph.connect(box_node, mat, 0);
+        graph.set_display(Some(mat));
+        {
+            let node = graph.node_mut(mat).expect("material node");
+            node.params = crate::nodes::Values(vec![
+                Value::Text("mat".to_string()),
+                Value::Text(String::new()),
+            ]);
+        }
+        assert!(graph.active_vex_material(1.0).is_none());
+        let text = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        let (restored, _) = Graph::from_scene_json(&text).expect("load scene");
+        assert!(restored.active_vex_material(1.0).is_none());
+        let node = restored.node(mat).expect("material node");
+        // New parameters fill in with their defaults; the old material stays a graph.
+        assert_eq!(node.params.len(), 7);
+        assert_eq!(
+            node.params.iv(crate::shader::P_TYPE),
+            0,
+            "old material must default to Graph"
+        );
+        let material = crate::shader::compile_values(&node.params).expect("graph compiles");
+        assert!(!material.is_vex());
     }
 
     #[test]

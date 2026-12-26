@@ -4119,6 +4119,9 @@ impl App {
             mat_selected: 0,
             mat_texture: None,
             mat_preview_key: 0,
+            vex_texture: None,
+            vex_view_key: 0,
+            vex_overlay: !self.docs_shot,
             top_selected: 0,
             top_node: 0,
             top_cook: self.top_shot_cook.clone(),
@@ -4280,6 +4283,7 @@ impl App {
                 | "lop"
                 | "cop"
                 | "mat"
+                | "vex-surface"
                 | "top"
         ) {
             return None;
@@ -4942,6 +4946,52 @@ impl App {
                 app.selected = Some(brass);
                 Some(Pane::MatNetwork)
             }
+            "vex-surface" => {
+                // A torus shaded and displaced by the VEX Surface material.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.3));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.48));
+                let material = docs_add(
+                    &mut app.graph,
+                    "vex_surface",
+                    NodeKind::MatNetwork,
+                    [250.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_TYPE,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_VEXPRESSION,
+                    Value::Text(crate::shader::DEFAULT_VEX_SURFACE.to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_DISPLACE,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_DISPLACEMENT,
+                    Value::Text(crate::shader::DEFAULT_VEX_DISPLACEMENT.to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_DISPLACEMENT_SCALE,
+                    Value::Float(0.25),
+                );
+                docs_connect(&mut app.graph, ring, material);
+                app.graph.set_display(Some(material));
+                app.selected = Some(material);
+                Some(Pane::MatNetwork)
+            }
             "top" => {
                 // The default file/command graph cooks real work items.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
@@ -5137,6 +5187,24 @@ impl App {
                 ortho: camera.ortho,
             }
         };
+        if let Some(material) = self.graph.active_vex_material(self.timeline.frame) {
+            let camera = crate::matrender::Camera {
+                eye: camera.eye,
+                target: camera.target,
+                up: camera.up,
+                fov_y: camera.fov_y,
+            };
+            let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
+            let (frame, _) = crate::matrender::render(
+                &[mesh],
+                &camera,
+                &crate::shader::preview_lights(),
+                glam::Vec3::splat(0.04),
+                width,
+                height,
+            );
+            return Some(frame.to_rgba8());
+        }
         let lights = self.demo_shot_lights();
         let settings = crate::render::RenderSettings {
             width,
@@ -5238,7 +5306,7 @@ impl App {
             "chop" => Some(Pane::ChopNetwork),
             "lop" => Some(Pane::LopNetwork),
             "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
-            "mat" => Some(Pane::MatNetwork),
+            "mat" | "vex-surface" => Some(Pane::MatNetwork),
             "top" => Some(Pane::TopNetwork),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
@@ -5497,6 +5565,13 @@ pub(crate) struct PaneViewer<'a> {
     /// The graph the preview texture was made from, so it is only rebuilt when
     /// the graph changes.
     pub(crate) mat_preview_key: u64,
+    /// The CPU preview texture of an active VEX Surface material in the Scene
+    /// View, and the key it was made from.
+    pub(crate) vex_texture: Option<egui::TextureHandle>,
+    pub(crate) vex_view_key: u64,
+    /// False for documentation shots, where the offscreen shot fills the
+    /// Scene View at full size instead of the live CPU preview overlay.
+    pub(crate) vex_overlay: bool,
     /// The work item the TOP pane has selected.
     pub(crate) top_selected: u32,
     /// The TOP graph node the pane shows the items of.
@@ -5510,6 +5585,26 @@ pub(crate) struct PaneViewer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vex_surface_docs_shot_draws_with_and_without_a_snippet_error() {
+        use crate::nodes::Value;
+        for bad in [false, true] {
+            let mut app = App::docs("vex-surface").expect("docs app");
+            if bad {
+                let id = app
+                    .network_node(NodeKind::MatNetwork)
+                    .expect("material node");
+                let node = app.graph.node_mut(id).expect("material node");
+                node.params.0[crate::shader::P_VEXPRESSION] = Value::Text("@Cd = ;".to_string());
+            }
+            let shot = crate::uishot::shot(&mut app, "vex-surface", 800, 600).expect("shot");
+            let (colours, varied) = shot.variety();
+            assert!(colours > 8, "bad={bad} drew {colours} colours");
+            assert!(varied > 2_000, "bad={bad} painted {varied} pixels");
+        }
+    }
+
     use crate::test_harness::{
         cell_rect, context_shelf_row_frame, pointer_button, raw_input, shelf_row_frame,
     };

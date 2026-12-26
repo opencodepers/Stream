@@ -1,10 +1,11 @@
 # Materials and shaders
 
-A material in Stream is a graph of shading nodes that runs per pixel. The model
-lives in `src/shader.rs`, the renderer that feeds it points lives in
-`src/matrender.rs`, and the graph is edited in a Material Network SOP node and
-its pane. It is our own model: it does not borrow the COP image model, and a
-material is not an image.
+A material in Stream is a graph of shading nodes or a VEX Surface snippet that
+runs per pixel. The model lives in `src/shader.rs`, VEX Surface and
+Displacement use the shared interpreter in `src/vex/`, the renderer that feeds
+it points lives in `src/matrender.rs`, and the material is edited in a Material
+Network SOP node and its pane. It is our own model: it does not borrow the COP
+image model, and a material is not an image.
 
 ## The point and the answer
 
@@ -24,9 +25,11 @@ Surface                    Shaded
 `Surface::facing` builds the tangent frame from the normal, so a normal map and a
 bump both have a frame to work in without a UV layout.
 
-A `SurfaceShader` is either a compiled graph or one fixed `Shaded`
-(`SurfaceShader::fixed`). The renderer takes the same path for both, so a stage
-material with no graph and a graph with one Output cost the same to shade.
+A `SurfaceShader` is a compiled graph, a VEX Surface snippet with optional VEX
+Displacement, or one fixed `Shaded` (`SurfaceShader::fixed`). The renderer takes
+the same path for all of them, so a stage material with no graph, a graph with
+one Output and a VEX Surface all shade through the same `Surface` to `Shaded`
+step.
 
 ## The shading maths
 
@@ -82,7 +85,9 @@ tilts the normal along the tangent frame.
 
 Nodes that are not there: Subnet, Group, Ramp, Spline, Switch and If, Texture
 Sample, Triplanar, Light Path and Light Sample, AO, Curvature, Wireframe, UV
-Project, Time, and every VEX code node. There is no VOP-to-VEX compilation.
+Project, Time, and every VEX code node. VEX Surface is a separate Material Type
+on the Material Network node, not a graph node. There is no VOP-to-VEX
+compilation.
 
 ## The graph format
 
@@ -106,13 +111,64 @@ name, a wire to a node that is not there, and any loop; the error says which nod
 and why. `Graph::to_text` writes it back, so the pane and the stage share one
 format.
 
+## VEX Surface and VEX Displacement
+
+The Material Network node has a **Material Type** choice, `Graph` or `VEX
+Surface`. `Graph` is the default so old scenes open unchanged. Choosing `VEX
+Surface` swaps the graph editor for one **VEXpression** field and an optional
+**Displacement** choice (`None` or `VEX`) with a second VEXpression and a
+**Displacement Scale** (0..1, default 0.25). The node parameters are, in order:
+Name, Material graph, Material Type, VEXpression, Displacement, Displacement
+VEXpression, Displacement Scale. All of them save and load with the scene.
+
+The surface snippet runs once per shading point through the same VEX parser,
+cache and interpreter as every other VEX node (`src/vex/`), with one point
+geometry carrying `@P`, `@N`, `@uv` (z = 0), `@I` (view), `@L` (first light
+direction), `@Cd` (initial 0.8 grey), `@refl` (0), `@rough` (1), `@emit`
+(zero) and `@alpha` (1). It writes:
+
+| Output | Maps to `Shaded` | Clamp |
+| --- | --- | --- |
+| `@Cd` | `base_color` | non-finite parts become 0 |
+| `@refl` | `specular` | 0..1 |
+| `@rough` | `roughness` | 0..1 |
+| `@emit` | `emission` | non-finite parts become 0 |
+| `@alpha` | `opacity` | 0..1 |
+
+An empty snippet or a snippet that sets nothing is plain diffuse 0.8 grey with
+specular 0, roughness 1, no emission and opacity 1. A compile error is reported
+once (`line L, column C: ...`), runs nothing and falls back to that plain
+diffuse; the material pane and the Parameters pane show `No error` or the error
+line in the same flat style as the CHOP and COP panes. A runtime error also
+falls back to plain diffuse for that point.
+
+The Displacement snippet runs before shading on every triangle corner in
+`matrender::render`. It sees the same inputs and writes `@P` (normally along
+`@N`). The delta from the original point is clamped to Displacement Scale, and
+the scale itself is hard-clamped to 1.0, so a bad snippet cannot blow a mesh
+apart. Scale 0 disables the move; a runtime error or non-finite delta keeps the
+original point. Normals are kept as authored, so displacement changes the
+silhouette and intersection points, not the shading normal.
+
+The material pane preview sphere, the Scene View (a CPU preview overlay in the
+live window, and the `matrender` image used by screenshots), the headless
+`--render` of a scene whose display chain contains an active VEX material and
+`stream --vex-surface <out.png>` all use the same material values, the same
+`matrender::render` and the same two-light preview rig, so the same material
+gives the same picture in them. `--vex-surface` renders the default VEX Surface
+plus Displacement snippet on a torus; `--width` and `--height` set the size.
+
+The VEX Displacement option is on the Material Network node only; stage
+`Material` prims still carry a shading graph, and there is no subdivision.
+
 ## The renderer
 
 `matrender::render` takes meshes, a camera, lights, an ambient colour and a
 resolution, and returns a `Frame` of linear `Vec3` values and a `Stats`. It
-builds one flat triangle list, one BVH over it (median split, four triangles per
-leaf), traces one ray per pixel with Möller-Trumbore, interpolates the normal and
-UV from the hit, and shades.
+applies any VEX Displacement to each triangle corner first, builds one flat
+triangle list, one BVH over it (median split, four triangles per leaf), traces
+one ray per pixel with Möller-Trumbore, interpolates the normal and UV from the
+hit, and shades with the first light's direction passed as `@L`.
 
 Two ways in:
 
@@ -159,8 +215,10 @@ link.
 
 ## Tests and scenarios
 
-Twelve unit tests in `src/shader.rs` and five in `src/matrender.rs`, and fifteen
-scenario files in `tests/mat/`, run by `every_mat_scenario_file_passes` in
+The unit tests in `src/shader.rs` and `src/matrender.rs` (including VEX surface
+inputs and outputs, the plain-diffuse default, output clamping, compile-error
+fallback, the displacement clamp and the renderer check) and fifteen scenario
+files in `tests/mat/`, run by `every_mat_scenario_file_passes` in
 `src/mat_scenarios.rs`. The numbers they prove:
 
 | Scenario | Proves |
@@ -206,7 +264,8 @@ The demo frames are `assets/demos/mat_sop.png` and
   reflectance but nothing bends a ray.
 - No subsurface scattering, sheen, clearcoat or thin film.
 - No layered materials, no masks, no material variants or overrides.
-- No displacement and no subdivision: the geometry is shaded as it arrives.
+- No subdivision, and VEX Displacement exists only on the Material Network
+  node, not on stage materials. Geometry is otherwise shaded as it arrives.
 - No texture projection other than UV and the tangent frame.
 - No GPU and no threads: one CPU thread, one ray per pixel.
 - No shadows, ambient occlusion, environment light, motion blur or depth of

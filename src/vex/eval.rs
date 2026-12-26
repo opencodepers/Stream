@@ -412,6 +412,106 @@ pub(super) fn run_cvex_program(
     }
 }
 
+/// Run one compiled surface or displacement snippet on a single shading
+/// point. The geometry carries the inputs as the standard attributes, plus
+/// `emit` and the float outputs `refl`, `rough` and `alpha` with their defaults.
+pub(super) fn run_surface_program(
+    program: &Program,
+    input: &super::SurfaceInput,
+    context: &RunContext,
+    node: &str,
+) -> Result<super::SurfaceSample, VexError> {
+    let mut geometry = Geometry::default();
+    geometry.positions.push(input.position);
+    geometry.normals.push(input.normal.normalize_or(Vec3::Y));
+    geometry.colors.push(input.color);
+    geometry.pscale.push(1.0);
+    geometry.attributes.vectors.insert(
+        "uv".to_string(),
+        vec![Vec3::new(input.uv.x, input.uv.y, 0.0)],
+    );
+    geometry
+        .attributes
+        .vectors
+        .insert("I".to_string(), vec![input.view]);
+    geometry
+        .attributes
+        .vectors
+        .insert("L".to_string(), vec![input.light]);
+    geometry
+        .attributes
+        .vectors
+        .insert("emit".to_string(), vec![Vec3::ZERO]);
+    geometry
+        .attributes
+        .floats
+        .insert("refl".to_string(), vec![0.0]);
+    geometry
+        .attributes
+        .floats
+        .insert("rough".to_string(), vec![1.0]);
+    geometry
+        .attributes
+        .floats
+        .insert("alpha".to_string(), vec![1.0]);
+    let bindings = bind_names(&program.attrs, &geometry, RunMode::Points);
+    let mut interp = Interp {
+        input: &geometry,
+        out: geometry.clone(),
+        mode: RunMode::Points,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        scopes: vec![HashMap::new()],
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let flow = interp.exec_block(&program.statements)?;
+    match flow {
+        Flow::Normal | Flow::Return(_) => {}
+        Flow::Break | Flow::Continue => {
+            return Err(interp.rt("break or continue outside a loop"));
+        }
+    }
+    let out = &interp.out;
+    Ok(super::SurfaceSample {
+        position: out.positions.first().copied().unwrap_or(input.position),
+        color: out.colors.first().copied().unwrap_or(input.color),
+        refl: out
+            .attributes
+            .floats
+            .get("refl")
+            .and_then(|column| column.first())
+            .copied()
+            .unwrap_or(0.0),
+        rough: out
+            .attributes
+            .floats
+            .get("rough")
+            .and_then(|column| column.first())
+            .copied()
+            .unwrap_or(1.0),
+        emit: out
+            .attributes
+            .vectors
+            .get("emit")
+            .and_then(|column| column.first())
+            .copied()
+            .unwrap_or(Vec3::ZERO),
+        alpha: out
+            .attributes
+            .floats
+            .get("alpha")
+            .and_then(|column| column.first())
+            .copied()
+            .unwrap_or(1.0),
+    })
+}
+
 /// Run one compiled COP program over every pixel. Each pixel gets a one point
 /// geometry so `@Cd` and `@A` use the normal VEX attribute path; `@input` is
 /// read from the COP sample instead. Pixels are collected only after every

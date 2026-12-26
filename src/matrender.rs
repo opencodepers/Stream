@@ -26,6 +26,7 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::geometry::Geometry;
 use crate::lop::{AttrValue, Prim, Stage};
 use crate::shader::{Light, Shaded, Surface, SurfaceShader, shade};
+use crate::vex::SurfaceInput;
 
 // ---- the camera and the frame -------------------------------------------------
 
@@ -359,11 +360,33 @@ pub fn render(
     let started = Instant::now();
     let mut triangles = Vec::new();
     let mut materials: Vec<SurfaceShader> = Vec::new();
+    let light_dir = lights
+        .first()
+        .map(|light| light.direction.normalize_or(Vec3::new(0.45, 0.75, 0.55)))
+        .unwrap_or(Vec3::new(0.45, 0.75, 0.55));
     for mesh in meshes {
         let index = materials.len();
         materials.push(mesh.material.clone());
+        let displaced = mesh.material.has_displacement();
+        let point = |position: Vec3, normal: Vec3, uv: Vec2| {
+            if !displaced {
+                return position;
+            }
+            let input = SurfaceInput {
+                position,
+                normal: normal.normalize_or(Vec3::Y),
+                uv,
+                view: (camera.eye - position).normalize_or(Vec3::Z),
+                light: light_dir,
+                color: Vec3::splat(0.8),
+            };
+            mesh.material.displace(&input)
+        };
         for triangle in &mesh.triangles {
             triangles.push(Triangle {
+                a: point(triangle.a, triangle.na, triangle.uv_a),
+                b: point(triangle.b, triangle.nb, triangle.uv_b),
+                c: point(triangle.c, triangle.nc, triangle.uv_c),
                 material: index,
                 ..*triangle
             });
@@ -388,7 +411,7 @@ pub fn render(
                     let uv = triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v;
                     let position = origin + direction * distance;
                     let surface = Surface::facing(position, normal, -direction, uv);
-                    let shaded = materials[triangle.material].eval(&surface);
+                    let shaded = materials[triangle.material].eval_with_light(&surface, light_dir);
                     shade(&shaded, &surface, lights, ambient)
                 }
                 None => Vec3::ZERO,
@@ -897,6 +920,89 @@ mod tests {
             .attributes
             .insert("inputs:specular".to_string(), AttrValue::Float(0.0));
         (material, shader)
+    }
+
+    #[test]
+    fn vex_surface_shades_and_displaces_inside_the_renderer() {
+        // @L comes from the renderer's first light: a head-on light gives 0.5.
+        let light_material =
+            SurfaceShader::compile_vex("@Cd = @L * 0.5;", "", 0.25).expect("compile");
+        let mesh = quad(2.0, light_material);
+        let (frame, _) = render(
+            &[mesh],
+            &flat_camera(2.0),
+            &[Light::white(Vec3::Z, 1.0)],
+            Vec3::ZERO,
+            8,
+            8,
+        );
+        assert!(
+            (frame.at(4, 4).z - 0.5).abs() < 1e-4,
+            "{:?}",
+            frame.at(4, 4)
+        );
+
+        // A huge displacement is clamped to the same 1.0 move as a 1.0 move.
+        let moved =
+            SurfaceShader::compile_vex("", "@P += { 1.0, 0.0, 0.0 };", 1.0).expect("compile");
+        let huge =
+            SurfaceShader::compile_vex("", "@P += { 100.0, 0.0, 0.0 };", 1.0).expect("compile");
+        let still = SurfaceShader::compile_vex("", "", 1.0).expect("compile");
+        let lights = [Light::white(Vec3::Z, 1.0)];
+        let (base, _) = render(
+            &[quad(2.0, still)],
+            &flat_camera(2.0),
+            &lights,
+            Vec3::ZERO,
+            64,
+            64,
+        );
+        let (one, _) = render(
+            &[quad(2.0, moved)],
+            &flat_camera(2.0),
+            &lights,
+            Vec3::ZERO,
+            64,
+            64,
+        );
+        let (big, _) = render(
+            &[quad(2.0, huge)],
+            &flat_camera(2.0),
+            &lights,
+            Vec3::ZERO,
+            64,
+            64,
+        );
+        assert_eq!(one.values, big.values);
+        let lit = |frame: &Frame| {
+            frame
+                .values
+                .iter()
+                .filter(|pixel| pixel.length() > 1e-5)
+                .count()
+        };
+        assert_eq!(lit(&base), 64 * 64);
+        assert!(
+            lit(&one) < lit(&base),
+            "the quad should move off the left edge"
+        );
+        assert!(
+            lit(&one) > 64 * 32,
+            "the quad should still cover the right side"
+        );
+
+        // Scale zero keeps the geometry in place even with a moving snippet.
+        let zero =
+            SurfaceShader::compile_vex("", "@P += { 2.0, 0.0, 0.0 };", 0.0).expect("compile");
+        let (none, _) = render(
+            &[quad(2.0, zero)],
+            &flat_camera(2.0),
+            &lights,
+            Vec3::ZERO,
+            64,
+            64,
+        );
+        assert_eq!(none.values, base.values);
     }
 
     #[test]

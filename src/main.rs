@@ -148,6 +148,7 @@ fn main() -> eframe::Result<()> {
     let mut cop_bench = false;
     let mut mat_bench = false;
     let mut mat_render: Option<String> = None;
+    let mut vex_surface: Option<String> = None;
     let mut mat_stage: Option<String> = None;
     let mut top_bench = false;
     let mut top_cook: Option<String> = None;
@@ -255,6 +256,12 @@ fn main() -> eframe::Result<()> {
             "--mat-render" => {
                 if let Some(path) = args.get(index + 1) {
                     mat_render = Some(path.clone());
+                }
+                index += 2;
+            }
+            "--vex-surface" => {
+                if let Some(path) = args.get(index + 1) {
+                    vex_surface = Some(path.clone());
                 }
                 index += 2;
             }
@@ -391,6 +398,10 @@ fn main() -> eframe::Result<()> {
                     "  --mat-render <out.png>  shade SOP geometry with a material and write it"
                 );
                 println!("  --mat-stage <out.png>   shade a LOP stage and write it");
+                println!(
+                    "  --vex-surface <out.png> render the default VEX Surface material on a torus"
+                );
+
                 println!("  --lop-bench     time a 10 node LOP graph and a flatten of 100 prims");
                 println!(
                     "  --lop-flatten <graph.json> <out.usda>  cook a LOP graph, flatten it and write the file"
@@ -465,6 +476,13 @@ fn main() -> eframe::Result<()> {
     }
     if mat_bench {
         mat_benchmark();
+        return Ok(());
+    }
+    if let Some(path) = vex_surface {
+        if let Err(error) = vex_surface_render(&path, still.width, still.height) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if let Some(path) = mat_render {
@@ -1052,6 +1070,53 @@ fn top_cook_file(path: &str) -> Result<(), String> {
             files
         );
     }
+    Ok(())
+}
+
+/// Render the default VEX Surface material on a torus with no window. The
+/// camera and lights match the Scene View and the material preview, so the
+/// same material gives the same picture in the viewport and headlessly.
+#[cfg(not(target_arch = "wasm32"))]
+fn vex_surface_render(path: &str, width: u32, height: u32) -> Result<(), String> {
+    use crate::graph::Graph as SceneGraph;
+    use crate::matrender;
+    use crate::nodes::NodeKind;
+    use crate::shader;
+
+    let mut scene = SceneGraph::new();
+    let ring = scene.add_node(NodeKind::Torus, [0.0, 0.0]);
+    if let Some(node) = scene.node_mut(ring) {
+        node.params.0[0] = crate::nodes::Value::Float(1.3);
+        node.params.0[1] = crate::nodes::Value::Float(0.48);
+    }
+    let geometry = scene
+        .evaluate_node(ring)
+        .ok_or_else(|| "the torus did not cook".to_string())?;
+    let material = shader::SurfaceShader::compile_vex(
+        shader::DEFAULT_VEX_SURFACE,
+        shader::DEFAULT_VEX_DISPLACEMENT,
+        shader::DEFAULT_DISPLACEMENT_SCALE,
+    )?;
+    let mut viewport_camera = crate::viewport::Camera::default();
+    viewport_camera.frame(&geometry);
+    let camera = matrender::Camera {
+        eye: viewport_camera.eye(),
+        target: viewport_camera.target,
+        up: glam::Vec3::Y,
+        fov_y: viewport_camera.fov_y,
+    };
+    let mesh = matrender::mesh_from_geometry(&geometry, material);
+    let (frame, _) = matrender::render(
+        &[mesh],
+        &camera,
+        &shader::preview_lights(),
+        glam::Vec3::splat(0.04),
+        width,
+        height,
+    );
+    let output = std::path::PathBuf::from(path);
+    frame.write_png(&output)?;
+    println!("rendered {} ({}x{})", output.display(), width, height);
     Ok(())
 }
 

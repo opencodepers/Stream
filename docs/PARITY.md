@@ -75,7 +75,7 @@ pair in `src/sop_labs.rs`, the heightfield node family in
 and `src/rigid.rs`; **72 VEX functions**; **16 expression functions**;
 **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
 COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **860 tests**.
+graphs, channel graphs, USD stages and image graphs); **878 tests**.
 
 ---
 
@@ -198,7 +198,8 @@ tests in `src/vex/tests.rs`.
 | CVEX context | Snippet and fur CVEX | The CVEX SOP compiles one VEX snippet once through the shared parser and runs it over the points of input 0, or over the points of a second surface input when Run Over is Surface; it reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up`, and the surface run also supplies `@uv` and writes `@Cd` per surface point. A compile error runs nothing and returns the input; a runtime error leaves that run's point unchanged as `run N: <message>`; the parameter pane shows `No error` or the error line. The node saves with the scene (`src/cvex.rs`, `src/vex/`, `src/nodes.rs`, `src/panes.rs`, `docs/VEX.md`, `docs/shots/cvex/`) | Done | - |
 | VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
 | VOP node library | About 500 VOP and VEX nodes | 18 VOP SOP nodes (Constant, Parameter, Add, Subtract, Multiply, Divide, Dot, Cross, Normalize, Length, Noise, Ramp, Mix, Compare, Switch, Sin, Cos, Pow) evaluated directly, and 15 POP VOP nodes (P, v, N, Cd, age, life, mass, Math, Noise, Mix, Ramp, Output P, Output v, Output N, Output Cd) compiled to VEX. No wrangle, texture, geometry, volume or shading VOP, no subnetwork, and the VOP SOP graph does not compile to VEX (`src/vop.rs`, `src/pop_vop.rs`) | Missing | XL |
-| VEX shaders | Surface, displacement, light, shadow | None | Missing | XL |
+| VEX surface shaders | Surface shaders | A Material Network node can be a VEX Surface: one VEXpression read through the shared VEX parser and interpreter, with `@P`, `@N`, `@uv`, `@I`, `@L` and `@Cd` inputs and `@Cd`, `@refl`, `@rough`, `@emit` and `@alpha` outputs. A snippet that sets nothing is plain diffuse; a compile error reports once, falls back to plain diffuse and shows `No error` or the error line in the material pane. The Scene View, material pane and headless render use the same `matrender` path and camera/lights, and the material saves with the scene (`src/vex/`, `src/shader.rs`, `src/matrender.rs`, `docs/VEX.md`, `docs/shots/vex-surface/`) | Done | - |
+| VEX light and shadow shaders | Light and shadow shaders | None; only surface and displacement snippets | Missing | L |
 | Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
 | Error reporting | Line/column compile errors, element runtime errors | Compile errors name line and column; runtime errors name the node and element and leave the input unchanged (`src/vex/mod.rs`, `src/vex/tests.rs`) | Done | - |
@@ -339,9 +340,10 @@ nodes and a local queue that runs one real command at a time (`src/top.rs`).
 
 Houdini: Karma CPU and XPU, MaterialX, VOP shader networks, VEX shaders, a
 Vulkan viewport and an OpenGL option. Stream: a graph of 17 shading nodes that
-run per pixel (`src/shader.rs`), a CPU ray tracer that shades SOP geometry and a
-LOP stage through it (`src/matrender.rs`), per-vertex colour and one viewport
-image texture.
+run per pixel (`src/shader.rs`), a VEX Surface with optional bounded VEX
+Displacement on the same Material Network node (`src/vex/`), a CPU ray tracer
+that shades SOP geometry and a LOP stage through it (`src/matrender.rs`),
+per-vertex colour and one viewport image texture.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ image texture.
 | Normal maps and bump | Normal maps and bump | A Normal Map node from a tangent-space colour, and a Bump node that tilts the normal from the height gradient (`tests/mat/normal_map.json`, `tests/mat/bump_tilt.json`) | Done | - |
 | MaterialX | `.mtlx` and MtlX VOPs | None | Missing | XL |
 | Texture sampling in a shader | File and texture nodes in a shader | None; the only lookup is the 2x2 colour table of the UV Lookup node | Missing | L |
-| Displacement | Displacement and subdivision | None | Missing | M |
+| Displacement | Displacement and subdivision | VEX Displacement on the same Material Network node: a snippet writes `@P` along `@N`, runs before shading in `matrender`, and the delta is clamped to the bounded Displacement Scale (maximum 1.0); no subdivision (`src/vex/`, `src/shader.rs`, `src/matrender.rs`, `docs/MATERIALS.md`) | Done | - |
 | IOR glass and refraction | Glass, IOR and transmission | None | Missing | L |
 | Subsurface scattering | SSS | None | Missing | L |
 | Sheen, clearcoat and thin film | Extra reflection lobes | None | Missing | M |
@@ -564,21 +566,21 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
-| VEX | 20 | 4 |
+| VEX | 21 | 4 |
 | Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
 | COPs | 5 | 7 |
 | CHOPs | 4 | 7 |
 | TOPs and the farm | 6 | 10 |
-| Materials and shaders | 7 | 18 |
+| Materials and shaders | 8 | 17 |
 | Render output | 9 | 16 |
 | Animation | 7 | 9 |
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **154** | **161** |
+| **Total** | **156** | **160** |
 
-Total rows: **315**. Done: **154**. Missing: **161**.
+Total rows: **316**. Done: **156**. Missing: **160**.
 
 The five largest gaps in plain terms:
 
@@ -590,9 +592,10 @@ The five largest gaps in plain terms:
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, plus
    POP Wrangle, a POP VOP network that compiles to VEX, a VEX Microsolver
-   in the DOP chain, a VEX CHOP, VEX Generator and Filter COPs and a CVEX SOP
-   runner. Still missing: fur CVEX, compiled code and shaders. The VOP Network SOP still evaluates its graph directly, not as
-   VEX code.
+   in the DOP chain, a VEX CHOP, VEX Generator and Filter COPs, a CVEX SOP
+   runner and VEX Surface plus Displacement shaders in the material system.
+   Still missing: fur CVEX, compiled code and VEX light and shadow shaders.
+   The VOP Network SOP still evaluates its graph directly, not as VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
@@ -602,6 +605,7 @@ The five largest gaps in plain terms:
    has no constraints, no gas fields, one solver per object kind and a VEX
    microsolver but no volume data for it to run over, and the POP network has
    eight nodes, a VEX Wrangle and a VOP network, but no particle collision.
-5. Materials are a graph of 17 nodes that run per pixel, but there is no
-   texture sampling inside a shader, no MaterialX, no IOR glass, no subsurface,
-   no layers and no Karma-class renderer; output is still PNG only.
+5. Materials are a graph of 17 nodes that run per pixel plus a VEX Surface
+   with bounded VEX Displacement, but there is no texture sampling inside a
+   shader, no MaterialX, no IOR glass, no subsurface, no layers and no
+   Karma-class renderer; output is still PNG only.

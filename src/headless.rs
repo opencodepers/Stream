@@ -165,6 +165,27 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
     if let Some(fov) = request.fov {
         camera.fov_y = fov.clamp(0.01, 3.0);
     }
+    let output_path = frame_path(&request.path, request.frame);
+    if let Some(material) = graph.active_vex_material(request.frame) {
+        let mat_camera = crate::matrender::Camera {
+            eye: camera.eye,
+            target: camera.target,
+            up: camera.up,
+            fov_y: camera.fov_y,
+        };
+        let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
+        let (frame, _) = crate::matrender::render(
+            &[mesh],
+            &mat_camera,
+            &crate::shader::preview_lights(),
+            Vec3::splat(0.04),
+            width,
+            height,
+        );
+        frame.write_png(&output_path)?;
+        println!("rendered {} ({}x{})", output_path.display(), width, height);
+        return Ok(());
+    }
     let settings = RenderSettings {
         width,
         height,
@@ -180,7 +201,6 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
         &scene_lights(&graph, request.frame),
         &settings,
     );
-    let output_path = frame_path(&request.path, request.frame);
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
