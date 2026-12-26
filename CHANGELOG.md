@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.5.0] - 2026-12-26
+
+Stream 0.5.0 completes the VEX context set. VEX now runs in SOPs (Attribute
+Wrangle, VOP Network and CVEX), POPs (POP Wrangle and POP VOP), DOPs, CHOPs and
+COPs, all through the same parser and interpreter. Changes since v0.4.0
+(`960f5f7..422fdc7`).
+
+### VEX across the contexts
+
+- **SOPs:** the Attribute Wrangle SOP runs a snippet over points, primitives,
+  vertices or detail, and the VOP Network SOP compiles its node graph to VEX.
+  The new CVEX SOP compiles one snippet once and runs it over the points of its
+  input, or over a second surface input when Run Over is Surface. A snippet
+  reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up`; writing `@P` moves
+  the points. A surface run also supplies `@uv` and writes `@Cd` for each
+  surface point. A compile error reports once and runs nothing, returning the
+  input unchanged. A runtime error reports `run N: <message>`, restores that
+  run's point and continues with the other points. The parameter pane shows
+  the snippet, the run mode and `No error` or the error line. The node saves
+  and loads with the scene.
+- **POPs:** POP Wrangle runs VEX over particles with `@P`, `@v`, `@N`, `@Cd`,
+  `@age`, `@life`, `@group`, `@mass` and `@radius`. POP VOP compiles a small
+  typed graph to VEX and runs it through the same particle path. Both have a
+  group filter, and compile or runtime errors leave particles unchanged.
+- **DOPs:** the VEX Microsolver in the DOP chain runs once per step over points
+  or primitives. It exposes `@P`, `@v`, `@mass`, `@orient`, `@w`, `@force` and
+  the object's field attributes, with a group filter. A force written on one
+  step is applied by the rigid solver on the next step. Compile and runtime
+  errors leave the step unchanged and show in the DOP pane with the step
+  number.
+- **CHOPs:** the VEX CHOP runs a channel declaration line and `VEXpression`
+  once per sample with `$T`, `$FF`, `$C`, `$NC` and `$V`. It reads input
+  channels by name or with `ch()`, and can change, add or replace channels.
+  Errors show in the CHOP pane as `No error` or `sample N: <message>` and
+  leave the input channels unchanged.
+- **COPs:** the VEX Generator COP makes an RGBA float image from a snippet, and
+  the VEX Filter COP runs a snippet once per pixel of its input image. Both
+  use `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`; the generator sets `@Cd` and
+  `@A`, and the filter reads and writes them and reads the original pixel as
+  `@input`. Errors show in the COP pane as `No error` or the error line and
+  leave the input image unchanged.
+- **CVEX:** the CVEX SOP runner shares the same VEX parser and interpreter as
+  every other context. There is no second parser, and a compiled snippet is
+  reused for every run. The CVEX node and all VEX nodes save and load with the
+  scene.
+
+### What VEX still cannot do
+
+- **Fur CVEX:** the CVEX runner works on geometry and a surface input, but
+  there is no fur or hair CVEX context.
+- **Shaders:** there are no surface, displacement, light or shadow VEX
+  shaders. The VOP Network SOP still evaluates its graph directly, not as VEX
+  code.
+- **DOP volume fields:** the VEX Microsolver has a Volumes choice, but the DOP
+  solver has no gas or volume fields, so a volume run returns an error; only
+  points and primitives have data.
+- **Compiled code:** the parsed tree is cached and interpreted. VEX runs
+  slower than compiled Houdini VEX on the same snippet, and there is no
+  machine code output.
+
 ## [0.4.0] - 2026-12-25
 
 Stream 0.4.0 makes the browser build much smaller, cuts per-frame preparation
