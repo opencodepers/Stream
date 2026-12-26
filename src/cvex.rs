@@ -775,7 +775,7 @@ if (@ptnum == 2) { float bad = 1.0 / 0.0; }";
             let mut bent = false;
             for &point in &curve.points {
                 let u = out.attributes.floats["curveu"][point];
-                let expected = (u * 3.14159).sin() * 0.2;
+                let expected = (u * std::f32::consts::PI).sin() * 0.2;
                 let delta = out.positions[point].x - hair.positions[point].x;
                 assert!(
                     (delta - expected).abs() < 1e-4,
