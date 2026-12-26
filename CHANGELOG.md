@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+Stream 0.6.1 adds Python panels, a compiled VEX engine and a full VOP node canvas with Texture, Geometry Query, Volume and Subnetwork nodes.
+
 ### Python panels
 
 - **Panel API:** `stream.panels.register(name, title, build_fn)` turns a Python
