@@ -1,0 +1,63 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "grid",
+      "kind": "Grid",
+      "params": [
+        {
+          "Vec3": [
+            14.0,
+            0.0,
+            14.0
+          ]
+        },
+        {
+          "Int": 10
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "title": "waves",
+      "kind": "VopNetwork",
+      "params": [
+        {
+          "Text": "waves"
+        },
+        {
+          "Text": "amount"
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Text": "{\"nodes\":[{\"id\":1,\"kind\":\"Global\",\"inputs\":[],\"values\":[3.0],\"text\":[\"Time\"],\"pos\":[0.0,0.0]},{\"id\":2,\"kind\":\"Sin\",\"inputs\":[1],\"values\":[],\"text\":[],\"pos\":[150.0,0.0]},{\"id\":3,\"kind\":\"Constant\",\"inputs\":[],\"values\":[1.0,0.0,0.45,0.0],\"text\":[],\"pos\":[0.0,66.0]},{\"id\":4,\"kind\":\"Multiply\",\"inputs\":[2,3],\"values\":[],\"text\":[],\"pos\":[300.0,33.0]},{\"id\":5,\"kind\":\"Global\",\"inputs\":[],\"values\":[0.0],\"text\":[\"P\"],\"pos\":[0.0,132.0]},{\"id\":6,\"kind\":\"Add\",\"inputs\":[5,4],\"values\":[],\"text\":[],\"pos\":[450.0,70.0]},{\"id\":7,\"kind\":\"Global\",\"inputs\":[],\"values\":[1.0],\"text\":[\"N\"],\"pos\":[0.0,198.0]},{\"id\":8,\"kind\":\"Output\",\"inputs\":[6],\"values\":[],\"text\":[\"P\"],\"pos\":[600.0,70.0]},{\"id\":9,\"kind\":\"Output\",\"inputs\":[7],\"values\":[],\"text\":[\"Cd\"],\"pos\":[600.0,180.0]}],\"outputs\":[]}"
+        }
+      ],
+      "pos": [
+        250.0,
+        0.0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    }
+  ],
+  "display": 1,
+  "active_camera": null,
+  "playback": {
+    "start": 1.0,
+    "end": 120.0,
+    "fps": 24.0,
+    "frame": 24.0
+  }
+}

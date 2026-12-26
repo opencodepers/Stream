@@ -4110,7 +4110,7 @@ for point in geo.points():
             params: vec![
                 text("Name", "mat"),
                 text("Material graph", ""),
-                choice("Material Type", 0, &["Graph", "VEX Surface"]),
+                choice("Material Type", 0, &["Graph", "VEX Surface", "VOP Network"]),
                 text("VEXpression", crate::shader::DEFAULT_VEX_SURFACE),
                 choice("Displacement", 0, &["None", "VEX"]),
                 text(

@@ -1,198 +1,133 @@
-# The VOP network
+# VOP networks
 
-A VOP network in Houdini is a graph of nodes with typed sockets: you wire them
-together and they compute values per point or per primitive. Stream now has that
-as one SOP node, in `src/vop.rs`. It sits beside the DOP, POP and FEM networks
-and follows the same shape: one node, its settings, a graph, and a pane.
+A VOP network is a visual VEX graph stored on a node. The same graph can run
+inside a wrangle-style **VOP Network** SOP over geometry, or as the **VOP
+Network** material type on a **Material Network** node. The graph is JSON in
+the node's `VOP graph` / `Material graph` parameter, so it saves and loads with
+the scene like every other node.
 
-## The node
+## Node library
 
-**VOP Network**, `NodeKind::VopNetwork`, one input:
+Every node has typed input and output ports. A port type is `float`, `vector`,
+`colour` or `int`; arithmetic, `Clamp`, `If/Choose` and `Switch` follow the
+wired type, and `Mix` and `Ramp` output a colour.
 
-- input 0: the geometry to run on. English is not needed here: the graph reads
-  the geometry, it does not change its topology.
+| Node | Inputs | Output | Purpose |
+| --- | --- | --- | --- |
+| Constant | — | float, vector or colour | A stored float, vector or colour. |
+| Parameter | — | float or vector | Bound input attribute, or `P`, `N`, point number, primitive number. |
+| Float Parameter | — | float | A user float value. |
+| Vector Parameter | — | vector | A user vector value. |
+| Int Parameter | — | int | A user integer value. |
+| Add, Subtract, Multiply, Divide | a, b | float, vector or int | Arithmetic. Divide by zero gives 0; vector arithmetic is component-wise. |
+| Power | a, b | float or vector | `pow`, with negative bases clamped to 0. |
+| Dot Product | a, b | float | Dot product of two vectors. |
+| Cross Product | a, b | vector | Cross product of two vectors. |
+| Normalize | v | vector | Vector normalisation. |
+| Length | v | float | Vector length. |
+| Sin, Cos | v | float | Sine and cosine. |
+| Clamp | value, min, max | float or vector | Clamp; unwired min/max default to 0 and 1. |
+| Mix | a, b, t | colour | Linear blend by `t` clamped to 0..1. |
+| Compare | a, b | float | `a < b`, `<=`, `>`, `>=`, `==` or `!=` as 0 or 1. |
+| Switch | a, b, index | float or vector | `b` when index >= 0.5, otherwise `a`. |
+| If/Choose | condition, a, b | float or vector | `a` when condition >= 0.5, otherwise `b`. |
+| Bind | — | float, vector or int | Read an attribute by name (`f@name`, `v@name`, `i@name`, `P`, `N`, `Cd`, `uv`, ...). A missing attribute reads as 0. |
+| Bind Export | value | same type | Write a value to an attribute name and pass it on. |
+| Global | — | float or vector | Global variables `P`, `N`, `uv`, `Time` (or `Frame`). |
+| Noise | p | float | VEX `noise` scaled to -1..1, with frequency, amplitude and offset. |
+| Ramp | v | colour | Four colour stops with positions. |
+| Output | value | — | Write the surface or geometry attribute named in its Target (`Cd`, `P`, `rough`, `refl`, `emit`, `alpha`, or any `f@name` / `v@name`). |
 
-Parameters, in sheet order:
+Older graphs with a `Graph.outputs` list (`name` + `from`) still compile beside
+Output nodes. `c@name` forces a colour/vector output and `f@name`, `v@name`,
+`i@name` force the matching type.
 
-| Parameter | Meaning |
-| --- | --- |
-| Name | The network name, shown in the pane |
-| Input attribute | The attribute a Parameter node reads, for example `amount` |
-| Run on | Points or Primitives |
-| VOP graph | The graph itself, as JSON |
+## Compilation
 
-The graph is one text parameter, so a scene saves and reopens it with everything
-else. The pane writes it, and you can also edit the text by hand.
+`Graph::compile_vex(target, bind)` walks the wires from every node with a
+depth-first post-order visit. That gives a dependency order in which every
+producer is emitted before its consumers. A node whose input is being visited
+is a cycle: the error names that node and the compile fails without running
+anything. An Output node with no input wired, an unknown node kind, a wire to
+a missing node and a graph with no output are errors on the node too; the VOP
+pane shows the message line and outlines the failing node in red.
 
-## The graph
+Each node becomes a local VEX variable named after its node id (`v1`, `v2`,
+...). Port types pick a local `float`, `vector` or `int`, and a conversion is
+emitted where a wire changes type. For a geometry target the default bind
+attribute is read through `f@bind` / `v@bind`; Output targets `P`, `N`, `Cd`,
+`uv` and named attributes become `@P`, `@N`, `@Cd`, `@uv`, `f@name` or
+`v@name`. For a surface target `Cd`, `rough`, `refl`, `emit`, `alpha`, `P`, `N`
+and `uv` become the surface outputs the material renderer reads.
 
-```json
-{
-  "nodes": [
-    { "id": 1, "kind": "Parameter", "inputs": [], "values": [0] },
-    { "id": 2, "kind": "Constant", "inputs": [], "values": [0, 2, 0, 0] },
-    { "id": 3, "kind": "Multiply", "inputs": [1, 2], "values": [] }
-  ],
-  "outputs": [{ "name": "f@twice", "from": 3 }]
-}
+The emitted program is plain VEX source. It runs through the existing
+`vex::run_mode` engine; there is no second interpreter. A missing bound
+attribute is supplied as a zero column for the run, so a VOP Bind on a missing
+attribute reads 0 while a plain VEX wrangle keeps its missing-attribute error.
+The result goes back into the geometry, and the VOP pane prints the output
+values from the last cook.
+
+### Small example
+
+A Grid input runs this graph (the scene in `docs/shots/vop/scene.json`):
+
+```
+Global Time -> Sin -> Multiply <- Constant (0, 0.45, 0)
+Global P    -> Add  <- Multiply
+Global N    -> Output (Cd)
+Add         -> Output (P)
 ```
 
-- `id` is the node number, unique in the graph.
-- `kind` is the node type name: `Add`, `Noise`, and so on.
-- `inputs` has one entry per input socket, in socket order. An entry is the id
-  of the node that feeds it, or `null` for a disconnected input.
-- `values` holds the node's own numbers. What they mean depends on the kind.
-- `outputs` lists the attributes the graph writes. Each one names an attribute
-  and the node that feeds it.
+It compiles to:
 
-Every node has one output. A wire connects a node's output to one input socket of
-another node. Sockets are typed: `float`, `vector` or `colour`, and the pane
-only offers sources whose type fits. A wire that would make a loop is refused,
-and the graph reports a loop instead of cooking.
+```c
+float v1 = @Time;
+float v2 = sin(float(v1));
+vector v3 = {0.0, 0.45, 0.0};
+vector v4 = (vector(float(v2)) * vector(v3));
+vector v5 = @P;
+vector v6 = (vector(v5) + vector(v4));
+vector v7 = @N;
+@P = v6;
+@Cd = v7;
+```
 
-The graph is compiled once per cook: the nodes are sorted so every node comes
-after the nodes it reads, and the wires become slots. The sorted list then runs
-for every element.
+The Grid moves in Y by `0.45 * sin(Time)` and takes its colour from the
+normal. The integration test `tests/vop_network.rs` builds the same network in
+a scene, cooks it with `hython` and checks every point position and `Cd`.
 
-## The nodes
+## Using the editor
 
-| Node | Inputs | Output | Values |
-| --- | --- | --- | --- |
-| Constant | none | float, vector or colour | Type, X, Y, Z |
-| Parameter | none | float or vector | Source |
-| Add, Subtract, Multiply, Divide | a, b (float) | float | none |
-| Pow | a, b (float) | float | none |
-| Sin, Cos | v (float) | float | none |
-| Dot | a, b (vector) | float | none |
-| Cross | a, b (vector) | vector | none |
-| Normalize | v (vector) | vector | none |
-| Length | v (vector) | float | none |
-| Noise | p (vector, optional) | float | Frequency, Amplitude, Offset X, Y, Z |
-| Ramp | v (float) | colour | Stop 0-3, Colour 0-3 |
-| Mix | a, b (colour), t (float) | colour | none |
-| Compare | a, b (float) | float | Test: `<`, `<=`, `>`, `>=`, `==`, `!=` |
-| Switch | a, b (float), index (float) | float | none |
+Select a **VOP Network** node (or a **Material Network** with Material Type
+**VOP Network**). The network pane draws cards with input ports on the left and
+the output port on the right, and curved wires between them.
 
-What each one computes:
+- Click a node to select it. Its parameters appear in the **VOP Node** section
+  of the Properties pane, where inputs, values, text targets and Delete are
+  editable.
+- Click an output port to start a wire, then click an input port to connect it.
+  Click empty canvas or press Escape to cancel. Wires that would make a loop
+  are refused.
+- Drag a node card to move it; the position saves with the graph.
+- A compile error appears in the message line and as a red outline on the node
+  that caused it. The last output values are printed above the canvas.
 
-- **Constant** returns its value, in the type its Type value names.
-- **Parameter** returns the value of the attribute named by the node's Input
-  attribute parameter at that point, or one of `P`, `N`, the point number or
-  the primitive number. A missing attribute reads as 0.
-- **Noise** is Perlin noise at `p * frequency + offset`, times amplitude, in
-  about -1 to 1. With `p` disconnected it uses the point position.
-- **Ramp** reads the four stops as positions from 0 to 1 and a colour each, and
-  interpolates linearly between the two stops around the input, clamping at the
-  ends.
-- **Compare** gives 1 when the test passes and 0 when it fails.
-- **Switch** gives `b` when `index` is 0.5 or more, else `a`.
-- **Pow** gives 0 when the base is negative or the power is not finite.
+On a Material Network, choose Material Type **VOP Network** and give it the
+same kind of graph. Output targets `Cd` and `rough` set the surface colour and
+roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 
-The conversion rules are the only coercion: a float becomes a vector or a colour
-with all three parts equal, and a vector or a colour becomes a float as its
-length. Those rules let a mismatched wire still cook, and the pane only offers
-matching wires in the first place.
+## Known gaps
 
-## Outputs and attributes
-
-An output name sets the attribute name and, unless the wire type decides, its
-type:
-
-| Name | Result |
-| --- | --- |
-| `Cd` | point colour, also `attributes.vectors["Cd"]` |
-| `N` | point normal |
-| `P` | point position |
-| `f@amount` | float attribute `amount` |
-| `v@dir` | vector attribute `dir` |
-| `c@tint` | vector attribute `tint` |
-| `amount` | the type of the wire |
-
-With Run on set to Points the values land in the point attributes. With
-Primitives they land in the primitive attributes, one value per triangle, and
-`P` and `N` become the primitive centre and face normal. A primitive output
-never lands on the points.
-
-The result is ordinary SOP geometry, so it renders, it caches and it goes
-through any SOP after it.
-
-## The pane
-
-The **VOP Network** pane (`Pane::VopNetwork`), beside the DOP, POP and FEM
-tabs in the lower dock. A VOP graph is play-free, so there is no transport bar:
-
-- the result of the last cook, printed as a line per output with its type, its
-  value count and its first three values, plus the node, step, point and
-  millisecond count,
-- the node list, one row per node with its type, its wires and its output type;
-  click a row to select it,
-- the selected node's type and its input sockets, each with a menu of the nodes
-  that can feed it,
-- the selected node's own values, as number fields or menus,
-- an add node menu with all eighteen types, and a delete button,
-- the outputs: an attribute name, a source node and a remove button, plus an add
-  output button.
-
-Edits are written straight back into the node's graph parameter, and the pane
-re-runs the graph so the printed result matches what you see.
-
-## Tests
-
-Thirteen unit tests in `src/vop.rs` and one scenario runner in
-`src/vop_scenarios.rs` cover the nodes, the graph, the wires, the binding, the
-attribute names, the primitive class and the errors. The runner reads every `tests/vop/*.json` file,
-so adding a case is adding a file.
-
-| File | Proves |
-| --- | --- |
-| `grid_noise_ramp.json` | noise into a ramp gives the colour the hand computed ramp gives, point by point |
-| `binding_amount.json` | one graph reads a named attribute on a grid and on a box |
-| `primitive_class.json` | a primitive output lands on the triangles, not on the points |
-| `arithmetic.json` | add, subtract, multiply, divide, pow, sin, cos, length and compare |
-| `vector_math.json` | dot, cross, normalize and length on a three-four-five triangle |
-| `output_names.json` | `f@`, `v@`, `c@` and `Cd` set the name and the type |
-| `switch_compare.json` | compare drives a switch and a mix |
-| `cycle_error.json` | a loop is reported instead of cooked |
-| `unknown_node.json` | an unknown node type is named in the error |
-
-The hand computed check found a real bug while this pass was written: the ramp
-interpolated every segment from the first stop instead of the previous one, so
-every colour between the second and third stop was wrong. The scenario file
-compares each point against a ramp written out again in the test, and it failed
-on the old code.
-
-## Measured numbers
-
-Release build, this laptop (Intel i5-1135G7), `--vop-bench`, three runs, exactly
-100,000 points in one flat grid:
-
-| Graph | Time | Per point |
-| --- | --- | --- |
-| 2 nodes, 2 steps, 1 output (Noise into Ramp into `Cd`) | 10.9-12.1 ms | 0.109-0.121 us |
-| 8 nodes, 8 steps, 2 outputs (`Cd` and `f@amount`) | 17.3-19.8 ms | 0.173-0.198 us |
-
-So a short graph costs about a tenth of a microsecond per point, and each extra
-node adds about one hundredth of a microsecond. The graph is compiled once per
-cook, so the node count matters only through the per-element loop.
-
-The clock on this laptop varies, so the same command can move the times by a
-few tens of percent between runs.
-
-## What the VOP network still cannot do
-
-- Eighteen nodes only. There is no wrangle node, no texture, geometry, volume,
-  surface or shading VOP, and no subnetwork.
-- No VEX code generation: the nodes are evaluated directly, so nothing compiles
-  to VEX machine code and no VOP can be saved out as VEX.
-- Typed sockets are float, vector and colour only: no int, matrix, string or
-  array socket, and no struct.
-- One output per node, so a node cannot give a vector and a float at once.
-- The graph is a JSON text parameter, not a node editor with a wire canvas. The
-  pane builds and wires it with menus and rows.
-- There is no per-point loop, no for-each, and no access to neighbouring points
-  or any geometry query. A node sees its own point and its own attributes.
-- Running per primitive is new geometry only, not a real binding of primitive
-  values onto points.
-- No channel reference, no spare parameter binding, and no animation of a node
-  value. A graph is static per scene.
-- The cache is not involved: a VOP graph cooks with its node, every frame.
+- The node set is a small useful subset (27 kinds including Output). There are no
+  texture, geometry query, volume, light or subnetwork nodes, and no node
+  groups, notes or copy/paste on the VOP canvas.
+- The VOP canvas has no pan or zoom, and uses a fitted layout with drag
+  positions; there is no snap, grid or undo inside the canvas beyond the
+  normal scene undo.
+- Only one output port per node; multi-output nodes are not modelled.
+- Profile/Attribute Promote-style VOP nodes and Houdini `.vfl`/`.vop` file
+  import/export are not supported.
+- A Material Network with VOP Network type edits its graph on the material
+  pane canvas; it does not share the VOP Network SOP node's selected-node
+  state.
+- The VEX engine is interpreted; there is no compiled VEX backend.

@@ -845,6 +845,11 @@ impl SurfaceShader {
         displacement_scale: f32,
     ) -> Result<SurfaceShader, String> {
         let surface = if surface.trim().is_empty() {
+            ""
+        } else {
+            surface
+        };
+        let surface = if surface.trim().is_empty() {
             None
         } else {
             Some(
@@ -1302,14 +1307,16 @@ pub fn store_graph(values: &mut Values, graph: &Graph) {
     }
 }
 
-/// The material a node's parameters hold: a graph, or a VEX Surface with
-/// optional VEX Displacement. Old nodes have no type slot and stay graphs.
+/// The material a node's parameters hold: a graph, a VEX Surface or a VOP
+/// Network compiled to surface VEX, each with optional VEX Displacement. Old
+/// nodes have no type slot and stay graphs.
 pub fn compile(values: &Values) -> Result<SurfaceShader, String> {
     compile_values(values)
 }
 
 pub fn compile_values(values: &Values) -> Result<SurfaceShader, String> {
-    if values.iv(P_TYPE) == 1 {
+    let material_type = values.iv(P_TYPE);
+    if material_type == 1 || material_type == 2 {
         let scale = if values.len() > P_DISPLACEMENT_SCALE {
             values.f(P_DISPLACEMENT_SCALE)
         } else {
@@ -1320,7 +1327,18 @@ pub fn compile_values(values: &Values) -> Result<SurfaceShader, String> {
         } else {
             ""
         };
-        SurfaceShader::compile_vex(values.string(P_VEXPRESSION), displacement, scale)
+        if material_type == 2 {
+            // The same VOP graph that a wrangle uses compiles to surface VEX:
+            // Output target "Cd" and "rough" write @Cd and @rough.
+            let graph = crate::vop::Graph::parse(&values.string(P_GRAPH))
+                .unwrap_or_else(|_| crate::vop::Graph::default_graph());
+            let program = graph
+                .compile_vex(crate::vop::Target::Surface, "")
+                .map_err(|error| error.message)?;
+            SurfaceShader::compile_vex(program.source(), displacement, scale)
+        } else {
+            SurfaceShader::compile_vex(values.string(P_VEXPRESSION), displacement, scale)
+        }
     } else {
         SurfaceShader::compile(&graph_from_values(values))
     }
@@ -1494,6 +1512,41 @@ float n = noise(@P * 3.0);
         assert_eq!(first.specular, 1.0);
         assert_eq!(first.roughness, 0.0);
         assert_eq!(first.opacity, 1.0);
+    }
+
+    #[test]
+    fn vop_network_material_sets_colour_and_roughness() {
+        use crate::nodes::{NodeKind, Value};
+        use crate::vop::{Graph, VopNode};
+        let make =
+            |id: u32, kind: &str, inputs: Vec<Option<u32>>, values: Vec<f32>, text: Vec<&str>| {
+                VopNode {
+                    id,
+                    kind: kind.to_string(),
+                    inputs,
+                    values,
+                    text: text.into_iter().map(str::to_string).collect(),
+                    pos: [0.0, 0.0],
+                }
+            };
+        let graph = Graph {
+            nodes: vec![
+                make(1, "Global", vec![], vec![1.0], vec!["N"]),
+                make(2, "Output", vec![Some(1)], vec![], vec!["Cd"]),
+                make(3, "Float Parameter", vec![], vec![0.35], vec![]),
+                make(4, "Output", vec![Some(3)], vec![], vec!["rough"]),
+            ],
+            outputs: vec![],
+        };
+        let mut values = crate::nodes::defaults(NodeKind::MatNetwork);
+        values.0[P_TYPE] = Value::Enum(2);
+        values.0[P_GRAPH] = Value::Text(graph.to_text());
+        let material = compile_values(&values).expect("VOP material compiles");
+        let surface = Surface::facing(Vec3::ZERO, Vec3::Y, Vec3::Z, Vec2::new(0.5, 0.5));
+        let shaded = material.eval(&surface);
+        assert!((shaded.base_color - Vec3::Y).length() < 1e-5);
+        assert!((shaded.roughness - 0.35).abs() < 1e-5);
+        assert_eq!(shaded.specular, 0.0);
     }
 
     #[test]

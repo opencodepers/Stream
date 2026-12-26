@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### VOP graphs
+
+- **VOP Network compiler:** VOP networks now compile to VEX source in dependency order and run through the shared VEX engine. The library has 27 node kinds: Constant, Parameter (float, vector, int), Add, Subtract, Multiply, Divide, Dot Product, Cross Product, Normalize, Length, Sin, Cos, Power, Clamp, Mix, Compare, If/Choose, Bind and Bind Export, Global (`P`, `N`, `uv`, `Time`), Noise, Ramp, Switch and Output. A cycle, an unwired Output or a missing node is a clear error on the node, not a crash.
+- **Geometry and materials:** The same VOP graph runs in a VOP Network SOP over points or primitives, and as the new **VOP Network** Material Type on a Material Network, where Output targets `Cd` and `rough` set the surface colour and roughness.
+- **VOP editor:** The VOP pane draws node cards with typed ports and curved wires. Click an output port then an input port to wire, click empty canvas or press Escape to cancel, and drag cards to arrange them. Selecting a node shows its parameters in the Properties pane as **VOP Node**; errors show in the message line and as a red outline on the node.
+- **Save and load:** VOP graphs and node positions save and load inside scene files like other nodes. See `docs/VOP.md` and `docs/shots/vop/`.
+
 ## [0.6.0] - 2026-12-26
 
 Stream 0.6.0 adds VEX shaders, fur CVEX, a fuller Python pipeline, simulation constraints, a POP library and logical polygons across the SOP library.

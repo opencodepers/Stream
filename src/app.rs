@@ -437,6 +437,10 @@ pub struct App {
     last_tool: Option<ShelfTool>,
     /// A TOP cook prepared for a docs shot, so the TOP pane opens on real items.
     top_shot_cook: Option<crate::top::Cook>,
+    /// The inner VOP node selected in the VOP Network editor and Properties.
+    vop_selected: u32,
+    /// The VOP output port a wire is being dragged from, if any.
+    vop_link: Option<(u32, usize)>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
     /// Open the Help/About popup for its offscreen shot.
@@ -600,6 +604,8 @@ impl App {
             subnet_labels: Vec::new(),
             last_tool: None,
             top_shot_cook: None,
+            vop_selected: 0,
+            vop_link: None,
             docs_shot: false,
             about_shot: false,
             startup_warnings: Vec::new(),
@@ -4199,7 +4205,8 @@ impl App {
             feedback: None,
             key_all_requested: false,
             mutated: false,
-            vop_selected: 0,
+            vop_selected: &mut self.vop_selected,
+            vop_link: &mut self.vop_link,
             chop_selected: 0,
             lop_selected: 0,
             lop_prim: 0,
@@ -5136,22 +5143,74 @@ impl App {
                 Some(Pane::FemNetwork)
             }
             "vop" => {
-                // The default noise-to-ramp kernel paints a torus through Cd.
-                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
-                docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
-                docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
-                let kernel = docs_add(&mut app.graph, "kernel", NodeKind::VopNetwork, [250.0, 0.0]);
-                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
-                docs_set(
-                    &mut app.graph,
-                    tilt,
-                    1,
-                    Value::Vec3(glam::Vec3::new(22.0, 0.0, 0.0)),
-                );
-                docs_connect(&mut app.graph, ring, kernel);
-                docs_connect(&mut app.graph, kernel, tilt);
-                app.graph.set_display(Some(tilt));
+                // A Grid moves in Y by a sine of Time and takes its colour from
+                // the normal. Seven wired VOP nodes plus two Output nodes show
+                // the canvas, the properties and the result at once.
+                use crate::vop::{Graph as VopGraph, VopNode};
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                let kernel = docs_add(&mut app.graph, "waves", NodeKind::VopNetwork, [250.0, 0.0]);
+                let make = |id: u32,
+                            kind: &str,
+                            inputs: Vec<Option<u32>>,
+                            values: Vec<f32>,
+                            text: Vec<&str>,
+                            pos: [f32; 2]| {
+                    VopNode {
+                        id,
+                        kind: kind.to_string(),
+                        inputs,
+                        values,
+                        text: text.into_iter().map(str::to_string).collect(),
+                        pos,
+                    }
+                };
+                let graph = VopGraph {
+                    nodes: vec![
+                        make(1, "Global", vec![], vec![3.0], vec!["Time"], [0.0, 0.0]),
+                        make(2, "Sin", vec![Some(1)], vec![], vec![], [150.0, 0.0]),
+                        make(
+                            3,
+                            "Constant",
+                            vec![],
+                            vec![1.0, 0.0, 0.45, 0.0],
+                            vec![],
+                            [0.0, 66.0],
+                        ),
+                        make(
+                            4,
+                            "Multiply",
+                            vec![Some(2), Some(3)],
+                            vec![],
+                            vec![],
+                            [300.0, 33.0],
+                        ),
+                        make(5, "Global", vec![], vec![0.0], vec!["P"], [0.0, 132.0]),
+                        make(
+                            6,
+                            "Add",
+                            vec![Some(5), Some(4)],
+                            vec![],
+                            vec![],
+                            [450.0, 70.0],
+                        ),
+                        make(7, "Global", vec![], vec![1.0], vec!["N"], [0.0, 198.0]),
+                        make(8, "Output", vec![Some(6)], vec![], vec!["P"], [600.0, 70.0]),
+                        make(
+                            9,
+                            "Output",
+                            vec![Some(7)],
+                            vec![],
+                            vec!["Cd"],
+                            [600.0, 180.0],
+                        ),
+                    ],
+                    outputs: vec![],
+                };
+                docs_set(&mut app.graph, kernel, 3, Value::Text(graph.to_text()));
+                docs_connect(&mut app.graph, grid, kernel);
+                app.graph.set_display(Some(kernel));
                 app.selected = Some(kernel);
+                app.vop_selected = 4;
                 Some(Pane::VopNetwork)
             }
             "vex-chops" => {
@@ -6104,7 +6163,9 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) key_all_requested: bool,
     pub(crate) mutated: bool,
     /// The VOP node the VOP Network pane has selected.
-    pub(crate) vop_selected: u32,
+    pub(crate) vop_selected: &'a mut u32,
+    /// The VOP output port a wire is being dragged from, if any.
+    pub(crate) vop_link: &'a mut Option<(u32, usize)>,
     /// The CHOP node the CHOP Network pane has selected.
     pub(crate) chop_selected: u32,
     /// The LOP node the LOP Network pane has selected.

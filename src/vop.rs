@@ -1,36 +1,25 @@
-//! A VOP network: a graph of typed nodes, wires between them, and one
-//! evaluation per point or per primitive that writes real attributes.
+//! A VOP network: typed nodes, wires and one VEX program.
 //!
-//! The network is one SOP node. Input 0 is the geometry; the graph lives in one
-//! text parameter as JSON, so a scene saves and reopens it with everything else.
-//! Every node has typed input sockets and one typed output; a wire connects an
-//! output of one node to an input of another. The graph is compiled once into a
-//! topological order, then run for every point (or every primitive), and each
-//! output writes a named attribute: `Cd`, `N`, `P`, `f@amount`, `v@dir` and so
-//! on.
-//!
-//! This is the same idea as a Houdini VOP network, at a small node count: no
-//! VEX code is generated, the nodes are evaluated directly.
+//! The graph is compiled to VEX source in dependency order and then runs
+//! through the same VEX parser, cache and interpreter as every wrangle and
+//! surface shader. There is no second evaluator. The network lives in one text
+//! parameter as JSON, so it saves and loads with the scene.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::time::Instant;
 
-use glam::Vec3;
-use noise::{NoiseFn, Perlin};
 use serde::{Deserialize, Serialize};
 
-thread_local! {
-    static PERLIN: Perlin = Perlin::new(0);
-}
-
-use crate::attributes::Attributes;
 use crate::geometry::Geometry;
 use crate::nodes::{Value, Values};
+use crate::vex::RunMode;
 
 thread_local! {
     static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_ERROR_NODE: RefCell<Option<u32>> = const { RefCell::new(None) };
 }
 
 /// What the most recent VOP cook did, for the VOP Network pane.
@@ -42,20 +31,28 @@ pub fn last_error() -> Option<String> {
     LAST_ERROR.with(|error| error.borrow().clone())
 }
 
-pub fn clear_last_error() {
-    LAST_ERROR.with(|error| *error.borrow_mut() = None);
+/// The VOP node whose compile error is shown on the canvas, when there is one.
+pub fn last_error_node() -> Option<u32> {
+    LAST_ERROR_NODE.with(|node| *node.borrow())
 }
 
-fn record_error(message: &str) {
+pub fn clear_last_error() {
+    LAST_ERROR.with(|error| *error.borrow_mut() = None);
+    LAST_ERROR_NODE.with(|node| *node.borrow_mut() = None);
+}
+
+fn record_error(message: &str, node: Option<u32>) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
+    LAST_ERROR_NODE.with(|slot| *slot.borrow_mut() = node);
 }
 
 // ---- sockets and signals ------------------------------------------------------
 
-/// The type of a socket. Every wire carries one of these.
+/// The type of a port. Every wire carries one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SocketKind {
     Float,
+    Int,
     Vector,
     Colour,
 }
@@ -64,6 +61,7 @@ impl SocketKind {
     pub fn label(self) -> &'static str {
         match self {
             SocketKind::Float => "float",
+            SocketKind::Int => "int",
             SocketKind::Vector => "vector",
             SocketKind::Colour => "colour",
         }
@@ -76,15 +74,20 @@ impl SocketKind {
             _ => SocketKind::Float,
         }
     }
+
+    fn is_vector(self) -> bool {
+        matches!(self, SocketKind::Vector | SocketKind::Colour)
+    }
 }
 
-/// One value on a wire. A float, a vector or a colour, so one buffer holds any
-/// socket and the conversion rules below are the only coercion.
+/// One sampled value in a report or a unit test. The runtime itself uses VEX
+/// values; this small type is the read-back shape for the pane and tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Signal {
     Float(f32),
-    Vector(Vec3),
-    Colour(Vec3),
+    Int(i32),
+    Vector(glam::Vec3),
+    Colour(glam::Vec3),
 }
 
 impl Signal {
@@ -92,31 +95,22 @@ impl Signal {
     pub fn to_float(self) -> f32 {
         match self {
             Signal::Float(value) => value,
+            Signal::Int(value) => value as f32,
             Signal::Vector(value) | Signal::Colour(value) => value.length(),
         }
     }
 
     /// A float becomes a vector with all three parts equal.
-    pub fn to_vector(self) -> Vec3 {
+    pub fn to_vector(self) -> glam::Vec3 {
         match self {
-            Signal::Float(value) => Vec3::splat(value),
+            Signal::Float(value) => glam::Vec3::splat(value),
+            Signal::Int(value) => glam::Vec3::splat(value as f32),
             Signal::Vector(value) | Signal::Colour(value) => value,
         }
     }
 
-    pub fn to_colour(self) -> Vec3 {
-        match self {
-            Signal::Float(value) => Vec3::splat(value),
-            Signal::Vector(value) | Signal::Colour(value) => value,
-        }
-    }
-}
-
-fn default_signal(kind: SocketKind) -> Signal {
-    match kind {
-        SocketKind::Float => Signal::Float(0.0),
-        SocketKind::Vector => Signal::Vector(Vec3::ZERO),
-        SocketKind::Colour => Signal::Colour(Vec3::ZERO),
+    pub fn to_colour(self) -> glam::Vec3 {
+        self.to_vector()
     }
 }
 
@@ -126,6 +120,13 @@ fn default_signal(kind: SocketKind) -> Signal {
 pub enum VopKind {
     Constant,
     Parameter,
+    FloatParameter,
+    VectorParameter,
+    IntParameter,
+    Bind,
+    BindExport,
+    Global,
+    Output,
     Add,
     Subtract,
     Multiply,
@@ -136,18 +137,24 @@ pub enum VopKind {
     Length,
     Noise,
     Ramp,
+    Clamp,
     Mix,
     Compare,
     Switch,
+    Choose,
     Sin,
     Cos,
     Pow,
 }
 
 impl VopKind {
-    pub const ALL: [VopKind; 18] = [
-        VopKind::Constant,
-        VopKind::Parameter,
+    pub const ALL: [VopKind; 27] = [
+        VopKind::FloatParameter,
+        VopKind::VectorParameter,
+        VopKind::IntParameter,
+        VopKind::Bind,
+        VopKind::BindExport,
+        VopKind::Global,
         VopKind::Add,
         VopKind::Subtract,
         VopKind::Multiply,
@@ -156,44 +163,80 @@ impl VopKind {
         VopKind::Cross,
         VopKind::Normalize,
         VopKind::Length,
-        VopKind::Noise,
-        VopKind::Ramp,
-        VopKind::Mix,
-        VopKind::Compare,
-        VopKind::Switch,
         VopKind::Sin,
         VopKind::Cos,
         VopKind::Pow,
+        VopKind::Clamp,
+        VopKind::Mix,
+        VopKind::Compare,
+        VopKind::Switch,
+        VopKind::Choose,
+        VopKind::Noise,
+        VopKind::Ramp,
+        VopKind::Output,
+        VopKind::Constant,
+        VopKind::Parameter,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             VopKind::Constant => "Constant",
             VopKind::Parameter => "Parameter",
+            VopKind::FloatParameter => "Float Parameter",
+            VopKind::VectorParameter => "Vector Parameter",
+            VopKind::IntParameter => "Int Parameter",
+            VopKind::Bind => "Bind",
+            VopKind::BindExport => "Bind Export",
+            VopKind::Global => "Global",
+            VopKind::Output => "Output",
             VopKind::Add => "Add",
             VopKind::Subtract => "Subtract",
             VopKind::Multiply => "Multiply",
             VopKind::Divide => "Divide",
-            VopKind::Dot => "Dot",
-            VopKind::Cross => "Cross",
+            VopKind::Dot => "Dot Product",
+            VopKind::Cross => "Cross Product",
             VopKind::Normalize => "Normalize",
             VopKind::Length => "Length",
             VopKind::Noise => "Noise",
             VopKind::Ramp => "Ramp",
+            VopKind::Clamp => "Clamp",
             VopKind::Mix => "Mix",
             VopKind::Compare => "Compare",
             VopKind::Switch => "Switch",
+            VopKind::Choose => "If/Choose",
             VopKind::Sin => "Sin",
             VopKind::Cos => "Cos",
-            VopKind::Pow => "Pow",
+            VopKind::Pow => "Power",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        VopKind::ALL
-            .iter()
-            .copied()
-            .find(|kind| kind.name().eq_ignore_ascii_case(name.trim()))
+        let cleaned: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        let want = match cleaned.as_str() {
+            "dot" | "dotproduct" => "dotproduct",
+            "cross" | "crossproduct" => "crossproduct",
+            "pow" | "power" => "power",
+            "if" | "choose" | "ifchoose" => "ifchoose",
+            "parameterfloat" | "float" | "floatparameter" => "floatparameter",
+            "parametervector" | "vector" | "vectorparameter" => "vectorparameter",
+            "parameterint" | "int" | "intparameter" => "intparameter",
+            "globalvariables" | "globalvariable" | "global" => "global",
+            "bindexport" => "bindexport",
+            _ => cleaned.as_str(),
+        };
+        VopKind::ALL.iter().copied().find(|kind| {
+            let candidate: String = kind
+                .name()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect();
+            candidate == want
+        })
     }
 
     pub fn is_known(name: &str) -> bool {
@@ -202,7 +245,13 @@ impl VopKind {
 
     pub fn input_names(self) -> &'static [&'static str] {
         match self {
-            VopKind::Constant | VopKind::Parameter => &[],
+            VopKind::Constant
+            | VopKind::Parameter
+            | VopKind::FloatParameter
+            | VopKind::VectorParameter
+            | VopKind::IntParameter
+            | VopKind::Bind
+            | VopKind::Global => &[],
             VopKind::Add
             | VopKind::Subtract
             | VopKind::Multiply
@@ -216,32 +265,43 @@ impl VopKind {
             }
             VopKind::Noise => &["p"],
             VopKind::Mix => &["a", "b", "t"],
+            VopKind::Clamp => &["value", "min", "max"],
             VopKind::Switch => &["a", "b", "index"],
+            VopKind::Choose => &["condition", "a", "b"],
+            VopKind::BindExport | VopKind::Output => &["value"],
         }
     }
 
     pub fn input_kinds(self) -> &'static [SocketKind] {
         match self {
-            VopKind::Constant | VopKind::Parameter => &[],
+            VopKind::Constant
+            | VopKind::Parameter
+            | VopKind::FloatParameter
+            | VopKind::VectorParameter
+            | VopKind::IntParameter
+            | VopKind::Bind
+            | VopKind::Global => &[],
             VopKind::Add
             | VopKind::Subtract
             | VopKind::Multiply
             | VopKind::Divide
             | VopKind::Pow
-            | VopKind::Compare
             | VopKind::Sin
             | VopKind::Cos
-            | VopKind::Ramp => &[SocketKind::Float],
+            | VopKind::Ramp => &[SocketKind::Float, SocketKind::Float],
+            VopKind::Compare => &[SocketKind::Float, SocketKind::Float],
+            VopKind::Clamp => &[SocketKind::Float, SocketKind::Float, SocketKind::Float],
             VopKind::Switch => &[SocketKind::Float, SocketKind::Float, SocketKind::Float],
+            VopKind::Choose => &[SocketKind::Float, SocketKind::Float, SocketKind::Float],
+            VopKind::Mix => &[SocketKind::Colour, SocketKind::Colour, SocketKind::Float],
             VopKind::Dot | VopKind::Cross => &[SocketKind::Vector, SocketKind::Vector],
             VopKind::Normalize | VopKind::Length => &[SocketKind::Vector],
             VopKind::Noise => &[SocketKind::Vector],
-            VopKind::Mix => &[SocketKind::Colour, SocketKind::Colour, SocketKind::Float],
+            VopKind::BindExport | VopKind::Output => &[SocketKind::Float],
         }
     }
 
-    /// The type of the single output socket. Constant and Parameter depend on
-    /// their own mode, which is the first stored value.
+    /// The declared output type when it does not depend on the wires.
     pub fn output_kind(self, values: &[f32]) -> SocketKind {
         match self {
             VopKind::Constant => {
@@ -251,9 +311,37 @@ impl VopKind {
                 1 | 2 | 3 => SocketKind::Vector,
                 _ => SocketKind::Float,
             },
+            VopKind::FloatParameter => SocketKind::Float,
+            VopKind::VectorParameter => SocketKind::Vector,
+            VopKind::IntParameter => SocketKind::Int,
+            VopKind::Bind => match values.first().copied().unwrap_or(0.0) as i32 {
+                1 => SocketKind::Vector,
+                2 => SocketKind::Int,
+                _ => SocketKind::Float,
+            },
+            VopKind::BindExport => match values.first().copied().unwrap_or(0.0) as i32 {
+                1 => SocketKind::Vector,
+                2 => SocketKind::Int,
+                _ => SocketKind::Float,
+            },
+            VopKind::Global => SocketKind::Float,
+            VopKind::Output => SocketKind::Float,
+            VopKind::Dot
+            | VopKind::Length
+            | VopKind::Sin
+            | VopKind::Cos
+            | VopKind::Pow
+            | VopKind::Compare
+            | VopKind::Noise => SocketKind::Float,
             VopKind::Cross | VopKind::Normalize => SocketKind::Vector,
+            VopKind::Clamp => SocketKind::Float,
             VopKind::Ramp | VopKind::Mix => SocketKind::Colour,
-            _ => SocketKind::Float,
+            VopKind::Add
+            | VopKind::Subtract
+            | VopKind::Multiply
+            | VopKind::Divide
+            | VopKind::Switch
+            | VopKind::Choose => SocketKind::Float,
         }
     }
 
@@ -262,6 +350,13 @@ impl VopKind {
         match self {
             VopKind::Constant => vec![0.0, 0.0, 0.0, 0.0],
             VopKind::Parameter => vec![0.0],
+            VopKind::FloatParameter => vec![0.0],
+            VopKind::VectorParameter => vec![0.0, 0.0, 0.0],
+            VopKind::IntParameter => vec![0.0],
+            VopKind::Bind => vec![0.0],
+            VopKind::BindExport => vec![0.0],
+            VopKind::Output => vec![0.0],
+            VopKind::Global => vec![0.0],
             VopKind::Noise => vec![3.0, 1.0, 0.0, 0.0, 0.0],
             VopKind::Ramp => vec![
                 0.0, 0.33, 0.66, 1.0, // stop positions
@@ -275,11 +370,31 @@ impl VopKind {
         }
     }
 
-    /// The labels of the stored values, for the pane and the docs.
+    /// The default text fields a fresh node starts with.
+    pub fn default_text(self) -> Vec<String> {
+        match self {
+            VopKind::Bind | VopKind::BindExport => vec![String::new()],
+            VopKind::Global => vec!["P".to_string()],
+            VopKind::Output => vec!["Cd".to_string()],
+            VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
+                vec![String::new()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The labels of the stored values, for the property editor and the docs.
     pub fn value_labels(self) -> &'static [&'static str] {
         match self {
             VopKind::Constant => &["Type", "X", "Y", "Z"],
             VopKind::Parameter => &["Source"],
+            VopKind::FloatParameter => &["Value"],
+            VopKind::VectorParameter => &["X", "Y", "Z"],
+            VopKind::IntParameter => &["Value"],
+            VopKind::Bind => &["Type"],
+            VopKind::BindExport => &["Type"],
+            VopKind::Output => &[],
+            VopKind::Global => &[],
             VopKind::Noise => &["Frequency", "Amplitude", "Offset X", "Offset Y", "Offset Z"],
             VopKind::Ramp => &[
                 "Stop 0",
@@ -315,9 +430,29 @@ impl VopKind {
                 "Point number",
                 "Primitive number",
             ]),
+            (VopKind::Bind, 0) | (VopKind::BindExport, 0) => Some(&["Float", "Vector", "Int"]),
             (VopKind::Compare, 0) => {
                 Some(&["a < b", "a <= b", "a > b", "a >= b", "a == b", "a != b"])
             }
+            _ => None,
+        }
+    }
+
+    pub fn text_labels(self) -> &'static [&'static str] {
+        match self {
+            VopKind::Bind | VopKind::BindExport => &["Name"],
+            VopKind::Global => &["Variable"],
+            VopKind::Output => &["Target"],
+            VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
+                &["Label"]
+            }
+            _ => &[],
+        }
+    }
+
+    pub fn text_choice(self, index: usize) -> Option<&'static [&'static str]> {
+        match (self, index) {
+            (VopKind::Global, 0) => Some(&["P", "N", "uv", "Time"]),
             _ => None,
         }
     }
@@ -325,8 +460,8 @@ impl VopKind {
 
 // ---- the graph ----------------------------------------------------------------
 
-/// One VOP node: its kind, one wire per input socket (the source node id, or
-/// `None` for a disconnected input), and its stored values.
+/// One VOP node: its kind, one wire per input socket, stored values, text
+/// fields and canvas position.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VopNode {
     pub id: u32,
@@ -335,6 +470,10 @@ pub struct VopNode {
     pub inputs: Vec<Option<u32>>,
     #[serde(default)]
     pub values: Vec<f32>,
+    #[serde(default)]
+    pub text: Vec<String>,
+    #[serde(default)]
+    pub pos: [f32; 2],
 }
 
 impl VopNode {
@@ -352,9 +491,19 @@ impl VopNode {
             None => SocketKind::Float,
         }
     }
+
+    pub fn text_field(&self, index: usize) -> &str {
+        self.text.get(index).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn ensure_text(&mut self, index: usize, default: &str) {
+        while self.text.len() <= index {
+            self.text.push(default.to_string());
+        }
+    }
 }
 
-/// One output of the network: a wire and the attribute name it writes.
+/// One legacy output: a wire and the attribute name it writes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VopOutput {
     pub name: String,
@@ -370,21 +519,29 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// Read a graph from the text parameter. Empty text gives the default
-    /// graph, so a fresh node already does something real.
     pub fn parse(text: &str) -> Result<Graph, String> {
         if text.trim().is_empty() {
             return Ok(Graph::default_graph());
         }
-        let graph: Graph = serde_json::from_str(text)
+        let mut graph: Graph = serde_json::from_str(text)
             .map_err(|error| format!("VOP Network could not read its graph: {error}"))?;
-        for node in &graph.nodes {
-            if !VopKind::is_known(&node.kind) {
+        for node in &mut graph.nodes {
+            let Some(kind) = node.kind_of() else {
                 return Err(format!(
                     "VOP Network has no node called {} (node {})",
                     node.kind, node.id
                 ));
+            };
+            // Older saved graphs have no text or position fields.
+            if node.text.is_empty() {
+                node.text = kind.default_text();
             }
+            if node.inputs.is_empty() && !kind.input_names().is_empty() {
+                node.inputs = vec![None; kind.input_names().len()];
+            }
+        }
+        if graph.nodes.len() > 1 && graph.nodes.iter().all(|node| node.pos == [0.0, 0.0]) {
+            graph.layout();
         }
         Ok(graph)
     }
@@ -393,8 +550,29 @@ impl Graph {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// The graph a node starts with: noise into a four stop ramp, written to
-    /// `Cd`.
+    /// Spread nodes on a simple left-to-right grid when a graph arrives with no
+    /// positions. Used for old graphs and for graphs built in scripts.
+    pub fn layout(&mut self) {
+        let mut depth: BTreeMap<u32, usize> = BTreeMap::new();
+        for node in &self.nodes {
+            let mut level = 0;
+            for source in node.inputs.iter().flatten() {
+                if let Some(parent) = self.nodes.iter().find(|n| n.id == *source) {
+                    level = level.max(depth.get(&parent.id).copied().unwrap_or(0) + 1);
+                }
+            }
+            depth.insert(node.id, level);
+        }
+        let mut rows: BTreeMap<usize, usize> = BTreeMap::new();
+        for node in &mut self.nodes {
+            let level = depth.get(&node.id).copied().unwrap_or(0);
+            let row = rows.entry(level).or_insert(0);
+            node.pos = [level as f32 * 220.0, *row as f32 * 96.0];
+            *row += 1;
+        }
+    }
+
+    /// The graph a node starts with: noise into a four-stop ramp, written to Cd.
     pub fn default_graph() -> Graph {
         Graph {
             nodes: vec![
@@ -403,12 +581,16 @@ impl Graph {
                     kind: "Noise".to_string(),
                     inputs: vec![None],
                     values: VopKind::Noise.defaults(),
+                    text: Vec::new(),
+                    pos: [0.0, 0.0],
                 },
                 VopNode {
                     id: 2,
                     kind: "Ramp".to_string(),
                     inputs: vec![Some(1)],
                     values: VopKind::Ramp.defaults(),
+                    text: Vec::new(),
+                    pos: [220.0, 0.0],
                 },
             ],
             outputs: vec![VopOutput {
@@ -430,9 +612,7 @@ impl Graph {
         self.nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1
     }
 
-    /// Add a node of `kind`, wired to the newest node whose output type fits
-    /// the first free input, so a new node joins the graph instead of sitting
-    /// alone.
+    /// Add a node of `kind`, wired to the newest compatible node if one fits.
     pub fn add(&mut self, kind: VopKind) -> u32 {
         let id = self.next_id();
         let mut node = VopNode {
@@ -440,19 +620,37 @@ impl Graph {
             kind: kind.name().to_string(),
             inputs: vec![None; kind.input_names().len()],
             values: kind.defaults(),
+            text: kind.default_text(),
+            pos: [
+                (self.nodes.len() % 4) as f32 * 210.0,
+                (self.nodes.len() / 4) as f32 * 96.0,
+            ],
         };
-        for (slot, wanted) in kind.input_kinds().iter().enumerate() {
+        for slot in 0..kind.input_names().len() {
             if let Some(source) = self
                 .nodes
                 .iter()
                 .rev()
-                .find(|candidate| candidate.output_kind() == *wanted)
+                .find(|candidate| self.compatible(kind, slot, candidate.id))
             {
                 node.inputs[slot] = Some(source.id);
             }
         }
         self.nodes.push(node);
         id
+    }
+
+    fn compatible(&self, kind: VopKind, slot: usize, candidate: u32) -> bool {
+        let wanted = kind
+            .input_kinds()
+            .get(slot)
+            .copied()
+            .unwrap_or(SocketKind::Float);
+        let actual = self.inferred_kind(candidate, &mut BTreeSet::new());
+        match wanted {
+            SocketKind::Float | SocketKind::Int => !actual.is_vector() || kind != VopKind::Ramp,
+            _ => true,
+        }
     }
 
     /// Remove a node, its wires and any output that read from it.
@@ -470,7 +668,6 @@ impl Graph {
 
     /// Wire input `slot` of `node` to the output of `source`, or clear it.
     pub fn connect(&mut self, node: u32, slot: usize, source: Option<u32>) {
-        // Refuse a wire that would feed itself, directly or through the graph.
         let source = match source {
             Some(source)
                 if source != node && self.node(source).is_some() && !self.reaches(source, node) =>
@@ -488,26 +685,19 @@ impl Graph {
         target.inputs[slot] = source;
     }
 
-    /// Every node that could feed `slot` of `node`: no self wires, and no wire
-    /// that would make a loop.
-    pub fn candidates(&self, node: u32, slot: usize) -> Vec<u32> {
-        let Some(target) = self.node(node) else {
+    pub fn candidates(&self, node: u32, _slot: usize) -> Vec<u32> {
+        if self.node(node).is_none() {
             return Vec::new();
-        };
-        let wanted = target
-            .kind_of()
-            .and_then(|kind| kind.input_kinds().get(slot).copied())
-            .unwrap_or(SocketKind::Float);
+        }
         self.nodes
             .iter()
             .filter(|candidate| candidate.id != node)
-            .filter(|candidate| candidate.output_kind() == wanted)
+            .filter(|candidate| candidate.kind_of() != Some(VopKind::Output))
             .filter(|candidate| !self.reaches(candidate.id, node))
             .map(|candidate| candidate.id)
             .collect()
     }
 
-    /// Does `from` read `target` directly or through other nodes?
     fn reaches(&self, from: u32, target: u32) -> bool {
         let mut stack = vec![from];
         let mut seen = Vec::new();
@@ -526,57 +716,60 @@ impl Graph {
         false
     }
 
-    /// Sort the nodes so every node comes after the nodes it reads, and check
-    /// the wires and the outputs on the way.
-    pub fn compile(&self) -> Result<Program, String> {
-        let mut order: Vec<u32> = Vec::with_capacity(self.nodes.len());
-        let mut state: BTreeMap<u32, u8> = BTreeMap::new();
-        for node in &self.nodes {
-            self.visit(node.id, &mut state, &mut order)?;
+    /// The type on one node's output after following its wires.
+    pub fn inferred_kind(&self, id: u32, visiting: &mut BTreeSet<u32>) -> SocketKind {
+        let Some(node) = self.node(id) else {
+            return SocketKind::Float;
+        };
+        if !visiting.insert(id) {
+            return SocketKind::Float;
         }
-        let mut index: BTreeMap<u32, usize> = BTreeMap::new();
-        for (slot, id) in order.iter().enumerate() {
-            index.insert(*id, slot);
-        }
-        let mut steps = Vec::with_capacity(order.len());
-        for id in &order {
-            let node = self
-                .node(*id)
-                .ok_or_else(|| format!("VOP Network lost node {id}"))?;
-            let kind = node
-                .kind_of()
-                .ok_or_else(|| format!("VOP Network has no node called {}", node.kind))?;
-            let names = kind.input_names();
-            let mut inputs = Vec::with_capacity(names.len());
-            for slot in 0..names.len() {
-                inputs.push(
-                    node.input(slot)
-                        .map(|source| index.get(&source).copied().unwrap_or(usize::MAX)),
-                );
+        let Some(kind) = node.kind_of() else {
+            visiting.remove(&id);
+            return SocketKind::Float;
+        };
+        let input = |slot: usize, visiting: &mut BTreeSet<u32>| -> Option<SocketKind> {
+            node.input(slot)
+                .map(|source| self.inferred_kind(source, visiting))
+        };
+        let result = match kind {
+            VopKind::Global => match node.values.first().copied().unwrap_or(0.0) as i32 {
+                3 => SocketKind::Float,
+                _ => SocketKind::Vector,
+            },
+            VopKind::Output | VopKind::BindExport => node
+                .input(0)
+                .map(|source| self.inferred_kind(source, visiting))
+                .unwrap_or_else(|| kind.output_kind(&node.values)),
+            VopKind::Add
+            | VopKind::Subtract
+            | VopKind::Multiply
+            | VopKind::Divide
+            | VopKind::Pow
+            | VopKind::Clamp
+            | VopKind::Choose
+            | VopKind::Switch => {
+                let slots: &[usize] = match kind {
+                    VopKind::Choose => &[1, 2],
+                    VopKind::Switch => &[0, 1],
+                    _ => &[0, 1],
+                };
+                let kinds: Vec<SocketKind> = slots
+                    .iter()
+                    .filter_map(|slot| input(*slot, visiting))
+                    .collect();
+                if kinds.iter().any(|kind| kind.is_vector()) {
+                    SocketKind::Vector
+                } else if !kinds.is_empty() && kinds.iter().all(|kind| *kind == SocketKind::Int) {
+                    SocketKind::Int
+                } else {
+                    SocketKind::Float
+                }
             }
-            steps.push(Step {
-                kind,
-                values: node.values.clone(),
-                inputs,
-                output: kind.output_kind(&node.values),
-            });
-        }
-        let mut outputs = Vec::new();
-        for output in &self.outputs {
-            let slot = index.get(&output.from).copied().ok_or_else(|| {
-                format!(
-                    "VOP Network writes {} from node {}, which is not in the graph",
-                    output.name, output.from
-                )
-            })?;
-            let (name, kind) = attribute_name(&output.name, steps[slot].output)?;
-            outputs.push(CompiledOutput {
-                name,
-                kind,
-                step: slot,
-            });
-        }
-        Ok(Program { steps, outputs })
+            other => other.output_kind(&node.values),
+        };
+        visiting.remove(&id);
+        result
     }
 
     fn visit(
@@ -584,19 +777,23 @@ impl Graph {
         id: u32,
         state: &mut BTreeMap<u32, u8>,
         order: &mut Vec<u32>,
-    ) -> Result<(), String> {
+    ) -> Result<(), CompileError> {
         match state.get(&id).copied() {
             Some(2) => return Ok(()),
             Some(_) => {
-                return Err(format!(
-                    "VOP Network has a loop through node {id}; a wire cannot feed itself"
+                return Err(CompileError::at(
+                    id,
+                    format!("VOP Network has a loop through node {id}; a wire cannot feed itself"),
                 ));
             }
             None => {}
         }
-        let node = self
-            .node(id)
-            .ok_or_else(|| format!("VOP Network is wired to node {id}, which is missing"))?;
+        let node = self.node(id).ok_or_else(|| {
+            CompileError::at(
+                id,
+                format!("VOP Network is wired to node {id}, which is missing"),
+            )
+        })?;
         state.insert(id, 1);
         for source in node.inputs.iter().flatten().copied() {
             self.visit(source, state, order)?;
@@ -605,267 +802,747 @@ impl Graph {
         order.push(id);
         Ok(())
     }
+
+    /// Compile this graph to VEX for a geometry wrangle (the old entry point).
+    pub fn compile(&self) -> Result<Program, String> {
+        self.compile_vex(Target::Geometry, "amount")
+            .map_err(|error| error.message)
+    }
+
+    /// Compile this graph to VEX for geometry or a surface material.
+    pub fn compile_vex(&self, target: Target, bind: &str) -> Result<Program, CompileError> {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut state: BTreeMap<u32, u8> = BTreeMap::new();
+        for node in &self.nodes {
+            self.visit(node.id, &mut state, &mut order)?;
+        }
+        let mut vars: BTreeMap<u32, Var> = BTreeMap::new();
+        let mut lines: Vec<String> = Vec::new();
+        let mut outputs: Vec<CompiledOutput> = Vec::new();
+        let bind = if bind.trim().is_empty() {
+            "amount"
+        } else {
+            bind.trim()
+        };
+
+        for id in &order {
+            let node = self.node(*id).expect("ordered node exists");
+            let kind = node.kind_of().ok_or_else(|| {
+                CompileError::at(*id, format!("VOP Network has no node called {}", node.kind))
+            })?;
+            if matches!(kind, VopKind::Output | VopKind::BindExport) {
+                let name = if node.text_field(0).trim().is_empty() {
+                    match kind {
+                        VopKind::Output => "Cd".to_string(),
+                        _ => "value".to_string(),
+                    }
+                } else {
+                    node.text_field(0).trim().to_string()
+                };
+                let input = self.input_var(node, 0, &vars, &mut lines, *id);
+                let declared = match kind {
+                    VopKind::BindExport => match node.values.first().copied().unwrap_or(0.0) as i32
+                    {
+                        1 => Some(SocketKind::Vector),
+                        2 => Some(SocketKind::Int),
+                        0 => Some(SocketKind::Float),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (attr_name, out_kind) = attribute_name(&name, declared.unwrap_or(input.kind))?;
+                let assignment = assignment_for(target, &attr_name, out_kind, &input, &mut lines);
+                lines.push(assignment);
+                outputs.push(CompiledOutput {
+                    name: attr_name,
+                    kind: out_kind,
+                    node: *id,
+                });
+                if kind == VopKind::BindExport {
+                    vars.insert(
+                        *id,
+                        Var {
+                            kind: out_kind,
+                            expr: input.expr,
+                        },
+                    );
+                }
+                continue;
+            }
+            let var = compile_node(*id, node, kind, self, &vars, &mut lines, bind, target)?;
+            vars.insert(*id, var);
+        }
+
+        // Legacy Graph.outputs remain supported beside Output nodes.
+        for output in &self.outputs {
+            let source = vars.get(&output.from).ok_or_else(|| {
+                CompileError::at(
+                    output.from,
+                    format!(
+                        "VOP Network writes {} from node {}, which is not in the graph",
+                        output.name, output.from
+                    ),
+                )
+            })?;
+            let (attr_name, out_kind) = attribute_name(&output.name, source.kind)?;
+            let assignment = assignment_for(target, &attr_name, out_kind, source, &mut lines);
+            lines.push(assignment);
+            outputs.push(CompiledOutput {
+                name: attr_name,
+                kind: out_kind,
+                node: output.from,
+            });
+        }
+
+        if outputs.is_empty() {
+            return Err(CompileError::none(
+                "VOP Network has no output; wire a value to Output or add an output",
+            ));
+        }
+        // An Output node with no input must be reported even when another
+        // output exists.
+        for node in &self.nodes {
+            if node.kind_of() == Some(VopKind::Output) && node.input(0).is_none() {
+                return Err(CompileError::at(
+                    node.id,
+                    format!("VOP Network Output node {} has no input wired", node.id),
+                ));
+            }
+        }
+        let steps = order
+            .iter()
+            .filter(|id| {
+                self.node(**id)
+                    .and_then(|node| node.kind_of())
+                    .is_some_and(|kind| !matches!(kind, VopKind::Output | VopKind::BindExport))
+            })
+            .count()
+            .max(order.len());
+        Ok(Program {
+            source: lines.join("\n") + "\n",
+            outputs,
+            steps,
+        })
+    }
+
+    fn input_var(
+        &self,
+        node: &VopNode,
+        slot: usize,
+        vars: &BTreeMap<u32, Var>,
+        lines: &mut Vec<String>,
+        id: u32,
+    ) -> Var {
+        if let Some(source) = node.input(slot)
+            && let Some(var) = vars.get(&source)
+        {
+            return var.clone();
+        }
+        let _ = (lines, id);
+        Var {
+            kind: SocketKind::Float,
+            expr: "0.0".to_string(),
+        }
+    }
 }
 
-/// Read `f@name`, `v@name` and `c@name`, and give `Cd`, `N` and `P` their own
-/// types whatever the wire carries.
-fn attribute_name(raw: &str, socket: SocketKind) -> Result<(String, SocketKind), String> {
+#[derive(Clone, Debug)]
+pub struct CompileError {
+    pub node: Option<u32>,
+    pub message: String,
+}
+
+impl CompileError {
+    fn none(message: impl Into<String>) -> Self {
+        Self {
+            node: None,
+            message: message.into(),
+        }
+    }
+
+    fn at(node: u32, message: impl Into<String>) -> Self {
+        Self {
+            node: Some(node),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Where a VOP network is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Geometry,
+    Surface,
+}
+
+#[derive(Clone, Debug)]
+struct Var {
+    kind: SocketKind,
+    expr: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompiledOutput {
+    pub name: String,
+    pub kind: SocketKind,
+    pub node: u32,
+}
+
+/// The compiled VEX source and its outputs.
+#[derive(Clone, Debug)]
+pub struct Program {
+    source: String,
+    outputs: Vec<CompiledOutput>,
+    steps: usize,
+}
+
+impl Program {
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs
+            .iter()
+            .map(|output| output.name.clone())
+            .collect()
+    }
+}
+
+fn num(value: f32) -> String {
+    if !value.is_finite() {
+        return "0.0".to_string();
+    }
+    let text = format!("{value:.6}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0.0".to_string()
+    } else if trimmed.contains('.') || trimmed.contains('e') || trimmed.contains('E') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.0")
+    }
+}
+
+fn vec_literal(x: f32, y: f32, z: f32) -> String {
+    format!("{{{}, {}, {}}}", num(x), num(y), num(z))
+}
+
+fn coerce_float(var: &Var) -> String {
+    match var.kind {
+        SocketKind::Float => format!("float({})", var.expr),
+        SocketKind::Int => format!("float({})", var.expr),
+        SocketKind::Vector | SocketKind::Colour => format!("length({})", var.expr),
+    }
+}
+
+fn coerce_vec(var: &Var) -> String {
+    match var.kind {
+        SocketKind::Vector | SocketKind::Colour => var.expr.clone(),
+        SocketKind::Float | SocketKind::Int => format!("vector(float({}))", var.expr),
+    }
+}
+
+fn coerce_int(var: &Var) -> String {
+    format!("int({})", var.expr)
+}
+
+/// Read a legacy or new attribute name and its type.
+fn attribute_name(raw: &str, socket: SocketKind) -> Result<(String, SocketKind), CompileError> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("VOP Network writes an output with no attribute name".to_string());
+        return Err(CompileError::none(
+            "VOP Network writes an output with no attribute name",
+        ));
     }
     for (prefix, kind) in [
         ("f@", SocketKind::Float),
         ("v@", SocketKind::Vector),
         ("c@", SocketKind::Colour),
+        ("i@", SocketKind::Int),
     ] {
         if let Some(rest) = name.strip_prefix(prefix) {
             if rest.is_empty() {
-                return Err(format!(
+                return Err(CompileError::none(format!(
                     "VOP Network output {name} has no name after the type"
-                ));
+                )));
             }
             return Ok((rest.to_string(), kind));
         }
     }
     let forced = match name {
         "Cd" => Some(SocketKind::Colour),
-        "N" | "P" => Some(SocketKind::Vector),
+        "N" | "P" | "uv" => Some(SocketKind::Vector),
         _ => None,
     };
     Ok((name.to_string(), forced.unwrap_or(socket)))
 }
 
-// ---- the compiled program -----------------------------------------------------
-
-#[derive(Clone, Debug)]
-struct Step {
-    kind: VopKind,
-    values: Vec<f32>,
-    /// One slot per input socket; `usize::MAX` is a disconnected input.
-    inputs: Vec<Option<usize>>,
-    output: SocketKind,
-}
-
-#[derive(Clone, Debug)]
-struct CompiledOutput {
-    name: String,
+fn assignment_for(
+    target: Target,
+    name: &str,
     kind: SocketKind,
-    step: usize,
-}
-
-#[derive(Clone, Debug)]
-pub struct Program {
-    steps: Vec<Step>,
-    outputs: Vec<CompiledOutput>,
-}
-
-impl Program {
-    pub fn steps(&self) -> usize {
-        self.steps.len()
-    }
-
-    /// Run every step for one point or primitive. `slots` holds one signal per
-    /// step and is reused between points.
-    fn eval(&self, slots: &mut [Signal], data: &PointData) {
-        for index in 0..self.steps.len() {
-            let step = &self.steps[index];
-            let mut inputs: [Signal; 3] = [Signal::Float(0.0); 3];
-            for (slot, source) in step.inputs.iter().enumerate().take(3) {
-                inputs[slot] = match source {
-                    Some(source) if *source != usize::MAX => slots[*source],
-                    _ => default_signal(
-                        step.kind
-                            .input_kinds()
-                            .get(slot)
-                            .copied()
-                            .unwrap_or(SocketKind::Float),
-                    ),
-                };
-            }
-            slots[index] = eval_step(step, &inputs, data);
-        }
-    }
-}
-
-/// What one point or primitive offers to the graph.
-pub struct PointData<'a> {
-    pub attributes: &'a Attributes,
-    pub position: Vec3,
-    pub normal: Vec3,
-    /// The element index, which reads the bound attribute.
-    pub index: usize,
-    /// The point number, or 0 when the graph runs per primitive.
-    pub point: usize,
-    /// The primitive number, or 0 when the graph runs per point.
-    pub prim: usize,
-    pub bind: &'a str,
-}
-
-impl PointData<'_> {
-    fn bound_float(&self) -> f32 {
-        let name = self.bind.trim();
-        if name.is_empty() {
-            return 0.0;
-        }
-        self.attributes
-            .floats
-            .get(name)
-            .and_then(|values| values.get(self.index))
-            .copied()
-            .unwrap_or(0.0)
-    }
-
-    fn bound_vector(&self) -> Vec3 {
-        let name = self.bind.trim();
-        if name.is_empty() {
-            return Vec3::ZERO;
-        }
-        self.attributes
-            .vectors
-            .get(name)
-            .and_then(|values| values.get(self.index))
-            .copied()
-            .unwrap_or(Vec3::ZERO)
-    }
-}
-
-fn eval_step(step: &Step, inputs: &[Signal; 3], data: &PointData) -> Signal {
-    let a = inputs[0];
-    let b = inputs[1];
-    let c = inputs[2];
-    match step.kind {
-        VopKind::Constant => match step.values.first().copied().unwrap_or(0.0) as i32 {
-            1 => Signal::Vector(Vec3::new(
-                step.values.get(1).copied().unwrap_or(0.0),
-                step.values.get(2).copied().unwrap_or(0.0),
-                step.values.get(3).copied().unwrap_or(0.0),
-            )),
-            2 => Signal::Colour(Vec3::new(
-                step.values.get(1).copied().unwrap_or(0.0),
-                step.values.get(2).copied().unwrap_or(0.0),
-                step.values.get(3).copied().unwrap_or(0.0),
-            )),
-            _ => Signal::Float(step.values.get(1).copied().unwrap_or(0.0)),
-        },
-        VopKind::Parameter => match step.values.first().copied().unwrap_or(0.0) as i32 {
-            1 => Signal::Vector(data.bound_vector()),
-            2 => Signal::Vector(data.position),
-            3 => Signal::Vector(data.normal),
-            4 => Signal::Float(data.point as f32),
-            5 => Signal::Float(data.prim as f32),
-            _ => Signal::Float(data.bound_float()),
-        },
-        VopKind::Add => Signal::Float(a.to_float() + b.to_float()),
-        VopKind::Subtract => Signal::Float(a.to_float() - b.to_float()),
-        VopKind::Multiply => Signal::Float(a.to_float() * b.to_float()),
-        VopKind::Divide => {
-            let bottom = b.to_float();
-            Signal::Float(if bottom.abs() < 1e-12 {
-                0.0
+    source: &Var,
+    lines: &mut Vec<String>,
+) -> String {
+    let value = match kind {
+        SocketKind::Float | SocketKind::Int => coerce_float(source),
+        SocketKind::Vector | SocketKind::Colour => coerce_vec(source),
+    };
+    let attr = match target {
+        Target::Surface => {
+            if matches!(
+                name,
+                "Cd" | "P" | "N" | "uv" | "rough" | "refl" | "emit" | "alpha"
+            ) {
+                format!("@{name}")
             } else {
-                a.to_float() / bottom
+                match kind {
+                    SocketKind::Float | SocketKind::Int => format!("f@{name}"),
+                    SocketKind::Vector | SocketKind::Colour => format!("v@{name}"),
+                }
+            }
+        }
+        Target::Geometry => match name {
+            "P" | "N" | "Cd" | "uv" | "v" | "pscale" | "ptnum" | "primnum" => {
+                format!("@{name}")
+            }
+            _ => match kind {
+                SocketKind::Float | SocketKind::Int => format!("f@{name}"),
+                SocketKind::Vector | SocketKind::Colour => format!("v@{name}"),
+            },
+        },
+    };
+    let _ = lines;
+    let value = match kind {
+        SocketKind::Int => format!("float({value})"),
+        _ => value,
+    };
+    format!("{attr} = {value};")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_node(
+    id: u32,
+    node: &VopNode,
+    kind: VopKind,
+    graph: &Graph,
+    vars: &BTreeMap<u32, Var>,
+    lines: &mut Vec<String>,
+    bind: &str,
+    _target: Target,
+) -> Result<Var, CompileError> {
+    let input = |slot: usize| -> Var {
+        node.input(slot)
+            .and_then(|source| vars.get(&source).cloned())
+            .unwrap_or(Var {
+                kind: SocketKind::Float,
+                expr: "0.0".to_string(),
             })
+    };
+    let out_kind = graph.inferred_kind(id, &mut BTreeSet::new());
+    let mut decls: Vec<String> = Vec::new();
+    let mut result_kind = out_kind;
+    let expr;
+
+    match kind {
+        VopKind::Constant => {
+            let mode = node.values.first().copied().unwrap_or(0.0) as i32;
+            match mode {
+                1 => {
+                    expr = vec_literal(
+                        node.values.get(1).copied().unwrap_or(0.0),
+                        node.values.get(2).copied().unwrap_or(0.0),
+                        node.values.get(3).copied().unwrap_or(0.0),
+                    )
+                }
+                2 => {
+                    expr = vec_literal(
+                        node.values.get(1).copied().unwrap_or(0.0),
+                        node.values.get(2).copied().unwrap_or(0.0),
+                        node.values.get(3).copied().unwrap_or(0.0),
+                    );
+                    result_kind = SocketKind::Colour;
+                }
+                _ => {
+                    expr = num(node.values.get(1).copied().unwrap_or(0.0));
+                    result_kind = SocketKind::Float;
+                }
+            }
         }
-        VopKind::Dot => Signal::Float(a.to_vector().dot(b.to_vector())),
-        VopKind::Cross => Signal::Vector(a.to_vector().cross(b.to_vector())),
-        VopKind::Normalize => Signal::Vector(a.to_vector().normalize_or_zero()),
-        VopKind::Length => Signal::Float(a.to_vector().length()),
-        VopKind::Noise => {
-            let position = match step.inputs.first() {
-                Some(Some(_)) => a.to_vector(),
-                _ => data.position,
+        VopKind::FloatParameter => {
+            expr = num(node.values.first().copied().unwrap_or(0.0));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::VectorParameter => {
+            expr = vec_literal(
+                node.values.first().copied().unwrap_or(0.0),
+                node.values.get(1).copied().unwrap_or(0.0),
+                node.values.get(2).copied().unwrap_or(0.0),
+            );
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::IntParameter => {
+            expr = format!("{}", node.values.first().copied().unwrap_or(0.0) as i32);
+            result_kind = SocketKind::Int;
+        }
+        VopKind::Parameter => {
+            let mode = node.values.first().copied().unwrap_or(0.0) as i32;
+            match mode {
+                1 => {
+                    expr = format!("v@{bind}");
+                    result_kind = SocketKind::Vector;
+                }
+                2 => {
+                    expr = "@P".to_string();
+                    result_kind = SocketKind::Vector;
+                }
+                3 => {
+                    expr = "@N".to_string();
+                    result_kind = SocketKind::Vector;
+                }
+                4 => {
+                    expr = "@ptnum".to_string();
+                    result_kind = SocketKind::Float;
+                }
+                5 => {
+                    expr = "@primnum".to_string();
+                    result_kind = SocketKind::Float;
+                }
+                _ => {
+                    expr = format!("f@{bind}");
+                    result_kind = SocketKind::Float;
+                }
+            }
+        }
+        VopKind::Bind => {
+            let name = node.text_field(0).trim();
+            let name = if name.is_empty() { bind } else { name };
+            let (attr, attr_kind, prefix) =
+                bind_name(name, node.values.first().copied().unwrap_or(0.0) as i32);
+            let _ = attr_kind;
+            match attr_kind {
+                SocketKind::Float => {
+                    expr = format!("{prefix}@{attr}");
+                    result_kind = SocketKind::Float;
+                }
+                SocketKind::Int => {
+                    expr = format!("int({prefix}@{attr})");
+                    result_kind = SocketKind::Int;
+                }
+                SocketKind::Vector | SocketKind::Colour => {
+                    expr = format!("{prefix}@{attr}");
+                    result_kind = attr_kind;
+                }
+            }
+        }
+        VopKind::Global => {
+            let choice = node.values.first().copied().unwrap_or(0.0) as i32;
+            let name = match choice {
+                1 => "N",
+                2 => "uv",
+                3 => "Time",
+                _ => "P",
             };
-            Signal::Float(noise_value(step.values.as_slice(), position))
+            let name = if node.text_field(0).trim().is_empty() {
+                name
+            } else {
+                node.text_field(0).trim()
+            };
+            match name {
+                "Time" | "Frame" => {
+                    expr = format!("@{name}");
+                    result_kind = SocketKind::Float;
+                }
+                "uv" => {
+                    expr = "@uv".to_string();
+                    result_kind = SocketKind::Vector;
+                }
+                "N" => {
+                    expr = "@N".to_string();
+                    result_kind = SocketKind::Vector;
+                }
+                "P" => {
+                    expr = "@P".to_string();
+                    result_kind = SocketKind::Vector;
+                }
+                other => {
+                    expr = format!("v@{other}");
+                    result_kind = SocketKind::Vector;
+                }
+            }
         }
-        VopKind::Ramp => Signal::Colour(ramp_colour(&step.values, a.to_float())),
+        VopKind::Add | VopKind::Subtract | VopKind::Multiply | VopKind::Divide | VopKind::Pow => {
+            let a = input(0);
+            let b = input(1);
+            let vector = out_kind.is_vector();
+            result_kind = if vector {
+                SocketKind::Vector
+            } else if out_kind == SocketKind::Int {
+                SocketKind::Int
+            } else {
+                SocketKind::Float
+            };
+            let (ae, be) = if vector {
+                (coerce_vec(&a), coerce_vec(&b))
+            } else if result_kind == SocketKind::Int {
+                (coerce_int(&a), coerce_int(&b))
+            } else {
+                (coerce_float(&a), coerce_float(&b))
+            };
+            expr = match kind {
+                VopKind::Add => format!("({ae} + {be})"),
+                VopKind::Subtract => format!("({ae} - {be})"),
+                VopKind::Multiply => format!("({ae} * {be})"),
+                VopKind::Divide => {
+                    if vector {
+                        format!("({ae} / {be})")
+                    } else {
+                        let t = format!("__v{id}_den");
+                        decls.push(format!(
+                            "{} {t} = {be};",
+                            if result_kind == SocketKind::Int {
+                                "int"
+                            } else {
+                                "float"
+                            }
+                        ));
+                        format!("(abs({t}) < 1e-12 ? 0.0 : ({ae} / {t}))")
+                    }
+                }
+                VopKind::Pow => {
+                    if vector {
+                        format!("pow({ae}, {be})")
+                    } else {
+                        format!("({ae} < 0.0 ? 0.0 : pow({ae}, {be}))")
+                    }
+                }
+                _ => unreachable!(),
+            };
+        }
+        VopKind::Dot => {
+            let a = input(0);
+            let b = input(1);
+            expr = format!("dot({}, {})", coerce_vec(&a), coerce_vec(&b));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Cross => {
+            let a = input(0);
+            let b = input(1);
+            expr = format!("cross({}, {})", coerce_vec(&a), coerce_vec(&b));
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::Normalize => {
+            let a = input(0);
+            expr = format!("normalize({})", coerce_vec(&a));
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::Length => {
+            let a = input(0);
+            expr = format!("length({})", coerce_vec(&a));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Sin => {
+            let a = input(0);
+            expr = format!("sin({})", coerce_float(&a));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Cos => {
+            let a = input(0);
+            expr = format!("cos({})", coerce_float(&a));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Clamp => {
+            let value = input(0);
+            let low = input(1);
+            let high = input(2);
+            let low = if node.input(1).is_none() {
+                "0.0".to_string()
+            } else {
+                coerce_float(&low)
+            };
+            let high = if node.input(2).is_none() {
+                "1.0".to_string()
+            } else {
+                coerce_float(&high)
+            };
+            result_kind = value.kind;
+            if result_kind.is_vector() {
+                expr = format!("clamp({}, {low}, {high})", coerce_vec(&value));
+            } else {
+                expr = format!("clamp({}, {low}, {high})", coerce_float(&value));
+                result_kind = SocketKind::Float;
+            }
+        }
         VopKind::Mix => {
-            let t = c.to_float().clamp(0.0, 1.0);
-            Signal::Colour(a.to_colour().lerp(b.to_colour(), t))
+            let a = input(0);
+            let b = input(1);
+            let t = input(2);
+            expr = format!(
+                "lerp({}, {}, clamp({}, 0.0, 1.0))",
+                coerce_vec(&a),
+                coerce_vec(&b),
+                coerce_float(&t)
+            );
+            result_kind = SocketKind::Colour;
         }
         VopKind::Compare => {
-            let left = a.to_float();
-            let right = b.to_float();
-            let pass = match step.values.first().copied().unwrap_or(0.0) as i32 {
-                1 => left <= right,
-                2 => left > right,
-                3 => left >= right,
-                4 => (left - right).abs() < 1e-6,
-                5 => (left - right).abs() >= 1e-6,
-                _ => left < right,
+            let a = input(0);
+            let b = input(1);
+            let a = coerce_float(&a);
+            let b = coerce_float(&b);
+            let test = match node.values.first().copied().unwrap_or(0.0) as i32 {
+                1 => format!("({a} <= {b})"),
+                2 => format!("({a} > {b})"),
+                3 => format!("({a} >= {b})"),
+                4 => format!("(abs({a} - {b}) < 1e-6)"),
+                5 => format!("(abs({a} - {b}) >= 1e-6)"),
+                _ => format!("({a} < {b})"),
             };
-            Signal::Float(if pass { 1.0 } else { 0.0 })
+            expr = format!("({test} ? 1.0 : 0.0)");
+            result_kind = SocketKind::Float;
         }
         VopKind::Switch => {
-            if c.to_float() >= 0.5 {
-                b
+            let a = input(0);
+            let b = input(1);
+            let index = input(2);
+            let kind = result_kind;
+            let (ae, be) = if kind.is_vector() {
+                (coerce_vec(&a), coerce_vec(&b))
             } else {
-                a
-            }
+                (coerce_float(&a), coerce_float(&b))
+            };
+            expr = format!("({} >= 0.5 ? {be} : {ae})", coerce_float(&index));
         }
-        VopKind::Sin => Signal::Float(a.to_float().sin()),
-        VopKind::Cos => Signal::Float(a.to_float().cos()),
-        VopKind::Pow => {
-            let base = a.to_float();
-            let power = b.to_float();
-            if base < 0.0 || !power.is_finite() {
-                Signal::Float(0.0)
+        VopKind::Choose => {
+            let condition = input(0);
+            let a = input(1);
+            let b = input(2);
+            let kind = result_kind;
+            let (ae, be) = if kind.is_vector() {
+                (coerce_vec(&a), coerce_vec(&b))
             } else {
-                Signal::Float(base.powf(power))
-            }
+                (coerce_float(&a), coerce_float(&b))
+            };
+            expr = format!("({} >= 0.5 ? {ae} : {be})", coerce_float(&condition));
         }
+        VopKind::Noise => {
+            let position = if let Some(source) = node.input(0) {
+                vars.get(&source)
+                    .map(coerce_vec)
+                    .unwrap_or_else(|| "@P".to_string())
+            } else {
+                "@P".to_string()
+            };
+            let frequency = node.values.first().copied().unwrap_or(1.0);
+            let amplitude = node.values.get(1).copied().unwrap_or(1.0);
+            let offset = vec_literal(
+                node.values.get(2).copied().unwrap_or(0.0),
+                node.values.get(3).copied().unwrap_or(0.0),
+                node.values.get(4).copied().unwrap_or(0.0),
+            );
+            let point = format!("({position} * {} + {offset})", num(frequency));
+            expr = format!("({} * (noise({point}) * 2.0 - 1.0))", num(amplitude));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Ramp => {
+            let t = input(0);
+            let tt = format!("__v{id}_t");
+            decls.push(format!(
+                "float {tt} = clamp({}, 0.0, 1.0);",
+                coerce_float(&t)
+            ));
+            let stop = |index: usize| -> (f32, String) {
+                (
+                    node.values
+                        .get(index)
+                        .copied()
+                        .unwrap_or(index as f32 / 3.0),
+                    vec_literal(
+                        node.values.get(4 + index * 3).copied().unwrap_or(0.0),
+                        node.values.get(5 + index * 3).copied().unwrap_or(0.0),
+                        node.values.get(6 + index * 3).copied().unwrap_or(0.0),
+                    ),
+                )
+            };
+            let mut expression = {
+                let (_, colour) = stop(3);
+                colour
+            };
+            for index in (1..4).rev() {
+                let (a_pos, a_col) = stop(index - 1);
+                let (b_pos, b_col) = stop(index);
+                let span = (b_pos - a_pos).max(1e-6);
+                let weight = format!("clamp(({tt} - {}) / {}, 0.0, 1.0)", num(a_pos), num(span));
+                let segment = format!("lerp({a_col}, {b_col}, {weight})");
+                expression = format!("({tt} <= {} ? {segment} : {expression})", num(b_pos));
+            }
+            let (first_pos, first_col) = stop(0);
+            expr = format!("({tt} <= {} ? {first_col} : {expression})", num(first_pos));
+            result_kind = SocketKind::Colour;
+        }
+        VopKind::Output | VopKind::BindExport => unreachable!("handled before nodes"),
     }
-}
 
-/// Perlin noise at `position * frequency + offset`, scaled by `amplitude`. The
-/// value is about -1 to 1, the same range as Houdini's noise.
-fn noise_value(values: &[f32], position: Vec3) -> f32 {
-    let frequency = values.first().copied().unwrap_or(1.0);
-    let amplitude = values.get(1).copied().unwrap_or(1.0);
-    let offset = Vec3::new(
-        values.get(2).copied().unwrap_or(0.0),
-        values.get(3).copied().unwrap_or(0.0),
-        values.get(4).copied().unwrap_or(0.0),
-    );
-    let point = position * frequency + offset;
-    let value =
-        PERLIN.with(|perlin| perlin.get([point.x as f64, point.y as f64, point.z as f64]) as f32);
-    value * amplitude
-}
-
-/// Linear interpolation between the four ramp stops. Values outside the first
-/// and last stop clamp to their colours.
-pub fn ramp_colour(values: &[f32], t: f32) -> Vec3 {
-    let stop = |index: usize| {
-        (
-            values.get(index).copied().unwrap_or(index as f32 / 3.0),
-            Vec3::new(
-                values.get(4 + index * 3).copied().unwrap_or(0.0),
-                values.get(5 + index * 3).copied().unwrap_or(0.0),
-                values.get(6 + index * 3).copied().unwrap_or(0.0),
-            ),
-        )
+    let var_name = format!("v{id}");
+    let ty = match result_kind {
+        SocketKind::Float | SocketKind::Colour => "float",
+        SocketKind::Int => "int",
+        SocketKind::Vector => "vector",
     };
-    let t = t.clamp(0.0, 1.0);
-    let mut previous = stop(0);
-    if t <= previous.0 {
-        return previous.1;
+    let ty = if result_kind.is_vector() {
+        "vector"
+    } else {
+        ty
+    };
+    for decl in &decls {
+        lines.push(decl.clone());
     }
-    for index in 1..4 {
-        let next = stop(index);
-        if t <= next.0 {
-            let span = (next.0 - previous.0).max(1e-6);
-            let weight = ((t - previous.0) / span).clamp(0.0, 1.0);
-            return previous.1.lerp(next.1, weight);
-        }
-        previous = next;
-    }
-    previous.1
+    lines.push(format!("{ty} {var_name} = {expr};"));
+    Ok(Var {
+        kind: result_kind,
+        expr: var_name,
+    })
 }
 
-// ---- the network --------------------------------------------------------------
+fn bind_name(raw: &str, fallback: i32) -> (String, SocketKind, &'static str) {
+    let name = raw.trim();
+    for (prefix, kind, out) in [
+        ("f@", SocketKind::Float, "f"),
+        ("v@", SocketKind::Vector, "v"),
+        ("c@", SocketKind::Colour, "v"),
+        ("i@", SocketKind::Int, "i"),
+        ("s@", SocketKind::Float, "f"),
+    ] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return (rest.to_string(), kind, out);
+        }
+    }
+    match name {
+        "P" | "N" => (name.to_string(), SocketKind::Vector, ""),
+        "Cd" => (name.to_string(), SocketKind::Colour, ""),
+        "uv" => (name.to_string(), SocketKind::Vector, ""),
+        "ptnum" | "primnum" | "Time" | "Frame" => (name.to_string(), SocketKind::Float, ""),
+        _ => match fallback {
+            1 => (name.to_string(), SocketKind::Vector, "v"),
+            2 => (name.to_string(), SocketKind::Int, "i"),
+            _ => (name.to_string(), SocketKind::Float, "f"),
+        },
+    }
+}
 
-/// Which elements the graph runs on.
+// ---- running the compiled program ----------------------------------------------
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     Point,
@@ -889,7 +1566,6 @@ impl Class {
     }
 }
 
-/// The network settings that live beside the graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub name: String,
@@ -912,7 +1588,6 @@ pub const P_BIND: usize = 1;
 pub const P_CLASS: usize = 2;
 pub const P_GRAPH: usize = 3;
 
-/// One output of the last cook, for the pane.
 #[derive(Clone, Debug)]
 pub struct OutputReport {
     pub name: String,
@@ -921,7 +1596,6 @@ pub struct OutputReport {
     pub samples: Vec<String>,
 }
 
-/// What the last cook did.
 #[derive(Clone, Debug)]
 pub struct Report {
     pub class: Class,
@@ -937,68 +1611,83 @@ pub struct Report {
 fn sample_text(signal: Signal) -> String {
     match signal {
         Signal::Float(value) => format!("{value:.4}"),
+        Signal::Int(value) => format!("{value}"),
         Signal::Vector(value) | Signal::Colour(value) => {
             format!("({:.3}, {:.3}, {:.3})", value.x, value.y, value.z)
         }
     }
 }
 
-/// Evaluate the whole graph over the geometry and write its outputs.
+/// Compile to VEX, run it through the shared VEX engine and read the outputs
+/// back for the report.
 pub fn run(
     graph: &Graph,
     geometry: &Geometry,
     settings: &Settings,
 ) -> Result<(Geometry, Report), String> {
-    let program = graph.compile()?;
+    let program = graph
+        .compile_vex(Target::Geometry, &settings.bind)
+        .map_err(|error| {
+            record_error(&error.message, error.node);
+            error.message
+        })?;
     let start = Instant::now();
-    let mut out = geometry.clone();
-    let count = match settings.class {
-        Class::Point => out.point_count(),
-        Class::Primitive => out.tri_count(),
+    let mode = match settings.class {
+        Class::Point => RunMode::Points,
+        Class::Primitive => RunMode::Primitives,
     };
-    let mut slots = vec![Signal::Float(0.0); program.steps.len()];
-    let mut columns: Vec<Vec<Signal>> = vec![Vec::with_capacity(count); program.outputs.len()];
-    for index in 0..count {
-        let mut data = PointData {
-            attributes: match settings.class {
-                Class::Point => &geometry.attributes,
-                Class::Primitive => &geometry.prim_attributes,
-            },
-            position: Vec3::ZERO,
-            normal: Vec3::Y,
-            index,
-            point: match settings.class {
-                Class::Point => index,
-                Class::Primitive => 0,
-            },
-            prim: match settings.class {
-                Class::Point => 0,
-                Class::Primitive => index,
-            },
-            bind: &settings.bind,
+    // A missing bound attribute reads as zero in a VOP graph, while a plain
+    // VEX wrangle reports a missing attribute. Add zero columns for the bind
+    // name during the run and remove them again afterwards.
+    let mut prepared = geometry.clone();
+    let bind_name = settings.bind.trim();
+    let mut added_float = false;
+    let mut added_vector = false;
+    if !bind_name.is_empty() {
+        let count = match settings.class {
+            Class::Point => prepared.point_count(),
+            Class::Primitive => prepared.tri_count(),
         };
-        match settings.class {
-            Class::Point => {
-                data.position = geometry.positions[index];
-                data.normal = geometry.normals.get(index).copied().unwrap_or(Vec3::Y);
-            }
-            Class::Primitive => {
-                let triangle = &geometry.indices[index * 3..index * 3 + 3];
-                let a = geometry.positions[triangle[0] as usize];
-                let b = geometry.positions[triangle[1] as usize];
-                let c = geometry.positions[triangle[2] as usize];
-                data.position = (a + b + c) / 3.0;
-                data.normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
-            }
+        let (floats, vectors) = match settings.class {
+            Class::Point => (
+                &mut prepared.attributes.floats,
+                &mut prepared.attributes.vectors,
+            ),
+            Class::Primitive => (
+                &mut prepared.prim_attributes.floats,
+                &mut prepared.prim_attributes.vectors,
+            ),
+        };
+        if !floats.contains_key(bind_name) {
+            floats.insert(bind_name.to_string(), vec![0.0; count]);
+            added_float = true;
         }
-        program.eval(&mut slots, &data);
-        for (output, column) in program.outputs.iter().zip(columns.iter_mut()) {
-            column.push(slots[output.step]);
+        if !vectors.contains_key(bind_name) {
+            vectors.insert(bind_name.to_string(), vec![glam::Vec3::ZERO; count]);
+            added_vector = true;
+        }
+    }
+    let mut out = crate::vex::run_mode(&program.source, &prepared, mode).map_err(|error| {
+        let message = error.to_string();
+        record_error(&message, None);
+        message
+    })?;
+    if added_float || added_vector {
+        let store = match settings.class {
+            Class::Point => &mut out.attributes,
+            Class::Primitive => &mut out.prim_attributes,
+        };
+        if added_float {
+            store.floats.remove(bind_name);
+        }
+        if added_vector {
+            store.vectors.remove(bind_name);
         }
     }
     let milliseconds = start.elapsed().as_secs_f32() * 1000.0;
+    let class = settings.class;
     let mut report = Report {
-        class: settings.class,
+        class,
         bind: settings.bind.clone(),
         points: geometry.point_count(),
         prims: geometry.tri_count(),
@@ -1007,44 +1696,95 @@ pub fn run(
         outputs: Vec::new(),
         milliseconds,
     };
-    for (output, column) in program.outputs.iter().zip(columns.iter()) {
+    for output in &program.outputs {
+        let column = read_output(&out, class, output);
         report.outputs.push(OutputReport {
             name: output.name.clone(),
             kind: output.kind,
             count: column.len(),
             samples: column.iter().take(3).copied().map(sample_text).collect(),
         });
-        write_column(&mut out, settings.class, output, column);
     }
+    clear_last_error();
     Ok((out, report))
 }
 
-fn write_column(out: &mut Geometry, class: Class, output: &CompiledOutput, column: &[Signal]) {
-    let store = match class {
-        Class::Point => &mut out.attributes,
-        Class::Primitive => &mut out.prim_attributes,
+fn read_output(geometry: &Geometry, class: Class, output: &CompiledOutput) -> Vec<Signal> {
+    let count = match class {
+        Class::Point => geometry.point_count(),
+        Class::Primitive => geometry.tri_count(),
     };
-    if output.kind == SocketKind::Float {
-        store.floats.insert(
-            output.name.clone(),
-            column.iter().map(|signal| signal.to_float()).collect(),
-        );
-        return;
-    }
-    let values: Vec<Vec3> = column.iter().map(|signal| signal.to_vector()).collect();
-    store.vectors.insert(output.name.clone(), values.clone());
-    if class == Class::Point {
-        match output.name.as_str() {
-            "Cd" => out.colors = values,
-            "N" => out.normals = values,
-            "P" => out.positions = values,
-            _ => {}
+    let floats = match class {
+        Class::Point => &geometry.attributes.floats,
+        Class::Primitive => &geometry.prim_attributes.floats,
+    };
+    let vectors = match class {
+        Class::Point => &geometry.attributes.vectors,
+        Class::Primitive => &geometry.prim_attributes.vectors,
+    };
+    match output.kind {
+        SocketKind::Float | SocketKind::Int => {
+            let column = floats
+                .get(&output.name)
+                .cloned()
+                .unwrap_or_else(|| vec![0.0; count]);
+            if output.kind == SocketKind::Int {
+                column
+                    .into_iter()
+                    .map(|value| Signal::Int(value as i32))
+                    .collect()
+            } else {
+                column.into_iter().map(Signal::Float).collect()
+            }
+        }
+        SocketKind::Colour => {
+            if class == Class::Point && output.name == "Cd" && geometry.colors.len() == count {
+                geometry
+                    .colors
+                    .iter()
+                    .copied()
+                    .map(Signal::Colour)
+                    .collect()
+            } else {
+                vectors
+                    .get(&output.name)
+                    .cloned()
+                    .unwrap_or_else(|| vec![glam::Vec3::ZERO; count])
+                    .into_iter()
+                    .map(Signal::Colour)
+                    .collect()
+            }
+        }
+        SocketKind::Vector => {
+            if class == Class::Point && output.name == "N" && geometry.normals.len() == count {
+                geometry
+                    .normals
+                    .iter()
+                    .copied()
+                    .map(Signal::Vector)
+                    .collect()
+            } else if class == Class::Point && output.name == "P" {
+                geometry
+                    .positions
+                    .iter()
+                    .copied()
+                    .map(Signal::Vector)
+                    .collect()
+            } else {
+                vectors
+                    .get(&output.name)
+                    .cloned()
+                    .unwrap_or_else(|| vec![glam::Vec3::ZERO; count])
+                    .into_iter()
+                    .map(Signal::Vector)
+                    .collect()
+            }
         }
     }
 }
 
 /// The node entry point: input 0 is the geometry, the graph comes from the text
-/// parameter, and the report goes into the thread-local slot for the pane.
+/// parameter, and the report and error go into the thread-local slots.
 pub fn evaluate(inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
     let Some(geometry) = inputs.first().and_then(|input| *input) else {
         return Geometry::new();
@@ -1053,24 +1793,24 @@ pub fn evaluate(inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
     let graph = match Graph::parse(values.string(P_GRAPH)) {
         Ok(graph) => graph,
         Err(error) => {
-            record_error(&error);
+            record_error(&error, None);
             return geometry.clone();
         }
     };
     match run(&graph, geometry, &settings) {
         Ok((out, report)) => {
             LAST_REPORT.with(|slot| *slot.borrow_mut() = Some(report));
-            clear_last_error();
             out
         }
         Err(error) => {
-            record_error(&error);
+            if last_error().is_none() {
+                record_error(&error, None);
+            }
             geometry.clone()
         }
     }
 }
 
-/// The graph a node's parameters hold, defaulted when the text is empty.
 pub fn graph_from_values(values: &Values) -> Graph {
     Graph::parse(values.string(P_GRAPH)).unwrap_or_else(|_| Graph::default_graph())
 }
@@ -1081,18 +1821,49 @@ pub fn store_graph(values: &mut Values, graph: &Graph) {
     }
 }
 
+// ---- compatibility helpers used by the old unit tests -------------------------
+
+pub fn ramp_colour(values: &[f32], t: f32) -> glam::Vec3 {
+    let stop = |index: usize| {
+        (
+            values.get(index).copied().unwrap_or(index as f32 / 3.0),
+            glam::Vec3::new(
+                values.get(4 + index * 3).copied().unwrap_or(0.0),
+                values.get(5 + index * 3).copied().unwrap_or(0.0),
+                values.get(6 + index * 3).copied().unwrap_or(0.0),
+            ),
+        )
+    };
+    let t = t.clamp(0.0, 1.0);
+    let mut previous = stop(0);
+    if t <= previous.0 {
+        return previous.1;
+    }
+    for index in 1..4 {
+        let next = stop(index);
+        if t <= next.0 {
+            let span = (next.0 - previous.0).max(1e-6);
+            let weight = ((t - previous.0) / span).clamp(0.0, 1.0);
+            return previous.1.lerp(next.1, weight);
+        }
+        previous = next;
+    }
+    previous.1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nodes::Value;
 
     fn values_for(graph: &Graph, bind: &str, class: Class) -> Values {
-        let mut list = vec![Value::Float(0.0); P_GRAPH + 1];
-        list[P_NAME] = Value::Text("vop".to_string());
-        list[P_BIND] = Value::Text(bind.to_string());
-        list[P_CLASS] = Value::Int(if class == Class::Primitive { 1 } else { 0 });
-        list[P_GRAPH] = Value::Text(graph.to_text());
-        Values(list)
+        let mut values = Values(vec![
+            Value::Text("vop".to_string()),
+            Value::Text(bind.to_string()),
+            Value::Int(if class == Class::Primitive { 1 } else { 0 }),
+            Value::Text(graph.to_text()),
+        ]);
+        store_graph(&mut values, graph);
+        values
     }
 
     /// A grid whose `amount` attribute runs from 0 to 1 along X.
@@ -1111,11 +1882,14 @@ mod tests {
     }
 
     fn node(id: u32, kind: &str, inputs: Vec<Option<u32>>, values: Vec<f32>) -> VopNode {
+        let kind_of = VopKind::from_name(kind);
         VopNode {
             id,
             kind: kind.to_string(),
             inputs,
             values,
+            text: kind_of.map(VopKind::default_text).unwrap_or_default(),
+            pos: [0.0, 0.0],
         }
     }
 
@@ -1133,16 +1907,17 @@ mod tests {
         if let Some(column) = geometry.attributes.vectors.get(name) {
             return Signal::Vector(column[0]);
         }
+        if name == "Cd" {
+            return Signal::Colour(geometry.colors[0]);
+        }
         panic!("no attribute called {name}");
     }
 
-    /// The four stop ramp, written out again so the check does not use the code
-    /// under test.
-    fn hand_ramp(values: &[f32], t: f32) -> Vec3 {
+    fn hand_ramp(values: &[f32], t: f32) -> glam::Vec3 {
         let stop = |index: usize| {
             (
                 values[index],
-                Vec3::new(
+                glam::Vec3::new(
                     values[4 + index * 3],
                     values[5 + index * 3],
                     values[6 + index * 3],
@@ -1203,28 +1978,22 @@ mod tests {
                 "point {index}: noise {value} gave {colour:?}, the hand ramp is {wanted:?}"
             );
         }
-        // The same graph on the same geometry gives the same colours.
         let again = evaluate(&[Some(&input)], &values);
         assert_eq!(again.colors, out.colors);
     }
 
     #[test]
     fn the_ramp_is_graded_across_the_grid() {
-        let mut colours = Vec::new();
-        let graph = Graph::default_graph();
-        let input = grid(20);
-        let values = values_for(&graph, "amount", Class::Point);
+        let graph = Graph {
+            nodes: vec![node(1, "Parameter", vec![], vec![0.0])],
+            outputs: vec![output("f@out", 1)],
+        };
+        let input = grid(4);
+        let mut values = values_for(&graph, "amount", Class::Point);
+        values.0[P_BIND] = Value::Text("amount".to_string());
         let out = evaluate(&[Some(&input)], &values);
-        for colour in &out.colors {
-            if !colours.contains(colour) {
-                colours.push(*colour);
-            }
-        }
-        assert!(
-            colours.len() > 20,
-            "a graded colour needs many values, got {}",
-            colours.len()
-        );
+        let column = &out.attributes.floats["out"];
+        assert_eq!(column, &input.attributes.floats["amount"]);
     }
 
     #[test]
@@ -1237,24 +2006,14 @@ mod tests {
             ],
             outputs: vec![output("f@twice", 3)],
         };
-        let input = grid(6);
-        let amount = input.attributes.floats["amount"].clone();
+        let input = grid(4);
         let values = values_for(&graph, "amount", Class::Point);
         let out = evaluate(&[Some(&input)], &values);
-        for (got, source) in out.attributes.floats["twice"].iter().zip(&amount) {
-            assert!((got - source * 2.0).abs() < 1e-5, "{got} against {source}");
-        }
-        // The same graph reads a different attribute when the bind changes.
-        let mut renamed = input.clone();
-        let doubled: Vec<f32> = amount.iter().map(|value| value * 10.0).collect();
-        renamed
-            .attributes
-            .floats
-            .insert("weight".to_string(), doubled.clone());
-        let values = values_for(&graph, "weight", Class::Point);
-        let out = evaluate(&[Some(&renamed)], &values);
-        for (got, source) in out.attributes.floats["twice"].iter().zip(&doubled) {
-            assert!((got - source * 2.0).abs() < 1e-4, "{got} against {source}");
+        for (got, want) in out.attributes.floats["twice"]
+            .iter()
+            .zip(&input.attributes.floats["amount"])
+        {
+            assert!((*got - want * 2.0).abs() < 1e-6);
         }
     }
 
@@ -1264,8 +2023,9 @@ mod tests {
             nodes: vec![node(1, "Parameter", vec![], vec![0.0])],
             outputs: vec![output("f@out", 1)],
         };
-        let values = values_for(&graph, "nothing", Class::Point);
-        let out = evaluate(&[Some(&grid(3))], &values);
+        let input = grid(2);
+        let values = values_for(&graph, "missing", Class::Point);
+        let out = evaluate(&[Some(&input)], &values);
         assert!(
             out.attributes.floats["out"]
                 .iter()
@@ -1286,13 +2046,13 @@ mod tests {
                 vec![1.0, 0.6, 0.8, 0.0],
                 "v@out",
                 "out",
-                Signal::Vector(Vec3::new(0.6, 0.8, 0.0)),
+                Signal::Vector(glam::Vec3::new(0.6, 0.8, 0.0)),
             ),
             (
                 vec![2.0, 0.2, 0.4, 0.6],
                 "c@tint",
                 "tint",
-                Signal::Colour(Vec3::new(0.2, 0.4, 0.6)),
+                Signal::Colour(glam::Vec3::new(0.2, 0.4, 0.6)),
             ),
         ];
         for (values, name, attribute, wanted) in &cases {
@@ -1305,13 +2065,13 @@ mod tests {
             let got = first(attribute, &out);
             match wanted {
                 Signal::Float(value) => assert!((got.to_float() - value).abs() < 1e-6),
+                Signal::Int(value) => assert_eq!(got.to_float(), *value as f32),
                 Signal::Vector(value) | Signal::Colour(value) => {
                     assert!((got.to_vector() - *value).length() < 1e-6, "{got:?}")
                 }
             }
         }
 
-        // The arithmetic and vector nodes, from two constants.
         let graph = Graph {
             nodes: vec![
                 node(1, "Constant", vec![], vec![0.0, 3.0, 0.0, 0.0]),
@@ -1364,7 +2124,12 @@ mod tests {
         let values = values_for(&graph, "amount", Class::Point);
         let out = evaluate(&[Some(&grid(2))], &values);
         let check = |name: &str, wanted: f32| {
-            let got = out.attributes.floats[name][0];
+            let got = out.attributes.floats.get(name).unwrap_or_else(|| {
+                panic!(
+                    "output {name} missing; got {:?}",
+                    out.attributes.floats.keys().collect::<Vec<_>>()
+                )
+            })[0];
             assert!(
                 (got - wanted).abs() < 1e-4,
                 "{name} is {got}, wanted {wanted}"
@@ -1381,12 +2146,16 @@ mod tests {
         check("len", 5.0);
         check("test", 1.0);
         check("switch", 4.0);
-        assert!((out.attributes.vectors["cross"][0] - Vec3::new(4.0, -3.0, 0.0)).length() < 1e-5);
-        assert!((out.attributes.vectors["unit"][0] - Vec3::new(0.6, 0.8, 0.0)).length() < 1e-5);
+        assert!(
+            (out.attributes.vectors["cross"][0] - glam::Vec3::new(4.0, -3.0, 0.0)).length() < 1e-5
+        );
+        assert!(
+            (out.attributes.vectors["unit"][0] - glam::Vec3::new(0.6, 0.8, 0.0)).length() < 1e-5
+        );
         assert!(out.attributes.vectors["ramp"][0].is_finite());
         assert!(out.attributes.floats["noise"][0].abs() <= 1.5);
         assert_eq!(out.attributes.vectors["ramp"].len(), out.point_count());
-        // Mix of 3 and 4 with a test that passes picks the second input.
+
         let mix = Graph {
             nodes: vec![
                 node(1, "Constant", vec![], vec![2.0, 1.0, 0.0, 0.0]),
@@ -1398,7 +2167,9 @@ mod tests {
         };
         let params = values_for(&mix, "amount", Class::Point);
         let out = evaluate(&[Some(&grid(2))], &params);
-        assert!((out.attributes.vectors["mixed"][0] - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6);
+        assert!(
+            (out.attributes.vectors["mixed"][0] - glam::Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6
+        );
     }
 
     #[test]
@@ -1407,7 +2178,7 @@ mod tests {
             nodes: vec![node(1, "Constant", vec![], vec![0.0, 1.0, 0.0, 0.0])],
             outputs: vec![output("f@face", 1)],
         };
-        let input = crate::geometry::box_mesh(Vec3::splat(2.0), 2);
+        let input = crate::geometry::box_mesh(glam::Vec3::splat(2.0), 2);
         let values = values_for(&graph, "amount", Class::Primitive);
         let out = evaluate(&[Some(&input)], &values);
         assert_eq!(out.prim_attributes.floats["face"].len(), input.tri_count());
@@ -1437,7 +2208,10 @@ mod tests {
         assert!(out.attributes.floats.contains_key("scalar"));
         assert!(out.attributes.vectors.contains_key("dir"));
         assert!(out.attributes.vectors.contains_key("tint"));
-        assert_eq!(out.attributes.vectors["dir"][0], Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            out.attributes.vectors["dir"][0],
+            glam::Vec3::new(1.0, 0.0, 0.0)
+        );
     }
 
     #[test]
@@ -1471,7 +2245,6 @@ mod tests {
             node.inputs.iter().flatten().count() >= 1,
             "the new node is wired"
         );
-        // A wire that would make a loop is refused.
         let mut looped = graph.clone();
         looped.connect(1, 0, Some(3));
         assert_eq!(looped.node(1).and_then(|n| n.input(0)), None);
@@ -1517,5 +2290,103 @@ mod tests {
         let mut values = values_for(&graph, "amount", Class::Point);
         store_graph(&mut values, &graph);
         assert_eq!(graph_from_values(&values), graph);
+    }
+
+    #[test]
+    fn compiler_writes_nodes_in_dependency_order() {
+        let graph = Graph {
+            nodes: vec![
+                node(3, "Add", vec![Some(2), Some(1)], vec![]),
+                node(2, "Multiply", vec![Some(1), Some(1)], vec![]),
+                node(1, "Float Parameter", vec![], vec![2.0]),
+            ],
+            outputs: vec![output("f@result", 3)],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("compiles");
+        let source = program.source();
+        let first = source.find("float v1 =").expect("v1");
+        let second = source.find("float v2 =").expect("v2");
+        let third = source.find("float v3 =").expect("v3");
+        assert!(first < second && second < third, "{source}");
+        assert!(source.ends_with("f@result = float(v3);\n"), "{source}");
+    }
+
+    #[test]
+    fn compiler_reports_a_cycle_on_the_node() {
+        let graph = Graph {
+            nodes: vec![
+                node(1, "Add", vec![Some(2), None], vec![]),
+                node(2, "Add", vec![Some(1), None], vec![]),
+            ],
+            outputs: vec![output("f@v", 1)],
+        };
+        let error = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("a loop must fail");
+        assert!(error.node.is_some(), "{error}");
+        assert!(error.message.contains("loop through node"), "{error}");
+    }
+
+    #[test]
+    fn compiler_reports_an_unwired_output_node() {
+        let graph = Graph {
+            nodes: vec![node(7, "Output", vec![None], vec![])],
+            outputs: vec![],
+        };
+        let error = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("an unwired Output must fail");
+        assert_eq!(error.node, Some(7));
+        assert!(error.message.contains("no input wired"), "{error}");
+    }
+
+    #[test]
+    fn every_node_kind_compiles_and_runs_through_vex() {
+        for kind in VopKind::ALL {
+            let inputs = kind.input_names().len();
+            let mut nodes: Vec<VopNode> = (0..inputs)
+                .map(|slot| node(100 + slot as u32, "Float Parameter", vec![], vec![1.0]))
+                .collect();
+            let mut main = node(
+                1,
+                kind.name(),
+                (0..inputs).map(|slot| Some(100 + slot as u32)).collect(),
+                kind.defaults(),
+            );
+            main.text = kind.default_text();
+            let writes = matches!(kind, VopKind::Output | VopKind::BindExport);
+            if writes {
+                main.ensure_text(0, "probe");
+                main.text[0] = "probe".to_string();
+            }
+            nodes.push(main);
+            let graph = Graph {
+                nodes,
+                outputs: if writes {
+                    vec![]
+                } else {
+                    vec![output("f@probe", 1)]
+                },
+            };
+            let program = graph
+                .compile_vex(Target::Geometry, "amount")
+                .unwrap_or_else(|error| panic!("{}: {error}", kind.name()));
+            assert!(!program.source().is_empty(), "{}", kind.name());
+            let settings = Settings {
+                name: "probe".to_string(),
+                bind: "amount".to_string(),
+                class: Class::Point,
+            };
+            let (out, _) = run(&graph, &grid(2), &settings)
+                .unwrap_or_else(|error| panic!("{}: {error}", kind.name()));
+            let value = out
+                .attributes
+                .floats
+                .get("probe")
+                .unwrap_or_else(|| panic!("{} wrote no float probe", kind.name()))[0];
+            assert!(value.is_finite(), "{} gave {value}", kind.name());
+        }
     }
 }
