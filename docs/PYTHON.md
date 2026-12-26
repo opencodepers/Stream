@@ -4,7 +4,7 @@ Stream embeds CPython with pyo3. There is no separate `python.exe` process; the
 interpreter lives in the app. A small `hou` module makes simple Houdini scripts
 run unchanged.
 
-Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (47 scripts) and `tests/hython.rs`.
+Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (48 scripts) and `tests/hython.rs`.
 
 ## Python version
 
@@ -46,7 +46,12 @@ the missing name, for example `hou.Node.intersect is not implemented`.
 | `node.cook(force)` | no-op cook for this graph |
 | `node.errors()` | tuple of error strings |
 | `node.geometry()` | geometry of the cooking node |
-| `node.children()` | child nodes |
+| `node.children()` | child nodes under the node (or the top-level nodes under `/obj`) |
+| `node.createNode(type, name)` | create a node from any Tab-menu type name or common Houdini alias (`box`, `xform`, `geo`, `attribwrangle`, …); `name` is optional and made unique |
+| `node.destroy()` | delete the node, its children and every wire that touched it |
+| `node.setInput(index, node)`, `.input(index)`, `.inputs()` | wire, read and clear input connectors (`setInput(index, None)` clears one) |
+| `node.moveTo(parent, name)` | move a node under `/obj` or a subnetwork node and rename it |
+| `node.setDisplayFlag(value)`, `.isDisplayFlagSet()` | set or read the display flag in that network |
 
 ### Parameters
 
@@ -54,7 +59,24 @@ the missing name, for example `hou.Node.intersect is not implemented`.
 `.parmTemplate()` and `hou.parm("/obj/node/Parm")`. In the app a set writes the
 new value back into the graph (so the Parameters pane and the cooked geometry
 change), and in hython it changes the in-memory scene. A Python SOP cook still
-sees its own temporary snapshot.
+sees its own temporary snapshot. Vector parameters return `hou.Vector3` (which
+compares equal to the matching tuple) and accept a `hou.Vector3`, a tuple or a
+list in `set()`.
+
+### Maths types
+
+| Type | What works |
+| --- | --- |
+| `hou.Vector2(x, y)` | `.x`, `.y`, indexing, iteration, `+`, `-`, `*`, `/`, `.dot()`, `.length()`, `.normalized()` |
+| `hou.Vector3(x, y, z)` | `.x`, `.y`, `.z`, indexing, iteration, `+`, `-`, `*`, `/`, `.dot()`, `.cross()`, `.length()`, `.normalized()` |
+| `hou.Matrix4(values)` | identity with no arguments, 16 row-major floats or four rows; `.identity()`, `*` and `.multiply()` for matrix product, `.transform(v)` and `m * v` for a `Vector3`, `.translation(v)`, `.at()`, `.setAt()`, `.asTuple()` |
+
+Vectors and matrices use Houdini's row-vector convention: translation lives in
+the last row and `v * M` is the transformed point. `Vector3` works as a
+parameter value (for example `Translate`) and as a geometry attribute value
+(`point.setAttribValue(name, hou.Vector3(...))`, `point.setPosition(v)`).
+`Vector2` works as a two-component parameter value and as a vector attribute
+value with its third component zero.
 
 ### Geometry
 
@@ -79,6 +101,53 @@ sees its own temporary snapshot.
 scene playbar through `Graph::set_playback`, not a constant. A frame change in
 a startup script updates the app timeline and the graph frame; in hython it
 updates the session scene.
+
+### Scene files
+
+`hou.hipFile.save(path)` writes the current in-memory scene in Stream's scene
+JSON format. `hou.hipFile.load(path)` replaces the current scene from that
+file and refreshes the HOM node table. In hython these calls act on the live
+scene immediately, so a later `hou.node()` sees the loaded nodes. The scene the
+app writes through **File → Save** is the same format and opens in either
+place.
+
+### Worked example: build and save a scene
+
+This script creates a Geometry object under `/obj`, builds a Box and a
+Transform inside it, wires the Box into the Transform, moves the Transform
+with a `hou.Vector3`, sets the display flag and saves the scene:
+
+```python
+import hou
+
+obj = hou.node("/obj")
+geo = obj.createNode("Geometry", "geo1")
+box = geo.createNode("Box", "box1")
+xform = geo.createNode("Transform", "xform1")
+xform.setInput(0, box)
+xform.parm("Translate").set(hou.Vector3(2.0, 1.5, 0.5))
+xform.setDisplayFlag(True)
+hou.hipFile.save("my_first_scene.json")
+```
+
+Run it headlessly and open the result in the app:
+
+```sh
+stream hython my_scene.py
+stream my_first_scene.json
+```
+
+The same pattern works in one command with `--scene` and `--save`:
+
+```sh
+stream hython edit_scene.py --scene in.json --save out.json
+```
+
+`docs/shots/hython-scene/build_scene.py` is the three-node Box → Transform →
+Color scene in `docs/shots/hython-scene/scene.json`; the screenshots beside it
+show the app after opening the file hython saved.
+
+![The app after opening the scene hython saved: Box, Transform and Color wired, with the Transform Translate Vector3 visible](shots/hython-scene/1440x900.png)
 
 ## Python SOP
 
@@ -178,13 +247,43 @@ with no boundary crossing. This is the cost of the boundary.
 stream hython script.py
 stream hython -c "import hou; print(hou.node('/obj').nodeType().category())"
 stream hython --scene scene.json -c "print(hou.node('/obj/Box').parm('Size').eval())"
+stream hython script.py --scene in.json --save out.json
+stream hython
 ```
+
+With no script and no `-c`, `stream hython` starts an interactive REPL. It
+shows `>>> ` for a line and `... ` for a multi-line block; finish a block with
+a blank line. Expression results print as they do in Python, an exception
+prints its traceback without ending the session, and `Ctrl-D` exits. The
+session keeps its input lines in `hou.replHistory()` (also `hou.history()`).
+
+```text
+>>> x = 2
+>>> x + 3
+5
+>>> 1 / 0
+Traceback (most recent call last):
+  ...
+ZeroDivisionError: division by zero
+>>> x * 4
+8
+>>> def twice(v):
+...     return v * 2
+...
+>>> twice(21)
+42
+```
+
+A real captured session is in `docs/shots/hython-scene/repl.txt`.
 
 It shares the one embedded CPython initialisation and `src/hou.py` with the
 app. Standard output is the script's output, a normal return exits 0, and an
 exception prints its traceback to stderr and exits 1. `--scene <path>` loads a
 scene JSON into the in-memory hython session so scripts can read nodes and set
-parameters without the UI; `--no-startup-scripts` skips startup scripts.
+parameters without the UI; `--save <out.json>` writes the scene after the
+script or REPL runs; `--no-startup-scripts` skips startup scripts. Scene
+building calls (`createNode`, `destroy`, `setInput`, `moveTo`, display flags)
+and `hou.hipFile.save/load` act on the live scene.
 
 ```text
 $ stream hython --no-startup-scripts -c "import hou; print('hython', hou.frame(), hou.playbar.playbackRange(), hou.node('/obj').nodeType().category())"
@@ -213,27 +312,37 @@ skips all three for tests.
 
 ## Tests
 
-`tests/python/` has 47 scripts with assertions inside the file. The runner
+`tests/python/` has 48 scripts with assertions inside the file. The runner
 starts the context, runs the script, and treats a raised exception as failure
 unless the file starts with `# @error <text>`. Covered: root and node lookup,
 missing nodes, parm read/write/float/tuple, `nodeType().category()`, inputs and
 outputs, cook, errors, frame and time, `setFrame`, playbar and `playbackRange`,
 pwd/parent/children, points and prims, P and Cd, position writes, add and read
-float/vector/int attributes, missing attributes, createPoint, primitive
-attributes and position, a full move-and-write pipeline, a grid pipeline
-through the graph, tracebacks, and an unimplemented call. `tests/hython.rs`
-spawns the binary to check `-c`, script files, exit codes and the bad-snippet
-traceback.
+float/vector/int attributes, `Vector3` parameter and attribute values, missing
+attributes, createPoint, primitive attributes and position, a full move-and-write
+pipeline, a grid pipeline through the graph, tracebacks, and an unimplemented
+call. `tests/hython.rs` spawns the binary to check `-c`, script files, exit
+codes, the bad-snippet traceback, the interactive REPL (results, multiline
+blocks, errors, history), creating and wiring three nodes, saving and loading
+the scene in a second run, `--scene`/`--save`, `destroy()`, and vector and
+matrix maths.
 
 ## What HOM still cannot do
 
 - No `hou.Geometry` topology creation (`createPrim`, `addPrim`).
-- No node creation, deletion, wiring or parameter templates with full types.
-- No `hou.Vector3`, `hou.Matrix4`, groups, bundles, selections or viewport.
-- No Python panels, viewer states, PDG (`pdg`), Houdini Engine (`hapi`) or
-  HScript.
-- No interactive hython REPL; hython runs one script file or `-c` snippet.
-- No scene save from hython (`hipFile`).
+- Node creation covers every Tab-menu type and common Houdini alias, but
+  parameter templates are still a short summary rather than full Houdini
+  template objects, and node type categories are inferred from names.
+- `Vector2`, `Vector3` and `Matrix4` cover the common arithmetic; `Matrix4`
+  has no inverse, transpose, determinant or matrix parameters/attributes, and
+  `Vector2`/`Vector3` have no rotation or matrix helpers beyond `transform`.
+- No groups, bundles, selections, viewport, Python panels, viewer states, PDG
+  (`pdg`), Houdini Engine (`hapi`) or HScript.
+- `hipFile` reads and writes Stream scene JSON only: no `.hip`/`.hiplc` binary
+  format, no merge, no frame ranges beyond the scene playback, and no
+  incremental save versions.
 - No geometry attributes of type string or dict, and no string arrays as
   attributes.
 - The Python SOP has no For-Each or per-point run mode, matching Houdini.
+- `stream hython` history is in memory for the session; there is no readline
+  editing or saved history file.

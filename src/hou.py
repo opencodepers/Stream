@@ -7,7 +7,10 @@ names the missing call.
 """
 
 import builtins
+import codeop
+import json
 import math
+import os
 import sys
 import traceback
 
@@ -18,6 +21,242 @@ class OperationError(Exception):
 
 class _MissingAttribute(OperationError):
     pass
+
+
+class Vector2:
+    __slots__ = ("x", "y")
+
+    def __init__(self, x=0.0, y=0.0):
+        if isinstance(x, (Vector2, Vector3, tuple, list)):
+            values = list(x)
+            if len(values) < 2:
+                raise OperationError("Vector2 needs two numbers")
+            x, y = values[0], values[1]
+        self.x = float(x)
+        self.y = float(y)
+
+    def __len__(self):
+        return 2
+
+    def __iter__(self):
+        return iter((self.x, self.y))
+
+    def __getitem__(self, index):
+        return (self.x, self.y)[index]
+
+    def __add__(self, other):
+        other = Vector2(other) if isinstance(other, (tuple, list, Vector2)) else other
+        return Vector2(self.x + other.x, self.y + other.y)
+
+    def __sub__(self, other):
+        other = Vector2(other) if isinstance(other, (tuple, list, Vector2)) else other
+        return Vector2(self.x - other.x, self.y - other.y)
+
+    def __mul__(self, other):
+        if isinstance(other, (Vector2, tuple, list)):
+            other = Vector2(other)
+            return Vector2(self.x * other.x, self.y * other.y)
+        return Vector2(self.x * other, self.y * other)
+
+    def __rmul__(self, other):
+        return self * other
+
+    def __truediv__(self, other):
+        return Vector2(self.x / other, self.y / other)
+
+    def __neg__(self):
+        return Vector2(-self.x, -self.y)
+
+    def dot(self, other):
+        other = Vector2(other)
+        return self.x * other.x + self.y * other.y
+
+    def length(self):
+        return math.sqrt(self.x * self.x + self.y * self.y)
+
+    def normalized(self):
+        length = self.length()
+        if length == 0.0:
+            return Vector2(0.0, 0.0)
+        return Vector2(self.x / length, self.y / length)
+
+    def __eq__(self, other):
+        if isinstance(other, Vector2):
+            return self.x == other.x and self.y == other.y
+        if isinstance(other, (tuple, list)):
+            return len(other) == 2 and all(self[i] == other[i] for i in range(2))
+        return False
+
+    def __repr__(self):
+        return "Vector2(%r, %r)" % (self.x, self.y)
+
+
+class Vector3:
+    __slots__ = ("x", "y", "z")
+
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        if isinstance(x, (Vector2, Vector3, tuple, list)):
+            values = list(x)
+            if len(values) < 3:
+                if len(values) == 2:
+                    values.append(0.0)
+                else:
+                    raise OperationError("Vector3 needs three numbers")
+            x, y, z = values[0], values[1], values[2]
+        self.x = float(x)
+        self.y = float(y)
+        self.z = float(z)
+
+    def __len__(self):
+        return 3
+
+    def __iter__(self):
+        return iter((self.x, self.y, self.z))
+
+    def __getitem__(self, index):
+        return (self.x, self.y, self.z)[index]
+
+    def __add__(self, other):
+        other = Vector3(other) if isinstance(other, (tuple, list, Vector3, Vector2)) else other
+        return Vector3(self.x + other.x, self.y + other.y, self.z + other.z)
+
+    def __sub__(self, other):
+        other = Vector3(other) if isinstance(other, (tuple, list, Vector3, Vector2)) else other
+        return Vector3(self.x - other.x, self.y - other.y, self.z - other.z)
+
+    def __mul__(self, other):
+        if isinstance(other, (Vector3, tuple, list)):
+            other = Vector3(other)
+            return Vector3(self.x * other.x, self.y * other.y, self.z * other.z)
+        return Vector3(self.x * other, self.y * other, self.z * other)
+
+    def __rmul__(self, other):
+        return self * other
+
+    def __truediv__(self, other):
+        return Vector3(self.x / other, self.y / other, self.z / other)
+
+    def __neg__(self):
+        return Vector3(-self.x, -self.y, -self.z)
+
+    def dot(self, other):
+        other = Vector3(other)
+        return self.x * other.x + self.y * other.y + self.z * other.z
+
+    def cross(self, other):
+        other = Vector3(other)
+        return Vector3(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+
+    def length(self):
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+    def normalized(self):
+        length = self.length()
+        if length == 0.0:
+            return Vector3(0.0, 0.0, 0.0)
+        return Vector3(self.x / length, self.y / length, self.z / length)
+
+    def __eq__(self, other):
+        if isinstance(other, Vector3):
+            return self.x == other.x and self.y == other.y and self.z == other.z
+        if isinstance(other, (tuple, list)):
+            return len(other) == 3 and all(self[i] == other[i] for i in range(3))
+        return False
+
+    def __repr__(self):
+        return "Vector3(%r, %r, %r)" % (self.x, self.y, self.z)
+
+
+class Matrix4:
+    """A 4x4 row-major matrix that transforms row vectors, like Houdini."""
+
+    __slots__ = ("_m",)
+
+    def __init__(self, values=None):
+        if values is None:
+            self._m = [
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 1.0,
+            ]
+        elif isinstance(values, Matrix4):
+            self._m = list(values._m)
+        elif isinstance(values, (tuple, list)) and len(values) == 4 and all(
+            isinstance(row, (tuple, list)) for row in values
+        ):
+            self._m = [float(item) for row in values for item in row]
+        else:
+            flat = list(values)
+            if len(flat) != 16:
+                raise OperationError("Matrix4 needs 16 numbers or four rows of four")
+            self._m = [float(item) for item in flat]
+        if len(self._m) != 16:
+            raise OperationError("Matrix4 needs 16 numbers or four rows of four")
+
+    def identity(self=None):
+        return Matrix4()
+
+    @staticmethod
+    def translation(vector):
+        v = Vector3(vector)
+        return Matrix4((
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            v.x, v.y, v.z, 1.0,
+        ))
+
+    def at(self, row, column):
+        return self._m[row * 4 + column]
+
+    def setAt(self, row, column, value):
+        self._m[row * 4 + column] = float(value)
+
+    def asTuple(self):
+        return tuple(self._m)
+
+    def multiply(self, other):
+        return self * other
+
+    def __mul__(self, other):
+        if isinstance(other, Matrix4):
+            a, b = self._m, other._m
+            result = [0.0] * 16
+            for row in range(4):
+                for column in range(4):
+                    result[row * 4 + column] = sum(
+                        a[row * 4 + k] * b[k * 4 + column] for k in range(4)
+                    )
+            return Matrix4(result)
+        if isinstance(other, (Vector3, Vector2, tuple, list)):
+            return self.transform(Vector3(other))
+        raise OperationError("Matrix4 multiplies a Matrix4 or a Vector3")
+
+    def transform(self, vector):
+        v = Vector3(vector)
+        m = self._m
+        x = v.x * m[0] + v.y * m[4] + v.z * m[8] + m[12]
+        y = v.x * m[1] + v.y * m[5] + v.z * m[9] + m[13]
+        z = v.x * m[2] + v.y * m[6] + v.z * m[10] + m[14]
+        w = v.x * m[3] + v.y * m[7] + v.z * m[11] + m[15]
+        if w != 0.0 and w != 1.0:
+            x, y, z = x / w, y / w, z / w
+        return Vector3(x, y, z)
+
+    def __eq__(self, other):
+        if isinstance(other, Matrix4):
+            return self._m == other._m
+        if isinstance(other, (tuple, list)):
+            return self.asTuple() == tuple(other)
+        return False
+
+    def __repr__(self):
+        return "Matrix4(%r)" % (self.asTuple(),)
 
 
 class _AttribKind:
@@ -47,6 +286,16 @@ class _NodeType(str):
         if kind == "root":
             return "Manager"
         if kind == "obj":
+            return "Object"
+        if kind in (
+            "Geo",
+            "Xform",
+            "Merge Object",
+            "Instance Object",
+            "Null Object",
+            "Cam",
+            "Light Object",
+        ):
             return "Object"
         for label, category in (
             ("Dop Network", "Dop"),
@@ -79,6 +328,8 @@ def _kind_name(kind):
 
 
 def _value_type(default):
+    if isinstance(default, (Vector2, Vector3)):
+        return "vector"
     if isinstance(default, tuple) or isinstance(default, list):
         if len(default) == 3 and all(isinstance(item, (int, float)) for item in default):
             return "vector"
@@ -89,7 +340,44 @@ def _value_type(default):
 
 
 def _copy_value(value):
+    if isinstance(value, Vector3):
+        return [value.x, value.y, value.z]
+    if isinstance(value, Vector2):
+        return [value.x, value.y, 0.0]
     if isinstance(value, (list, tuple)):
+        return [_copy_value(item) for item in value]
+    return value
+
+
+def _vector3(value):
+    if isinstance(value, Vector2):
+        return [float(value.x), float(value.y), 0.0]
+    if isinstance(value, Vector3):
+        return [value.x, value.y, value.z]
+    values = list(value)
+    if len(values) != 3:
+        raise OperationError("expected three numbers")
+    return [float(values[0]), float(values[1]), float(values[2])]
+
+
+def _param_value(value):
+    if isinstance(value, Vector2):
+        return [value.x, value.y]
+    if isinstance(value, Vector3):
+        return [value.x, value.y, value.z]
+    if isinstance(value, Matrix4):
+        return list(value.asTuple())
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return value
+
+
+def _wrap_value(value):
+    if isinstance(value, (list, tuple)):
+        if len(value) == 3 and all(isinstance(item, (int, float)) for item in value):
+            return Vector3(value)
+        if len(value) == 2 and all(isinstance(item, (int, float)) for item in value):
+            return Vector2(value)
         return list(value)
     return value
 
@@ -127,13 +415,10 @@ class Point:
         return self._index
 
     def position(self):
-        return tuple(self._geo._positions[self._index])
+        return Vector3(self._geo._positions[self._index])
 
     def setPosition(self, position):
-        values = list(position)
-        if len(values) != 3:
-            raise OperationError("setPosition needs three numbers")
-        self._geo._positions[self._index] = [float(values[0]), float(values[1]), float(values[2])]
+        self._geo._positions[self._index] = _vector3(position)
 
     def attribValue(self, name):
         return self._geo._point_value(self._index, name)
@@ -174,7 +459,7 @@ class Prim:
             value = point.position()
             for axis in range(3):
                 total[axis] += value[axis]
-        return tuple(total[axis] / len(points) for axis in range(3))
+        return Vector3([total[axis] / len(points) for axis in range(3)])
 
     def attribValue(self, name):
         return self._geo._prim_value(self._index, name)
@@ -269,18 +554,18 @@ class Geometry:
 
     def _get(self, owner, index, name):
         if owner == "point" and name == "P":
-            return tuple(self._positions[index])
+            return Vector3(self._positions[index])
         if name not in self._attrs[owner]:
             raise _MissingAttribute("no %s attribute named %s" % (owner, name))
         column = self._attrs[owner][name]
         value = _copy_value(column["values"][index])
         if column["kind"] == "vector":
-            return tuple(value)
+            return Vector3(value)
         return value
 
     def _set(self, owner, index, name, value):
         if owner == "point" and name == "P":
-            self._positions[index] = [float(value[0]), float(value[1]), float(value[2])]
+            self._positions[index] = _vector3(value)
             return
         if name not in self._attrs[owner]:
             raise _MissingAttribute(
@@ -288,9 +573,9 @@ class Geometry:
             )
         column = self._attrs[owner][name]
         if column["kind"] == "vector":
-            values = [float(value[0]), float(value[1]), float(value[2])]
+            values = _vector3(value)
         elif column["kind"] == "array":
-            values = list(value)
+            values = [_copy_value(item) for item in value]
         elif column["kind"] == "int":
             values = int(value)
         else:
@@ -324,10 +609,7 @@ class Geometry:
         return Point(self, len(self._positions) - 1)
 
     def addPoint(self, position):
-        values = list(position)
-        if len(values) != 3:
-            raise OperationError("addPoint needs three numbers")
-        self._positions.append([float(values[0]), float(values[1]), float(values[2])])
+        self._positions.append(_vector3(position))
         for column in self._attrs["point"].values():
             column["values"].append(_copy_value(self._default(column["kind"])))
         return Point(self, len(self._positions) - 1)
@@ -414,7 +696,7 @@ class Parm:
         return _NodeType("float")
 
     def eval(self):
-        return _node_data(self._path)["params"].get(self._name)
+        return _wrap_value(_node_data(self._path)["params"].get(self._name))
 
     def evalAsFloat(self):
         value = self.eval()
@@ -425,8 +707,7 @@ class Parm:
         return float(value)
 
     def set(self, value):
-        if isinstance(value, (list, tuple)):
-            value = list(value)
+        value = _param_value(value)
         _node_data(self._path)["params"][self._name] = value
         _dirty.setdefault(self._path, {})[self._name] = _copy_value(value)
 
@@ -445,8 +726,7 @@ class ParmTuple:
         self._name = name
 
     def set(self, value):
-        if isinstance(value, (list, tuple)):
-            value = list(value)
+        value = _param_value(value)
         _node_data(self._path)["params"][self._name] = value
         _dirty.setdefault(self._path, {})[self._name] = _copy_value(value)
 
@@ -466,7 +746,7 @@ class ParmTuple:
         return _NodeType("float")
 
     def eval(self):
-        return _node_data(self._path)["params"].get(self._name)
+        return _wrap_value(_node_data(self._path)["params"].get(self._name))
 
     def parm(self, index):
         return Parm(self._path, self._name)
@@ -514,18 +794,225 @@ class Node:
         return ParmTuple(self._path, name)
 
     def inputs(self):
-        return tuple(Node(path) for path in _node_data(self._path).get("inputs", []))
+        data = _node_data(self._path)
+        slots = data.get("slots")
+        if slots is not None:
+            return tuple(Node(path) for path in slots if path is not None)
+        return tuple(Node(path) for path in data.get("inputs", []))
 
     def outputs(self):
         return tuple(Node(path) for path in _node_data(self._path).get("outputs", []))
+
+    def input(self, index):
+        data = _node_data(self._path)
+        slots = data.get("slots", [])
+        if index < 0 or index >= len(slots):
+            return None
+        path = slots[index]
+        return None if path is None else Node(path)
+
+    def setInput(self, index, node):
+        index = int(index)
+        data = _node_data(self._path)
+        slots = data.get("slots")
+        if slots is None:
+            slots = []
+            data["slots"] = slots
+        if index < 0 or index >= len(slots):
+            raise OperationError(
+                "%s has no input %d; it accepts %d"
+                % (self._path, index, len(slots))
+            )
+        if node is None:
+            source = None
+        else:
+            if not isinstance(node, Node):
+                raise OperationError("setInput needs a Node or None")
+            source = node.path()
+            if _parent_path(source) != _parent_path(self._path):
+                raise OperationError("cannot wire nodes in different networks")
+            if source == self._path:
+                raise OperationError("cannot connect a node to itself")
+        slots[index] = source
+        data["inputs"] = [path for path in slots if path is not None]
+        _ops.append({"op": "set_input", "dest": self._path, "index": index, "source": source})
+        _refresh_outputs()
+        return None
+
+    def createNode(self, nodeType, name=None):
+        parent = self._path
+        parent_data = _node_data(parent) if parent in _nodes else None
+        if parent == "/":
+            raise OperationError("createNode needs /obj or a subnetwork node as its parent")
+        if parent != "/obj":
+            if parent_data is None:
+                raise OperationError('No node found at path "%s"' % parent)
+            if not parent_data.get("hasChildren", False) and parent_data.get("kind") not in (
+                "Geo",
+                "Subnet",
+                "For-Each",
+                "DOP Network",
+                "POP Network",
+                "FEM Network",
+                "VOP Network",
+                "CHOP Network",
+                "LOP Network",
+                "COP Network",
+                "Material Network",
+                "TOP Network",
+            ):
+                raise OperationError("%s cannot contain child nodes" % parent)
+        type_name = nodeType.name() if isinstance(nodeType, _NodeType) else str(nodeType)
+        if parent != "/obj" and type_name.strip().lower() == "xform":
+            type_name = "Transform"
+        try:
+            defaults = _hom_defaults(type_name)
+        except Exception as error:
+            raise OperationError(str(error))
+        if name is None or str(name) == "":
+            base = defaults["kind"]
+            title = base
+            suffix = 1
+            while (parent.rstrip("/") + "/" + title) in _nodes:
+                title = "%s%d" % (base, suffix)
+                suffix += 1
+        else:
+            title = str(name)
+            if "/" in title:
+                raise OperationError("node names cannot contain a slash")
+            if (parent.rstrip("/") + "/" + title) in _nodes:
+                raise OperationError(
+                    'A node named "%s" already exists in %s' % (title, parent)
+                )
+        path = parent.rstrip("/") + "/" + title
+        siblings = [
+            p for p in _nodes if _parent_path(p) == parent and p not in ("/", "/obj")
+        ]
+        index = len(siblings)
+        position = [
+            float((index % 3) * 230.0),
+            float((index // 3) * 110.0),
+        ]
+        params = {key: _copy_value(value) for key, value in defaults["params"].items()}
+        _nodes[path] = {
+            "name": title,
+            "path": path,
+            "kind": defaults["kind"],
+            "type": defaults["type"],
+            "params": params,
+            "inputs": [],
+            "slots": [None] * int(defaults["max_inputs"]),
+            "outputs": [],
+            "displayFlag": False,
+            "hasChildren": parent_data is not None and parent_data.get("hasChildren", False),
+            "errors": [],
+        }
+        # A node that can hold a network (Geo, Subnet, For-Each…) is a parent.
+        if defaults["type"] in (
+            "Geo",
+            "Subnet",
+            "For-Each",
+            "DOP Network",
+            "POP Network",
+            "FEM Network",
+            "VOP Network",
+            "CHOP Network",
+            "LOP Network",
+            "COP Network",
+            "Material Network",
+            "TOP Network",
+        ):
+            _nodes[path]["hasChildren"] = True
+        _ops.append(
+            {
+                "op": "create",
+                "parent": parent,
+                "type": defaults["type"],
+                "name": title,
+                "pos": position,
+            }
+        )
+        _refresh_outputs()
+        return Node(path)
+
+    def destroy(self):
+        data = _node_data(self._path)
+        path = data["path"]
+        prefix = path + "/"
+        for other in [p for p in list(_nodes) if p == path or p.startswith(prefix)]:
+            del _nodes[other]
+            _dirty.pop(other, None)
+        for other, record in _nodes.items():
+            slots = record.get("slots", [])
+            for index, source in enumerate(slots):
+                if source == path or (source is not None and source.startswith(prefix)):
+                    slots[index] = None
+            record["inputs"] = [source for source in slots if source is not None]
+        _ops.append({"op": "destroy", "path": path})
+        _refresh_outputs()
+        return None
+
+    def moveTo(self, parent, name=None):
+        if not isinstance(parent, Node):
+            raise OperationError("moveTo needs a parent Node")
+        target_parent = parent.path()
+        if target_parent != "/obj" and target_parent not in _nodes:
+            raise OperationError('No node found at path "%s"' % target_parent)
+        old_path = self._path
+        new_name = self.name() if name is None else str(name)
+        if not new_name or "/" in new_name:
+            raise OperationError("moveTo needs a valid node name")
+        new_path = target_parent.rstrip("/") + "/" + new_name
+        if new_path == old_path:
+            return None
+        if new_path in _nodes:
+            raise OperationError('A node already exists at "%s"' % new_path)
+        prefix = old_path + "/"
+        moved = [
+            (path, path[len(old_path):])
+            for path in list(_nodes)
+            if path == old_path or path.startswith(prefix)
+        ]
+        moved.sort(key=lambda item: len(item[0]))
+        for old, suffix in moved:
+            record = _nodes.pop(old)
+            record["path"] = new_path + suffix
+            record["name"] = new_name if old == old_path else record.get("name")
+            _nodes[new_path + suffix] = record
+        for other, suffix in moved:
+            replacement = new_path + suffix
+            for record in _nodes.values():
+                slots = record.get("slots", [])
+                for index, source in enumerate(slots):
+                    if source == other:
+                        slots[index] = replacement
+                record["inputs"] = [source for source in slots if source is not None]
+        if old_path in _dirty:
+            _dirty[new_path] = _dirty.pop(old_path)
+        _ops.append(
+            {"op": "move", "path": old_path, "parent": target_parent, "name": new_name}
+        )
+        self._path = new_path
+        _refresh_outputs()
+        return None
 
     def cook(self, force=False):
         _node_data(self._path)
         return None
 
     def setDisplayFlag(self, value):
-        _node_data(self._path)["displayFlag"] = bool(value)
+        value = bool(value)
+        parent = _parent_path(self._path)
+        if value:
+            for path, record in _nodes.items():
+                if _parent_path(path) == parent:
+                    record["displayFlag"] = False
+        _node_data(self._path)["displayFlag"] = value
+        _ops.append({"op": "display", "path": self._path, "value": value})
         return None
+
+    def isDisplayFlagSet(self):
+        return bool(_node_data(self._path).get("displayFlag", False))
 
     def errors(self):
         return tuple(_node_data(self._path).get("errors", []))
@@ -541,11 +1028,15 @@ class Node:
 
     def children(self):
         prefix = self._path.rstrip("/") + "/"
-        return tuple(
-            Node(path)
-            for path in _nodes
-            if path.startswith(prefix) and "/" not in path[len(prefix):]
-        )
+        result = []
+        for path in _nodes:
+            if path == self._path or path == "/":
+                continue
+            if path.startswith(prefix) and "/" not in path[len(prefix):]:
+                record = _nodes[path]
+                if record.get("kind") != "Subnet Input":
+                    result.append(Node(path))
+        return tuple(result)
 
     def __getattr__(self, name):
         raise OperationError("hou.Node.%s is not implemented" % name)
@@ -586,6 +1077,42 @@ _spare = {}
 _dirty = {}
 _frame_dirty = False
 _script_namespaces = {}
+_ops = []
+_history = []
+_repl_namespace = None
+
+
+def _parent_path(path):
+    path = path.rstrip("/")
+    if "/" not in path[1:]:
+        return "/"
+    return path.rsplit("/", 1)[0]
+
+
+def _refresh_outputs():
+    for record in _nodes.values():
+        record["outputs"] = []
+    for path, record in _nodes.items():
+        for source in record.get("slots", []):
+            if source is not None and source in _nodes and path not in _nodes[source]["outputs"]:
+                _nodes[source]["outputs"].append(path)
+
+
+def _pending_payload():
+    changes = {
+        "params": {path: dict(params) for path, params in _dirty.items()},
+        "ops": list(_ops),
+    }
+    if _frame_dirty:
+        changes["frame"] = float(_frame)
+    return changes
+
+
+def _clear_pending():
+    global _dirty, _frame_dirty, _ops
+    _dirty = {}
+    _frame_dirty = False
+    _ops = []
 
 
 def _node_data(path):
@@ -667,7 +1194,7 @@ def parmTuple(path):
 
 
 def _begin(state):
-    global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty
+    global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
     _nodes = state.get("nodes", {})
     _pwd = state.get("pwd", "/obj/python1")
     _geometry = Geometry(state.get("geometry", {}))
@@ -676,17 +1203,18 @@ def _begin(state):
     _end = float(state.get("end", 120.0))
     _dirty = {}
     _frame_dirty = False
+    _ops = []
+    for record in _nodes.values():
+        if "slots" not in record:
+            record["slots"] = [None] * len(record.get("inputs", []))
+            for index, source in enumerate(record.get("inputs", [])):
+                record["slots"][index] = source
+    _refresh_outputs()
 
 
 def _take_changes():
-    global _dirty, _frame_dirty
-    changes = {
-        "params": {path: dict(params) for path, params in _dirty.items()}
-    }
-    if _frame_dirty:
-        changes["frame"] = float(_frame)
-    _dirty = {}
-    _frame_dirty = False
+    changes = _pending_payload()
+    _clear_pending()
     return changes
 
 
@@ -766,5 +1294,88 @@ def _eval_expression(source, frame_value, spare):
     return eval(compile(text, "<parameter expression>", "eval"), namespace)
 
 
+class _HipFile:
+    def save(self, file_name, save_frames=False):
+        payload = _pending_payload()
+        try:
+            _hom_flush(payload, os.fspath(file_name))
+        except Exception as error:
+            raise OperationError(str(error))
+        _clear_pending()
+        return None
+
+    def load(self, file_name, *args, **kwargs):
+        _clear_pending()
+        try:
+            state = _hom_load_scene(os.fspath(file_name))
+        except Exception as error:
+            raise OperationError(str(error))
+        _begin(state)
+        return None
+
+    def name(self):
+        return ""
+
+    def __getattr__(self, name):
+        raise OperationError("hou.hipFile.%s is not implemented" % name)
+
+
+hipFile = _HipFile()
+
+
+def _repl_begin(state):
+    global _repl_namespace, _history
+    _begin(state)
+    _repl_namespace = {
+        "hou": sys.modules[__name__],
+        "__name__": "__main__",
+    }
+    _history = []
+
+
+def _repl_incomplete(source):
+    try:
+        code = codeop.compile_command(source, "<stdin>", "single")
+    except (SyntaxError, OverflowError, ValueError):
+        return False
+    return code is None
+
+
+def _repl_line(source):
+    global _repl_namespace
+    if _repl_namespace is None:
+        _repl_namespace = {
+            "hou": sys.modules[__name__],
+            "__name__": "__main__",
+        }
+    _history.append(source.rstrip("\n"))
+    status = "ok"
+    payload = ""
+    try:
+        code = compile(source, "<stdin>", "single")
+        exec(code, _repl_namespace)
+    except BaseException:
+        status = "error"
+        payload = traceback.format_exc()
+        traceback.print_exc()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    changes = _take_changes()
+    return (status, payload, changes)
+
+
+def replHistory():
+    return tuple(_history)
+
+
+def history():
+    return replHistory()
+
+
 def __getattr__(name):
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError(name)
     raise OperationError("hou.%s is not implemented in Stream" % name)

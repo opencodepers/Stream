@@ -639,6 +639,7 @@ fn cli_hython(args: &[String]) -> Result<i32, String> {
     let mut code: Option<String> = None;
     let mut script: Option<std::path::PathBuf> = None;
     let mut scene: Option<std::path::PathBuf> = None;
+    let mut save: Option<std::path::PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -648,6 +649,13 @@ fn cli_hython(args: &[String]) -> Result<i32, String> {
                     return Err("hython --scene needs a path".to_string());
                 };
                 scene = Some(std::path::PathBuf::from(path));
+                index += 2;
+            }
+            "--save" => {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("hython --save needs a path".to_string());
+                };
+                save = Some(std::path::PathBuf::from(path));
                 index += 2;
             }
             "-c" => {
@@ -661,7 +669,9 @@ fn cli_hython(args: &[String]) -> Result<i32, String> {
                 index += 2;
             }
             "-h" | "--help" => {
-                println!("stream hython [--scene <path>] (-c <code> | <script.py>)");
+                println!(
+                    "stream hython [--scene <path>] [--save <out.json>] (-c <code> | <script.py>)\nstream hython [--scene <path>] [--save <out.json>]"
+                );
                 return Ok(0);
             }
             flag if flag.starts_with('-') && code.is_none() && script.is_none() => {
@@ -670,12 +680,30 @@ fn cli_hython(args: &[String]) -> Result<i32, String> {
             arg => {
                 if script.is_none() && code.is_none() {
                     script = Some(std::path::PathBuf::from(arg));
-                } else if let Some(extra) = args.get(index + 1) {
-                    let _ = extra;
                 }
                 index += 1;
             }
         }
+    }
+    let mut graph = if let Some(path) = scene {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let (graph, _) = graph::Graph::from_scene_json(&text)?;
+        graph
+    } else {
+        graph::Graph::new()
+    };
+    let write_scene = |graph: &graph::Graph, path: &std::path::Path| -> Result<(), String> {
+        let text = graph.to_scene_json(&graph.playback)?;
+        std::fs::write(path, text)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    };
+    if code.is_none() && script.is_none() {
+        run_hython_repl(&mut graph)?;
+        if let Some(path) = save.as_deref() {
+            write_scene(&graph, path)?;
+        }
+        return Ok(0);
     }
     let (source, filename) = match (code, script) {
         (Some(code), None) => (code, "<hython -c>".to_string()),
@@ -689,24 +717,75 @@ fn cli_hython(args: &[String]) -> Result<i32, String> {
         }
         (None, None) => return Err("hython needs a script path or -c <code>".to_string()),
     };
-    let mut graph = if let Some(path) = scene {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let (graph, _) = graph::Graph::from_scene_json(&text)?;
-        graph
-    } else {
-        graph::Graph::new()
-    };
-    let context = graph.hom_context();
-    let run = python::run_script(&source, &filename, &context, None);
-    let _ = graph.apply_python_changes(&run.changes);
+    let run = python::run_hython_script(&mut graph, &source, &filename);
     match run.result {
-        Ok(()) => Ok(0),
+        Ok(()) => {
+            if let Some(path) = save.as_deref() {
+                write_scene(&graph, path)?;
+            }
+            Ok(0)
+        }
         Err(traceback) => {
             eprintln!("{traceback}");
             Ok(1)
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_hython_repl(graph: &mut graph::Graph) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    if !python::available() {
+        return Err(python::status_text());
+    }
+    python::repl_begin(&graph.hom_context());
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout();
+    let mut buffer = String::new();
+    let mut in_block = false;
+    loop {
+        let prompt = if in_block { "... " } else { ">>> " };
+        out.write_all(prompt.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|error| format!("could not write to stdout: {error}"))?;
+        let mut line = String::new();
+        let read = input
+            .read_line(&mut line)
+            .map_err(|error| format!("could not read stdin: {error}"))?;
+        if read == 0 {
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if in_block {
+            if trimmed.trim().is_empty() {
+                if !buffer.trim().is_empty() {
+                    python::run_repl_line(graph, &buffer);
+                }
+                buffer.clear();
+                in_block = false;
+            } else {
+                buffer.push_str(trimmed);
+                buffer.push('\n');
+            }
+            continue;
+        }
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        buffer.clear();
+        buffer.push_str(trimmed);
+        buffer.push('\n');
+        if python::repl_incomplete(&buffer) {
+            in_block = true;
+        } else {
+            python::run_repl_line(graph, &buffer);
+            buffer.clear();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

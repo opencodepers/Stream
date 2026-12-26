@@ -1,0 +1,25 @@
+$ stream hython --no-startup-scripts
+Python: 3.12.3 (main, Dec 15 2026, 18:28:39) [GCC 13.3.0]
+>>> import hou
+>>> x = 2
+>>> x + 3
+5
+>>> 1 / 0
+Traceback (most recent call last):
+  File "hou.py", line 1354, in _repl_line
+  File "<stdin>", line 1, in <module>
+ZeroDivisionError: division by zero
+>>> x * 4
+8
+>>> def twice(v):
+...     return v * 2
+... 
+>>> twice(21)
+42
+>>> print('history', len(hou.replHistory()) > 0)
+history True
+>>> obj = hou.node('/obj')
+>>> box = obj.createNode('Box', 'box1')
+>>> [n.name() for n in obj.children()]
+['box1']
+>>> 

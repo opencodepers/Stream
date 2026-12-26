@@ -1466,38 +1466,68 @@ impl Graph {
     }
 
     fn build_python_context(&self, id: Option<NodeId>) -> crate::python::Context {
-        use crate::python::ParamValue;
         let mut nodes = Vec::new();
         let root = crate::python::NodeSnapshot {
             name: "/".to_string(),
             path: "/".to_string(),
             kind: "root".to_string(),
+            type_name: "root".to_string(),
             params: Vec::new(),
             inputs: Vec::new(),
+            slots: Vec::new(),
             outputs: vec!["/obj".to_string()],
+            display: false,
             errors: Vec::new(),
         };
         let obj = crate::python::NodeSnapshot {
             name: "obj".to_string(),
             path: "/obj".to_string(),
             kind: "obj".to_string(),
+            type_name: "obj".to_string(),
             params: Vec::new(),
             inputs: Vec::new(),
+            slots: Vec::new(),
             outputs: Vec::new(),
+            display: false,
             errors: Vec::new(),
         };
         nodes.push(root);
         nodes.push(obj);
-        let path_for = |index: NodeIndex| -> String {
-            self.g
-                .node_weight(index)
-                .map(|node| format!("/obj/{}", node.title))
-                .unwrap_or_else(|| "/obj".to_string())
-        };
-        for index in self.g.node_indices() {
-            let Some(node) = self.g.node_weight(index) else {
+        self.collect_hom_nodes(self, "/obj", &mut nodes);
+        let pwd = id
+            .and_then(|value| {
+                self.g
+                    .node_weight(value)
+                    .map(|node| format!("/obj/{}", node.title))
+            })
+            .unwrap_or_else(|| "/obj".to_string());
+        crate::python::Context {
+            pwd,
+            nodes,
+            frame: self.frame,
+            start: self.playback.start,
+            end: self.playback.end,
+        }
+    }
+
+    fn collect_hom_nodes(
+        &self,
+        graph: &Graph,
+        prefix: &str,
+        out: &mut Vec<crate::python::NodeSnapshot>,
+    ) {
+        use crate::python::ParamValue;
+        let mut paths: HashMap<NodeId, String> = HashMap::new();
+        for index in graph.g.node_indices() {
+            if let Some(node) = graph.g.node_weight(index) {
+                paths.insert(index, format!("{prefix}/{}", node.title));
+            }
+        }
+        for index in graph.g.node_indices() {
+            let Some(node) = graph.g.node_weight(index) else {
                 continue;
             };
+            let path = paths[&index].clone();
             let values = node.resolved(self.frame);
             let schema = nodes::def(node.kind);
             let params = schema
@@ -1518,53 +1548,298 @@ impl Graph {
                     (param.label.to_string(), value)
                 })
                 .collect();
-            let inputs = self
-                .g
-                .neighbors_directed(index, Direction::Incoming)
-                .map(path_for)
-                .collect();
-            let outputs = self
+            let mut slots: Vec<Option<String>> = vec![None; node.max_inputs()];
+            let mut inputs = Vec::new();
+            for edge in graph.g.edges_directed(index, Direction::Incoming) {
+                if let Some(source) = paths.get(&edge.source()) {
+                    let slot = *edge.weight() as usize;
+                    if slot < slots.len() {
+                        slots[slot] = Some(source.clone());
+                    }
+                    inputs.push(source.clone());
+                }
+            }
+            let outputs = graph
                 .g
                 .neighbors_directed(index, Direction::Outgoing)
-                .map(path_for)
+                .filter_map(|target| paths.get(&target).cloned())
                 .collect();
-            nodes.push(crate::python::NodeSnapshot {
+            out.push(crate::python::NodeSnapshot {
                 name: node.title.clone(),
-                path: path_for(index),
+                path: path.clone(),
                 kind: schema.label.to_string(),
+                type_name: node.kind.type_name().to_string(),
                 params,
                 inputs,
+                slots,
                 outputs,
+                display: graph.display == Some(index),
                 errors: Vec::new(),
             });
+            if let Some(child) = node.subnet.as_deref() {
+                self.collect_hom_nodes(child, &path, out);
+            }
         }
-        crate::python::Context {
-            pwd: id
-                .map(|value| path_for(value))
-                .unwrap_or_else(|| "/obj".to_string()),
-            nodes,
-            frame: self.frame,
-            start: self.playback.start,
-            end: self.playback.end,
+    }
+
+    fn split_hom_path(path: &str) -> Option<(String, String)> {
+        let trimmed = path.trim_end_matches('/');
+        let rest = trimmed.strip_prefix("/obj/")?;
+        if rest.is_empty() {
+            return None;
+        }
+        match rest.rsplit_once('/') {
+            Some((parent, name)) => Some((format!("/obj/{parent}"), name.to_string())),
+            None => Some(("/obj".to_string(), rest.to_string())),
+        }
+    }
+
+    fn subnet_parts_mut(&mut self, parts: &[&str]) -> Option<&mut Graph> {
+        if parts.is_empty() {
+            return Some(self);
+        }
+        let title = parts[0];
+        let id = self.g.node_indices().find(|id| {
+            self.g
+                .node_weight(*id)
+                .is_some_and(|node| node.title == title)
+        })?;
+        let child = self.g.node_weight_mut(id)?.subnet.as_deref_mut()?;
+        child.subnet_parts_mut(&parts[1..])
+    }
+
+    fn hom_subnet_mut_at(&mut self, path: &str) -> Option<&mut Graph> {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed == "/obj" {
+            return Some(self);
+        }
+        let rest = trimmed.strip_prefix("/obj/")?;
+        let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+        self.subnet_parts_mut(&parts)
+    }
+
+    fn hom_node(&self, path: &str) -> Option<&Node> {
+        let (parent, title) = Self::split_hom_path(path)?;
+        let mut graph = self;
+        let trimmed = parent.trim_end_matches('/');
+        if trimmed != "/obj" {
+            let rest = trimmed.strip_prefix("/obj/")?;
+            for part in rest.split('/').filter(|part| !part.is_empty()) {
+                let id = graph.g.node_indices().find(|id| {
+                    graph
+                        .g
+                        .node_weight(*id)
+                        .is_some_and(|node| node.title == part)
+                })?;
+                graph = graph.g.node_weight(id)?.subnet.as_deref()?;
+            }
+        }
+        graph.g.node_weights().find(|node| node.title == title)
+    }
+
+    /// Apply the structural edits a hython session recorded.
+    fn apply_hython_ops(&mut self, ops: &[crate::python::SceneOp]) {
+        use crate::python::SceneOp;
+        for op in ops {
+            match op {
+                SceneOp::Create {
+                    parent,
+                    kind,
+                    name,
+                    pos,
+                } => {
+                    let Some(kind) = NodeKind::from_type_name(kind) else {
+                        continue;
+                    };
+                    let Some(graph) = self.hom_subnet_mut_at(parent) else {
+                        continue;
+                    };
+                    let title = if name.trim().is_empty() {
+                        kind.label().to_string()
+                    } else {
+                        name.clone()
+                    };
+                    graph.add_node_with(title, kind, nodes::defaults(kind), Anim::new(), *pos);
+                }
+                SceneOp::Destroy { path } => {
+                    let Some((parent, title)) = Self::split_hom_path(path) else {
+                        continue;
+                    };
+                    let Some(graph) = self.hom_subnet_mut_at(&parent) else {
+                        continue;
+                    };
+                    let Some(id) = graph.g.node_indices().find(|id| {
+                        graph
+                            .g
+                            .node_weight(*id)
+                            .is_some_and(|node| node.title == title)
+                    }) else {
+                        continue;
+                    };
+                    graph.remove_node(id);
+                }
+                SceneOp::SetInput {
+                    dest,
+                    index,
+                    source,
+                } => {
+                    let Some((dest_parent, dest_title)) = Self::split_hom_path(dest) else {
+                        continue;
+                    };
+                    let source_split = match source {
+                        Some(source) => Self::split_hom_path(source),
+                        None => None,
+                    };
+                    if let Some(source_path) = source
+                        && source_split
+                            .as_ref()
+                            .is_none_or(|(parent, _)| parent != &dest_parent)
+                    {
+                        let _ = source_path;
+                        continue;
+                    }
+                    let Some(graph) = self.hom_subnet_mut_at(&dest_parent) else {
+                        continue;
+                    };
+                    let dest_id = graph.g.node_indices().find(|id| {
+                        graph
+                            .g
+                            .node_weight(*id)
+                            .is_some_and(|node| node.title == dest_title)
+                    });
+                    let Some(dest_id) = dest_id else {
+                        continue;
+                    };
+                    match source_split {
+                        Some((_, source_title)) => {
+                            let source_id = graph.g.node_indices().find(|id| {
+                                graph
+                                    .g
+                                    .node_weight(*id)
+                                    .is_some_and(|node| node.title == source_title)
+                            });
+                            if let Some(source_id) = source_id {
+                                graph.connect(source_id, dest_id, *index as u32);
+                            }
+                        }
+                        None => graph.disconnect_slot(dest_id, *index as u32),
+                    }
+                }
+                SceneOp::Move { path, parent, name } => {
+                    let Some((old_parent, old_title)) = Self::split_hom_path(path) else {
+                        continue;
+                    };
+                    if &old_parent == parent {
+                        let Some(graph) = self.hom_subnet_mut_at(parent) else {
+                            continue;
+                        };
+                        let Some(id) = graph.g.node_indices().find(|id| {
+                            graph
+                                .g
+                                .node_weight(*id)
+                                .is_some_and(|node| node.title == old_title)
+                        }) else {
+                            continue;
+                        };
+                        if graph.g.node_indices().any(|other| {
+                            other != id
+                                && graph
+                                    .g
+                                    .node_weight(other)
+                                    .is_some_and(|node| node.title == *name)
+                        }) {
+                            continue;
+                        }
+                        if let Some(node) = graph.node_mut(id) {
+                            node.title = name.clone();
+                        }
+                        graph.touch(id);
+                        continue;
+                    }
+                    let extracted = {
+                        let Some(graph) = self.hom_subnet_mut_at(&old_parent) else {
+                            continue;
+                        };
+                        let Some(id) = graph.g.node_indices().find(|id| {
+                            graph
+                                .g
+                                .node_weight(*id)
+                                .is_some_and(|node| node.title == old_title)
+                        }) else {
+                            continue;
+                        };
+                        let removed = graph.g.remove_node(id);
+                        graph.cache.remove(&id);
+                        graph.bump_epoch();
+                        if graph.display == Some(id) {
+                            graph.display = graph.g.node_indices().next();
+                        }
+                        if graph.active_camera == Some(id) {
+                            graph.active_camera = None;
+                        }
+                        removed
+                    };
+                    let Some(mut node) = extracted else {
+                        continue;
+                    };
+                    let Some(target) = self.hom_subnet_mut_at(parent) else {
+                        continue;
+                    };
+                    if target
+                        .g
+                        .node_weights()
+                        .any(|existing| existing.title == *name)
+                    {
+                        continue;
+                    }
+                    node.title = name.clone();
+                    let scene_object = node.kind.is_scene_object();
+                    let id = target.g.add_node(node);
+                    target.cache.clear();
+                    target.bump_epoch();
+                    if target.display.is_none() && !scene_object {
+                        target.display = Some(id);
+                    }
+                }
+                SceneOp::Display { path, value } => {
+                    let Some((parent, title)) = Self::split_hom_path(path) else {
+                        continue;
+                    };
+                    let Some(graph) = self.hom_subnet_mut_at(&parent) else {
+                        continue;
+                    };
+                    let id = graph.g.node_indices().find(|id| {
+                        graph
+                            .g
+                            .node_weight(*id)
+                            .is_some_and(|node| node.title == title)
+                    });
+                    let Some(id) = id else {
+                        continue;
+                    };
+                    if *value {
+                        graph.set_display(Some(id));
+                    } else if graph.display == Some(id) {
+                        graph.set_display(None);
+                    }
+                }
+            }
         }
     }
 
     /// Write parameter sets and frame changes from a HOM script back into the
     /// graph. Returns the number of parameters that changed.
     pub fn apply_python_changes(&mut self, changes: &crate::python::ScriptChanges) -> usize {
+        self.apply_hython_ops(&changes.ops);
         let mut changed = 0;
         for (path, name, value) in &changes.params {
-            let Some(id) = self.g.node_indices().find(|index| {
-                self.g
-                    .node_weight(*index)
-                    .is_some_and(|node| format!("/obj/{}", node.title) == *path)
-            }) else {
+            let Some(kind_address) = self.hom_node(path).map(|node| node.kind) else {
                 continue;
             };
-            let Some(node) = self.g.node_weight(id) else {
+            let Some((parent, title)) = Self::split_hom_path(path) else {
                 continue;
             };
-            let schema = nodes::def(node.kind);
+            let schema = nodes::def(kind_address);
             let Some((param_index, param)) = schema
                 .params
                 .iter()
@@ -1576,14 +1851,25 @@ impl Graph {
             let Some(converted) = python_param_to_value(value, &param.default) else {
                 continue;
             };
-            if let Some(node) = self.node_mut(id) {
+            let Some(graph) = self.hom_subnet_mut_at(&parent) else {
+                continue;
+            };
+            let Some(id) = graph.g.node_indices().find(|id| {
+                graph
+                    .g
+                    .node_weight(*id)
+                    .is_some_and(|node| node.title == title)
+            }) else {
+                continue;
+            };
+            if let Some(node) = graph.node_mut(id) {
                 if let Some(slot) = node.params.0.get_mut(param_index) {
                     *slot = converted;
                 } else {
                     continue;
                 }
             }
-            self.touch(id);
+            graph.touch(id);
             changed += 1;
         }
         if let Some(frame) = changes.frame {

@@ -223,13 +223,13 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | Python runtime | Python 3.11 and 3.10 builds | Embedded CPython 3.12.10 through pyo3, auto-initialised, version shown at start (`src/python.rs`) | Done | - |
-| HOM API | `hou` modules for every context | Small subset: node lookup and `nodeType().category()`, parm read and write back to the scene, parmTuple, geometry, frame and `setFrame()`, time, playbar `playbackRange()`, cook and display flag (`src/hou.py`, `src/python.rs`, `tests/python/`) | Done | - |
+| HOM API | `hou` modules for every context | Working subset: node lookup, `nodeType().category()`, parm read and write back to the scene, parmTuple, geometry, frame and `setFrame()`, time, playbar `playbackRange()`, cook and display flags; scene building with `createNode` for every Tab-menu type and common aliases, `destroy()`, `setInput()`, `input()`, `moveTo()`, `parent()` and `children()` for `/obj` and subnetworks; `hou.hipFile.save/load` in Stream scene JSON; `Vector2`, `Vector3` and `Matrix4` maths as parameters and geometry attribute values (`src/hou.py`, `src/python.rs`, `src/graph.rs`, `tests/python/`, `tests/hython.rs`) | Done | - |
 | Python SOP | Script a SOP in Python | Runs once over the input geometry, returns new geometry, traceback in the parameter pane (`src/nodes.rs`, `tests/python/`) | Done | - |
 | Python parameter expressions | Per-parameter language switch | `hou.`, `ch()`, `chs()`, `$F` and `$T` beside the old expressions; inline errors (`src/expr.rs`, `src/python.rs`) | Done | - |
 | Startup scripts | pythonrc.py, ready.py, uiready.py | `pythonrc.py` at Python start, `ready.py` when the app is ready and `uiready.py` after the first UI frame, looked up in the user home `.stream` folder and next to the app; a traceback shows as a warning and startup continues; `--no-startup-scripts` skips them (`src/python.rs`, `src/app.rs`) | Done | - |
 | Python panels | Custom Qt panels | None | Missing | L |
 | Python viewer states | `hou.ViewerState`, handles, selectors | None | Missing | XL |
-| hython shell | Standalone Python with HOM | `stream hython [--scene <path>] script.py` and `stream hython -c "<code>"` run the same embedded CPython and `hou` module with no window or GPU, exit 0 on success and 1 with a traceback on error (`src/main.rs`, `src/python.rs`) | Done | - |
+| hython shell | Standalone Python with HOM | `stream hython [--scene <path>] [--save <out.json>] script.py`, `stream hython -c "<code>"` and the interactive `stream hython` REPL (prompts, blank-line-ended blocks, printed results, errors that keep the session alive, Ctrl-D exit, `hou.replHistory()`) run the same embedded CPython and `hou` module with no window or GPU; `--scene` loads and `--save` writes Stream scene JSON; exit 0 on success and 1 with a traceback on error (`src/main.rs`, `src/python.rs`, `src/graph.rs`, `tests/hython.rs`, `docs/shots/hython-scene/`) | Done | - |
 | PDG Python API | `pdg` module | None | Missing | L |
 | Houdini Engine Python | `hapi` wrapper | None | Missing | XL |
 | HScript | Documented command language | None | Missing | XL |
@@ -603,9 +603,10 @@ The five largest gaps in plain terms:
    light and shadow shaders on the Light and Light Object nodes.
    Still missing: compiled code. The VOP Network SOP still
    evaluates its graph directly, not as VEX code.
-3. Python has a small HOM subset, hython, Python SOP, parameter expressions and
-   the three startup scripts, but there are no panels, viewer states, PDG,
-   Houdini Engine or HScript.
+3. Python has a HOM subset that can build, wire, save and load scenes from
+   hython, an interactive REPL, Python SOP, parameter expressions and the three
+   startup scripts. There are no panels, viewer states, PDG, Houdini Engine or
+   HScript, and `hipFile` uses Stream scene JSON, not `.hip` files.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
    solver has structural and bend constraints and pin sets, the fluid solver is
    SPH particles with a surface mesh, and the rigid solver has fractured pieces

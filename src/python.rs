@@ -34,10 +34,43 @@ pub struct NodeSnapshot {
     pub name: String,
     pub path: String,
     pub kind: String,
+    /// The type name accepted by `createNode(type)`.
+    pub type_name: String,
     pub params: Vec<(String, ParamValue)>,
     pub inputs: Vec<String>,
+    /// Input paths by connector index. A missing input is `None`.
+    pub slots: Vec<Option<String>>,
     pub outputs: Vec<String>,
+    pub display: bool,
     pub errors: Vec<String>,
+}
+
+/// One structural scene edit recorded by HOM and applied to the graph.
+#[derive(Clone, Debug)]
+pub enum SceneOp {
+    Create {
+        parent: String,
+        kind: String,
+        name: String,
+        pos: [f32; 2],
+    },
+    Destroy {
+        path: String,
+    },
+    SetInput {
+        dest: String,
+        index: usize,
+        source: Option<String>,
+    },
+    Move {
+        path: String,
+        parent: String,
+        name: String,
+    },
+    Display {
+        path: String,
+        value: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -55,27 +88,36 @@ impl Context {
             name: "/".to_string(),
             path: "/".to_string(),
             kind: "root".to_string(),
+            type_name: "root".to_string(),
             params: Vec::new(),
             inputs: Vec::new(),
+            slots: Vec::new(),
             outputs: vec!["/obj".to_string()],
+            display: false,
             errors: Vec::new(),
         };
         let obj = NodeSnapshot {
             name: "obj".to_string(),
             path: "/obj".to_string(),
             kind: "obj".to_string(),
+            type_name: "obj".to_string(),
             params: Vec::new(),
             inputs: Vec::new(),
+            slots: Vec::new(),
             outputs: Vec::new(),
+            display: false,
             errors: Vec::new(),
         };
         let pwd = NodeSnapshot {
             name: "python1".to_string(),
             path: "/obj/python1".to_string(),
             kind: "Python SOP".to_string(),
+            type_name: "Python".to_string(),
             params: Vec::new(),
             inputs: Vec::new(),
+            slots: Vec::new(),
             outputs: Vec::new(),
+            display: true,
             errors: Vec::new(),
         };
         Self {
@@ -104,6 +146,7 @@ static STARTUP_WARNINGS: Mutex<Vec<StartupWarning>> = Mutex::new(Vec::new());
 pub struct ScriptChanges {
     pub params: Vec<(String, String, ParamValue)>,
     pub frame: Option<f32>,
+    pub ops: Vec<SceneOp>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +198,7 @@ fn lock_hou() -> MutexGuard<'static, ()> {
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
+    static GRAPH_BRIDGE: RefCell<Option<crate::graph::Graph>> = const { RefCell::new(None) };
 }
 
 /// Initialise CPython once and print the version it found.
@@ -208,7 +252,86 @@ fn load_hou(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     })?;
     let file = CString::new("hou.py").expect("static file name");
     let name = CString::new("hou").expect("static module name");
-    PyModule::from_code(py, &code, &file, &name)
+    let module = PyModule::from_code(py, &code, &file, &name)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_defaults, py)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_flush, py)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_load_scene, py)?)?;
+    Ok(module)
+}
+
+fn set_default_param(
+    table: &Bound<'_, PyDict>,
+    name: &str,
+    value: &crate::nodes::Value,
+) -> PyResult<()> {
+    use crate::nodes::Value;
+    match value {
+        Value::Float(value) => table.set_item(name, *value as f64),
+        Value::Int(value) => table.set_item(name, *value as i64),
+        Value::Bool(value) => table.set_item(name, *value),
+        Value::Text(value) => table.set_item(name, value.as_str()),
+        Value::Vec3(value) | Value::Color(value) => {
+            table.set_item(name, (value.x as f64, value.y as f64, value.z as f64))
+        }
+        Value::Enum(value) => table.set_item(name, *value as i64),
+    }
+}
+
+/// Default parameter values and connector count for a HOM `createNode(type)`.
+#[pyfunction]
+fn _hom_defaults(py: Python<'_>, type_name: &str) -> PyResult<Py<PyAny>> {
+    let kind = crate::nodes::NodeKind::from_type_name(type_name).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "Unknown node type {:?}; use a type name from the Tab menu",
+            type_name
+        ))
+    })?;
+    let schema = crate::nodes::def(kind);
+    let defaults = crate::nodes::defaults(kind);
+    let result = PyDict::new(py);
+    result.set_item("kind", schema.label)?;
+    result.set_item("type", kind.type_name())?;
+    result.set_item("max_inputs", crate::nodes::max_inputs(kind, &defaults))?;
+    let params = PyDict::new(py);
+    for (param, value) in schema.params.iter().zip(defaults.0.iter()) {
+        set_default_param(&params, param.label, value)?;
+    }
+    result.set_item("params", params)?;
+    Ok(result.into_any().unbind())
+}
+
+/// Apply pending HOM changes to the live hython scene and optionally write it.
+#[pyfunction]
+fn _hom_flush(payload: &Bound<'_, PyAny>, save_path: Option<&str>) -> PyResult<()> {
+    let changes = parse_changes(payload).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let result: Result<(), String> = GRAPH_BRIDGE.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let graph = borrow
+            .as_mut()
+            .ok_or_else(|| "the scene bridge is not active".to_string())?;
+        graph.apply_python_changes(&changes);
+        if let Some(path) = save_path {
+            let text = graph.to_scene_json(&graph.playback)?;
+            std::fs::write(path, text)
+                .map_err(|error| format!("could not write {path}: {error}"))?;
+        }
+        Ok(())
+    });
+    result.map_err(pyo3::exceptions::PyRuntimeError::new_err)
+}
+
+/// Replace the live hython scene from a scene JSON file and return its HOM state.
+#[pyfunction]
+fn _hom_load_scene(py: Python<'_>, path: &str) -> PyResult<Py<PyAny>> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        pyo3::exceptions::PyRuntimeError::new_err(format!("could not read {path}: {error}"))
+    })?;
+    let (graph, _) = crate::graph::Graph::from_scene_json(&text)
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let context = graph.hom_context();
+    let state = script_state(py, &context)?;
+    GRAPH_BRIDGE.with(|slot| *slot.borrow_mut() = Some(graph));
+    Ok(state.into_any().unbind())
 }
 
 fn module(py: Python<'_>) -> Result<Bound<'_, PyModule>, String> {
@@ -349,6 +472,7 @@ fn node_to_py<'py>(py: Python<'py>, node: &NodeSnapshot) -> PyResult<Bound<'py, 
     value.set_item("name", node.name.as_str())?;
     value.set_item("path", node.path.as_str())?;
     value.set_item("kind", node.kind.as_str())?;
+    value.set_item("type", node.type_name.as_str())?;
     let params = PyDict::new(py);
     for (name, param) in &node.params {
         match param {
@@ -363,7 +487,9 @@ fn node_to_py<'py>(py: Python<'py>, node: &NodeSnapshot) -> PyResult<Bound<'py, 
     }
     value.set_item("params", params)?;
     value.set_item("inputs", node.inputs.clone())?;
+    value.set_item("slots", node.slots.clone())?;
     value.set_item("outputs", node.outputs.clone())?;
+    value.set_item("displayFlag", node.display)?;
     value.set_item("errors", node.errors.clone())?;
     Ok(value)
 }
@@ -770,6 +896,188 @@ pub fn run_script(
     })
 }
 
+/// Run a free-standing hython script against a live scene. Structural HOM
+/// edits (`createNode`, `destroy`, `setInput`, `moveTo`, display flags) are
+/// applied to `graph`, and `hou.hipFile.save/load` act on it immediately.
+pub fn run_hython_script(
+    graph: &mut crate::graph::Graph,
+    script: &str,
+    filename: &str,
+) -> ScriptRun {
+    if !available() {
+        return ScriptRun {
+            result: Err(status_text()),
+            changes: ScriptChanges::default(),
+        };
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let module = match module(py) {
+            Ok(module) => module,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(python_error(error)),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let context = graph.hom_context();
+        let state = match script_state(py, &context) {
+            Ok(state) => state,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let owned = std::mem::replace(graph, crate::graph::Graph::new());
+        GRAPH_BRIDGE.with(|slot| *slot.borrow_mut() = Some(owned));
+        let result = module.call_method1(
+            "_run_script",
+            (script, filename, state, Option::<String>::None),
+        );
+        let run = match result {
+            Ok(result) => {
+                let status = result
+                    .get_item(0)
+                    .and_then(|value| value.extract::<String>())
+                    .unwrap_or_else(|error| error.to_string());
+                let payload = result
+                    .get_item(1)
+                    .and_then(|value| value.extract::<String>())
+                    .unwrap_or_else(|error| error.to_string());
+                let changes = result
+                    .get_item(2)
+                    .ok()
+                    .and_then(|value| parse_changes(&value).ok())
+                    .unwrap_or_default();
+                ScriptRun {
+                    result: if status == "ok" { Ok(()) } else { Err(payload) },
+                    changes,
+                }
+            }
+            Err(error) => ScriptRun {
+                result: Err(format!("{error}")),
+                changes: ScriptChanges::default(),
+            },
+        };
+        let mut restored = GRAPH_BRIDGE.with(|slot| slot.borrow_mut().take());
+        if let Some(bridged) = restored.as_mut() {
+            bridged.apply_python_changes(&run.changes);
+        }
+        if let Some(bridged) = restored {
+            *graph = bridged;
+        }
+        run
+    })
+}
+
+pub struct ReplLine {
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+/// Start an interactive HOM session from a scene snapshot.
+pub fn repl_begin(context: &Context) {
+    if !available() {
+        return;
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let Ok(module) = module(py) else {
+            return;
+        };
+        let Ok(state) = script_state(py, context) else {
+            return;
+        };
+        let _ = module.call_method1("_repl_begin", (state,));
+    });
+}
+
+/// True when the REPL buffer needs more lines (a definition, loop or open
+/// bracket). Syntax errors return false so the line runs and reports them.
+pub fn repl_incomplete(source: &str) -> bool {
+    if !available() {
+        return false;
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let Ok(module) = module(py) else {
+            return false;
+        };
+        module
+            .call_method1("_repl_incomplete", (source,))
+            .and_then(|value| value.extract::<bool>())
+            .unwrap_or(false)
+    })
+}
+
+/// Run one REPL block against the live hython scene. Results and tracebacks
+/// are printed by Python; pending scene edits are applied to `graph`.
+pub fn run_repl_line(graph: &mut crate::graph::Graph, source: &str) -> ReplLine {
+    if !available() {
+        return ReplLine {
+            ok: false,
+            error: Some(status_text()),
+        };
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let module = match module(py) {
+            Ok(module) => module,
+            Err(error) => {
+                return ReplLine {
+                    ok: false,
+                    error: Some(python_error(error)),
+                };
+            }
+        };
+        let owned = std::mem::replace(graph, crate::graph::Graph::new());
+        GRAPH_BRIDGE.with(|slot| *slot.borrow_mut() = Some(owned));
+        let result = module.call_method1("_repl_line", (source,));
+        let (line, changes) = match result {
+            Ok(result) => {
+                let status = result
+                    .get_item(0)
+                    .and_then(|value| value.extract::<String>())
+                    .unwrap_or_else(|error| error.to_string());
+                let payload = result
+                    .get_item(1)
+                    .and_then(|value| value.extract::<String>())
+                    .unwrap_or_else(|error| error.to_string());
+                let changes = result
+                    .get_item(2)
+                    .ok()
+                    .and_then(|value| parse_changes(&value).ok())
+                    .unwrap_or_default();
+                (
+                    ReplLine {
+                        ok: status == "ok",
+                        error: if status == "ok" { None } else { Some(payload) },
+                    },
+                    changes,
+                )
+            }
+            Err(error) => (
+                ReplLine {
+                    ok: false,
+                    error: Some(format!("{error}")),
+                },
+                ScriptChanges::default(),
+            ),
+        };
+        let mut restored = GRAPH_BRIDGE.with(|slot| slot.borrow_mut().take());
+        if let Some(bridged) = restored.as_mut() {
+            bridged.apply_python_changes(&changes);
+        }
+        if let Some(bridged) = restored {
+            *graph = bridged;
+        }
+        line
+    })
+}
+
 fn script_state<'py>(py: Python<'py>, context: &Context) -> PyResult<Bound<'py, PyDict>> {
     let state = PyDict::new(py);
     state.set_item("pwd", context.pwd.as_str())?;
@@ -791,6 +1099,86 @@ fn parse_changes(value: &Bound<'_, PyAny>) -> Result<ScriptChanges, String> {
         let key: String = key.extract::<String>().map_err(|error| error.to_string())?;
         if key == "frame" {
             changes.frame = Some(item.extract::<f32>().map_err(|error| error.to_string())?);
+        } else if key == "ops" {
+            let ops = item.cast::<PyList>().map_err(|error| error.to_string())?;
+            for raw in ops.iter() {
+                let op = raw.cast::<PyDict>().map_err(|error| error.to_string())?;
+                let kind_value = op
+                    .get_item("op")
+                    .map_err(|error: pyo3::PyErr| error.to_string())?;
+                let kind: String = kind_value
+                    .ok_or_else(|| "scene operation has no op name".to_string())?
+                    .extract()
+                    .map_err(|error: pyo3::PyErr| error.to_string())?;
+                let field = |name: &str| -> Result<String, String> {
+                    let value = op
+                        .get_item(name)
+                        .map_err(|error: pyo3::PyErr| error.to_string())?;
+                    value
+                        .ok_or_else(|| format!("scene operation {kind} has no {name}"))?
+                        .extract::<String>()
+                        .map_err(|error: pyo3::PyErr| error.to_string())
+                };
+                let parsed = match kind.as_str() {
+                    "create" => {
+                        let pos = match op.get_item("pos") {
+                            Ok(Some(value)) => {
+                                value.extract::<Vec<f32>>().map_err(|e| e.to_string())?
+                            }
+                            _ => vec![0.0, 0.0],
+                        };
+                        let pos = [*pos.first().unwrap_or(&0.0), *pos.get(1).unwrap_or(&0.0)];
+                        SceneOp::Create {
+                            parent: field("parent")?,
+                            kind: field("type")?,
+                            name: field("name")?,
+                            pos,
+                        }
+                    }
+                    "destroy" => SceneOp::Destroy {
+                        path: field("path")?,
+                    },
+                    "set_input" => {
+                        let index = op
+                            .get_item("index")
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| "set_input has no index".to_string())?
+                            .extract::<usize>()
+                            .map_err(|error| error.to_string())?;
+                        let source = op
+                            .get_item("source")
+                            .map_err(|error: pyo3::PyErr| error.to_string())?
+                            .filter(|value| !value.is_none())
+                            .map(|value| value.extract::<String>())
+                            .transpose()
+                            .map_err(|error: pyo3::PyErr| error.to_string())?;
+                        SceneOp::SetInput {
+                            dest: field("dest")?,
+                            index,
+                            source,
+                        }
+                    }
+                    "move" => SceneOp::Move {
+                        path: field("path")?,
+                        parent: field("parent")?,
+                        name: field("name")?,
+                    },
+                    "display" => {
+                        let value = op
+                            .get_item("value")
+                            .ok()
+                            .flatten()
+                            .and_then(|value| value.extract::<bool>().ok())
+                            .unwrap_or(true);
+                        SceneOp::Display {
+                            path: field("path")?,
+                            value,
+                        }
+                    }
+                    other => return Err(format!("unknown scene operation {other}")),
+                };
+                changes.ops.push(parsed);
+            }
         } else if key == "params" {
             let params = item.cast::<PyDict>().map_err(|error| error.to_string())?;
             for (path, values) in params.iter() {
@@ -998,52 +1386,67 @@ mod tests {
                 name: "/".to_string(),
                 path: "/".to_string(),
                 kind: "root".to_string(),
+                type_name: "root".to_string(),
                 params: Vec::new(),
                 inputs: Vec::new(),
+                slots: Vec::new(),
                 outputs: vec!["/obj".to_string()],
+                display: false,
                 errors: Vec::new(),
             },
             NodeSnapshot {
                 name: "obj".to_string(),
                 path: "/obj".to_string(),
                 kind: "obj".to_string(),
+                type_name: "obj".to_string(),
                 params: Vec::new(),
                 inputs: Vec::new(),
+                slots: Vec::new(),
                 outputs: Vec::new(),
+                display: false,
                 errors: Vec::new(),
             },
             NodeSnapshot {
                 name: "grid".to_string(),
                 path: "/obj/grid".to_string(),
                 kind: "Grid".to_string(),
+                type_name: "Grid".to_string(),
                 params: vec![
                     ("Rows".to_string(), ParamValue::Int(2)),
                     ("Size".to_string(), ParamValue::Vec3([1.0, 0.0, 1.0])),
                 ],
                 inputs: Vec::new(),
+                slots: vec![None],
                 outputs: vec!["/obj/python1".to_string()],
+                display: false,
                 errors: Vec::new(),
             },
             NodeSnapshot {
                 name: "xform".to_string(),
                 path: "/obj/xform".to_string(),
                 kind: "Transform".to_string(),
+                type_name: "Transform".to_string(),
                 params: vec![("Translate".to_string(), ParamValue::Vec3([4.0, 5.0, 6.0]))],
                 inputs: vec!["/obj/python1".to_string()],
+                slots: vec![Some("/obj/python1".to_string())],
                 outputs: Vec::new(),
+                display: false,
                 errors: Vec::new(),
             },
             NodeSnapshot {
                 name: "python1".to_string(),
                 path: "/obj/python1".to_string(),
                 kind: "Python".to_string(),
+                type_name: "Python".to_string(),
                 params: vec![
                     ("Amount".to_string(), ParamValue::Float(1.5)),
                     ("Label".to_string(), ParamValue::Text("hello".to_string())),
                     ("Translate".to_string(), ParamValue::Vec3([1.0, 2.0, 3.0])),
                 ],
                 inputs: vec!["/obj/grid".to_string()],
+                slots: vec![Some("/obj/grid".to_string())],
                 outputs: vec!["/obj/xform".to_string()],
+                display: true,
                 errors: Vec::new(),
             },
         ];

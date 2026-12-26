@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Hython REPL, scene building and HOM maths
+
+- **Interactive hython:** `stream hython` with no script starts a REPL with `>>> ` and `... ` prompts, one-line input and multi-line blocks ended by a blank line. Expression results print, an exception prints its traceback and the session continues, `Ctrl-D` exits, and input lines stay in `hou.replHistory()` (also `hou.history()`). It uses the same single CPython initialisation as the app.
+- **Scene save and load:** `hou.hipFile.save(path)` and `hou.hipFile.load(path)` read and write the repo's Stream scene JSON format. `stream hython script.py --scene in.json --save out.json` loads, runs and writes in one command. A scene saved by hython opens in the app.
+- **HOM scene building:** `node.createNode(type, name)` creates any Tab-menu type by label or common Houdini alias (`box`, `xform`, `geo`, `attribwrangle`, …), plus `destroy()`, `setInput(index, node)`, `input(index)`, `name()`, `path()`, `parent()`, `children()`, `moveTo(parent, name)` and `setDisplayFlag()`. `/obj` and subnetwork nodes (Geometry, Subnet, For-Each and other network nodes) hold children; destroying a node removes its wires.
+- **HOM maths:** `hou.Vector2`, `hou.Vector3` (components, indexing, add, subtract, multiply, dot, cross, length, `normalized()`) and `hou.Matrix4` (identity, matrix multiply and `transform()`/`m * v` for `Vector3`). `Vector3` works as a parameter value and as a geometry attribute value; `Vector2` works as a parameter and vector attribute value.
+- **Docs and shots:** `docs/PYTHON.md` has a worked Box + Transform Geometry script, `docs/PARITY.md`, `README.md`, tests in `tests/hython.rs` and `tests/python/49_vector_types.py`, and `docs/shots/hython-scene/` with 1440x900 and 1280x800 shots, the saved `scene.json`, `build_scene.py` and `repl.txt`.
+
 ### Fur CVEX
 
 - **Fur CVEX node:** new `NodeKind::CvexFur` (`src/cvex.rs`, `src/vex/eval.rs`) runs one compiled VEX snippet over Hair Guides ribbons and point curves. Parameters: Context (Point/Curve), CVEX function (default `cvex_begin`, plus `fur_shader`, `disp_shader`, `surface_shader`), Group, Preserve Length and Seed. It binds `@P`, `@N`, `@v`, `@freq`, `@curveu`, `@curveid`, `@ptnum`, `@npoints`, `@curvenum`, `@ncurves`, `@curveLength`, writes `@furscale` and custom attributes, and writes curve columns back to the output geometry. Compile errors report the line and column and return the input unchanged. The node is in the Modify shelf and the New shelf, and saves with the scene.

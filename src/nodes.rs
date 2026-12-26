@@ -390,6 +390,13 @@ impl Category {
     }
 }
 
+fn normalize_type_name(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
 impl NodeKind {
     pub const PRIMARY: [NodeKind; 258] = [
         NodeKind::File,
@@ -967,6 +974,86 @@ impl NodeKind {
                 | NodeKind::HeightfieldSlump
                 | NodeKind::HeightfieldToMesh
         )
+    }
+
+    /// The stable type name stored in HOM snapshots and accepted by
+    /// `createNode(type)`. Labels are unique among the tab-menu kinds.
+    pub fn type_name(self) -> &'static str {
+        self.label()
+    }
+
+    /// Resolve a HOM node type name. Accepts the tab-menu label, its lower-
+    /// case/underscored form, and common Houdini type aliases.
+    pub fn from_type_name(name: &str) -> Option<NodeKind> {
+        let trimmed = name.trim();
+        let wanted = normalize_type_name(name);
+        if wanted.is_empty() {
+            return None;
+        }
+        // Tab-menu labels win over Houdini aliases when both share a spelling
+        // (for example Xform is the object node, while Transform is the SOP).
+        if let Some(kind) = Self::all()
+            .iter()
+            .copied()
+            .find(|kind| kind.label() == trimmed)
+        {
+            return Some(kind);
+        }
+        if let Some(kind) = Self::all()
+            .iter()
+            .copied()
+            .find(|kind| normalize_type_name(kind.label()) == wanted)
+        {
+            return Some(kind);
+        }
+        let alias = match wanted.as_str() {
+            "geo" | "geometry" | "object_geo" | "objgeo" => Some(NodeKind::ObjGeo),
+            "object_xform" | "obj_xform" | "objxform" => Some(NodeKind::ObjXform),
+            "object_merge" | "obj_merge" | "objmerge" => Some(NodeKind::ObjMerge),
+            "object_instance" | "obj_instance" | "objinstance" => Some(NodeKind::ObjInstance),
+            "null_object" | "obj_null" | "objnull" => Some(NodeKind::ObjNull),
+            "obj_cam" | "objcam" => Some(NodeKind::ObjCam),
+            "obj_light" | "objlight" => Some(NodeKind::ObjLight),
+            "transform_sop" => Some(NodeKind::Transform),
+            "wrangle" | "attribwrangle" | "attribute_wrangle" => Some(NodeKind::AttributeWrangle),
+            "attribcreate" | "attribute_create" => Some(NodeKind::AttributeCreate),
+            "attribdelete" | "attribute_delete" => Some(NodeKind::AttributeDelete),
+            "attribtransfer" | "attribute_transfer" => Some(NodeKind::AttributeTransfer),
+            "attribcopy" | "attribute_copy" => Some(NodeKind::AttributeCopy),
+            "attribnoise" | "attribute_noise" => Some(NodeKind::AttributeNoise),
+            "attribrename" | "attribute_rename" => Some(NodeKind::AttributeRename),
+            "attribadjust" | "attribute_adjust" => Some(NodeKind::AttributeAdjust),
+            "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
+            "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
+            "grouprange" | "group_range" => Some(NodeKind::GroupRange),
+            "groupcreate" | "group_create" => Some(NodeKind::GroupCreate),
+            "copy" | "copy_to_points" | "copytopoints" => Some(NodeKind::CopyToPoints),
+            "transform_by_attribute" => Some(NodeKind::TransformByAttribute),
+            "transformbyattribute" => Some(NodeKind::TransformByAttribute),
+            "python_sop" | "pythonsop" => Some(NodeKind::PythonSop),
+            "furcvex" | "fur_cvex_sop" => Some(NodeKind::CvexFur),
+            "filecache" | "file_cache" => Some(NodeKind::FileCache),
+            "dopnetwork" | "dop_network" => Some(NodeKind::DopNetwork),
+            "popnetwork" | "pop_network" => Some(NodeKind::PopNetwork),
+            "femnetwork" | "fem_network" => Some(NodeKind::FemNetwork),
+            "vopnetwork" | "vop_network" => Some(NodeKind::VopNetwork),
+            "chopnetwork" | "chop_network" => Some(NodeKind::ChopNetwork),
+            "lopnetwork" | "lop_network" => Some(NodeKind::LopNetwork),
+            "copnetwork" | "cop_network" => Some(NodeKind::CopNetwork),
+            "matnetwork" | "mat_network" | "material_network" => Some(NodeKind::MatNetwork),
+            "topnetwork" | "top_network" => Some(NodeKind::TopNetwork),
+            "foreach" | "for_each" => Some(NodeKind::ForEach),
+            "subnet_input" | "subnetinput" => Some(NodeKind::SubnetInput),
+            "objectnull" | "nullobject" => Some(NodeKind::ObjNull),
+            _ => None,
+        };
+        if let Some(kind) = alias {
+            return Some(kind);
+        }
+        Self::all().iter().copied().find(|kind| {
+            let label = kind.label();
+            normalize_type_name(label) == wanted || label.eq_ignore_ascii_case(name.trim())
+        })
     }
 
     pub fn category(self) -> Category {
@@ -7297,6 +7384,35 @@ mod tests {
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
         assert_eq!(labels.len(), 558, "node labels must be unique");
+    }
+
+    #[test]
+    fn every_tab_menu_node_type_resolves_from_its_type_name() {
+        for kind in NodeKind::all() {
+            let label = kind.label();
+            assert_eq!(
+                NodeKind::from_type_name(label),
+                Some(*kind),
+                "label {label:?} must resolve"
+            );
+            let lower = label.to_lowercase().replace(' ', "_");
+            assert!(
+                NodeKind::from_type_name(&lower).is_some(),
+                "normalised name {lower:?} must resolve"
+            );
+        }
+        assert_eq!(NodeKind::from_type_name("box"), Some(NodeKind::Box));
+        assert_eq!(
+            NodeKind::from_type_name("Transform"),
+            Some(NodeKind::Transform)
+        );
+        assert_eq!(NodeKind::from_type_name("Xform"), Some(NodeKind::ObjXform));
+        assert_eq!(NodeKind::from_type_name("geo"), Some(NodeKind::ObjGeo));
+        assert_eq!(
+            NodeKind::from_type_name("attribwrangle"),
+            Some(NodeKind::AttributeWrangle)
+        );
+        assert_eq!(NodeKind::from_type_name("not_a_node"), None);
     }
 
     #[test]

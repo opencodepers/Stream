@@ -4352,6 +4352,7 @@ impl App {
             "sop"
                 | "cvex"
                 | "cvex-fur"
+                | "hython-scene"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4411,6 +4412,25 @@ impl App {
                 docs_connect(&mut app.graph, ring, cvex);
                 app.graph.set_display(Some(cvex));
                 app.selected = Some(cvex);
+                None
+            }
+            "hython-scene" => {
+                // The exact scene written by hython from
+                // docs/shots/hython-scene/build_scene.py: Box -> Transform ->
+                // Color. The selected Transform shows its Vector3 Translate.
+                let text = include_str!("../docs/shots/hython-scene/scene.json");
+                let (graph, playback) =
+                    Graph::from_scene_json(text).expect("the hython-shot scene loads");
+                app.graph = graph;
+                app.timeline = playback;
+                app.graph.set_playback(playback);
+                app.graph.set_frame(playback.frame);
+                app.selected = app.graph.nodes().into_iter().find(|&id| {
+                    app.graph
+                        .node(id)
+                        .is_some_and(|node| node.title == "transform1")
+                });
+                app.network.fit = true;
                 None
             }
             "cvex-fur" => {
@@ -5749,7 +5769,7 @@ impl App {
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
-            "cvex" | "cvex-fur" => Some(Pane::Parameters),
+            "cvex" | "cvex-fur" | "hython-scene" => Some(Pane::Parameters),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),

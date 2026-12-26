@@ -451,6 +451,7 @@ mod tests {
             "sop",
             "cvex",
             "cvex-fur",
+            "hython-scene",
             "dop",
             "pop",
             "pop-wrangle",

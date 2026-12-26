@@ -1,0 +1,125 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "box1",
+      "kind": "Box",
+      "params": [
+        {
+          "Vec3": [
+            1.6,
+            1.6,
+            1.6
+          ]
+        },
+        {
+          "Int": 24
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "transform1",
+      "kind": "Transform",
+      "params": [
+        {
+          "Vec3": [
+            2.0,
+            1.5,
+            0.5
+          ]
+        },
+        {
+          "Vec3": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "Vec3": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        230.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "color1",
+      "kind": "Color",
+      "params": [
+        {
+          "Color": [
+            0.16,
+            0.42,
+            0.62
+          ]
+        },
+        {
+          "Color": [
+            0.92,
+            0.66,
+            0.34
+          ]
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Enum": 1
+        }
+      ],
+      "pos": [
+        460.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "slot": 0
+    }
+  ],
+  "display": 2,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 240.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}
