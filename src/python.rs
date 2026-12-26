@@ -6,7 +6,8 @@
 //! If Python cannot start, the app keeps running and every Python node and
 //! expression reports the reason instead of panicking.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,9 +15,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use glam::Vec3;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList, PyModule};
+use pyo3::types::{PyAny, PyBool, PyDict, PyList, PyModule};
 
-use crate::geometry::Geometry;
+use crate::attributes::Attributes;
+use crate::geometry::{Geometry, Topology, TopologyPrim};
 
 const HOM: &str = include_str!("hou.py");
 
@@ -191,8 +193,33 @@ impl StartupKind {
 /// geometry. Every call that enters `hou` takes it.
 static HOU_LOCK: Mutex<()> = Mutex::new(());
 
-fn lock_hou() -> MutexGuard<'static, ()> {
-    HOU_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+thread_local! {
+    static HOU_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Reentrant guard: evaluating a Python SOP from HOM re-enters `hou` on the
+/// same thread, and must not try to lock the mutex again.
+struct HouGuard(Option<MutexGuard<'static, ()>>);
+
+impl Drop for HouGuard {
+    fn drop(&mut self) {
+        HOU_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn lock_hou() -> HouGuard {
+    let nested = HOU_DEPTH.with(|depth| {
+        let value = depth.get();
+        depth.set(value + 1);
+        value > 0
+    });
+    if nested {
+        HouGuard(None)
+    } else {
+        HouGuard(Some(
+            HOU_LOCK.lock().unwrap_or_else(|poison| poison.into_inner()),
+        ))
+    }
 }
 
 thread_local! {
@@ -256,6 +283,7 @@ fn load_hou(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(_hom_defaults, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_flush, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_load_scene, py)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_geometry, py)?)?;
     Ok(module)
 }
 
@@ -318,6 +346,20 @@ fn _hom_flush(payload: &Bound<'_, PyAny>, save_path: Option<&str>) -> PyResult<(
         Ok(())
     });
     result.map_err(pyo3::exceptions::PyRuntimeError::new_err)
+}
+
+/// Evaluate one node in the live hython scene and return its geometry snapshot.
+#[pyfunction]
+fn _hom_geometry(py: Python<'_>, path: &str) -> PyResult<Option<Py<PyAny>>> {
+    let geometry = GRAPH_BRIDGE.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|graph| graph.hom_geometry(path))
+    });
+    match geometry {
+        Some(geometry) => Ok(Some(geometry_to_py(py, &geometry)?.into_any().unbind())),
+        None => Ok(None),
+    }
 }
 
 /// Replace the live hython scene from a scene JSON file and return its HOM state.
@@ -406,8 +448,21 @@ fn python_error(error: impl std::fmt::Display) -> String {
     format!("Python is not available: {error}")
 }
 
-/// Run a Python SOP script once. The returned geometry replaces the input.
+/// Run a Python SOP script once in detail mode. The returned geometry replaces
+/// the input.
 pub fn run_sop(script: &str, geometry: &Geometry) -> Result<Geometry, String> {
+    run_sop_mode(script, geometry, "detail", 1, true)
+}
+
+/// Run a Python SOP script with a Run over mode, iteration count and Merge
+/// toggle. Detail mode with one iteration is the original behaviour.
+pub fn run_sop_mode(
+    script: &str,
+    geometry: &Geometry,
+    mode: &str,
+    iterations: u32,
+    merge: bool,
+) -> Result<Geometry, String> {
     if !available() {
         return Err(status_text());
     }
@@ -416,6 +471,15 @@ pub fn run_sop(script: &str, geometry: &Geometry) -> Result<Geometry, String> {
     Python::attach(|py| {
         let module = module(py).map_err(python_error)?;
         let state = PyDict::new(py);
+        state
+            .set_item("run_over", mode)
+            .map_err(|error| error.to_string())?;
+        state
+            .set_item("iterations", iterations.max(1))
+            .map_err(|error| error.to_string())?;
+        state
+            .set_item("merge", merge)
+            .map_err(|error| error.to_string())?;
         state
             .set_item("pwd", context.pwd.as_str())
             .map_err(|error| error.to_string())?;
@@ -558,6 +622,195 @@ fn push_vector_array_list<'py>(
     table.set_item(name, column)
 }
 
+fn push_string_list<'py>(
+    py: Python<'py>,
+    table: &Bound<'py, PyDict>,
+    name: &str,
+    values: &[String],
+) -> PyResult<()> {
+    let column = PyDict::new(py);
+    column.set_item("kind", "string")?;
+    column.set_item("values", values)?;
+    table.set_item(name, column)
+}
+
+fn push_string_array_list<'py>(
+    py: Python<'py>,
+    table: &Bound<'py, PyDict>,
+    name: &str,
+    values: &[Vec<String>],
+) -> PyResult<()> {
+    let column = PyDict::new(py);
+    column.set_item("kind", "string_array")?;
+    let items = PyList::empty(py);
+    for value in values {
+        items.append(value)?;
+    }
+    column.set_item("values", items)?;
+    table.set_item(name, column)
+}
+
+fn push_dict_list<'py>(
+    py: Python<'py>,
+    table: &Bound<'py, PyDict>,
+    name: &str,
+    values: &[BTreeMap<String, serde_json::Value>],
+) -> PyResult<()> {
+    let column = PyDict::new(py);
+    column.set_item("kind", "dict")?;
+    let items = PyList::empty(py);
+    let json = py.import("json")?;
+    for value in values {
+        let object: serde_json::Map<String, serde_json::Value> =
+            value.clone().into_iter().collect();
+        let text = serde_json::Value::Object(object).to_string();
+        items.append(json.call_method1("loads", (text,))?)?;
+    }
+    column.set_item("values", items)?;
+    table.set_item(name, column)
+}
+
+/// The Python topology is valid only when its polygon fan matches the render
+/// triangles exactly.
+fn valid_topology(geometry: &Geometry) -> Option<Topology> {
+    let topology = geometry.topology.as_ref()?;
+    let mut expected = Vec::new();
+    for prim in &topology.prims {
+        match prim.kind.as_str() {
+            "polygon" | "poly" if prim.points.len() >= 3 => {
+                for index in 1..prim.points.len() - 1 {
+                    expected.extend_from_slice(&[
+                        prim.points[0],
+                        prim.points[index],
+                        prim.points[index + 1],
+                    ]);
+                }
+            }
+            "polyline" | "point" => {}
+            _ => return None,
+        }
+    }
+    (expected == geometry.indices).then(|| topology.clone())
+}
+
+/// Map logical primitive and vertex rows to their first triangle row or corner.
+fn topology_rows(
+    topo: &Topology,
+    vertices: &mut usize,
+) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    let mut prim_rows = Vec::with_capacity(topo.prims.len());
+    let mut vertex_rows = Vec::new();
+    let mut triangle = 0;
+    let mut corner = 0;
+    for prim in &topo.prims {
+        let base_vertex = *vertices;
+        let count = prim.points.len();
+        vertex_rows.resize(base_vertex + count, None);
+        let mut first = None;
+        if matches!(prim.kind.as_str(), "polygon" | "poly") && count >= 3 {
+            for index in 1..count - 1 {
+                if first.is_none() {
+                    first = Some(triangle);
+                }
+                let corners = [0, index, index + 1];
+                for local in corners {
+                    let logical = base_vertex + local;
+                    if vertex_rows[logical].is_none() {
+                        vertex_rows[logical] = Some(corner);
+                    }
+                    corner += 1;
+                }
+                triangle += 1;
+            }
+        }
+        prim_rows.push(first);
+        *vertices = base_vertex + count;
+    }
+    (prim_rows, vertex_rows)
+}
+
+fn collapse_attributes(source: &Attributes, rows: &[Option<usize>]) -> Attributes {
+    let mut out = Attributes::default();
+    for (name, column) in &source.floats {
+        out.floats.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).copied())
+                        .unwrap_or(0.0)
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.vectors {
+        out.vectors.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).copied())
+                        .unwrap_or(Vec3::ZERO)
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.arrays {
+        out.arrays.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).cloned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.vector_arrays {
+        out.vector_arrays.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).cloned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.strings {
+        out.strings.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).cloned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.dicts {
+        out.dicts.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).cloned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &source.string_arrays {
+        out.string_arrays.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).cloned())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    out
+}
+
 fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'py, PyDict>> {
     let data = PyDict::new(py);
     let positions = PyList::empty(py);
@@ -566,6 +819,27 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
     }
     data.set_item("positions", positions)?;
     data.set_item("indices", geometry.indices.clone())?;
+
+    let topology = valid_topology(geometry);
+    let mut logical_prims = None;
+    let mut logical_vertices = None;
+    if let Some(topo) = &topology {
+        let mut vertices = 0;
+        let (prim_rows, vertex_rows) = topology_rows(topo, &mut vertices);
+        logical_prims = Some(collapse_attributes(&geometry.prim_attributes, &prim_rows));
+        logical_vertices = Some(collapse_attributes(
+            &geometry.vertex_attributes,
+            &vertex_rows,
+        ));
+        let prims = PyList::empty(py);
+        for prim in &topo.prims {
+            let row = PyDict::new(py);
+            row.set_item("kind", prim.kind.as_str())?;
+            row.set_item("points", prim.points.clone())?;
+            prims.append(row)?;
+        }
+        data.set_item("prims", prims)?;
+    }
 
     let attrs = PyDict::new(py);
     let point = PyDict::new(py);
@@ -592,11 +866,24 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
     for (name, values) in &geometry.attributes.vector_arrays {
         push_vector_array_list(py, &point, name, values)?;
     }
+    for (name, values) in &geometry.attributes.strings {
+        push_string_list(py, &point, name, values)?;
+    }
+    for (name, values) in &geometry.attributes.dicts {
+        push_dict_list(py, &point, name, values)?;
+    }
+    for (name, values) in &geometry.attributes.string_arrays {
+        push_string_array_list(py, &point, name, values)?;
+    }
     attrs.set_item("point", point)?;
 
+    let prim_source = logical_prims.as_ref().unwrap_or(&geometry.prim_attributes);
+    let vertex_source = logical_vertices
+        .as_ref()
+        .unwrap_or(&geometry.vertex_attributes);
     for (owner, attributes) in [
-        ("prim", &geometry.prim_attributes),
-        ("vertex", &geometry.vertex_attributes),
+        ("prim", prim_source),
+        ("vertex", vertex_source),
         ("detail", &geometry.detail_attributes),
     ] {
         let table = PyDict::new(py);
@@ -612,6 +899,15 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
         for (name, values) in &attributes.vector_arrays {
             push_vector_array_list(py, &table, name, values)?;
         }
+        for (name, values) in &attributes.strings {
+            push_string_list(py, &table, name, values)?;
+        }
+        for (name, values) in &attributes.dicts {
+            push_dict_list(py, &table, name, values)?;
+        }
+        for (name, values) in &attributes.string_arrays {
+            push_string_array_list(py, &table, name, values)?;
+        }
         attrs.set_item(owner, table)?;
     }
     data.set_item("attrs", attrs)?;
@@ -623,6 +919,9 @@ enum Column {
     Vector(Vec<Vec3>),
     Array(Vec<Vec<f32>>),
     VectorArray(Vec<Vec<Vec3>>),
+    String(Vec<String>),
+    Dict(Vec<BTreeMap<String, serde_json::Value>>),
+    StringArray(Vec<Vec<String>>),
 }
 
 fn extract_vec3(value: &Bound<'_, PyAny>) -> PyResult<Vec3> {
@@ -681,8 +980,74 @@ fn read_column(value: &Bound<'_, PyAny>) -> PyResult<Column> {
                 Ok(Column::Array(read_float_rows(items)?))
             }
         }
+        "string" => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(item.extract::<String>()?);
+            }
+            Ok(Column::String(out))
+        }
+        "string_array" => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(item.extract::<Vec<String>>()?);
+            }
+            Ok(Column::StringArray(out))
+        }
+        "dict" => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let table = item.cast::<PyDict>()?;
+                let mut map = BTreeMap::new();
+                for (key, entry) in table.iter() {
+                    map.insert(key.extract::<String>()?, py_to_json(&entry)?);
+                }
+                out.push(map);
+            }
+            Ok(Column::Dict(out))
+        }
         _ => Ok(Column::Float(read_floats(items)?)),
     }
+}
+
+fn py_to_json(value: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+    if value.is_none() {
+        return Ok(serde_json::Value::Null);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(serde_json::Value::Bool(value.extract()?));
+    }
+    if let Ok(number) = value.extract::<i64>() {
+        return Ok(serde_json::Value::from(number));
+    }
+    if let Ok(number) = value.extract::<f64>() {
+        return Ok(serde_json::Value::from(number));
+    }
+    if let Ok(text) = value.extract::<String>() {
+        return Ok(serde_json::Value::String(text));
+    }
+    if let Ok(list) = value.cast::<PyList>() {
+        let mut out = Vec::with_capacity(list.len());
+        for item in list {
+            out.push(py_to_json(&item)?);
+        }
+        return Ok(serde_json::Value::Array(out));
+    }
+    if let Ok(tuple) = value.cast::<pyo3::types::PyTuple>() {
+        let mut out = Vec::with_capacity(tuple.len());
+        for item in tuple {
+            out.push(py_to_json(&item)?);
+        }
+        return Ok(serde_json::Value::Array(out));
+    }
+    if let Ok(table) = value.cast::<PyDict>() {
+        let mut out = serde_json::Map::new();
+        for (key, entry) in table.iter() {
+            out.insert(key.extract::<String>()?, py_to_json(&entry)?);
+        }
+        return Ok(serde_json::Value::Object(out));
+    }
+    Ok(serde_json::Value::Null)
 }
 
 fn read_floats(items: &Bound<'_, PyList>) -> PyResult<Vec<f32>> {
@@ -719,6 +1084,30 @@ fn geometry_from_py(
     if let Some(indices) = data.get_item("indices").map_err(|e| e.to_string())? {
         out.indices = indices.extract::<Vec<u32>>().map_err(|e| e.to_string())?;
     }
+    if let Some(prims) = data.get_item("prims").map_err(|e| e.to_string())? {
+        let items = prims.cast::<PyList>().map_err(|e| e.to_string())?;
+        let mut records = Vec::with_capacity(items.len());
+        for item in items {
+            let row = item.cast::<PyDict>().map_err(|e| e.to_string())?;
+            let kind: String = row
+                .get_item("kind")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "primitive record has no kind".to_string())?
+                .extract::<String>()
+                .map_err(|e| e.to_string())?;
+            let points: Vec<u32> = row
+                .get_item("points")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "primitive record has no points".to_string())?
+                .extract::<Vec<u32>>()
+                .map_err(|e| e.to_string())?;
+            records.push(TopologyPrim { kind, points });
+        }
+        out.topology = Some(Topology { prims: records });
+    } else {
+        out.topology = None;
+    }
+    let normals_missing = out.normals.len() != out.positions.len();
     out.colors.resize(out.positions.len(), Vec3::ONE);
     out.normals.resize(out.positions.len(), Vec3::Y);
     out.pscale.resize(out.positions.len(), 1.0);
@@ -754,6 +1143,15 @@ fn geometry_from_py(
                     Column::VectorArray(values) => {
                         out.attributes.vector_arrays.insert(name, values);
                     }
+                    Column::String(values) => {
+                        out.attributes.strings.insert(name, values);
+                    }
+                    Column::Dict(values) => {
+                        out.attributes.dicts.insert(name, values);
+                    }
+                    Column::StringArray(values) => {
+                        out.attributes.string_arrays.insert(name, values);
+                    }
                 },
                 "prim" => match column {
                     Column::Float(values) => {
@@ -767,6 +1165,15 @@ fn geometry_from_py(
                     }
                     Column::VectorArray(values) => {
                         out.prim_attributes.vector_arrays.insert(name, values);
+                    }
+                    Column::String(values) => {
+                        out.prim_attributes.strings.insert(name, values);
+                    }
+                    Column::Dict(values) => {
+                        out.prim_attributes.dicts.insert(name, values);
+                    }
+                    Column::StringArray(values) => {
+                        out.prim_attributes.string_arrays.insert(name, values);
                     }
                 },
                 "vertex" => match column {
@@ -782,6 +1189,15 @@ fn geometry_from_py(
                     Column::VectorArray(values) => {
                         out.vertex_attributes.vector_arrays.insert(name, values);
                     }
+                    Column::String(values) => {
+                        out.vertex_attributes.strings.insert(name, values);
+                    }
+                    Column::Dict(values) => {
+                        out.vertex_attributes.dicts.insert(name, values);
+                    }
+                    Column::StringArray(values) => {
+                        out.vertex_attributes.string_arrays.insert(name, values);
+                    }
                 },
                 "detail" => match column {
                     Column::Float(values) => {
@@ -796,10 +1212,22 @@ fn geometry_from_py(
                     Column::VectorArray(values) => {
                         out.detail_attributes.vector_arrays.insert(name, values);
                     }
+                    Column::String(values) => {
+                        out.detail_attributes.strings.insert(name, values);
+                    }
+                    Column::Dict(values) => {
+                        out.detail_attributes.dicts.insert(name, values);
+                    }
+                    Column::StringArray(values) => {
+                        out.detail_attributes.string_arrays.insert(name, values);
+                    }
                 },
                 _ => {}
             }
         }
+    }
+    if normals_missing && !out.positions.is_empty() {
+        out.compute_normals();
     }
     Ok(out)
 }

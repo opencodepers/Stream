@@ -1057,6 +1057,23 @@ fn read_custom(attributes: &Attributes, name: &str, index: usize) -> Result<Valu
             values.iter().copied().map(Value::Vec3).collect(),
         ));
     }
+    if let Some(value) = attributes.string(name, index) {
+        return Ok(Value::Str(value.to_string()));
+    }
+    if let Some(value) = attributes.dict(name, index) {
+        let mut object = serde_json::Map::new();
+        for (key, item) in value {
+            object.insert(key.clone(), item.clone());
+        }
+        return Ok(super::eval::json_to_value(&serde_json::Value::Object(
+            object,
+        )));
+    }
+    if let Some(values) = attributes.string_array(name, index) {
+        return Ok(Value::Array(
+            values.iter().cloned().map(Value::Str).collect(),
+        ));
+    }
     Err(format!("no attribute {name}"))
 }
 
@@ -1143,13 +1160,56 @@ fn write_custom_at(
         attributes.set_vector_array(name, count, index, row);
         return Ok(());
     }
+    if attributes.strings.contains_key(name) {
+        attributes.set_string(name, count, index, value.as_str()?.to_string());
+        return Ok(());
+    }
+    if attributes.dicts.contains_key(name) {
+        match value {
+            Value::Dict(entries) => {
+                let mut map = std::collections::BTreeMap::new();
+                for (key, item) in entries {
+                    map.insert(key.clone(), super::eval::value_to_json(item)?);
+                }
+                attributes.set_dict(name, count, index, map);
+            }
+            other => return Err(format!("expected a dict, found {}", other.type_name())),
+        }
+        return Ok(());
+    }
+    if attributes.string_arrays.contains_key(name) {
+        let values = value.as_array()?;
+        let mut row = Vec::with_capacity(values.len());
+        for item in values {
+            row.push(item.as_str()?.to_string());
+        }
+        attributes.set_string_array(name, count, index, row);
+        return Ok(());
+    }
     match value {
+        Value::Str(text) => {
+            attributes.set_string(name, count, index, text.clone());
+        }
+        Value::Dict(entries) => {
+            let mut map = std::collections::BTreeMap::new();
+            for (key, item) in entries {
+                map.insert(key.clone(), super::eval::value_to_json(item)?);
+            }
+            attributes.set_dict(name, count, index, map);
+        }
         Value::Array(items) if items.iter().any(|item| matches!(item, Value::Vec3(_))) => {
             let mut row = Vec::with_capacity(items.len());
             for item in items {
                 row.push(item.as_vec3()?);
             }
             attributes.set_vector_array(name, count, index, row);
+        }
+        Value::Array(items) if items.iter().all(|item| matches!(item, Value::Str(_))) => {
+            let mut row = Vec::with_capacity(items.len());
+            for item in items {
+                row.push(item.as_str()?.to_string());
+            }
+            attributes.set_string_array(name, count, index, row);
         }
         Value::Array(items) => {
             let mut row = Vec::with_capacity(items.len());

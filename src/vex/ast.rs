@@ -648,6 +648,18 @@ impl Parser {
                 let name = self.ident("an attribute or component")?;
                 value = Expr::Member(Box::new(value), name);
             } else if self.eat(&Tok::LBracket) {
+                // `@name[]` marks an array attribute. The whole array is the
+                // value here, so empty brackets do not change the expression.
+                if self.eat(&Tok::RBracket) {
+                    if !matches!(value, Expr::Attr(_)) {
+                        return Err(VexError::compile(
+                            "empty [] only follows an attribute name",
+                            self.peek().line,
+                            self.peek().column,
+                        ));
+                    }
+                    continue;
+                }
                 let index = self.expr()?;
                 self.expect(&Tok::RBracket, "]")?;
                 value = Expr::Index(Box::new(value), Box::new(index));

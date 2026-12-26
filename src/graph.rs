@@ -1618,6 +1618,36 @@ impl Graph {
         self.subnet_parts_mut(&parts)
     }
 
+    fn hom_node_id(&self, path: &str) -> Option<NodeId> {
+        let (parent, title) = Self::split_hom_path(path)?;
+        let mut graph = self;
+        let trimmed = parent.trim_end_matches('/');
+        if trimmed != "/obj" {
+            let rest = trimmed.strip_prefix("/obj/")?;
+            for part in rest.split('/').filter(|part| !part.is_empty()) {
+                let id = graph.g.node_indices().find(|id| {
+                    graph
+                        .g
+                        .node_weight(*id)
+                        .is_some_and(|node| node.title == part)
+                })?;
+                graph = graph.g.node_weight(id)?.subnet.as_deref()?;
+            }
+        }
+        graph.g.node_indices().find(|id| {
+            graph
+                .g
+                .node_weight(*id)
+                .is_some_and(|node| node.title == title)
+        })
+    }
+
+    /// Evaluate a node addressed by a HOM path and return a geometry snapshot.
+    pub fn hom_geometry(&mut self, path: &str) -> Option<Geometry> {
+        let id = self.hom_node_id(path)?;
+        self.evaluate_node(id).map(|geometry| (*geometry).clone())
+    }
+
     fn hom_node(&self, path: &str) -> Option<&Node> {
         let (parent, title) = Self::split_hom_path(path)?;
         let mut graph = self;

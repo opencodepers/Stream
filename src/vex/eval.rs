@@ -1,7 +1,7 @@
 //! The interpreter. One `Interp` runs every element of a geometry stream and
 //! keeps the input immutable so `point()` still sees the original geometry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -27,6 +27,9 @@ pub(super) enum AttrKind {
     Vec,
     Array,
     VecArray,
+    Str,
+    Dict,
+    StrArray,
     Missing,
 }
 
@@ -900,7 +903,26 @@ fn bind_names(names: &[String], out: &Geometry, mode: RunMode) -> Vec<Binding> {
         .collect()
 }
 
-fn bind_name(name: &str, out: &Geometry, mode: RunMode) -> Binding {
+fn bind_name(raw_name: &str, out: &Geometry, mode: RunMode) -> Binding {
+    let (prefix, name) = match raw_name.split_once('@') {
+        Some((prefix, name)) => (Some(prefix), name),
+        None => (None, raw_name),
+    };
+    if let Some(prefix) = prefix {
+        let kind = match prefix {
+            "s" | "string" => Some(AttrKind::Str),
+            "d" | "dict" => Some(AttrKind::Dict),
+            "s[]" | "string[]" => Some(AttrKind::StrArray),
+            "f" | "float" | "i" | "int" | "p" | "n" | "u" | "e" => Some(AttrKind::Float),
+            "v" | "vector" => Some(AttrKind::Vec),
+            "f[]" | "float[]" | "i[]" | "int[]" => Some(AttrKind::Array),
+            "v[]" | "vector[]" => Some(AttrKind::VecArray),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Binding::Custom(class_for(mode), name.to_string(), kind);
+        }
+    }
     match name {
         "P" => match mode {
             RunMode::Points | RunMode::Vertices => Binding::P,
@@ -992,8 +1014,72 @@ fn typed_attr(out: &Geometry, class: Class, name: &str) -> AttrKind {
         AttrKind::Array
     } else if attributes.vector_arrays.contains_key(name) {
         AttrKind::VecArray
+    } else if attributes.strings.contains_key(name) {
+        AttrKind::Str
+    } else if attributes.dicts.contains_key(name) {
+        AttrKind::Dict
+    } else if attributes.string_arrays.contains_key(name) {
+        AttrKind::StrArray
     } else {
         AttrKind::Missing
+    }
+}
+
+/// Convert a VEX value to JSON for a dictionary attribute column.
+pub(super) fn value_to_json(value: &Value) -> Result<serde_json::Value, String> {
+    Ok(match value {
+        Value::Int(value) => serde_json::Value::from(*value),
+        Value::Float(value) => serde_json::Value::from(*value),
+        Value::Str(value) => serde_json::Value::from(value.clone()),
+        Value::Vec2(value) => serde_json::json!([value.x, value.y]),
+        Value::Vec3(value) => serde_json::json!([value.x, value.y, value.z]),
+        Value::Vec4(value) => serde_json::json!([value.x, value.y, value.z, value.w]),
+        Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(value_to_json)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Value::Dict(entries) => {
+            let mut object = serde_json::Map::new();
+            for (key, item) in entries {
+                object.insert(key.clone(), value_to_json(item)?);
+            }
+            serde_json::Value::Object(object)
+        }
+        Value::Struct(_, fields) => {
+            let mut object = serde_json::Map::new();
+            for (key, item) in fields {
+                object.insert(key.clone(), value_to_json(item)?);
+            }
+            serde_json::Value::Object(object)
+        }
+        other => {
+            return Err(format!(
+                "cannot store a {} in a dict attribute",
+                other.type_name()
+            ));
+        }
+    })
+}
+
+/// Convert a JSON dictionary attribute value back to a VEX value.
+pub(super) fn json_to_value(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Int(0),
+        serde_json::Value::Bool(value) => Value::Int(i64::from(*value)),
+        serde_json::Value::Number(number) => match number.as_i64() {
+            Some(value) => Value::Int(value),
+            None => Value::Float(number.as_f64().unwrap_or(0.0)),
+        },
+        serde_json::Value::String(value) => Value::Str(value.clone()),
+        serde_json::Value::Array(items) => Value::Array(items.iter().map(json_to_value).collect()),
+        serde_json::Value::Object(entries) => Value::Dict(
+            entries
+                .iter()
+                .map(|(key, item)| (key.clone(), json_to_value(item)))
+                .collect(),
+        ),
     }
 }
 
@@ -1423,6 +1509,12 @@ impl<'a> Interp<'a> {
                 .cloned()
                 .ok_or_else(|| self.rt(format!("this struct has no field {name}")));
         }
+        if let Value::Dict(entries) = value {
+            return entries
+                .get(name)
+                .cloned()
+                .ok_or_else(|| self.rt(format!("this dict has no key {name:?}")));
+        }
         if let Some(rest) = name.strip_prefix('m') {
             let bytes = rest.as_bytes();
             if bytes.len() == 2 && bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit() {
@@ -1658,6 +1750,25 @@ impl<'a> Interp<'a> {
                 .vector_array(name, element)
                 .map(|values| Value::Array(values.iter().copied().map(Value::Vec3).collect()))
                 .ok_or_else(missing),
+            AttrKind::Str => attributes
+                .string(name, element)
+                .map(|value| Value::Str(value.to_string()))
+                .ok_or_else(missing),
+            AttrKind::Dict => attributes
+                .dict(name, element)
+                .map(|value| {
+                    Value::Dict(
+                        value
+                            .iter()
+                            .map(|(key, item)| (key.clone(), json_to_value(item)))
+                            .collect(),
+                    )
+                })
+                .ok_or_else(missing),
+            AttrKind::StrArray => attributes
+                .string_array(name, element)
+                .map(|values| Value::Array(values.iter().cloned().map(Value::Str).collect()))
+                .ok_or_else(missing),
             AttrKind::Missing => Err(self.rt(format!(
                 "no {class_name} attribute {name}",
                 class_name = class_name(class)
@@ -1800,6 +1911,9 @@ impl<'a> Interp<'a> {
             Vec(Vec3),
             Array(Vec<f32>),
             VecArray(Vec<Vec3>),
+            Str(String),
+            Dict(BTreeMap<String, serde_json::Value>),
+            StrArray(Vec<String>),
         }
         let prepared = match kind {
             AttrKind::Float => {
@@ -1822,6 +1936,50 @@ impl<'a> Interp<'a> {
                 }
                 Prepared::VecArray(row)
             }
+            AttrKind::Str => Prepared::Str(
+                value
+                    .as_str()
+                    .map_err(|message| self.rt(message))?
+                    .to_string(),
+            ),
+            AttrKind::Dict => match value {
+                Value::Dict(entries) => {
+                    let mut map = BTreeMap::new();
+                    for (key, item) in entries {
+                        map.insert(
+                            key,
+                            value_to_json(&item).map_err(|message| self.rt(message))?,
+                        );
+                    }
+                    Prepared::Dict(map)
+                }
+                other => {
+                    return Err(self.rt(format!(
+                        "dict attribute needs a dict, found {}",
+                        other.type_name()
+                    )));
+                }
+            },
+            AttrKind::StrArray => match value {
+                Value::Array(items) => {
+                    let mut row = Vec::with_capacity(items.len());
+                    for item in items {
+                        row.push(
+                            item.as_str()
+                                .map_err(|message| self.rt(message))?
+                                .to_string(),
+                        );
+                    }
+                    Prepared::StrArray(row)
+                }
+                Value::Str(text) => Prepared::StrArray(vec![text]),
+                other => {
+                    return Err(self.rt(format!(
+                        "string array attribute needs strings, found {}",
+                        other.type_name()
+                    )));
+                }
+            },
             AttrKind::Missing => match &value {
                 Value::Array(items) if items.iter().any(|item| matches!(item, Value::Vec3(_))) => {
                     let mut row = Vec::with_capacity(items.len());
@@ -1830,7 +1988,7 @@ impl<'a> Interp<'a> {
                     }
                     Prepared::VecArray(row)
                 }
-                Value::Array(items) => {
+                Value::Array(items) if !items.iter().all(|item| matches!(item, Value::Str(_))) => {
                     let mut row = Vec::with_capacity(items.len());
                     for item in items {
                         row.push(item.as_f64().map_err(|message| self.rt(message))? as f32);
@@ -1839,6 +1997,28 @@ impl<'a> Interp<'a> {
                 }
                 Value::Vec3(vector) => Prepared::Vec(*vector),
                 Value::Vec2(vector) => Prepared::Vec(Vec3::new(vector.x, vector.y, 0.0)),
+                Value::Str(text) => Prepared::Str(text.clone()),
+                Value::Dict(entries) => {
+                    let mut map = BTreeMap::new();
+                    for (key, item) in entries {
+                        map.insert(
+                            key.clone(),
+                            value_to_json(item).map_err(|message| self.rt(message))?,
+                        );
+                    }
+                    Prepared::Dict(map)
+                }
+                Value::Array(items) if items.iter().all(|item| matches!(item, Value::Str(_))) => {
+                    let mut row = Vec::with_capacity(items.len());
+                    for item in items {
+                        row.push(
+                            item.as_str()
+                                .map_err(|message| self.rt(message))?
+                                .to_string(),
+                        );
+                    }
+                    Prepared::StrArray(row)
+                }
                 other => {
                     Prepared::Float(other.as_f64().map_err(|message| self.rt(message))? as f32)
                 }
@@ -1854,6 +2034,9 @@ impl<'a> Interp<'a> {
             }
             Prepared::Array(row) => attributes.set_array(name, count, element, row),
             Prepared::VecArray(row) => attributes.set_vector_array(name, count, element, row),
+            Prepared::Str(value) => attributes.set_string(name, count, element, value),
+            Prepared::Dict(value) => attributes.set_dict(name, count, element, value),
+            Prepared::StrArray(value) => attributes.set_string_array(name, count, element, value),
         }
         Ok(())
     }

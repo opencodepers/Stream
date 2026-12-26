@@ -330,7 +330,13 @@ def _kind_name(kind):
 def _value_type(default):
     if isinstance(default, (Vector2, Vector3)):
         return "vector"
+    if isinstance(default, dict):
+        return "dict"
+    if isinstance(default, str):
+        return "string"
     if isinstance(default, tuple) or isinstance(default, list):
+        if default and all(isinstance(item, str) for item in default):
+            return "string_array"
         if len(default) == 3 and all(isinstance(item, (int, float)) for item in default):
             return "vector"
         return "array"
@@ -344,6 +350,8 @@ def _copy_value(value):
         return [value.x, value.y, value.z]
     if isinstance(value, Vector2):
         return [value.x, value.y, 0.0]
+    if isinstance(value, dict):
+        return {str(key): _copy_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_copy_value(item) for item in value]
     return value
@@ -433,6 +441,50 @@ class Point:
         raise OperationError("hou.Point.%s is not implemented" % name)
 
 
+class Vertex:
+    __slots__ = ("_geo", "_index")
+
+    def __init__(self, geometry, index):
+        self._geo = geometry
+        self._index = index
+
+    def number(self):
+        return self._index
+
+    def linearNumber(self):
+        return self._index
+
+    def _prim_number(self):
+        return self._geo._vertex_prim(self._index)
+
+    def _point_number(self):
+        return self._geo._vertex_point(self._index)
+
+    def prim(self):
+        return Prim(self._geo, self._geo._vertex_prim(self._index))
+
+    def point(self):
+        return Point(self._geo, self._geo._vertex_point(self._index))
+
+    def position(self):
+        return self.point().position()
+
+    def setPosition(self, position):
+        self.point().setPosition(position)
+
+    def attribValue(self, name):
+        return self._geo._vertex_value(self._index, name)
+
+    def setAttribValue(self, name, value):
+        self._geo._set_vertex_value(self._index, name, value)
+
+    def geometry(self):
+        return self._geo
+
+    def __getattr__(self, name):
+        raise OperationError("hou.Vertex.%s is not implemented" % name)
+
+
 class Prim:
     __slots__ = ("_geo", "_index")
 
@@ -443,12 +495,48 @@ class Prim:
     def number(self):
         return self._index
 
+    def _point_numbers(self):
+        return self._geo._prims[self._index]["points"]
+
     def points(self):
-        base = self._index * 3
-        return tuple(Point(self._geo, self._geo._indices[base + offset]) for offset in range(3))
+        return tuple(Point(self._geo, index) for index in self._point_numbers())
 
     def vertices(self):
-        return self.points()
+        base = self._geo._vertex_base(self._index)
+        return tuple(
+            Vertex(self._geo, base + offset)
+            for offset in range(len(self._point_numbers()))
+        )
+
+    def numVertices(self):
+        return len(self._point_numbers())
+
+    def isPolygon(self):
+        return self._geo._prims[self._index]["kind"] in ("polygon", "poly")
+
+    def isPolyline(self):
+        return self._geo._prims[self._index]["kind"] == "polyline"
+
+    def addVertex(self, point):
+        index = self._geo._point_index(point)
+        self._geo._prims[self._index]["points"].append(index)
+        self._geo._sync_vertex_attrs()
+        return None
+
+    def setVertex(self, vertex, point):
+        vertex = int(vertex)
+        index = self._geo._point_index(point)
+        points = self._geo._prims[self._index]["points"]
+        if vertex < 0 or vertex > len(points):
+            raise OperationError(
+                "primitive %d has no vertex %d" % (self._index, vertex)
+            )
+        if vertex == len(points):
+            points.append(index)
+        else:
+            points[vertex] = index
+        self._geo._sync_vertex_attrs()
+        return None
 
     def position(self):
         points = self.points()
@@ -477,7 +565,24 @@ class Prim:
 class Geometry:
     def __init__(self, data):
         self._positions = [list(value) for value in data.get("positions", [])]
-        self._indices = list(data.get("indices", []))
+        self._prims = []
+        if "prims" in data:
+            for record in data.get("prims", []):
+                self._prims.append(
+                    {
+                        "kind": str(record.get("kind", "polygon")),
+                        "points": [int(index) for index in record.get("points", [])],
+                    }
+                )
+        else:
+            indices = list(data.get("indices", []))
+            for base in range(0, len(indices) - 2, 3):
+                self._prims.append(
+                    {
+                        "kind": "polygon",
+                        "points": [int(indices[base]), int(indices[base + 1]), int(indices[base + 2])],
+                    }
+                )
         self._attrs = {"point": {}, "prim": {}, "vertex": {}, "detail": {}}
         for owner, table in data.get("attrs", {}).items():
             for name, column in table.items():
@@ -492,19 +597,47 @@ class Geometry:
         if owner == "point":
             return len(self._positions)
         if owner == "prim":
-            return len(self._indices) // 3
+            return len(self._prims)
         if owner == "vertex":
-            return len(self._indices)
+            return sum(len(prim["points"]) for prim in self._prims)
         return 1
 
     def _default(self, kind):
         if kind == "vector":
             return [0.0, 0.0, 0.0]
-        if kind == "array":
+        if kind in ("array", "string_array"):
             return []
+        if kind == "dict":
+            return {}
+        if kind == "string":
+            return ""
         if kind == "int":
             return 0
         return 0.0
+
+    def _sync_prim_attrs(self):
+        count = len(self._prims)
+        for column in self._attrs["prim"].values():
+            values = column["values"]
+            while len(values) < count:
+                values.append(self._default(column["kind"]))
+            del values[count:]
+
+    def _sync_vertex_attrs(self):
+        count = self._count("vertex")
+        for column in self._attrs["vertex"].values():
+            values = column["values"]
+            while len(values) < count:
+                values.append(self._default(column["kind"]))
+            del values[count:]
+
+    def _sync_point_attrs(self):
+        count = len(self._positions)
+        for column in self._attrs["point"].values():
+            values = column["values"]
+            while len(values) < count:
+                values.append(self._default(column["kind"]))
+            del values[count:]
 
     def addAttrib(self, kind, name, default=0.0, transform_as_normal=False):
         owner = _kind_name(kind)
@@ -524,14 +657,14 @@ class Geometry:
         result = []
         if owner == "point":
             result.append(Attrib("P", "vector", 3))
-    # Houdini exposes the built-in point attributes too.
-        if owner == "point":
+            # Houdini exposes the built-in point attributes too.
             for name, special in (("Cd", "vector"), ("N", "vector"), ("pscale", "float")):
                 if name not in self._attrs[owner]:
                     result.append(Attrib(name, special, 3 if special == "vector" else 1))
         for name, column in self._attrs[owner].items():
-            size = 3 if column["kind"] == "vector" else 1
-            result.append(Attrib(name, column["kind"], size))
+            kind = column["kind"]
+            size = 3 if kind == "vector" else 1
+            result.append(Attrib(name, kind, size))
         return tuple(result)
 
     def pointAttribs(self, kind=None):
@@ -572,11 +705,18 @@ class Geometry:
                 "no %s attribute named %s; call geo.addAttrib() first" % (owner, name)
             )
         column = self._attrs[owner][name]
-        if column["kind"] == "vector":
+        kind = column["kind"]
+        if kind == "vector":
             values = _vector3(value)
-        elif column["kind"] == "array":
+        elif kind in ("array", "string_array"):
             values = [_copy_value(item) for item in value]
-        elif column["kind"] == "int":
+        elif kind == "dict":
+            if not isinstance(value, dict):
+                raise OperationError("dict attribute needs a dict value")
+            values = _copy_value(value)
+        elif kind == "string":
+            values = str(value)
+        elif kind == "int":
             values = int(value)
         else:
             values = float(value)
@@ -594,13 +734,51 @@ class Geometry:
     def _set_prim_value(self, index, name, value):
         self._set("prim", index, name, value)
 
+    def _vertex_value(self, index, name):
+        return self._get("vertex", index, name)
+
+    def _set_vertex_value(self, index, name, value):
+        self._set("vertex", index, name, value)
+
     # ---- topology -----------------------------------------------------------
+
+    def _vertex_base(self, prim_index):
+        return sum(len(self._prims[index]["points"]) for index in range(prim_index))
+
+    def _vertex_prim(self, vertex_index):
+        base = 0
+        for prim_index, prim in enumerate(self._prims):
+            count = len(prim["points"])
+            if vertex_index < base + count:
+                return prim_index
+            base += count
+        raise OperationError("no vertex %d" % vertex_index)
+
+    def _vertex_point(self, vertex_index):
+        base = 0
+        for prim in self._prims:
+            count = len(prim["points"])
+            if vertex_index < base + count:
+                return prim["points"][vertex_index - base]
+            base += count
+        raise OperationError("no vertex %d" % vertex_index)
+
+    def _point_index(self, point):
+        if isinstance(point, Point):
+            index = point.number()
+        elif isinstance(point, int) and not isinstance(point, bool):
+            index = point
+        else:
+            raise OperationError("expected a Point or a point number")
+        if index < 0 or index >= len(self._positions):
+            raise OperationError("no point %d" % index)
+        return index
 
     def points(self):
         return tuple(Point(self, index) for index in range(len(self._positions)))
 
     def prims(self):
-        return tuple(Prim(self, index) for index in range(len(self._indices) // 3))
+        return tuple(Prim(self, index) for index in range(len(self._prims)))
 
     def createPoint(self):
         self._positions.append([0.0, 0.0, 0.0])
@@ -614,11 +792,97 @@ class Geometry:
             column["values"].append(_copy_value(self._default(column["kind"])))
         return Point(self, len(self._positions) - 1)
 
+    def createPoints(self, points):
+        return tuple(self.addPoint(position) for position in points)
+
+    def _new_prim(self, kind, points=None):
+        prim = {"kind": kind, "points": []}
+        self._prims.append(prim)
+        self._sync_prim_attrs()
+        result = Prim(self, len(self._prims) - 1)
+        if points is not None:
+            for point in points:
+                prim["points"].append(self._point_index(point))
+            self._sync_vertex_attrs()
+        return result
+
+    def createPolygon(self, points=None):
+        return self._new_prim("polygon", points)
+
+    def createPoly(self, points=None, as_curve=False):
+        if as_curve:
+            return self.createPolyline(points)
+        return self.createPolygon(points)
+
+    def createPolyline(self, points=None):
+        return self._new_prim("polyline", points)
+
+    def createBox(self, size=(1.0, 1.0, 1.0), center=(0.0, 0.0, 0.0)):
+        if isinstance(size, (int, float)):
+            size = (float(size), float(size), float(size))
+        sx, sy, sz = _vector3(size)
+        cx, cy, cz = _vector3(center)
+        hx, hy, hz = sx * 0.5, sy * 0.5, sz * 0.5
+        corners = [
+            (-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
+            (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz),
+        ]
+        points = self.createPoints([(x + cx, y + cy, z + cz) for x, y, z in corners])
+        faces = [
+            (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+            (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7),
+        ]
+        prims = tuple(self.createPolygon([points[index] for index in face]) for face in faces)
+        return points, prims
+
+    def createSphere(self, radius=1.0, center=(0.0, 0.0, 0.0), rows=13, cols=24):
+        radius = float(radius)
+        rows = max(2, int(rows))
+        cols = max(3, int(cols))
+        cx, cy, cz = _vector3(center)
+        points = [self.addPoint((cx, cy + radius, cz))]
+        for row in range(1, rows):
+            theta = math.pi * row / rows
+            ring = radius * math.sin(theta)
+            y = cy + radius * math.cos(theta)
+            for col in range(cols):
+                phi = 2.0 * math.pi * col / cols
+                points.append(self.addPoint((cx + ring * math.cos(phi), y, cz + ring * math.sin(phi))))
+        south = self.addPoint((cx, cy - radius, cz))
+
+        def ring_point(row, col):
+            # row 1 is the first ring below the north pole.
+            return points[1 + (row - 1) * cols + (col % cols)]
+
+        prims = []
+        for col in range(cols):
+            prims.append(self.createPolygon([points[0], ring_point(1, col + 1), ring_point(1, col)]))
+        for row in range(1, rows - 1):
+            for col in range(cols):
+                prims.append(
+                    self.createPolygon(
+                        [
+                            ring_point(row, col),
+                            ring_point(row, col + 1),
+                            ring_point(row + 1, col + 1),
+                            ring_point(row + 1, col),
+                        ]
+                    )
+                )
+        for col in range(cols):
+            prims.append(
+                self.createPolygon([south, ring_point(rows - 1, col), ring_point(rows - 1, col + 1)])
+            )
+        return tuple(points), tuple(prims)
+
     def numPoints(self):
         return len(self._positions)
 
     def numPrims(self):
-        return len(self._indices) // 3
+        return len(self._prims)
+
+    def numVertices(self):
+        return self._count("vertex")
 
     def pointFloatAttribValues(self, name):
         if name == "P":
@@ -640,17 +904,65 @@ class Geometry:
             return [int(item) for value in column["values"] for item in value]
         return [int(value) for value in column["values"]]
 
+    def _triangulation(self):
+        indices = []
+        prim_tri_counts = []
+        vertex_corner_map = []
+        vertex_base = 0
+        for prim in self._prims:
+            points = prim["points"]
+            count = len(points)
+            tris = 0
+            if prim["kind"] != "polyline" and count >= 3:
+                tris = count - 2
+                for index in range(1, count - 1):
+                    indices.extend([points[0], points[index], points[index + 1]])
+                    vertex_corner_map.extend(
+                        [vertex_base, vertex_base + index, vertex_base + index + 1]
+                    )
+            prim_tri_counts.append(tris)
+            vertex_base += count
+        return indices, prim_tri_counts, vertex_corner_map
+
     def _data(self):
+        indices, prim_tri_counts, vertex_corner_map = self._triangulation()
+        attrs = {}
+        for owner, table in self._attrs.items():
+            out = {}
+            for name, column in table.items():
+                values = column["values"]
+                if owner == "prim":
+                    expanded = []
+                    for row_index, value in enumerate(values):
+                        count = prim_tri_counts[row_index] if row_index < len(prim_tri_counts) else 0
+                        for _ in range(count):
+                            expanded.append(_copy_value(value))
+                    values = expanded
+                elif owner == "vertex":
+                    values = [
+                        _copy_value(values[index]) if index < len(values) else self._default(column["kind"])
+                        for index in vertex_corner_map
+                    ]
+                else:
+                    values = [_copy_value(value) for value in values]
+                kind = column["kind"]
+                if kind == "array" and any(
+                    isinstance(item, str)
+                    for value in values
+                    if isinstance(value, list)
+                    for item in value
+                ):
+                    kind = "string_array"
+                out[name] = {"kind": kind, "values": values}
+            attrs[owner] = out
         return {
             "positions": [list(position) for position in self._positions],
-            "indices": list(self._indices),
-            "attrs": {
-                owner: {
-                    name: {"kind": column["kind"], "values": [_copy_value(value) for value in column["values"]]}
-                    for name, column in table.items()
-                }
-                for owner, table in self._attrs.items()
-            },
+            "indices": indices,
+            "prims": [
+                {"kind": prim["kind"], "points": list(prim["points"])}
+                for prim in self._prims
+            ],
+            "attrs": attrs,
         }
 
     def __getattr__(self, name):
@@ -775,10 +1087,30 @@ class Node:
         return self.type()
 
     def geometry(self):
-        if self._path != _pwd:
-            raise OperationError(
-                "geometry() is only available on the node that is cooking (%s)" % _pwd
+        global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
+        if self._path == _pwd and _geometry is not None:
+            return _geometry
+        bridge = globals().get("_hom_geometry")
+        if bridge is not None:
+            saved = (
+                _nodes,
+                _pwd,
+                _geometry,
+                _frame,
+                _start,
+                _end,
+                _dirty,
+                _frame_dirty,
+                _ops,
             )
+            try:
+                data = bridge(self._path)
+            finally:
+                _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops = saved
+            if data is not None:
+                return Geometry(data)
+        if self._path != _pwd:
+            return None
         return _geometry
 
     def parm(self, name):
@@ -1197,7 +1529,10 @@ def _begin(state):
     global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
     _nodes = state.get("nodes", {})
     _pwd = state.get("pwd", "/obj/python1")
-    _geometry = Geometry(state.get("geometry", {}))
+    if "geometry" in state:
+        _geometry = Geometry(state.get("geometry", {}))
+    else:
+        _geometry = None
     _frame = float(state.get("frame", 1.0))
     _start = float(state.get("start", 1.0))
     _end = float(state.get("end", 120.0))
@@ -1223,15 +1558,56 @@ def _finish():
 
 
 def _run_sop(script, state):
+    global _geometry
     _begin(state)
-    namespace = {"hou": sys.modules[__name__], "__name__": "__main__"}
+    run_over = str(state.get("run_over", "detail")).lower()
+    iterations = max(1, int(state.get("iterations", 1)))
+    merge = bool(state.get("merge", True))
+    base_data = state.get("geometry", {})
+    code = compile(script, "<Python SOP>", "exec")
+
+    def execute(prim=None, pt=None, vtx=None, num=None):
+        namespace = {
+            "hou": sys.modules[__name__],
+            "__name__": "__main__",
+            "geo": _geometry,
+            "prim": prim,
+            "pt": pt,
+            "vtx": vtx,
+            "num": num,
+            "nprims": _geometry.numPrims(),
+            "npoints": _geometry.numPoints(),
+        }
+        exec(code, namespace)
+
     try:
-        exec(compile(script, "<Python SOP>", "exec"), namespace)
+        if run_over == "numbers":
+            for number in range(iterations):
+                if number > 0 and not merge:
+                    _geometry = Geometry(base_data)
+                execute(num=number)
+        else:
+            for iteration in range(iterations):
+                if iteration > 0 and not merge:
+                    _geometry = Geometry(base_data)
+                if run_over == "points":
+                    count = _geometry.numPoints()
+                    for index in range(count):
+                        execute(pt=Point(_geometry, index))
+                elif run_over == "primitives":
+                    count = _geometry.numPrims()
+                    for index in range(count):
+                        execute(prim=Prim(_geometry, index))
+                elif run_over == "vertices":
+                    count = _geometry.numVertices()
+                    for index in range(count):
+                        execute(vtx=Vertex(_geometry, index))
+                else:
+                    execute()
         return ("ok", _finish())
     except Exception:
         return ("error", traceback.format_exc())
     finally:
-        global _geometry
         _geometry = None
 
 

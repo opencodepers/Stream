@@ -4,7 +4,7 @@ Stream embeds CPython with pyo3. There is no separate `python.exe` process; the
 interpreter lives in the app. A small `hou` module makes simple Houdini scripts
 run unchanged.
 
-Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (48 scripts) and `tests/hython.rs`.
+Source: `src/python.rs`, `src/hou.py`. Tests: `tests/python/` (48 scripts), `tests/hython.rs` and `tests/python_geometry.rs`.
 
 ## Python version
 
@@ -80,19 +80,107 @@ value with its third component zero.
 
 ### Geometry
 
+A Python SOP can build topology from scratch. `hou.Geometry` keeps the logical
+polygons and polylines, and the renderer receives a triangulated copy.
+
 | Call | Behaviour |
 | --- | --- |
-| `geo.points()`, `geo.prims()` | point and triangle wrappers |
+| `geo.points()`, `geo.prims()` | point and primitive wrappers |
+| `geo.numPoints()`, `.numPrims()`, `.numVertices()` | counts |
+| `geo.createPoints([(x, y, z), …])` | append points and return `hou.Point` objects |
+| `geo.createPoint()`, `.addPoint(position)` | append one point |
+| `geo.createPolygon(points)`, `.createPoly(points)` | create a polygon primitive, optionally with its points |
+| `geo.createPolyline(points)` | create a polyline primitive |
+| `geo.createBox(size, center)` | append an 8-point, 6-quad box; returns `(points, prims)` |
+| `geo.createSphere(radius, center, rows, cols)` | append a sphere mesh; returns `(points, prims)` |
+| `point.position()`, `.setPosition(p)`, `.number()` | point access |
+| `point.attribValue(name)`, `.setAttribValue(name, value)` | point attributes |
+| `prim.points()`, `.vertices()`, `.numVertices()`, `.position()` | primitive access |
+| `prim.setVertex(i, point)`, `.addVertex(point)` | edit primitive topology |
+| `prim.attribValue(name)`, `.setAttribValue(name, value)` | primitive attributes |
+| `vtx.number()`, `.point()`, `.prim()`, `.position()`, `.setPosition(p)` | vertex access |
+| `vtx.attribValue(name)`, `.setAttribValue(name, value)` | vertex attributes |
 | `geo.pointAttribs()`, `.primAttribs()`, `.vertexAttribs()`, `.detailAttribs()` | attribute objects |
-| `point.position()`, `.setPosition(p)` | point position |
-| `point.attribValue(name)`, `.setAttribValue(name, value)` | any point attribute |
-| `prim.points()`, `.position()`, `.attribValue()`, `.setAttribValue()` | primitive access |
-| `geo.createPoint()` | append a point |
-| `geo.addAttrib(kind, name, default)` | create a float, int, vector or array attribute |
+| `geo.addAttrib(kind, name, default)` | create an attribute on point, vertex, prim or detail |
 
 `hou.attribType.Point`, `.Prim`, `.Vertex` and `.Detail` select the class.
-`Cd`, `N`, `pscale` and `P` work like attributes. Reading an attribute before
-`addAttrib` raises; it is not a silent zero.
+The attribute type comes from the default value: a float, int, `hou.Vector3` /
+`hou.Vector2`, list of floats, string, dict, or list of strings. `Cd`, `N`,
+`pscale` and `P` work like attributes. Reading an attribute before `addAttrib`
+raises; it is not a silent zero. String, dict and string-array values work on
+points, vertices and primitives and save to scene JSON. In VEX read and write
+them as `s@label`, `d@info`, `s[]@tags`, and read dict keys as `d@info.word`.
+
+### Worked example: build a triangle and a box from scratch
+
+Put this script in a Python SOP with no input:
+
+```python
+import hou
+
+geo = hou.pwd().geometry()
+
+# Triangle in the XY plane, built from three points and one polygon.
+tri = geo.createPoints([(-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.5, 0.0)])
+geo.createPolygon(tri)
+
+# Box above it: createBox returns its 8 points and 6 quad primitives.
+box_points, box_prims = geo.createBox((1.2, 1.2, 1.2), (0.0, 3.0, 0.0))
+
+assert geo.numPoints() == 11
+assert geo.numPrims() == 7
+assert len(box_points) == 8 and len(box_prims) == 6
+```
+
+The node output has 11 points and 7 logical primitives. For rendering and the
+other SOPs it triangulates to 3 + 12 triangles. Run it headlessly with
+`stream cook scene.json` and open the scene in the app to see the mesh.
+
+### Worked example: move every point by its index with a point-run Python SOP
+
+Connect the triangle from above to a second Python SOP, set **Run over** to
+**Points**, **Number of iterations** to 1 and **Merge** on, then use:
+
+```python
+p = pt.position()
+pt.setPosition((p[0], p[1] + 0.1 * pt.number(), p[2]))
+```
+
+The script runs once per point. `pt` is the current `hou.Point`, `npoints` and
+`nprims` are available, and `pt.number()` is the point index, so the three
+triangle points rise by 0.0, 0.1 and 0.2. **Primitives** binds `prim`,
+**Vertices** binds `vtx` (use `vtx.point()` for its point), **Detail** runs
+once, and **Numbers** binds `num` to `0 … iterations - 1`. With **Merge** off,
+the geometry resets to the input before each pass or iteration; with it on,
+edits accumulate. Detail with one iteration and Merge on is the default, so
+older scenes keep their behaviour.
+
+### Worked example: write a string attribute and read it back
+
+```python
+import hou
+
+geo = hou.pwd().geometry()
+geo.addAttrib(hou.attribType.Point, "label", "")
+geo.addAttrib(hou.attribType.Point, "info", {})
+geo.addAttrib(hou.attribType.Point, "tags", [])
+
+for index, point in enumerate(geo.points()):
+    point.setAttribValue("label", "crest" if index == 0 else "slope")
+    point.setAttribValue("info", {"row": index, "side": "left"})
+    point.setAttribValue("tags", ["terrain", "part_%d" % index])
+
+first = geo.points()[0]
+assert first.attribValue("label") == "crest"
+assert first.attribValue("info")["row"] == 0
+assert first.attribValue("tags") == ["terrain", "part_0"]
+```
+
+The values survive `hou.hipFile.save` and a later load, and a downstream
+Attribute Wrangle reads and writes them as `s@label`, `d@info`,
+`d@info.row` and `s[]@tags`. Point, vertex and primitive attributes all use the
+same three types, and the saved geometry JSON keeps the fields typed as
+strings, dicts and string arrays.
 
 ### Frame and playbar
 
@@ -151,20 +239,26 @@ show the app after opening the file hython saved.
 
 ## Python SOP
 
-Create a **Python** SOP. The script runs once, not once per point, and edits
-the input geometry itself. Use a loop over `geo.points()` for per-point work,
-like a wrangle that runs over points:
+A **Python** SOP edits its input geometry, or builds geometry from scratch when
+it has no input. By default the script runs once over the whole geometry
+(`Run over = Detail`, one iteration, **Merge** on), so existing detail scripts
+keep their behaviour. The **Run over** choices are **Detail**, **Primitives**,
+**Points**, **Vertices** and **Numbers**. Each run gets `geo` and the counts
+`npoints` and `nprims`, plus the current `pt`, `prim`, `vtx` or `num`.
+**Number of iterations** repeats the pass; with **Merge** off, the geometry
+resets to the input before each pass or iteration. **Numbers** runs `num` from
+0 to iterations - 1.
 
-```python
-import hou
+The geometry shots show a Python SOP that builds a wavy 9 x 9 quad mesh
+from scratch, followed by a point-run Python SOP that lifts every point by its
+index. The selected node shows **Run over** set to **Points**:
 
-geo = hou.pwd().geometry()
-geo.addAttrib(hou.attribType.Point, "height", 0.0)
-for index, point in enumerate(geo.points()):
-    p = point.position()
-    point.setPosition((p[0], p[1] + 1.0, p[2]))
-    point.setAttribValue("height", float(index))
-```
+![The wavy mesh built by a Python SOP, with the point-run Python SOP selected and Run over set to Points](shots/python-geometry/1440x900.png)
+
+![The same python-geometry scene at 1280x800](shots/python-geometry/1280x800.png)
+
+`docs/shots/python-geometry/` has `scene.json`, `build_scene.py` that made it,
+the two UI shots and a headless render in `headless.png`.
 
 The returned geometry becomes the node output. On error the node returns its
 input unchanged, and the parameter pane shows the full traceback with the
@@ -325,11 +419,20 @@ call. `tests/hython.rs` spawns the binary to check `-c`, script files, exit
 codes, the bad-snippet traceback, the interactive REPL (results, multiline
 blocks, errors, history), creating and wiring three nodes, saving and loading
 the scene in a second run, `--scene`/`--save`, `destroy()`, and vector and
-matrix maths.
+matrix maths. `tests/python_geometry.rs` checks topology creation (triangle and
+box point/primitive counts), point-run movement, vertex-run iteration counts,
+string/dict/string-array save and load, VEX reads and writes of those types,
+and a headless render of a box built in Python.
 
 ## What HOM still cannot do
 
-- No `hou.Geometry` topology creation (`createPrim`, `addPrim`).
+- `createPolygon`, `createPoly`, `createPolyline`, `createBox` and
+  `createSphere` cover the common topology builders; there is no generic
+  `createPrim`/`addPrim` for every primitive type, no NURBS/Bezier/volume or
+  packed primitives, and no group or connectivity attributes.
+- Logical polygons are kept in HOM and scene JSON, but VEX SOP runs and the
+  viewport still work on the triangulated copy, so a quad counts as two
+  primitives there.
 - Node creation covers every Tab-menu type and common Houdini alias, but
   parameter templates are still a short summary rather than full Houdini
   template objects, and node type categories are inferred from names.
@@ -341,8 +444,8 @@ matrix maths.
 - `hipFile` reads and writes Stream scene JSON only: no `.hip`/`.hiplc` binary
   format, no merge, no frame ranges beyond the scene playback, and no
   incremental save versions.
-- No geometry attributes of type string or dict, and no string arrays as
-  attributes.
-- The Python SOP has no For-Each or per-point run mode, matching Houdini.
+- A string-array attribute is stored as a typed column, but there is no
+  per-attribute string dictionary UI; addAttrib cannot choose a type for an
+  empty list until a string value is written.
 - `stream hython` history is in memory for the session; there is no readline
   editing or saved history file.

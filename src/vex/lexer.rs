@@ -165,16 +165,23 @@ impl Lexer {
                 '@' => self.attribute()?,
                 '$' => self.chop_variable()?,
                 character if character.is_alphabetic() || character == '_' => {
-                    let mut text = String::new();
-                    while let Some(next) = self.peek() {
-                        if next.is_alphanumeric() || next == '_' {
-                            text.push(next);
+                    if let Some((prefix, length)) = self.typed_attribute_prefix() {
+                        for _ in 0..length {
                             self.bump();
-                        } else {
-                            break;
                         }
+                        self.attribute_name(Some(&prefix))?
+                    } else {
+                        let mut text = String::new();
+                        while let Some(next) = self.peek() {
+                            if next.is_alphanumeric() || next == '_' {
+                                text.push(next);
+                                self.bump();
+                            } else {
+                                break;
+                            }
+                        }
+                        Tok::Ident(text)
                     }
-                    Tok::Ident(text)
                 }
                 _ => {
                     self.bump();
@@ -446,9 +453,65 @@ impl Lexer {
     }
 
     fn attribute(&mut self) -> Result<Tok, VexError> {
+        self.attribute_name(None)
+    }
+
+    /// Recognise VEX type prefixes such as `s@name`, `d@name` and `s[]@name`.
+    /// Returns the prefix without `@` and the number of characters to consume
+    /// (including the `@`).
+    fn typed_attribute_prefix(&self) -> Option<(String, usize)> {
+        let mut prefix = String::new();
+        let mut offset = 0;
+        while let Some(character) = self.peek_at(offset) {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                prefix.push(character);
+                offset += 1;
+            } else {
+                break;
+            }
+        }
+        if prefix.is_empty() {
+            return None;
+        }
+        let mut consumed = offset;
+        if self.peek_at(consumed) == Some('[') && self.peek_at(consumed + 1) == Some(']') {
+            prefix.push_str("[]");
+            consumed += 2;
+        }
+        if self.peek_at(consumed) != Some('@') {
+            return None;
+        }
+        let base = prefix.trim_end_matches("[]");
+        let known = matches!(
+            base,
+            "s" | "d"
+                | "f"
+                | "i"
+                | "v"
+                | "p"
+                | "n"
+                | "u"
+                | "e"
+                | "string"
+                | "dict"
+                | "float"
+                | "int"
+                | "vector"
+                | "vector2"
+                | "vector3"
+                | "vector4"
+                | "matrix2"
+                | "matrix3"
+        );
+        known.then_some((prefix, consumed + 1))
+    }
+
+    fn attribute_name(&mut self, prefix: Option<&str>) -> Result<Tok, VexError> {
         let line = self.line;
         let column = self.column;
-        self.bump();
+        if prefix.is_none() {
+            self.bump();
+        }
         let mut name = String::new();
         while let Some(next) = self.peek() {
             if next.is_alphanumeric() || next == '_' {
@@ -461,6 +524,10 @@ impl Lexer {
         if name.is_empty() {
             return Err(self.err("an attribute needs a name after @", line, column));
         }
-        Ok(Tok::Attr(self.intern_attr(&name)?))
+        let key = match prefix {
+            Some(prefix) => format!("{prefix}@{name}"),
+            None => name,
+        };
+        Ok(Tok::Attr(self.intern_attr(&key)?))
     }
 }

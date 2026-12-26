@@ -4353,6 +4353,7 @@ impl App {
                 | "cvex"
                 | "cvex-fur"
                 | "hython-scene"
+                | "python-geometry"
                 | "dop"
                 | "pop"
                 | "pop-wrangle"
@@ -4430,6 +4431,26 @@ impl App {
                         .node(id)
                         .is_some_and(|node| node.title == "transform1")
                 });
+                app.network.fit = true;
+                None
+            }
+            "python-geometry" => {
+                // The scene built by docs/shots/python-geometry/build_scene.py:
+                // a Python SOP grows a wavy grid, then a Points-run Python SOP
+                // lifts every point. The selected second node shows its
+                // Run over, iterations and Points script.
+                let text = include_str!("../docs/shots/python-geometry/scene.json");
+                let (graph, playback) =
+                    Graph::from_scene_json(text).expect("the python-geometry shot scene loads");
+                app.graph = graph;
+                app.timeline = playback;
+                app.graph.set_playback(playback);
+                app.graph.set_frame(playback.frame);
+                app.selected = app
+                    .graph
+                    .nodes()
+                    .into_iter()
+                    .find(|&id| app.graph.node(id).is_some_and(|node| node.title == "move"));
                 app.network.fit = true;
                 None
             }
@@ -5769,7 +5790,7 @@ impl App {
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
-            "cvex" | "cvex-fur" | "hython-scene" => Some(Pane::Parameters),
+            "cvex" | "cvex-fur" | "hython-scene" | "python-geometry" => Some(Pane::Parameters),
             "tree" => Some(Pane::TreeView),
             "palette" => Some(Pane::MaterialPalette),
             "dope" => Some(Pane::DopeSheet),

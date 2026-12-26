@@ -452,6 +452,7 @@ mod tests {
             "cvex",
             "cvex-fur",
             "hython-scene",
+            "python-geometry",
             "dop",
             "pop",
             "pop-wrangle",

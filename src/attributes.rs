@@ -27,6 +27,15 @@ pub struct Attributes {
     /// Vector array attributes.
     #[serde(default)]
     pub vector_arrays: BTreeMap<String, Vec<Vec<Vec3>>>,
+    /// String attributes: one `String` per point, primitive, vertex or detail.
+    #[serde(default)]
+    pub strings: BTreeMap<String, Vec<String>>,
+    /// Dictionary attributes stored as JSON-like key/value maps.
+    #[serde(default)]
+    pub dicts: BTreeMap<String, Vec<BTreeMap<String, serde_json::Value>>>,
+    /// String array attributes: one `Vec<String>` per row.
+    #[serde(default)]
+    pub string_arrays: BTreeMap<String, Vec<Vec<String>>>,
 }
 
 impl Attributes {
@@ -64,6 +73,60 @@ impl Attributes {
         self.vectors.remove(name);
         self.arrays.remove(name);
         self.vector_arrays.remove(name);
+        self.strings.remove(name);
+        self.dicts.remove(name);
+        self.string_arrays.remove(name);
+    }
+
+    /// Read one string attribute row.
+    pub fn string(&self, name: &str, index: usize) -> Option<&str> {
+        self.strings.get(name)?.get(index).map(String::as_str)
+    }
+
+    /// Read one dictionary attribute row.
+    pub fn dict(&self, name: &str, index: usize) -> Option<&BTreeMap<String, serde_json::Value>> {
+        self.dicts.get(name)?.get(index)
+    }
+
+    /// Read one string array attribute row.
+    pub fn string_array(&self, name: &str, index: usize) -> Option<&[String]> {
+        self.string_arrays.get(name)?.get(index).map(Vec::as_slice)
+    }
+
+    /// Write one string attribute row, growing the column to `count` rows.
+    pub fn set_string(&mut self, name: &str, count: usize, index: usize, value: String) {
+        if name.trim().is_empty() || index >= count {
+            return;
+        }
+        let column = self.strings.entry(name.to_string()).or_default();
+        column.resize_with(count, String::new);
+        column[index] = value;
+    }
+
+    /// Write one dictionary attribute row.
+    pub fn set_dict(
+        &mut self,
+        name: &str,
+        count: usize,
+        index: usize,
+        value: BTreeMap<String, serde_json::Value>,
+    ) {
+        if name.trim().is_empty() || index >= count {
+            return;
+        }
+        let column = self.dicts.entry(name.to_string()).or_default();
+        column.resize_with(count, BTreeMap::new);
+        column[index] = value;
+    }
+
+    /// Write one string array attribute row.
+    pub fn set_string_array(&mut self, name: &str, count: usize, index: usize, value: Vec<String>) {
+        if name.trim().is_empty() || index >= count {
+            return;
+        }
+        let column = self.string_arrays.entry(name.to_string()).or_default();
+        column.resize_with(count, Vec::new);
+        column[index] = value;
     }
 
     /// Read one array attribute row.
@@ -107,6 +170,16 @@ impl Attributes {
             self.floats.insert(to.to_string(), column.clone());
         } else if let Some(column) = self.vectors.get(from) {
             self.vectors.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.arrays.get(from) {
+            self.arrays.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.vector_arrays.get(from) {
+            self.vector_arrays.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.strings.get(from) {
+            self.strings.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.dicts.get(from) {
+            self.dicts.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.string_arrays.get(from) {
+            self.string_arrays.insert(to.to_string(), column.clone());
         }
     }
 
@@ -125,6 +198,21 @@ impl Attributes {
         if let Some(column) = self.vectors.remove(from) {
             self.vectors.insert(to.to_string(), column);
         }
+        if let Some(column) = self.arrays.remove(from) {
+            self.arrays.insert(to.to_string(), column);
+        }
+        if let Some(column) = self.vector_arrays.remove(from) {
+            self.vector_arrays.insert(to.to_string(), column);
+        }
+        if let Some(column) = self.strings.remove(from) {
+            self.strings.insert(to.to_string(), column);
+        }
+        if let Some(column) = self.dicts.remove(from) {
+            self.dicts.insert(to.to_string(), column);
+        }
+        if let Some(column) = self.string_arrays.remove(from) {
+            self.string_arrays.insert(to.to_string(), column);
+        }
     }
 
     /// Every attribute name, floats first and then vectors, for the
@@ -134,6 +222,9 @@ impl Attributes {
         names.extend(self.vectors.keys().cloned());
         names.extend(self.arrays.keys().cloned());
         names.extend(self.vector_arrays.keys().cloned());
+        names.extend(self.strings.keys().cloned());
+        names.extend(self.dicts.keys().cloned());
+        names.extend(self.string_arrays.keys().cloned());
         names
     }
 }

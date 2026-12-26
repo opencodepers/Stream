@@ -178,9 +178,13 @@ snippet, for example in a detail run that builds a fan.
 | `@Frame` | current frame |
 
 Any other `@name` reads a custom attribute. Reading an attribute that does not
-exist is a runtime error, not zero. Writing creates a float, vector or array
-attribute, chosen from the assigned value. Component writes such as
-`@P.y += 1` and `@Cd.r = 1` work.
+exist is a runtime error, not zero. Writing creates a float, vector, array,
+string, dict or string-array attribute, chosen from the assigned value.
+Type-prefixed names work as in Houdini: `s@label` is a string, `d@info` is a
+dict (read keys with `d@info.word`), and `s[]@tags` is a string-array
+attribute; `f@`, `i@`, `v@` and the other type prefixes are accepted too.
+Component writes such as `@P.y += 1` and `@Cd.r = 1` work, and dict member
+assignment updates the dictionary and writes the column back.
 
 `point(0, "P", index)` reads the **input** geometry, so a neighbour write in
 the same run is not visible to `point()`. `setpointattrib(0, "P", index, value)`

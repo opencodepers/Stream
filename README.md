@@ -214,9 +214,11 @@ stream hython script.py --scene in.json --save out.json
 stream hython
 ```
 
-With no script, `stream hython` starts a REPL: `>>> ` and `... ` prompts, blank line ends a multi-line block, results print, errors keep the session alive, `Ctrl-D` exits, and `hou.replHistory()` keeps the session lines. Hython can build a scene with `createNode`, `setInput`, `destroy` and `moveTo`, set `Vector3` and `Matrix4` maths values, and save or load Stream scene JSON with `hou.hipFile.save/load`. The worked example is in `docs/PYTHON.md`, and the shots plus `repl.txt` are in `docs/shots/hython-scene/`. A scene saved by hython opens in the app:
+With no script, `stream hython` starts a REPL: `>>> ` and `... ` prompts, blank line ends a multi-line block, results print, errors keep the session alive, `Ctrl-D` exits, and `hou.replHistory()` keeps the session lines. Hython can build a scene with `createNode`, `setInput`, `destroy` and `moveTo`, set `Vector3` and `Matrix4` maths values, and save or load Stream scene JSON with `hou.hipFile.save/load`. A Python SOP can also build its own mesh: `geo.createPoints`, `createPolygon`, `createPoly`, `createPolyline`, `createBox` and `createSphere`, with point, vertex and primitive attributes including strings, dicts and string arrays. **Run over** supports Detail (default), Primitives, Points, Vertices and Numbers with `Number of iterations` and `Merge`. The worked examples are in `docs/PYTHON.md`; the scene-building shots plus `repl.txt` are in `docs/shots/hython-scene/`, and the script-built mesh shots, `build_scene.py`, `scene.json` and `headless.png` are in `docs/shots/python-geometry/`. A scene saved by hython opens in the app:
 
 ![The app after opening the Box, Transform and Color scene hython saved, with Translate shown as a Vector3](docs/shots/hython-scene/1440x900.png)
+
+![A wavy mesh built by a Python SOP script, with a point-run Python SOP lifting every point](docs/shots/python-geometry/1440x900.png)
 
 `hython` exits 0 on success and 1 with a traceback on error. Startup scripts
 `pythonrc.py`, `ready.py` and `uiready.py` are read from `$HOME/.stream/` (or

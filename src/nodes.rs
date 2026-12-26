@@ -398,7 +398,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 258] = [
+    pub const PRIMARY: [NodeKind; 259] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -441,6 +441,7 @@ impl NodeKind {
         NodeKind::AttributeWrangle,
         NodeKind::Cvex,
         NodeKind::CvexFur,
+        NodeKind::PythonSop,
         NodeKind::AttributeCopy,
         NodeKind::Measure,
         NodeKind::Sort,
@@ -2103,11 +2104,19 @@ fn eval_cvex(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_python_sop(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    let Some(geometry) = primary(inputs) else {
-        return Geometry::new();
-    };
+    let empty = Geometry::new();
+    let geometry = primary(inputs).unwrap_or(&empty);
     let script = p.string(0);
-    match crate::python::run_sop(script, geometry) {
+    let mode = match p.iv(1) {
+        1 => "primitives",
+        2 => "points",
+        3 => "vertices",
+        4 => "numbers",
+        _ => "detail",
+    };
+    let iterations = p.iv(2).max(1) as u32;
+    let merge = p.bv(3);
+    match crate::python::run_sop_mode(script, geometry, mode, iterations, merge) {
         Ok(out) => {
             crate::python::clear_last_error();
             out
@@ -3830,14 +3839,23 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::PythonSop,
             label: "Python",
             category: Category::Modifier,
-            params: vec![text(
-                "Python",
-                "geo = hou.pwd().geometry()
+            params: vec![
+                text(
+                    "Python",
+                    "geo = hou.pwd().geometry()
 for point in geo.points():
     p = point.position()
     point.setPosition((p[0], p[1] + 1.0, p[2]))
 ",
-            )],
+                ),
+                choice(
+                    "Run over",
+                    0,
+                    &["Detail", "Primitives", "Points", "Vertices", "Numbers"],
+                ),
+                int("Number of iterations", 1, 1, 1000),
+                boolean("Merge", true),
+            ],
             eval: eval_python_sop,
         },
         NodeDef {
@@ -6322,6 +6340,32 @@ pub fn params_ui_subset(
         let mut value_changed = false;
         let mut anim_changed = false;
 
+        // The Python SOP script uses the same wrapped editor as a VEX snippet.
+        if kind == NodeKind::PythonSop && index == 0 {
+            if let Value::Text(value) = &mut values.0[index] {
+                value_changed = param_row(ui, schema.label, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(value)
+                            .desired_rows(6)
+                            .desired_width((ui.available_width() - 4.0).max(120.0))
+                            .font(theme::body_small())
+                            .hint_text("Python"),
+                    )
+                    .changed()
+                });
+            }
+            changed |= value_changed;
+            continue;
+        }
+
+        if kind == NodeKind::PythonSop && index == 2 {
+            ui.label(
+                egui::RichText::new("ITERATION")
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+            );
+        }
+
         // The CVEX snippet gets a wrapped editor and a status line, like the
         // error lines of the CHOP and COP VEX nodes.
         if matches!(kind, NodeKind::Cvex | NodeKind::CvexFur) && index == 0 {
@@ -7373,17 +7417,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_558_kinds_and_554_geometry_sops() {
+    fn the_library_has_559_kinds_and_555_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 558);
-        assert_eq!(NodeKind::PRIMARY.len(), 258);
+        assert_eq!(all.len(), 559);
+        assert_eq!(NodeKind::PRIMARY.len(), 259);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            554
+            555
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 558, "node labels must be unique");
+        assert_eq!(labels.len(), 559, "node labels must be unique");
     }
 
     #[test]

@@ -195,6 +195,16 @@ pub fn run_sop(_script: &str, _geometry: &Geometry) -> Result<Geometry, String> 
     Err(status_text())
 }
 
+pub fn run_sop_mode(
+    _script: &str,
+    _geometry: &Geometry,
+    _mode: &str,
+    _iterations: u32,
+    _merge: bool,
+) -> Result<Geometry, String> {
+    Err(status_text())
+}
+
 pub fn eval_expression(
     _source: &str,
     _frame: f32,

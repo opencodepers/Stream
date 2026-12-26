@@ -1,0 +1,78 @@
+{
+  "app": "stream",
+  "version": 3,
+  "nodes": [
+    {
+      "title": "build",
+      "kind": "PythonSop",
+      "params": [
+        {
+          "Text": "import math\ngeo = hou.pwd().geometry()\nsize = 9\ngeo.addAttrib(hou.attribType.Point, \"Cd\", hou.Vector3(0.2, 0.5, 0.8))\npoints = []\nfor iz in range(size):\n    for ix in range(size):\n        u = (ix - (size - 1) / 2.0) / 4.0\n        v = (iz - (size - 1) / 2.0) / 4.0\n        x = u * 2.2\n        z = v * 2.2\n        r = min(1.0, math.sqrt(u * u + v * v))\n        y = 0.85 * max(0.0, 1.0 - r) ** 1.4 + 0.22 * math.sin(u * 4.2) * math.cos(v * 3.4)\n        point = geo.addPoint((x, y, z))\n        t = min(1.0, max(0.0, y / 0.85))\n        point.setAttribValue(\"Cd\", hou.Vector3(0.12 + 0.22 * t, 0.36 + 0.34 * t, 0.66 - 0.28 * t))\n        points.append(point)\nfor iz in range(size - 1):\n    for ix in range(size - 1):\n        a = iz * size + ix\n        b = a + 1\n        c = a + size + 1\n        d = a + size\n        geo.createPolygon([points[a], points[b], points[c], points[d]])\n"
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Int": 1
+        },
+        {
+          "Bool": true
+        }
+      ],
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    },
+    {
+      "title": "move",
+      "kind": "PythonSop",
+      "params": [
+        {
+          "Text": "p = pt.position()\nlift = 0.05 + 0.16 * pt.number() / max(1, npoints - 1)\npt.setPosition((p[0], p[1] + lift, p[2]))\n"
+        },
+        {
+          "Enum": 2
+        },
+        {
+          "Int": 1
+        },
+        {
+          "Bool": true
+        }
+      ],
+      "pos": [
+        230.0,
+        0.0
+      ],
+      "anim": {},
+      "bypass": false
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    }
+  ],
+  "display": 1,
+  "active_camera": null,
+  "apex": {
+    "joints": [],
+    "clips": [],
+    "active_clip": null,
+    "skin": null,
+    "frame": 0.0
+  },
+  "playback": {
+    "start": 1.0,
+    "end": 240.0,
+    "fps": 24.0,
+    "frame": 1.0
+  },
+  "notes": [],
+  "boxes": []
+}

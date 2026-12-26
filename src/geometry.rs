@@ -42,6 +42,20 @@ impl Bounds {
     }
 }
 
+/// One HOM-visible primitive: a polygon or a polyline with its point indices.
+/// The triangle `indices` stream stays the render and SOP representation; this
+/// sidecar keeps the logical topology a Python SOP created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TopologyPrim {
+    pub kind: String,
+    pub points: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Topology {
+    pub prims: Vec<TopologyPrim>,
+}
+
 /// A single geometry stream: the equivalent of a Houdini detail.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Geometry {
@@ -103,6 +117,9 @@ pub struct Geometry {
     /// Ground plane payload from a Collision Ground node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<crate::rigid::GroundPlane>,
+    /// Logical polygons or polylines made by a Python SOP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<Topology>,
 }
 
 impl Geometry {
@@ -132,6 +149,7 @@ impl Geometry {
             fracture: None,
             glue: None,
             ground: None,
+            topology: None,
         }
     }
 
@@ -281,7 +299,13 @@ impl Geometry {
         out.prim_attributes = self.prim_attributes.clone();
         out.detail_attributes = self.detail_attributes.clone();
         out.prim_groups = self.prim_groups.clone();
+        out.topology = self.topology.clone();
         if flip_winding {
+            if let Some(topology) = out.topology.as_mut() {
+                for prim in &mut topology.prims {
+                    prim.points.reverse();
+                }
+            }
             out.reverse_vertex_corners();
         }
         out

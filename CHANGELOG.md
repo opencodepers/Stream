@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Script-built geometry, Python SOP run modes and string attributes
+
+- **HOM geometry topology:** `geo.createPoints([(x, y, z), ...])` returns `hou.Point` objects (`position()`, `setPosition()`, `number()`, `attribValue`/`setAttribValue`); `geo.createPolygon(points)`, `createPoly(points)`, `createPolyline(points)` and `Prim.setVertex`/`addVertex` build topology; `createBox(size, center)` and `createSphere(radius, center, rows, cols)` append quick meshes and return `(points, prims)`; `geo.addAttrib(kind, name, default)` adds point, vertex, prim and detail attributes; `geo.points()`, `.prims()`, `.numPoints()`, `.numPrims()` and `.numVertices()` read the logical mesh. Logical primitives are kept beside the triangulated render/export copy and in scene JSON.
+- **Python SOP run modes:** `Run over` chooses Detail (default, unchanged), Primitives, Points, Vertices or Numbers. A For-Each style section has `Number of iterations` and `Merge`; per-run scripts get `prim`, `pt`, `vtx` or `num` plus `nprims` and `npoints`. `Merge` off resets to the input each pass; Numbers runs `0 .. iterations - 1`. A Python SOP with no input now builds geometry from scratch.
+- **String, dict and string-array attributes:** new typed columns on points, vertices and primitives, readable and writable from Python (`addAttrib`, `attribValue`, `setAttribValue`), saved to scene JSON, and read/written from VEX as `s@name`, `d@name`, `s[]@name` and dict member reads (`d@info.key`).
+- **Docs, shots and tests:** `docs/PYTHON.md` has three worked examples (triangle + box from scratch, point-run index lift, string/dict attributes written and read back), `docs/VEX.md`, `docs/PARITY.md`, `README.md`; `tests/python_geometry.rs` covers triangle/box counts, point-run movement, vertex-run iteration counts, string/dict/array save/load, VEX reads/writes and a headless box render; `docs/shots/python-geometry/` has `build_scene.py`, `scene.json`, 1440x900 and 1280x800 shots, and `headless.png`.
+
 ### Hython REPL, scene building and HOM maths
 
 - **Interactive hython:** `stream hython` with no script starts a REPL with `>>> ` and `... ` prompts, one-line input and multi-line blocks ended by a blank line. Expression results print, an exception prints its traceback and the session continues, `Ctrl-D` exits, and input lines stay in `hou.replHistory()` (also `hou.history()`). It uses the same single CPython initialisation as the app.

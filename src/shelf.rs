@@ -585,7 +585,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 258] = [
+const NEW: [ShelfTool; 259] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -632,6 +632,7 @@ const NEW: [ShelfTool; 258] = [
     tool("Attribute Wrangle", Icon::Line, NodeKind::AttributeWrangle),
     tool("CVEX", Icon::Line, NodeKind::Cvex),
     tool("Fur CVEX", Icon::Line, NodeKind::CvexFur),
+    tool("Python", Icon::Line, NodeKind::PythonSop),
     tool("Attribute Copy", Icon::Tree, NodeKind::AttributeCopy),
     tool("Measure", Icon::Grid, NodeKind::Measure),
     tool("Sort", Icon::Snap, NodeKind::Sort),
