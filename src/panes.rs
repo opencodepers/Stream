@@ -4494,6 +4494,8 @@ impl PaneViewer<'_> {
                 let mut values: Vec<(usize, f32)> = Vec::new();
                 let mut rename: Option<String> = None;
                 let mut keyed: Option<String> = None;
+                let mut vex_edit: Option<String> = None;
+                let mut channels_edit: Option<String> = None;
                 if let Some(node) = graph.node(selected_id).cloned() {
                     ui.label(
                         RichText::new(format!("{}  ·  {}", node.kind, node.channel_name()))
@@ -4539,6 +4541,55 @@ impl PaneViewer<'_> {
                                     keyed = Some(text);
                                 }
                             });
+                        }
+                        if kind == chop::ChopKind::Vex {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("VEXpression")
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let mut text = node.vex.clone();
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .desired_width(600.0)
+                                            .hint_text("wave = wave * 0.6; pulse = pulse * (0.5 + $C / $NC);")
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    vex_edit = Some(text);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Channel declaration")
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let mut text = node.channels.clone();
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .desired_width(600.0)
+                                            .hint_text("float out1 = sin($T * 6.2832);")
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    channels_edit = Some(text);
+                                }
+                            });
+                            let (line, color) = match chop::last_vex_error() {
+                                Some(error) => (error, theme::down()),
+                                None => ("No error".to_string(), theme::text_muted()),
+                            };
+                            ui.label(
+                                RichText::new(line)
+                                    .font(theme::body_small())
+                                    .color(color),
+                            );
                         }
                         let names = kind.input_names();
                         for slot in 0..names.len() {
@@ -4662,6 +4713,14 @@ impl PaneViewer<'_> {
                     }
                     if let Some(text) = keyed {
                         node.text = text;
+                        changed = true;
+                    }
+                    if let Some(text) = vex_edit {
+                        node.vex = text;
+                        changed = true;
+                    }
+                    if let Some(text) = channels_edit {
+                        node.channels = text;
                         changed = true;
                     }
                     for (index, value) in values {

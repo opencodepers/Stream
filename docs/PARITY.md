@@ -193,7 +193,7 @@ tests in `src/vex/tests.rs`.
 | Geometry creation | addpoint, addprim, setpointattrib | `addpoint` and `addprim` ("poly" or "tri" from three points) beside the `set*attrib` functions; no polyline, n-gon, sphere or curve primitive (`src/vex/stdlib.rs`, `src/vex/tests.rs`) | Done | - |
 | VEX in POPs | POP Wrangle and VOP | A POP Wrangle node runs a VEX snippet over particles with `@P`, `@v`, `@N`, `@Cd`, `@age`, `@life`, `@group`, `@mass` and `@radius`; a POP VOP node holds a JSON graph with P, v, N, Cd, age, life and mass input nodes, Math, Noise, Mix and Ramp nodes and output nodes for P, v, N and Cd. The VOP graph compiles to VEX and runs through the same particle path as the Wrangle, with the same result and the same error text. Both have a group filter (`src/pop.rs`, `src/pop_vop.rs`, `docs/POP.md`) | Done | - |
 | VEX in DOPs | Geometry and gas field wrangles | A VEX Microsolver in the DOP chain runs once per step, after the object solvers, over points or primitives (volumes are selectable but report that the solver has no volume data yet). It exposes `@P`, `@v`, `@mass`, `@orient` (Euler radians), `@w`, `@force` and the object's field attributes such as `ripple`, `wave_velocity`, `wire_tension` and `dop_prev` for read and write, with a group filter (All, Rigid, Wire, Ripple, Static). A force written on one step is applied by the rigid solver on the next step; edits go back to the object and field values reach the next step. Compile and runtime errors leave the whole step unchanged and are shown in the DOP pane with the step number. The microsolver is a normal chain node and saves with the scene (`src/dop.rs`, `src/panes.rs`, `docs/DOP.md`, `docs/VEX.md`, `docs/shots/vex-dops/`) | Done | - |
-| VEX in CHOPs | VEX CHOP | Missing: there is no VEX CHOP node or channel snippet, and the CHOP Network still evaluates its fixed channel chain instead of VEX code | Missing | L |
+| VEX in CHOPs | VEX CHOP | A VEX CHOP node runs a channel declaration line and `VEXpression` once per sample over the network range with `$T`, `$FF`, `$C`, `$NC` and `$V`, reading optional input channels by name (or `$name` / `ch("name")`) and modifying, adding to or replacing them; errors are shown in the CHOP pane as `No error` or `sample N: <message>` and leave the input channels unchanged (`src/chop.rs`, `src/vex/`, `src/panes.rs`, `docs/VEX.md`, `docs/CHOP.md`, `docs/shots/vex-chops/`) | Done | - |
 | VEX in COPs | VEX generator and filter | Missing: there is no VEX generator or VEX filter COP, and the COP Network has no VEX code path | Missing | L |
 | CVEX context | Snippet and fur CVEX | Missing: there is no CVEX snippet context, no CVEX runner and no fur CVEX | Missing | L |
 | VOP network context | Visual VEX networks compiled to VEX | One VOP Network SOP node with a graph of typed nodes and wires in a text parameter, compiled to a topological order and run per point or per primitive, writing `Cd`, `N`, `P`, `f@name` and `v@name` attributes (`src/vop.rs`, `tests/vop/*.json`, `docs/VOP.md`), plus the POP VOP node inside the POP chain, which compiles its graph to VEX and runs it through the POP Wrangle path (`src/pop_vop.rs`) | Done | - |
@@ -294,18 +294,18 @@ CPU. The Composite View pane is still an empty placeholder.
 
 Houdini: a CHOP network for channel data, animation layers, audio, device
 input and parameter export. Stream: keyframe curves (`src/anim.rs`) plus one
-CHOP Network SOP node with eleven channel operators.
+CHOP Network SOP node with twelve channel operators, including a VEX CHOP.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | CHOP network context | Channel node graph | One CHOP Network SOP node holding an ordered graph of channel operators: every channel has a name, a sample rate and a sample array, compiled into a topological order and cooked over the whole range at once (`src/chop.rs`, `tests/chop/*.json`, `docs/CHOP.md`) | Done | - |
-| Channel operators | Math, filter, lag, noise, count, shift | Eleven real operators: Constant, Wave (sine, square, triangle), Noise (seeded), Math (add, multiply, sine, clamp, fit range), Lag, Slope, Trigger, Merge, Switch, Resample, Animation (`src/chop.rs`, `tests/chop/wave_shapes.json`, `math_fit.json`, `lag_slope_trigger.json`, `merge_switch.json`) | Done | - |
-| CHOP node library | About 100 channel operators | Eleven of them; no Count, Shift, Trim, Sequence, Sort, Record, Limit, Hold, Logic, Filter, Cycle or Audio node, and no channel editor | Missing | M |
+| Channel operators | Math, filter, lag, noise, count, shift | Twelve real operators: Constant, Wave (sine, square, triangle), Noise (seeded), Math (add, multiply, sine, clamp, fit range), Lag, Slope, Trigger, Merge, Switch, Resample, Animation, VEX (`src/chop.rs`, `tests/chop/wave_shapes.json`, `math_fit.json`, `lag_slope_trigger.json`, `merge_switch.json`, `vex_chop.json`) | Done | - |
+| CHOP node library | About 100 channel operators | Twelve of them; no Count, Shift, Trim, Sequence, Sort, Record, Limit, Hold, Logic, Filter, Cycle or Audio node, and no channel editor | Missing | M |
 | CHOP export to parameters | Drive any parameter from a channel | A published channel is read by the existing channel reference: a parameter expression `ch("wave")` returns the sample at the current frame, so a wave moves a transform over the timeline (`src/chop.rs`, `src/expr.rs`, `tests/chop/two_frames.json`, `export_channel.json`) | Done | - |
 | Animation layers | Layer CHOP and Animation Layer pane | None | Missing | L |
 | Audio CHOP | Audio input and analysis | None | Missing | M |
 | Device and mocap input | MIDI, OSC, mocap | None | Missing | L |
-| VEX CHOP | Run VEX over channels | None | Missing | L |
+| VEX CHOP | Run VEX over channels | A VEX CHOP node with a channel declaration line and `VEXpression` runs once per sample with `$T`, `$FF`, `$C`, `$NC`, `$V`, reads input channels by name and modifies, adds or replaces channels; errors show in the CHOP pane and leave inputs unchanged (`src/chop.rs`, `src/vex/`, `docs/VEX.md`, `docs/shots/vex-chops/`) | Done | - |
 | Clip and sequence tools | Clip Blend, Sequence, Trigger | None | Missing | M |
 | Channel expressions | CHOP local variables and functions | None | Missing | M |
 | CHOP constraints | Constraint networks driving channels | None | Missing | M |
@@ -469,7 +469,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | MAT context | Shading network | A Material Network pane: a shaded sphere preview of the graph, the node list with each node's wires, the selected node's type, name, inputs and values, and the value that node gives at a point on the preview sphere (`src/panes.rs`, `src/shader.rs`, `src/matrender.rs`) | Done | - |
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
-| CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
+| CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, VEXpression and channel declaration fields with a `No error` or error line for a VEX node, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
 | COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, the node list, the selected node's name, path, values and wires, an add node menu and the output node (`src/panes.rs`, `src/cop.rs`) | Done | - |
 | TOP context | PDG network | None | Missing | XL |
 | APEX context | Rig and animation graph | APEX joints, parenting, rest and local transforms, skinning, clips, pose and cook (`src/graph.rs`) | Done | - |
@@ -564,11 +564,11 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
-| VEX | 17 | 7 |
+| VEX | 18 | 6 |
 | Python and expressions | 6 | 14 |
 | LOPs and USD | 10 | 11 |
 | COPs | 4 | 8 |
-| CHOPs | 3 | 8 |
+| CHOPs | 4 | 7 |
 | TOPs and the farm | 6 | 10 |
 | Materials and shaders | 7 | 18 |
 | Render output | 9 | 16 |
@@ -576,9 +576,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **149** | **166** |
+| **Total** | **151** | **164** |
 
-Total rows: **315**. Done: **149**. Missing: **166**.
+Total rows: **315**. Done: **151**. Missing: **164**.
 
 The five largest gaps in plain terms:
 
@@ -589,9 +589,9 @@ The five largest gaps in plain terms:
    graph contexts.
 2. VEX has types, structs, control flow, arrays, dictionaries, functions,
    strings, geometry queries, geometry creation and four SOP run modes, plus
-   POP Wrangle, a POP VOP network that compiles to VEX and a VEX Microsolver
-   in the DOP chain. Still missing: VEX for CHOPs, COPs and CVEX, compiled code
-   and shaders. The VOP Network SOP still evaluates its graph directly, not as
+   POP Wrangle, a POP VOP network that compiles to VEX, a VEX Microsolver
+   in the DOP chain and a VEX CHOP. Still missing: VEX for COPs and CVEX,
+   compiled code and shaders. The VOP Network SOP still evaluates its graph directly, not as
    VEX code.
 3. Python and a small HOM subset exist, but there are no panels, viewer states,
    PDG, Houdini Engine or HScript.

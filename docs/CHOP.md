@@ -55,6 +55,9 @@ A channel is a name, a sample rate and an array of samples:
   feeds it, or `null`.
 - `values` holds the node's own numbers. What they mean depends on the kind.
 - `text` is the keyframe source of an Animation node, written `node.parameter`.
+- `vex` is the VEXpression of a VEX node, run once per sample.
+- `channels` is the channel declaration line of a VEX node, for example
+  `float out1 = sin($T * 6.2832);`.
 - `output` is the node whose channels leave the network. The last node by
   default.
 
@@ -81,6 +84,7 @@ and the graph reports a loop instead of cooking.
 | Switch | a, b, index | none | Per sample, `b` when the index is 0.5 or more, else `a` |
 | Resample | input | Rate, Samples | Linear interpolation onto a new rate and count |
 | Animation | none | Keyframes | Samples from the app's own keyframes, eased |
+| VEX | input (optional) | VEXpression, Channel declaration | Runs VEX once per sample with `$T`, `$FF`, `$C`, `$NC`, `$V`; reads input channels by name and modifies, adds or replaces channels |
 
 Numbers worth knowing:
 
@@ -92,6 +96,12 @@ Numbers worth knowing:
 - A trigger fires once per upward crossing, then holds for the given samples.
 - Fit Range maps the input channel's own lowest and highest sample onto Min and
   Max, so it normalises whatever it is given.
+- VEX declares its output channels in the Channel declaration line, such as
+  `float out1 = sin($T * 6.2832);`. The VEXpression runs once per sample. Input
+  channels are read by bare name, `$name` or `ch("name")`; the output keeps
+  input channels in order and appends declared channels, with a declared name
+  that matches an input replacing it. See `docs/VEX.md` for the variables and a
+  full example.
 
 ## Driving a parameter
 
@@ -136,8 +146,9 @@ once, so there is no transport bar.
 - the node list: one row per node with its wires and its channel name; click a
   row to select it,
 - the selected node's type and channel name, a keyframe field for an Animation
-  node, one menu per input, and its own values as numbers or menus,
-- an add node menu with all eleven types, and a delete button,
+  node, VEXpression and Channel declaration fields plus a `No error` or error
+  line for a VEX node, one menu per input, and its own values as numbers or menus,
+- an add node menu with all twelve types, and a delete button,
 - the output node menu,
 - every published channel, so you can see the exact names `ch()` will find.
 
@@ -145,9 +156,9 @@ Edits are written straight back into the node's graph parameter.
 
 ## Tests
 
-Eight unit tests in `src/chop.rs` and two tests in `src/chop_scenarios.rs` cover
-the nodes, the graph, the wires, the export, the bind to the timeline and the
-errors. The scenario runner reads every `tests/chop/*.json` file, so adding a case
+Twelve unit tests in `src/chop.rs` and two tests in `src/chop_scenarios.rs` cover
+the nodes, the graph, the wires, the export, the bind to the timeline, the VEX
+node and the errors. The scenario runner reads every `tests/chop/*.json` file, so adding a case
 is adding a file.
 
 | File | Proves |
@@ -160,6 +171,7 @@ is adding a file.
 | `noise_seeded.json` | the same seed repeats bit for bit and the curve is smooth |
 | `animation_keys.json` | samples of the app's own keyframes, at the hand computed ease |
 | `export_channel.json` | `ch("wave")` returns the sample at the frame; a missing name is an error |
+| `vex_chop.json` | VEX declares channels, reads `$T`, `$C`, `$NC`, modifies the input `wave`, reads `$wave` and `ch("wave")` |
 | `two_frames.json` | a wave into a Transform's Translate, cooked at frames 1 and 12, moves the points by the hand computed sine |
 | `cycle_error.json` | a loop is reported instead of cooked |
 | `unknown_node.json` | an unknown node type is named in the error |
@@ -187,8 +199,8 @@ a channel per frame is free next to the geometry that follows it.
 
 ## What the CHOP network still cannot do
 
-- Eleven nodes. There is no Count, Shift, Trim, Cycle, Sequence, Sort, Record,
-  Limit, Hold, Logic, Filter, Audio, Device, Keyboard, Mouse, VEX or subnetwork
+- Twelve nodes. There is no Count, Shift, Trim, Cycle, Sequence, Sort, Record,
+  Limit, Hold, Logic, Filter, Audio, Device, Keyboard, Mouse or subnetwork
   node, and no channel editor or spreadsheet over whole channel collections.
 - No audio, no MIDI or OSC input, and no device or mocap input.
 - No animation layers: there is one set of channels, not weighted layers with

@@ -455,6 +455,12 @@ fn every_chop_node_makes_finite_samples() {
         inputs,
         values: kind.defaults(),
         text: String::new(),
+        vex: String::new(),
+        channels: if kind == ChopKind::Vex {
+            "float hold = 0.5;".to_string()
+        } else {
+            String::new()
+        },
     };
     for kind in ChopKind::ALL {
         let needs_input = !kind.input_names().is_empty();

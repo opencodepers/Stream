@@ -1,9 +1,10 @@
 # VEX
 
 Stream has a real VEX interpreter for the Attribute Wrangle SOP, the POP
-Wrangle and VOP nodes, and the DOP VEX Microsolver. It parses a snippet once,
-then runs it over points, primitives, vertices or the detail. It is not a
-Houdini compiler, but it covers the language that most wrangles use.
+Wrangle and VOP nodes, the DOP VEX Microsolver and the VEX CHOP. It parses a
+snippet once, then runs it over points, primitives, vertices, the detail, DOP
+steps or CHOP samples. It is not a Houdini compiler, but it covers the
+language that most wrangles use.
 
 Source: `src/vex/lexer.rs`, `src/vex/ast.rs`, `src/vex/eval.rs`,
 `src/vex/stdlib.rs`. Tests: `tests/vex/` and `src/vex/tests.rs`.
@@ -100,8 +101,9 @@ runtime error.
   `pow`, `sqrt`, `exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
   `atan2`, `radians`, `degrees`.
 - Noise and random: `noise`, `curlnoise`, `rand`.
-- Channels: `ch`, `chf`, `chv`, `chi`, `chiramp`. Channels read the node's
-  spare parameters.
+- Channels: `ch`, `chf`, `chv`, `chi`, `chiramp`. In a SOP or POP they read the
+  node's spare parameters; in a VEX CHOP they read the input channels (and
+  geometry inputs).
 - Strings and arrays: `sprintf`, `strlen`, `find`, `substr`, `split`, `join`,
   `tostring`, `atof`, `atoi`, `len`, `append`.
 - Geometry: `point`, `prim`, `vertex`, `npoints`, `nprims`,
@@ -244,6 +246,60 @@ final position, an error leaves the state bit for bit equal, solver data and
 primitive runs work, and the microsolver saves and reloads with the scene.
 Screenshots are in `docs/shots/vex-dops/`.
 
+## VEX in CHOPs
+
+The CHOP Network has a **VEX** chain node. It has two text fields: a
+**Channel declaration** line and a **VEXpression**. The declaration line
+declares the output channels the way Houdini's VEX CHOP does, for example:
+
+```vex
+float out1 = sin($T * 6.2832);
+```
+
+Each declared channel becomes a CHOP channel at the network rate and sample
+count. The declaration line may only hold scalar `float` or `int` channel
+declarations, one per channel. The VEXpression runs once per sample across the
+whole CHOP range, after the declarations, so it can assign declared channels
+and input channels.
+
+These variables are available in both fields:
+
+| Variable | Meaning |
+| --- | --- |
+| `$T` | time in seconds from the start of the range, `$C / $V` |
+| `$FF` | frame, starting at the CHOP Network Start frame |
+| `$C` | sample index, 0 to `$NC - 1` |
+| `$NC` | number of samples in the CHOP range |
+| `$V` | sample rate in samples per second |
+
+When the node has an input, every input channel is readable by its own name,
+for example `wave`, or `$wave`, or `ch("wave")`. The input channel value at the
+current sample is used. The output keeps all input channels in their original
+order, with the snippet's changes, and then appends each declared channel that
+does not replace an input. A declared channel with the same name as an input
+replaces it in place, and an assignment such as `wave = wave * 0.6;` modifies
+the input channel. Input channels are resampled onto the network's sample grid
+when their rate or count differs.
+
+```vex
+// Channel declaration
+float pulse = sin($T * 6.2832);
+float lift = 0.5 + 0.5 * sin($FF / $V * 6.2832);
+
+// VEXpression
+wave = wave * 0.6;
+pulse = pulse * (0.5 + $C / $NC);
+```
+
+With no input and no declarations, the node reports
+`VEX CHOP declares no channels`. A compile or runtime error leaves the input
+channels unchanged, stops the network cook and is shown in the CHOP pane under
+the VEX node as `No error` or the error text (`sample N: <message>` for a
+runtime error, `line L, column C: <message>` for a compile error). The error
+also appears above the result list. The VEX node is a normal chain node and
+saves and reloads with the scene. Its proofs live in `src/chop.rs` and
+`tests/chop/vex_chop.json`; screenshots are in `docs/shots/vex-chops/`.
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -342,8 +398,6 @@ runner compares attribute values and not point counts.
 
 ## What VEX still cannot do
 
-- **VEX in CHOPs:** there is no VEX CHOP node and no channel snippet. Channels
-  are built by the fixed CHOP chain and cannot run VEX code yet.
 - **VEX in COPs:** there is no VEX generator or VEX filter COP. The COP
   Network builds pixels from its fixed nodes, without VEX code.
 - **CVEX:** there is no CVEX snippet context, no CVEX runner and no fur CVEX.

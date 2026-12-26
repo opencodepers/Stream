@@ -1,0 +1,31 @@
+{
+  "op": "samples",
+  "name": "vex",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "channels": ["wave", "pulse", "copy", "viach"],
+  "at": {
+    "wave": { "0": 0.25, "6": 0.75, "12": 0.25, "18": -0.25 },
+    "pulse": { "0": 0.0, "6": 0.75 },
+    "copy": { "0": 1.0, "6": 2.0, "18": 0.0 },
+    "viach": { "0": 0.0, "6": 1.0, "18": -1.0 }
+  },
+  "length": { "wave": 24, "pulse": 24, "copy": 24, "viach": 24 },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Wave", "name": "wave", "inputs": [], "values": [0.0, 1.0, 1.0, 0.0, 0.0] },
+      {
+        "id": 2,
+        "kind": "VEX",
+        "name": "vex",
+        "inputs": [1],
+        "values": [],
+        "channels": "float pulse = sin($T * 6.2832); float copy = $wave; float viach = ch(\"wave\");",
+        "vex": "wave = wave * 0.5 + 0.25; pulse = pulse * (0.5 + $C / $NC); copy += 1.0;"
+      }
+    ],
+    "output": 2
+  }
+}

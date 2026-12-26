@@ -163,6 +163,7 @@ impl Lexer {
                 '0'..='9' => self.number()?,
                 '"' => self.string()?,
                 '@' => self.attribute()?,
+                '$' => self.chop_variable()?,
                 character if character.is_alphabetic() || character == '_' => {
                     let mut text = String::new();
                     while let Some(next) = self.peek() {
@@ -421,6 +422,27 @@ impl Lexer {
             }
         }
         Ok(Tok::Str(text))
+    }
+
+    /// `$T`, `$FF`, `$C`, `$NC`, `$V` and input channel names such as `$wave`.
+    /// They become ordinary variable names so one parser handles every context.
+    fn chop_variable(&mut self) -> Result<Tok, VexError> {
+        let line = self.line;
+        let column = self.column;
+        self.bump();
+        let mut name = String::new();
+        while let Some(next) = self.peek() {
+            if next.is_alphanumeric() || next == '_' {
+                name.push(next);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if name.is_empty() {
+            return Err(self.err("a $ variable needs a name after $", line, column));
+        }
+        Ok(Tok::Ident(format!("${name}")))
     }
 
     fn attribute(&mut self) -> Result<Tok, VexError> {

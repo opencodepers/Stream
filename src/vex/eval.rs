@@ -124,6 +124,106 @@ pub(super) fn run_program(
     Ok(interp.out)
 }
 
+fn is_channel_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// Run one compiled CHOP program over every sample. Input channels are placed
+/// in scope under their own names and in `context.channels` for `ch()`; after
+/// the statements run, every output channel is read from the scope.
+pub(super) fn run_chop_program(
+    program: &Program,
+    inputs: &[(String, Vec<f32>)],
+    outputs: &[String],
+    settings: &super::ChopRun,
+) -> Result<Vec<(String, Vec<f32>)>, VexError> {
+    let geometry = Geometry::new();
+    let bindings = bind_names(&program.attrs, &geometry, RunMode::Detail);
+    let mut interp = Interp {
+        input: &geometry,
+        out: geometry.clone(),
+        mode: RunMode::Detail,
+        elem: 0,
+        context: RunContext::default(),
+        node: settings.node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        scopes: Vec::new(),
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let count = settings.count.max(1);
+    let mut samples: Vec<Vec<f32>> = outputs.iter().map(|_| Vec::with_capacity(count)).collect();
+    for sample in 0..count {
+        let time = sample as f32 / settings.rate.max(1e-6);
+        let frame = settings.start + time * settings.fps;
+        let mut channels = Vec::with_capacity(inputs.len());
+        let mut scope = HashMap::new();
+        for (name, values) in inputs {
+            let value = values.get(sample).copied().unwrap_or(0.0) as f64;
+            channels.push((name.clone(), value));
+            if is_channel_identifier(name) {
+                scope.insert(
+                    name.clone(),
+                    Var {
+                        ty: Type::Float,
+                        value: Value::Float(value),
+                    },
+                );
+            }
+        }
+        interp.context = RunContext {
+            frame,
+            time,
+            channels,
+            chop: Some(super::ChopSample {
+                index: sample,
+                count,
+                rate: settings.rate,
+            }),
+        };
+        interp.elem = sample;
+        interp.iterations = 0;
+        interp.scopes.clear();
+        interp.scopes.push(scope);
+        let flow = interp.exec_block(&program.statements)?;
+        match flow {
+            Flow::Normal | Flow::Return(_) => {}
+            Flow::Break | Flow::Continue => {
+                return Err(interp.rt("break or continue outside a loop"));
+            }
+        }
+        for (slot, name) in outputs.iter().enumerate() {
+            let value = interp.lookup(name).map(|var| var.value.clone());
+            let number = match value {
+                Some(Value::Float(value)) => value as f32,
+                Some(Value::Int(value)) => value as f32,
+                Some(other) => {
+                    return Err(interp.rt(format!(
+                        "channel {name} must be a float or int, found {}",
+                        other.type_name()
+                    )));
+                }
+                None => inputs
+                    .iter()
+                    .find(|(input, _)| input == name)
+                    .and_then(|(_, values)| values.get(sample).copied())
+                    .ok_or_else(|| interp.rt(format!("channel {name} is not defined")))?,
+            };
+            samples[slot].push(number);
+        }
+    }
+    Ok(outputs
+        .iter()
+        .cloned()
+        .zip(samples)
+        .collect::<Vec<(String, Vec<f32>)>>())
+}
+
 fn element_count(mode: RunMode, geometry: &Geometry) -> usize {
     match mode {
         RunMode::Points => geometry.positions.len(),
@@ -478,6 +578,9 @@ impl<'a> Interp<'a> {
     }
 
     fn set_var(&mut self, name: &str, value: Value) -> Result<(), VexError> {
+        if name.starts_with('$') {
+            return Err(self.rt(format!("{name} is read-only")));
+        }
         let node = self.node.clone();
         let element = self.elem;
         for scope in self.scopes.iter_mut().rev() {
@@ -512,6 +615,32 @@ impl<'a> Interp<'a> {
                     "PI" | "M_PI" => Ok(Value::Float(std::f64::consts::PI)),
                     "E" => Ok(Value::Float(std::f64::consts::E)),
                     "TAU" => Ok(Value::Float(std::f64::consts::TAU)),
+                    "$T" => Ok(Value::Float(self.context.time as f64)),
+                    "$FF" => Ok(Value::Float(self.context.frame as f64)),
+                    "$C" => self
+                        .context
+                        .chop
+                        .map(|sample| Value::Float(sample.index as f64))
+                        .ok_or_else(|| self.rt("$C is only available in a CHOP")),
+                    "$NC" => self
+                        .context
+                        .chop
+                        .map(|sample| Value::Float(sample.count as f64))
+                        .ok_or_else(|| self.rt("$NC is only available in a CHOP")),
+                    "$V" => self
+                        .context
+                        .chop
+                        .map(|sample| Value::Float(sample.rate as f64))
+                        .ok_or_else(|| self.rt("$V is only available in a CHOP")),
+                    other if other.starts_with('$') => {
+                        let channel = &other[1..];
+                        self.context
+                            .channels
+                            .iter()
+                            .find(|(name, _)| name == channel)
+                            .map(|(_, value)| Value::Float(*value))
+                            .ok_or_else(|| self.rt(format!("undefined channel variable {other}")))
+                    }
                     _ => Err(self.rt(format!("undefined variable {name}"))),
                 }
             }

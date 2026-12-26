@@ -4272,6 +4272,7 @@ impl App {
                 | "vex-dops"
                 | "fem"
                 | "vop"
+                | "vex-chops"
                 | "chop"
                 | "lop"
                 | "cop"
@@ -4283,7 +4284,7 @@ impl App {
         let mut app = Self::base();
         // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
         // its own, so the table and the node parameters are both in view.
-        app.docs_shot = !matches!(what, "pop-wrangle" | "pop-vop" | "vex-dops");
+        app.docs_shot = !matches!(what, "pop-wrangle" | "pop-vop" | "vex-dops" | "vex-chops");
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
             start: 1.0,
@@ -4613,6 +4614,91 @@ impl App {
                 app.graph.set_display(Some(tilt));
                 app.selected = Some(kernel);
                 Some(Pane::VopNetwork)
+            }
+            "vex-chops" => {
+                // One VEX node modifies an input wave and declares two new channels.
+                // The VEX node is first in the list so the pane selects it.
+                use crate::chop::{ChopNode, Graph as ChopGraph};
+                let channels = ChopNode {
+                    id: 2,
+                    kind: "Wave".to_string(),
+                    name: "wave".to_string(),
+                    inputs: vec![],
+                    values: vec![0.0, 1.0, 1.0, 0.0, 0.0],
+                    text: String::new(),
+                    vex: String::new(),
+                    channels: String::new(),
+                };
+                let vex = ChopNode {
+                    id: 1,
+                    kind: "VEX".to_string(),
+                    name: "vex".to_string(),
+                    inputs: vec![Some(2)],
+                    values: vec![],
+                    text: String::new(),
+                    vex: "wave = wave * 0.6; pulse = pulse * (0.5 + $C / $NC);".to_string(),
+                    channels: "float pulse = sin($T * 6.2832); float lift = 0.5 + 0.5 * sin($FF / $V * 6.2832);".to_string(),
+                };
+                let chop_graph = ChopGraph {
+                    nodes: vec![vex, channels],
+                    output: Some(1),
+                };
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.35));
+                let motion = docs_add(&mut app.graph, "vex", NodeKind::ChopNetwork, [250.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_NAME,
+                    Value::Text("vex".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_RATE,
+                    Value::Float(24.0),
+                );
+                docs_set(&mut app.graph, motion, crate::chop::P_COUNT, Value::Int(24));
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_FPS,
+                    Value::Float(24.0),
+                );
+                docs_set(&mut app.graph, motion, crate::chop::P_START, Value::Int(1));
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_GRAPH,
+                    Value::Text(chop_graph.to_text()),
+                );
+                let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tilt,
+                    1,
+                    Value::Vec3(glam::Vec3::new(14.0, 0.0, 0.0)),
+                );
+                let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [750.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.2, 0.5, 0.68)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.95, 0.72, 0.4)),
+                );
+                docs_connect(&mut app.graph, ring, motion);
+                docs_connect(&mut app.graph, motion, tilt);
+                docs_connect(&mut app.graph, tilt, tint);
+                app.graph.set_display(Some(tint));
+                app.selected = Some(motion);
+                Some(Pane::ChopNetwork)
             }
             "chop" => {
                 // The default wave and lag channels sit beside a real surface.
@@ -5057,6 +5143,7 @@ impl App {
             "dop" => Some(Pane::DopNetwork),
             "pop" | "pop-wrangle" | "pop-vop" => Some(Pane::PopNetwork),
             "vex-dops" => Some(Pane::DopNetwork),
+            "vex-chops" => Some(Pane::ChopNetwork),
             "fem" => Some(Pane::FemNetwork),
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),

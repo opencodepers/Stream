@@ -1471,6 +1471,8 @@ fn chop_benchmark() {
                 values
             },
             text: String::new(),
+            vex: String::new(),
+            channels: String::new(),
         }
     };
     let graph = Graph {

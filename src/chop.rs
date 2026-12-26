@@ -28,6 +28,7 @@ thread_local! {
     static EXPORTS: RefCell<Vec<Export>> = const { RefCell::new(Vec::new()) };
     static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_VEX_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 // ---- channels -----------------------------------------------------------------
@@ -148,10 +149,11 @@ pub enum ChopKind {
     Switch,
     Resample,
     Animation,
+    Vex,
 }
 
 impl ChopKind {
-    pub const ALL: [ChopKind; 11] = [
+    pub const ALL: [ChopKind; 12] = [
         ChopKind::Constant,
         ChopKind::Wave,
         ChopKind::Noise,
@@ -163,6 +165,7 @@ impl ChopKind {
         ChopKind::Switch,
         ChopKind::Resample,
         ChopKind::Animation,
+        ChopKind::Vex,
     ];
 
     pub fn name(self) -> &'static str {
@@ -178,6 +181,7 @@ impl ChopKind {
             ChopKind::Switch => "Switch",
             ChopKind::Resample => "Resample",
             ChopKind::Animation => "Animation",
+            ChopKind::Vex => "VEX",
         }
     }
 
@@ -195,6 +199,7 @@ impl ChopKind {
     pub fn input_names(self) -> &'static [&'static str] {
         match self {
             ChopKind::Constant | ChopKind::Wave | ChopKind::Noise | ChopKind::Animation => &[],
+            ChopKind::Vex => &["input"],
             ChopKind::Merge => &["a", "b"],
             ChopKind::Switch => &["a", "b", "index"],
             _ => &["input"],
@@ -219,7 +224,7 @@ impl ChopKind {
             ChopKind::Merge | ChopKind::Switch => Vec::new(),
             // Rate in hertz, sample count.
             ChopKind::Resample => vec![24.0, 240.0],
-            ChopKind::Animation => Vec::new(),
+            ChopKind::Animation | ChopKind::Vex => Vec::new(),
         }
     }
 
@@ -234,7 +239,7 @@ impl ChopKind {
             ChopKind::Trigger => &["Threshold", "Hold"],
             ChopKind::Merge | ChopKind::Switch => &[],
             ChopKind::Resample => &["Rate", "Samples"],
-            ChopKind::Animation => &[],
+            ChopKind::Animation | ChopKind::Vex => &[],
         }
     }
 
@@ -260,6 +265,7 @@ impl ChopKind {
             ChopKind::Switch => "switch",
             ChopKind::Resample => "resample",
             ChopKind::Animation => "animation",
+            ChopKind::Vex => "vex",
         }
     }
 }
@@ -285,6 +291,12 @@ pub struct ChopNode {
     /// The Animation node's keyframe source, written `node.parameter`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// The VEX CHOP VEXpression, run once per sample.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vex: String,
+    /// The VEX CHOP channel declaration line, such as `float out1 = sin($T * 6.2832);`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channels: String,
 }
 
 impl ChopNode {
@@ -352,6 +364,8 @@ impl Graph {
                     inputs: vec![],
                     values: vec![0.0, 1.0, 1.0, 0.0, 0.0],
                     text: String::new(),
+                    vex: String::new(),
+                    channels: String::new(),
                 },
                 ChopNode {
                     id: 2,
@@ -360,6 +374,8 @@ impl Graph {
                     inputs: vec![Some(1)],
                     values: ChopKind::Lag.defaults(),
                     text: String::new(),
+                    vex: String::new(),
+                    channels: String::new(),
                 },
             ],
             output: Some(2),
@@ -396,7 +412,12 @@ impl Graph {
             inputs: vec![None; kind.input_names().len()],
             values: kind.defaults(),
             text: String::new(),
+            vex: String::new(),
+            channels: String::new(),
         };
+        if kind == ChopKind::Vex {
+            node.channels = "float out1 = sin($T * 6.2832);".to_string();
+        }
         let previous = self.nodes.last().map(|node| node.id);
         if let Some(previous) = previous {
             for slot in 0..node.inputs.len() {
@@ -506,6 +527,8 @@ impl Graph {
                 explicit: !node.name.trim().is_empty(),
                 values: node.values.clone(),
                 text: node.text.clone(),
+                vex: node.vex.clone(),
+                channels: node.channels.clone(),
                 inputs,
             });
         }
@@ -555,6 +578,8 @@ struct Step {
     explicit: bool,
     values: Vec<f32>,
     text: String,
+    vex: String,
+    channels: String,
     inputs: Vec<Option<usize>>,
 }
 
@@ -636,6 +661,19 @@ pub fn last_error() -> Option<String> {
     LAST_ERROR.with(|error| error.borrow().clone())
 }
 
+/// The last VEX CHOP error, or `None` when the last snippet ran cleanly.
+pub fn last_vex_error() -> Option<String> {
+    LAST_VEX_ERROR.with(|error| error.borrow().clone())
+}
+
+fn record_vex_error(message: &str) {
+    LAST_VEX_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
+}
+
+fn clear_vex_error() {
+    LAST_VEX_ERROR.with(|slot| *slot.borrow_mut() = None);
+}
+
 fn record_error(message: &str) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
 }
@@ -655,6 +693,7 @@ pub fn run(
     settings: &Settings,
     keys: KeySource,
 ) -> Result<(Vec<Channel>, Report), String> {
+    clear_vex_error();
     let program = graph.compile()?;
     let start = Instant::now();
     let rate = settings.rate;
@@ -730,6 +769,60 @@ fn describe(samples: &[f32]) -> &'static str {
         "bipolar"
     } else {
         "rising"
+    }
+}
+
+/// Run one VEX CHOP step over the network range. Input channels are resampled
+/// onto the network's sample grid so the snippet always sees one value per
+/// sample. The interpreter returns every output channel only after all samples
+/// succeed, so a failed snippet leaves the input channels untouched.
+fn eval_vex_chop(
+    step: &Step,
+    first: Option<&[Channel]>,
+    rate: f32,
+    count: usize,
+    settings: &Settings,
+) -> Result<Vec<Channel>, String> {
+    let input_channels = first.unwrap_or(&[]);
+    let mut input_samples: Vec<(String, Vec<f32>)> = Vec::with_capacity(input_channels.len());
+    for channel in input_channels {
+        let mut samples = Vec::with_capacity(count);
+        for index in 0..count {
+            let time = index as f32 / rate.max(1e-6);
+            let position = time * channel.rate.max(1e-6);
+            let source = position.round().max(0.0) as usize;
+            let value = channel
+                .samples
+                .get(source.min(channel.samples.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0);
+            samples.push(value);
+        }
+        input_samples.push((channel.name.clone(), samples));
+    }
+    let run = crate::vex::ChopRun {
+        rate,
+        fps: settings.fps,
+        start: settings.start,
+        count,
+        node: "VEX CHOP",
+    };
+    let outputs = crate::vex::run_chop(&step.channels, &step.vex, &input_samples, &run)
+        .map_err(chop_vex_error)?;
+    Ok(outputs
+        .into_iter()
+        .map(|(name, samples)| Channel::new(name, rate, samples))
+        .collect())
+}
+
+fn chop_vex_error(error: crate::vex::VexError) -> String {
+    match error {
+        crate::vex::VexError::Runtime {
+            message,
+            element: Some(sample),
+            ..
+        } => format!("sample {sample}: {message}"),
+        other => other.to_string(),
     }
 }
 
@@ -1044,6 +1137,13 @@ fn eval_step(
             };
             vec![Channel::new(label, rate, samples)]
         }
+        ChopKind::Vex => {
+            let result = eval_vex_chop(step, first, rate, count, settings);
+            if let Err(error) = &result {
+                record_vex_error(error);
+            }
+            result.map_err(|error| format!("VEX CHOP: {error}"))?
+        }
     };
     if channels.is_empty() {
         return Err(format!(
@@ -1072,6 +1172,7 @@ pub fn cook(values: &Values, keys: KeySource) -> Result<Report, String> {
 }
 
 fn cook_once(values: &Values, keys: KeySource) -> Result<Report, String> {
+    clear_vex_error();
     let settings = Settings::from_values(values);
     let graph = Graph::parse(values.string(P_GRAPH))?;
     let (channels, report) = run(&graph, &settings, keys)?;
@@ -1117,6 +1218,8 @@ mod tests {
             inputs,
             values,
             text: String::new(),
+            vex: String::new(),
+            channels: String::new(),
         }
     }
 
@@ -1292,6 +1395,155 @@ mod tests {
         graph.remove(2);
         assert_eq!(graph.node(3).unwrap().input(0), None);
         assert_eq!(graph.output, Some(3));
+    }
+
+    fn vex_node(id: u32, inputs: Vec<Option<u32>>, channels: &str, vex: &str) -> ChopNode {
+        let mut node = node(id, "VEX", inputs, vec![]);
+        node.channels = channels.to_string();
+        node.vex = vex.to_string();
+        node
+    }
+
+    #[test]
+    fn a_vex_chop_declares_channels_and_reads_context_variables() {
+        let graph = graph(vec![vex_node(
+            1,
+            vec![],
+            "float ramp = $C / $NC; float beat = sin($T * 6.2832); float frames = $FF; float rate = $V;",
+            "ramp += 0.25;",
+        )]);
+        let (channels, _) = run(&graph, &settings(), &no_keys).unwrap();
+        assert_eq!(
+            channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["ramp", "beat", "frames", "rate"]
+        );
+        assert!((channels[0].samples[0] - 0.25).abs() < 1e-6);
+        assert!((channels[0].samples[6] - 0.5).abs() < 1e-6);
+        assert!((channels[1].samples[6] - 1.0).abs() < 1e-4);
+        assert!((channels[1].samples[18] + 1.0).abs() < 1e-4);
+        assert!((channels[2].samples[0] - 1.0).abs() < 1e-6);
+        assert!((channels[2].samples[6] - 7.0).abs() < 1e-6);
+        assert!(channels[3].samples.iter().all(|v| (*v - 24.0).abs() < 1e-6));
+        assert!(last_vex_error().is_none(), "a good snippet leaves no error");
+    }
+
+    #[test]
+    fn a_vex_chop_reads_and_modifies_input_channels() {
+        let mut wave = node(1, "Wave", vec![], vec![0.0, 1.0, 1.0, 0.0, 0.0]);
+        wave.name = "wave".to_string();
+        let vex = vex_node(
+            2,
+            vec![Some(1)],
+            "float copy = ch(\"wave\"); float doubled = $wave * 2.0;",
+            "wave = wave * 0.5 + 0.25; copy += 1.0;",
+        );
+        let (channels, _) = run(&graph(vec![wave, vex]), &settings(), &no_keys).unwrap();
+        assert_eq!(
+            channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["wave", "copy", "doubled"]
+        );
+        // wave is the input channel, read at sample 6 as 1.0, then modified.
+        assert!((channels[0].samples[6] - 0.75).abs() < 1e-5);
+        assert!((channels[0].samples[18] - (-0.25)).abs() < 1e-5);
+        // copy reads the input through ch(), then expression adds one.
+        assert!((channels[1].samples[6] - 2.0).abs() < 1e-5);
+        // doubled is declared from $wave and is not touched by the expression.
+        assert!((channels[2].samples[6] - 2.0).abs() < 1e-5);
+        assert!((channels[2].samples[18] + 2.0).abs() < 1e-5);
+
+        // A declared channel with an input name replaces it in place.
+        let replace = vex_node(2, vec![Some(1)], "float wave = $C;", "");
+        let mut wave = node(1, "Wave", vec![], vec![0.0, 1.0, 1.0, 0.0, 0.0]);
+        wave.name = "wave".to_string();
+        let (channels, _) = run(&graph(vec![wave, replace]), &settings(), &no_keys).unwrap();
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].name, "wave");
+        assert!((channels[0].samples[5] - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bad_vex_chop_leaves_input_channels_unchanged() {
+        let mut wave = node(1, "Wave", vec![], vec![0.0, 1.0, 1.0, 0.0, 0.0]);
+        wave.name = "wave".to_string();
+        let (plain, _) = run(&graph(vec![wave.clone()]), &settings(), &no_keys).unwrap();
+
+        let runtime = vex_node(2, vec![Some(1)], "float bad = 1.0 / ($C - 5.0);", "");
+        let error = run(&graph(vec![wave.clone(), runtime]), &settings(), &no_keys).unwrap_err();
+        assert!(error.contains("VEX CHOP"), "{error}");
+        assert!(error.contains("sample 5"), "{error}");
+        let line = last_vex_error().expect("the VEX error line is recorded");
+        assert!(line.contains("sample 5"), "{line}");
+
+        let compile = vex_node(2, vec![Some(1)], "float out = ;", "");
+        let error = run(&graph(vec![wave.clone(), compile]), &settings(), &no_keys).unwrap_err();
+        assert!(error.contains("line 1"), "{error}");
+        assert!(last_vex_error().is_some());
+
+        let (again, _) = run(&graph(vec![wave]), &settings(), &no_keys).unwrap();
+        assert_eq!(plain[0].samples, again[0].samples);
+    }
+
+    #[test]
+    fn a_vex_chop_saves_and_reloads_with_the_scene() {
+        let mut playback_graph = Graph::default_graph();
+        let id = playback_graph.add(ChopKind::Vex);
+        assert_eq!(
+            playback_graph.node(id).unwrap().channels,
+            "float out1 = sin($T * 6.2832);"
+        );
+        playback_graph.node_mut(id).unwrap().channels =
+            "float pulse = sin($T * 6.2832);".to_string();
+        playback_graph.node_mut(id).unwrap().vex = "pulse = pulse * 0.5;".to_string();
+        let text = playback_graph.to_text();
+        let reloaded = Graph::parse(&text).unwrap();
+        assert_eq!(reloaded, playback_graph);
+        let node = reloaded.node(id).unwrap();
+        assert_eq!(node.kind, "VEX");
+        assert_eq!(node.vex, "pulse = pulse * 0.5;");
+
+        let mut params = crate::nodes::defaults(crate::nodes::NodeKind::ChopNetwork);
+        params.0[P_NAME] = Value::Text("chop".to_string());
+        params.0[P_RATE] = Value::Float(24.0);
+        params.0[P_COUNT] = Value::Int(24);
+        params.0[P_FPS] = Value::Float(24.0);
+        params.0[P_START] = Value::Int(1);
+        params.0[P_GRAPH] = Value::Text(text);
+        let mut scene = crate::graph::Graph::new();
+        let grid = scene.add_node(crate::nodes::NodeKind::Grid, [0.0, 0.0]);
+        let transform = scene.add_node(crate::nodes::NodeKind::Transform, [200.0, 0.0]);
+        assert!(scene.connect(grid, transform, 0));
+        scene
+            .node_mut(transform)
+            .expect("transform")
+            .expr
+            .push((0, "ch(\"pulse\")".to_string()));
+        let chops = scene.add_node_with(
+            "chop1".to_string(),
+            crate::nodes::NodeKind::ChopNetwork,
+            params,
+            Default::default(),
+            [0.0, 2.0],
+        );
+        scene.touch(chops);
+        scene.set_display(Some(transform));
+        scene.set_frame(7.0);
+        let first = scene.evaluate().expect("first scene cook");
+        let scene_text = scene
+            .to_scene_json(&crate::anim::Playback::default())
+            .expect("scene json");
+        let (mut reloaded_scene, _) =
+            crate::graph::Graph::from_scene_json(&scene_text).expect("scene parses");
+        reloaded_scene.set_frame(7.0);
+        let second = reloaded_scene.evaluate().expect("reloaded scene cook");
+        assert_eq!(first.positions, second.positions);
+        let saved = reloaded_scene
+            .node(chops)
+            .expect("reloaded CHOP node")
+            .params
+            .string(P_GRAPH);
+        assert_eq!(Graph::parse(&saved).unwrap(), playback_graph);
+        assert!(channel_value("pulse", 7.0).is_some());
+        clear_exports();
     }
 
     #[test]

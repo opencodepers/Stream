@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use glam::{Vec2, Vec3, Vec4};
 
+use ast::Stmt;
 pub use ast::compile;
 
 /// Which elements a snippet runs over.
@@ -43,12 +44,23 @@ impl RunMode {
     }
 }
 
+/// The sample position inside a CHOP cook, used by `$C`, `$NC`, `$V` and by
+/// runtime errors that name the failing sample.
+#[derive(Clone, Copy, Debug)]
+pub struct ChopSample {
+    pub index: usize,
+    pub count: usize,
+    pub rate: f32,
+}
+
 /// Values supplied to one run: the playhead and named channels for `ch()`.
 #[derive(Clone, Debug, Default)]
 pub struct RunContext {
     pub frame: f32,
     pub time: f32,
     pub channels: Vec<(String, f64)>,
+    /// Present only in a CHOP cook.
+    pub chop: Option<ChopSample>,
 }
 
 /// A declared VEX type.
@@ -420,6 +432,7 @@ pub fn run_mode(
         frame,
         time: frame / 24.0,
         channels: current_channels(),
+        chop: None,
     };
     let result = run_with(source, geometry, mode, &context);
     match &result {
@@ -427,6 +440,98 @@ pub fn run_mode(
         Err(error) => record_error(error),
     }
     result
+}
+
+/// Settings for one VEX CHOP cook.
+#[derive(Clone, Debug)]
+pub struct ChopRun<'a> {
+    pub rate: f32,
+    pub fps: f32,
+    pub start: f32,
+    pub count: usize,
+    pub node: &'a str,
+}
+
+// `node` names the snippet in errors; the CHOP runner sets it to VEX CHOP.
+
+fn chop_compile_error(error: VexError, offset: usize) -> VexError {
+    match error {
+        VexError::Compile {
+            message,
+            line,
+            column,
+        } if offset > 0 && line > offset => VexError::Compile {
+            message,
+            line: line - offset,
+            column,
+        },
+        other => other,
+    }
+}
+
+/// Run a VEX CHOP over every sample of its range. The channel declaration line
+/// declares the output channels; the VEXpression runs once per sample and can
+/// read the input channels by name (or with `$name` / `ch("name")`) and assign
+/// declared or input channels. Input channels stay in the output, and a
+/// declared channel with the same name replaces it. An error returns no
+/// channels, so upstream channels are never changed by a failed snippet.
+pub fn run_chop(
+    declarations: &str,
+    expression: &str,
+    inputs: &[(String, Vec<f32>)],
+    settings: &ChopRun,
+) -> Result<Vec<(String, Vec<f32>)>, VexError> {
+    let declaration_program = compile(declarations)?;
+    let mut declared: Vec<String> = Vec::new();
+    for statement in &declaration_program.statements {
+        match statement {
+            Stmt::VarDecl { ty, name, .. } => {
+                if !matches!(ty, Type::Float | Type::Int) {
+                    return Err(VexError::compile(
+                        format!("channel {name} must be float or int"),
+                        1,
+                        1,
+                    ));
+                }
+                if declared.contains(name) {
+                    return Err(VexError::compile(
+                        format!("channel {name} is declared twice"),
+                        1,
+                        1,
+                    ));
+                }
+                declared.push(name.clone());
+            }
+            _ => {
+                return Err(VexError::compile(
+                    "the channel declaration line may contain only channel declarations",
+                    1,
+                    1,
+                ));
+            }
+        }
+    }
+    let mut source = declarations.to_string();
+    if !source.is_empty() && !source.ends_with('\n') {
+        source.push('\n');
+    }
+    let offset = source.matches('\n').count();
+    source.push_str(expression);
+    let program = compile_cached(&source).map_err(|error| chop_compile_error(error, offset))?;
+    let mut outputs: Vec<String> = inputs.iter().map(|(name, _)| name.clone()).collect();
+    for name in &declared {
+        if !outputs.contains(name) {
+            outputs.push(name.clone());
+        }
+    }
+    if outputs.is_empty() {
+        return Err(VexError::compile(
+            "VEX CHOP declares no channels; add a channel line such as float out1 = sin($T * 6.2832);",
+            1,
+            1,
+        ));
+    }
+    eval::run_chop_program(&program, inputs, &outputs, settings)
 }
 
 /// Compile and run a snippet over the chosen elements.
