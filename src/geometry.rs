@@ -3757,14 +3757,10 @@ pub fn faceted(geo: &mut Geometry) {
         {
             continue;
         }
-        let mut normal = Vec3::ZERO;
-        for corner in 0..face.len() {
-            let a = geo.positions[face[corner] as usize];
-            let b = geo.positions[face[(corner + 1) % face.len()] as usize];
-            let n = geo.logical_prim_normal(face_index).unwrap_or(Vec3::ZERO);
-            normal = if n == Vec3::ZERO { a.cross(b) } else { n };
-            break;
-        }
+        let a = geo.positions[face[0] as usize];
+        let b = geo.positions[face[1] as usize];
+        let n = geo.logical_prim_normal(face_index).unwrap_or(Vec3::ZERO);
+        let normal = if n == Vec3::ZERO { a.cross(b) } else { n };
         let normal = normal.normalize_or(Vec3::Y);
         let mut ring = Vec::with_capacity(face.len());
         for index in &face {
