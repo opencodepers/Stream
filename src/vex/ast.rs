@@ -5,6 +5,7 @@
 //! break, continue, return, and functions with typed parameters and defaults.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::lexer::{Lexer, Tok, Token};
 use super::{Type, VexError};
@@ -119,16 +120,21 @@ pub struct Program {
     pub(crate) attrs: Vec<String>,
     /// User structs, with their fields in declaration order.
     pub(crate) structs: HashMap<String, Vec<(String, Type)>>,
+    /// The compiled register bytecode for this program.
+    pub(crate) bytecode: Option<Rc<super::vm::Bytecode>>,
 }
 
 pub fn compile(source: &str) -> Result<Program, VexError> {
     if source.trim().is_empty() {
-        return Ok(Program {
+        let mut program = Program {
             functions: HashMap::new(),
             statements: Vec::new(),
             attrs: Vec::new(),
             structs: HashMap::new(),
-        });
+            bytecode: None,
+        };
+        program.bytecode = Some(Rc::new(super::vm::compile_program(&program)));
+        return Ok(program);
     }
     let (tokens, attrs) = Lexer::new(source).tokens()?;
     let mut parser = Parser {
@@ -158,12 +164,15 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
             statements.push(parser.statement()?);
         }
     }
-    Ok(Program {
+    let mut program = Program {
         functions,
         statements,
         attrs,
         structs: parser.structs,
-    })
+        bytecode: None,
+    };
+    program.bytecode = Some(Rc::new(super::vm::compile_program(&program)));
+    Ok(program)
 }
 
 struct Parser {

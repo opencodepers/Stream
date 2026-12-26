@@ -2139,6 +2139,32 @@ impl PaneViewer<'_> {
                             nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
                         };
 
+                        if matches!(
+                            kind,
+                            NodeKind::AttributeWrangle
+                                | NodeKind::Cvex
+                                | NodeKind::CvexFur
+                                | NodeKind::VopNetwork
+                                | NodeKind::CopNetwork
+                                | NodeKind::DopNetwork
+                                | NodeKind::PopNetwork
+                        ) {
+                            theme::divider(ui);
+                            ui.horizontal(|ui| {
+                                theme::overline(ui, "VEX engine");
+                                let (label, colour) = if crate::vex::bytecode_enabled() {
+                                    ("Bytecode (VCC)", theme::accent())
+                                } else {
+                                    ("Interpreter (default)", theme::text_muted())
+                                };
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(theme::label_small())
+                                        .color(colour),
+                                );
+                            });
+                        }
+
                         if kind == NodeKind::VopNetwork {
                             theme::divider(ui);
                             ui.horizontal(|ui| {

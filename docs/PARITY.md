@@ -179,9 +179,10 @@ fields and no full 70-node POP library yet.
 Houdini: a compiled language with types, arrays, structs, control flow, user
 functions, geometry queries, and SOP/POP/DOP/CHOP/COP/CVEX/shader contexts.
 Stream: a real interpreter in `src/vex/` (lexer, parser, evaluator, standard
-library), 72 built-in functions, structs, geometry queries and creation, four
-SOP run modes, a per-thread parse cache, and 66 snippet files plus seven unit
-tests in `src/vex/tests.rs`.
+library) and an optional register bytecode compiler and VM (VCC in
+`src/vex/vm.rs`), 72 built-in functions, structs, geometry queries and creation,
+four SOP run modes, a per-thread parse cache, and 66 snippet files plus 22
+unit tests in `src/vex/tests.rs`.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -206,7 +207,7 @@ tests in `src/vex/tests.rs`.
 | VOP node library | About 500 VOP and VEX nodes | 33 VOP SOP nodes (Constant, Parameter, Float/Vector/Int Parameter, Add, Subtract, Multiply, Divide, Dot Product, Cross Product, Normalize, Length, Sin, Cos, Power, Clamp, Mix, Compare, If/Choose, Bind, Bind Export, Global, Noise, Ramp, Switch, Output, Texture, Geometry Query, Volume Sample, Subnetwork, Sub Input, Sub Output) plus 15 POP VOP nodes. The canvas has pan, zoom, fit, box select, multi-move, copy/paste/duplicate, Delete/Backspace, add menus and one-level subnetwork editing. No light or shading VOPs, no VDB volume payload, no node groups or notes (`src/vop.rs`, `src/pop_vop.rs`, `docs/VOP.md`) | Missing | L |
 | VEX surface shaders | Surface shaders | A Material Network node can be a VEX Surface: one VEXpression read through the shared VEX parser and interpreter, with `@P`, `@N`, `@uv`, `@I`, `@L` and `@Cd` inputs and `@Cd`, `@refl`, `@rough`, `@emit` and `@alpha` outputs. A snippet that sets nothing is plain diffuse; a compile error reports once, falls back to plain diffuse and shows `No error` or the error line in the material pane. The material pane can also use Material Type **VOP Network**: the same VOP graph compiles to surface VEX and sets `Cd`, `rough`, `refl`, `emit` and `alpha` through its Output nodes. The Scene View, material pane and headless render use the same `matrender` path and camera/lights, and the material saves with the scene (`src/vex/`, `src/vop.rs`, `src/shader.rs`, `src/matrender.rs`, `docs/VEX.md`, `docs/VOP.md`, `docs/shots/vex-surface/`) | Done | - |
 | VEX light and shadow shaders | Light and shadow shaders | A Light or Light Object node has a **Light Shader** choice (`Plain` or `VEX Light`) and a **Shadow Shader** choice (`Default` or `VEX Shadow`), each with a `VEXpression` read through the shared VEX parser, cache and interpreter. A light snippet sees `@P`, `@N`, `@L`, `@Ldist`, `@Lpos` (aliases `@lightpos`, `@lightP`), `@Cd` and `@intensity` starting at the light's own values, `@alpha` starting at the shadow test result, and `@cone` starting at the spot cone falloff; it writes `@Cd`, `@intensity`, `@alpha` and `@cone` (spot lights only). A shadow snippet sees `@P`, `@N`, `@L`, `@Ldist` and `@raydepth`, starts `@shadow` at the existing shadow ray result and writes `@shadow` (0 lit, 1 dark); a snippet that changes nothing matches default shadows. A compile error reports once, falls back to the plain colour/intensity and default shadows, and shows `No error` or the error line in the light Parameters pane. Both renderers (`src/render.rs` and `matrender::render_lights`) call the same evaluator in `src/light.rs`, so the Scene View preview and headless renders agree. Light type, snippet and parameter values save with the scene (`src/vex/`, `src/light.rs`, `src/nodes.rs`, `src/render.rs`, `src/matrender.rs`, `docs/VEX.md`, `docs/MATERIALS.md`, `docs/shots/vex-light/`) | Done | - |
-| Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Still interpreted per element, with no VCC and no machine code (`src/vex/mod.rs`) | Missing | M |
+| Compile cache and performance | VCC, cached compiled code | Parse cache keyed by source text: one parse per snippet per thread (0.11-0.19 ms for the benchmark snippet, four runs), then one hash lookup per cook, checked in `src/vex/tests.rs`; attribute names are interned at parse time. Each parsed program also compiles once to register bytecode with a disassembler and a small register VM (`src/vex/vm.rs`, `docs/VCC.md`). The interpreter stays the default; `STREAM_VEX_BYTECODE=1`, `STREAM_VEX_VM=1` or `--vex-vm` runs the bytecode path in the Wrangle, CVEX, Fur CVEX, VOP Network, VEX Generator/Filter, VEX Surface/Displacement and VEX Light/Shadow paths, while VEX CHOP stays interpreter-only. Tests run every snippet through both engines and compare results and errors; `--vex-compare` times a loop with a `point()` query on both (`--vex-compile` prints the disassembly). Still bytecode, not native machine code (`src/vex/mod.rs`, `src/vex/eval.rs`, `tests/vex/`) | Done | - |
 | Run modes | Points, primitives, vertices, detail | All four, selected by the Run Over parameter (`src/vex/eval.rs`, `tests/vex/56_run_primitives.vex`) | Done | - |
 | Error reporting | Line/column compile errors, element runtime errors | Compile errors name line and column; runtime errors name the node and element and leave the input unchanged (`src/vex/mod.rs`, `src/vex/tests.rs`) | Done | - |
 | Structs | User-defined structs | Declared structs with typed fields, a constructor in field order, and field read and write; no methods, inheritance, field defaults or struct attributes (`src/vex/ast.rs`, `tests/vex/66_struct.vex`) | Done | - |
@@ -573,7 +574,7 @@ The order is chosen by daily use and by what unblocks the most later work.
 | --- | --- | --- |
 | SOPs | 16 | 14 |
 | DOPs and simulation | 18 | 16 |
-| VEX | 22 | 3 |
+| VEX | 23 | 2 |
 | Python and expressions | 8 | 12 |
 | LOPs and USD | 10 | 11 |
 | COPs | 5 | 7 |
@@ -585,9 +586,9 @@ The order is chosen by daily use and by what unblocks the most later work.
 | UI | 25 | 18 |
 | HDA and SDK | 3 | 10 |
 | File formats | 15 | 10 |
-| **Total** | **159** | **157** |
+| **Total** | **160** | **156** |
 
-Total rows: **316**. Done: **159**. Missing: **157**.
+Total rows: **316**. Done: **160**. Missing: **156**.
 
 The five largest gaps in plain terms:
 
@@ -601,9 +602,11 @@ The five largest gaps in plain terms:
    POP Wrangle, a POP VOP network that compiles to VEX, a VEX Microsolver
    in the DOP chain, a VEX CHOP, VEX Generator and Filter COPs, a CVEX SOP
    runner, VEX Surface plus Displacement shaders in the material system and VEX
-   light and shadow shaders on the Light and Light Object nodes.
-   Still missing: compiled code. The VOP Network SOP still
-   evaluates its graph directly, not as VEX code.
+   light and shadow shaders on the Light and Light Object nodes. A register
+   bytecode compiler and VM (VCC) is an opt-in second path for those VEX nodes
+   while the interpreter remains the default; VEX CHOP stays interpreter-only
+   and there is no native machine-code backend. The VOP Network SOP compiles
+   its graph to VEX and runs it through the shared engine.
 3. Python has a HOM subset that can build, wire, save and load scenes from
    hython, an interactive REPL, Python SOP, parameter expressions and the three
    startup scripts. There are no panels, viewer states, PDG, Houdini Engine or

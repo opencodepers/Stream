@@ -154,6 +154,9 @@ fn main() -> eframe::Result<()> {
     let mut still = headless::StillRequest::default();
     let mut render = false;
     let mut vex_bench = false;
+    let mut vex_compile: Option<String> = None;
+    let mut vex_vm = false;
+    let mut vex_compare = false;
     let mut python_bench = false;
     let mut sim_bench = false;
     let mut dop_bench = false;
@@ -193,6 +196,20 @@ fn main() -> eframe::Result<()> {
             }
             "--vex-bench" => {
                 vex_bench = true;
+                index += 1;
+            }
+            "--vex-compile" => {
+                if let Some(source) = args.get(index + 1) {
+                    vex_compile = Some(source.clone());
+                }
+                index += 2;
+            }
+            "--vex-vm" => {
+                vex_vm = true;
+                index += 1;
+            }
+            "--vex-compare" => {
+                vex_compare = true;
                 index += 1;
             }
             "--python-bench" => {
@@ -395,6 +412,13 @@ fn main() -> eframe::Result<()> {
                 println!("  --scene <path>  open a scene JSON at launch");
                 println!("  --export-icons  rewrite assets/stream.ico from the Stream mark");
                 println!("  --vex-bench     run a VEX snippet over 1,000,000 points and time it");
+                println!(
+                    "  --vex-compile <snippet|file|->  print the register bytecode disassembly"
+                );
+                println!(
+                    "  --vex-vm        run VEX through the bytecode machine instead of the interpreter"
+                );
+                println!("  --vex-compare   time a loop and geometry query on both VEX engines");
                 println!("  --python-bench  run a Python and a VEX point loop over 100,000 points");
                 println!(
                     "  --sim-bench     time a 256x256 ripple cook and a frame cache round trip"
@@ -456,8 +480,25 @@ fn main() -> eframe::Result<()> {
         .ok();
         return Ok(());
     }
+    if vex_vm {
+        vex::set_bytecode_enabled(true);
+    }
+    if let Some(source) = vex_compile {
+        if let Err(error) = vex_compile_mode(&source) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if vex_bench {
         vex_benchmark();
+        return Ok(());
+    }
+    if vex_compare {
+        if let Err(error) = vex_compare_benchmark() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if python_bench {
@@ -2279,6 +2320,115 @@ for point in geo.points():
             std::process::exit(1);
         }
     }
+}
+
+/// Print the compiled register bytecode for a VEX snippet, file or stdin.
+#[cfg(not(target_arch = "wasm32"))]
+fn vex_compile_mode(source: &str) -> Result<(), String> {
+    let text = if source == "-" {
+        let mut buffer = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer)
+            .map_err(|error| format!("could not read VEX source from stdin: {error}"))?;
+        buffer
+    } else if !source.contains('\n') {
+        let path = std::path::Path::new(source);
+        if path.is_file() {
+            std::fs::read_to_string(path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?
+        } else {
+            source.to_string()
+        }
+    } else {
+        source.to_string()
+    };
+    match vex::disassemble(&text) {
+        Ok(disassembly) => {
+            print!("{disassembly}");
+            Ok(())
+        }
+        Err(error) => Err(format!("VEX compile failed: {error}")),
+    }
+}
+
+/// Time one loop with a geometry query on the interpreter and the bytecode
+/// machine, using the same input geometry and checking both outputs match.
+#[cfg(not(target_arch = "wasm32"))]
+fn vex_compare_benchmark() -> Result<(), String> {
+    use glam::Vec3;
+    const SIDE: usize = 64;
+    const COUNT: usize = SIDE * SIDE;
+    const LOOP: usize = 128;
+    const RUNS: usize = 3;
+    let mut geometry = geometry::Geometry::with_capacity(COUNT, 0);
+    geometry.positions.reserve(COUNT);
+    geometry.colors.reserve(COUNT);
+    geometry.normals.reserve(COUNT);
+    for z in 0..SIDE {
+        for x in 0..SIDE {
+            let position = Vec3::new(x as f32 / SIDE as f32, 0.0, z as f32 / SIDE as f32);
+            geometry.positions.push(position);
+            geometry.colors.push(Vec3::ONE);
+            geometry.normals.push(Vec3::Y);
+        }
+    }
+    let source = format!(
+        "float total = 0;\nfor (int i = 0; i < {LOOP}; i++) {{\n    int j = (ptnum * 131 + i * 7919) % numpt;\n    vector p = point(0, \"P\", j);\n    total += distance(p, @P);\n}}\n@Cd = {{total * 0.001, @P.x, @P.z}};\n"
+    );
+    vex::compile(&source).map_err(|error| format!("VEX compare snippet failed: {error}"))?;
+    let run = |enabled: bool| -> Result<(geometry::Geometry, std::time::Duration), String> {
+        vex::set_bytecode_enabled(enabled);
+        let start = std::time::Instant::now();
+        let result = vex::run_mode(&source, &geometry, vex::RunMode::Points)
+            .map(|out| (out, start.elapsed()));
+        vex::clear_bytecode_override();
+        result.map_err(|error| format!("VEX compare run failed: {error}"))
+    };
+    // Warm both engines once so compile and allocator state do not skew the runs.
+    let _ = run(false)?;
+    let _ = run(true)?;
+    let mut interpreter_times = Vec::new();
+    let mut bytecode_times = Vec::new();
+    let mut interpreter_out = None;
+    let mut bytecode_out = None;
+    for _ in 0..RUNS {
+        let (out, elapsed) = run(false)?;
+        interpreter_times.push(elapsed);
+        interpreter_out = Some(out);
+        let (out, elapsed) = run(true)?;
+        bytecode_times.push(elapsed);
+        bytecode_out = Some(out);
+    }
+    let interpreter_out = interpreter_out.expect("runs");
+    let bytecode_out = bytecode_out.expect("runs");
+    let same_positions = interpreter_out.positions == bytecode_out.positions;
+    let same_colors = interpreter_out.colors == bytecode_out.colors;
+    let best_interpreter = *interpreter_times.iter().min().expect("runs");
+    let best_bytecode = *bytecode_times.iter().min().expect("runs");
+    let best_interpreter_ms = best_interpreter.as_secs_f64() * 1000.0;
+    let best_bytecode_ms = best_bytecode.as_secs_f64() * 1000.0;
+    println!(
+        "VEX compare: {COUNT} points, {LOOP} loop iterations, point(0, \"P\", j) query each iteration"
+    );
+    println!(
+        "  interpreter: {:.2} ms (best of {RUNS})",
+        best_interpreter_ms
+    );
+    println!("  bytecode:    {:.2} ms (best of {RUNS})", best_bytecode_ms);
+    if best_bytecode_ms > 0.0 {
+        println!(
+            "  speedup:     {:.2}x",
+            best_interpreter_ms / best_bytecode_ms
+        );
+    }
+    println!(
+        "  outputs match: positions={}, colors={}",
+        if same_positions { "yes" } else { "NO" },
+        if same_colors { "yes" } else { "NO" }
+    );
+    if !same_positions || !same_colors {
+        return Err("VEX compare failed: bytecode output differs from the interpreter".to_string());
+    }
+    Ok(())
 }
 
 /// A reproducible micro-benchmark for the VEX interpreter: one million points,

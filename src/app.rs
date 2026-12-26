@@ -4386,6 +4386,7 @@ impl App {
                 | "fem"
                 | "vop"
                 | "vop-canvas"
+                | "vcc"
                 | "vex-chops"
                 | "vex-cops"
                 | "vex-cops-generator"
@@ -5220,6 +5221,32 @@ impl App {
                 app.vop_selected = 4;
                 app.vop_selected_many = vec![4];
                 Some(Pane::VopNetwork)
+            }
+            "vcc" => {
+                // A Grid cooked by a VEX wrangle with a loop and a geometry
+                // query. The selected node shows its snippet and which VEX
+                // engine is active; launch with STREAM_VEX_BYTECODE=1 to show
+                // the compiled VCC path selected.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                let wrangle = docs_add(
+                    &mut app.graph,
+                    "compiled",
+                    NodeKind::AttributeWrangle,
+                    [250.0, 0.0],
+                );
+                docs_connect(&mut app.graph, grid, wrangle);
+                docs_set(
+                    &mut app.graph,
+                    wrangle,
+                    0,
+                    crate::nodes::Value::Text(
+                        "float total = 0;\nfor (int i = 0; i < 128; i++) {\n    int j = (ptnum * 131 + i * 7919) % numpt;\n    vector p = point(0, \"P\", j);\n    total += distance(p, @P);\n}\n@Cd = {total * 0.001, @P.y, @P.z};\n"
+                            .to_string(),
+                    ),
+                );
+                app.graph.set_display(Some(wrangle));
+                app.selected = Some(wrangle);
+                None
             }
             "vop-canvas" => {
                 // A Grid feeds a VOP network with a file texture, a geometry
@@ -6087,6 +6114,9 @@ impl App {
     pub fn pane_from_shot(name: &str) -> Option<Pane> {
         if name == "vop-canvas" {
             return Some(Pane::VopNetwork);
+        }
+        if name == "vcc" {
+            return Some(Pane::Parameters);
         }
         match name {
             "about" => None,

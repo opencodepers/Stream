@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Compiled VEX (VCC)
+
+- **Bytecode compiler and register VM:** Every parsed VEX snippet now also
+  compiles once to linear register bytecode in `src/vex/vm.rs`, covering types,
+  structs, control flow, functions and defaults, strings and dictionaries,
+  built-ins, attribute reads and writes, and geometry queries and creation. A
+  small register machine runs it with the same results, errors, error elements
+  and compile-error lines as the interpreter. The interpreter remains the
+  default.
+- **Engine switch:** Set `STREAM_VEX_BYTECODE=1` (or `STREAM_VEX_VM=1`) or pass
+  `--vex-vm` to run the compiled path in Attribute Wrangle, CVEX, Fur CVEX, VOP
+  Network, VEX Generator/Filter, VEX Surface/Displacement, VEX Light/Shadow and
+  the shared VOP/POP/DOP wrangle paths. VEX CHOP stays interpreter-only. The
+  Parameters pane shows the active **VEX engine** for VEX nodes.
+- **Inspect and measure:** `stream --vex-compile <snippet|file|->` prints the
+  disassembly. `stream --vex-compare` runs a 4,096-point loop with a `point()`
+  geometry query on both engines and reports the times and output check.
+- **Parity tests and docs:** Every `tests/vex/*.vex` snippet runs through both
+  engines and compares the full geometry; new tests cover the error matrix,
+  CVEX, Fur CVEX, VEX Surface/Displacement, VEX Light/Shadow, VEX
+  Generator/Filter COPs, geometry creation, disassembly and the engine switch.
+  See `docs/VCC.md`, `docs/VEX.md`, `docs/PARITY.md` and
+  `docs/shots/vcc-1440x900.png`, `docs/shots/vcc-1280x800.png`.
+
 ### VOP graphs
 
 - **VOP Network compiler:** VOP networks now compile to VEX source in dependency order and run through the shared VEX engine. The library has 33 node kinds: Constant, Parameter (float, vector, int), Add, Subtract, Multiply, Divide, Dot Product, Cross Product, Normalize, Length, Sin, Cos, Power, Clamp, Mix, Compare, If/Choose, Bind and Bind Export, Global (`P`, `N`, `uv`, `Time`), Noise, Ramp, Switch, Output, Texture, Geometry Query, Volume Sample, Subnetwork, Sub Input and Sub Output. A cycle, an unwired Output, a missing inner Sub Output or a missing node is a clear error on the node, not a crash.

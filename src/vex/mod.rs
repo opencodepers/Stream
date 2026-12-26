@@ -13,6 +13,7 @@ mod lexer;
 mod stdlib;
 #[cfg(test)]
 mod tests;
+mod vm;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -395,6 +396,50 @@ pub fn set_channels(channels: &[(String, f32)]) {
             .map(|(name, value)| (name.clone(), *value as f64))
             .collect();
     });
+}
+
+thread_local! {
+    static BYTECODE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Force the bytecode engine on or off for this thread. Clear the override to
+/// follow the `STREAM_VEX_BYTECODE` / `STREAM_VEX_VM` environment variable.
+pub fn set_bytecode_enabled(enabled: bool) {
+    BYTECODE_OVERRIDE.with(|slot| slot.set(Some(enabled)));
+}
+
+/// Follow the environment variable again after a thread override.
+pub fn clear_bytecode_override() {
+    BYTECODE_OVERRIDE.with(|slot| slot.set(None));
+}
+
+fn env_flag(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            !value.is_empty() && !matches!(value.as_str(), "0" | "false" | "off" | "no")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether VEX runs should use the bytecode machine. The interpreter is the
+/// default. Set `STREAM_VEX_BYTECODE=1` or `STREAM_VEX_VM=1`, or call
+/// [`set_bytecode_enabled`].
+pub fn bytecode_enabled() -> bool {
+    BYTECODE_OVERRIDE
+        .with(|slot| slot.get())
+        .unwrap_or_else(|| env_flag("STREAM_VEX_BYTECODE") || env_flag("STREAM_VEX_VM"))
+}
+
+/// Print the register bytecode for a VEX snippet as readable disassembly.
+pub fn disassemble(source: &str) -> Result<String, VexError> {
+    let program = compile_cached(source)?;
+    Ok(program
+        .bytecode
+        .as_ref()
+        .map(|bytecode| bytecode.disassemble())
+        .unwrap_or_default())
 }
 
 /// Name the node in runtime errors.

@@ -10,8 +10,8 @@ use super::{RunContext, RunMode, Type, Value, VexError};
 use crate::attributes::Attributes;
 use crate::geometry::Geometry;
 
-const MAX_ITERATIONS: u64 = 20_000_000;
-const MAX_CALL_DEPTH: usize = 48;
+pub(super) const MAX_ITERATIONS: u64 = 20_000_000;
+pub(super) const MAX_CALL_DEPTH: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Class {
@@ -82,8 +82,43 @@ pub(super) struct Interp<'a> {
     structs: &'a HashMap<String, Vec<(String, Type)>>,
     scopes: Vec<HashMap<String, Var>>,
     depth: usize,
-    iterations: u64,
+    pub(super) iterations: u64,
     rand_state: u64,
+}
+
+/// Run a program's top-level statements with the selected engine.
+pub(super) fn exec_top(
+    interp: &mut Interp<'_>,
+    program: &super::ast::Program,
+) -> Result<(), VexError> {
+    if super::bytecode_enabled() {
+        if let Some(bytecode) = program.bytecode.as_ref() {
+            return super::vm::run(interp, bytecode);
+        }
+    }
+    let flow = interp.exec_block(&program.statements)?;
+    match flow {
+        Flow::Normal | Flow::Return(_) => Ok(()),
+        Flow::Break | Flow::Continue => Err(interp.rt("break or continue outside a loop")),
+    }
+}
+
+/// Run a named entry function with the selected engine.
+pub(super) fn exec_named(
+    interp: &mut Interp<'_>,
+    program: &super::ast::Program,
+    name: &str,
+    function: Option<super::ast::Function>,
+) -> Result<(), VexError> {
+    if super::bytecode_enabled() {
+        if let Some(bytecode) = program.bytecode.as_ref() {
+            return super::vm::run_entry(interp, bytecode, name);
+        }
+    }
+    match function {
+        Some(function) => interp.call_user(function, Vec::new()).map(|_| ()),
+        None => Err(interp.rt(format!("entry function {name} is not defined"))),
+    }
 }
 
 pub(super) fn run_program(
@@ -116,13 +151,7 @@ pub(super) fn run_program(
         interp.iterations = 0;
         interp.scopes.clear();
         interp.scopes.push(HashMap::new());
-        let flow = interp.exec_block(&program.statements)?;
-        match flow {
-            Flow::Normal | Flow::Return(_) => {}
-            Flow::Break | Flow::Continue => {
-                return Err(interp.rt("break or continue outside a loop"));
-            }
-        }
+        exec_top(&mut interp, &program)?;
     }
     Ok(interp.out)
 }
@@ -392,12 +421,7 @@ pub(super) fn run_cvex_program(
         interp.depth = 0;
         interp.scopes.clear();
         interp.scopes.push(HashMap::new());
-        let result = interp
-            .exec_block(&program.statements)
-            .and_then(|flow| match flow {
-                Flow::Normal | Flow::Return(_) => Ok(()),
-                Flow::Break | Flow::Continue => Err(interp.rt("break or continue outside a loop")),
-            });
+        let result = exec_top(&mut interp, &program);
         if let Err(failure) = result {
             cvex_restore(&mut interp.out, point, backup);
             if error.is_none() {
@@ -464,18 +488,9 @@ pub(super) fn run_cvex_fur_program(
         interp.scopes.clear();
         interp.scopes.push(HashMap::new());
         let result = if use_statements {
-            interp
-                .exec_block(&program.statements)
-                .and_then(|flow| match flow {
-                    Flow::Normal | Flow::Return(_) => Ok(()),
-                    Flow::Break | Flow::Continue => {
-                        Err(interp.rt("break or continue outside a loop"))
-                    }
-                })
-        } else if let Some(function) = entry_function.clone() {
-            interp.call_user(function, Vec::new()).map(|_| ())
+            exec_top(&mut interp, &program)
         } else {
-            Err(interp.rt(format!("entry function {entry} is not defined")))
+            exec_named(&mut interp, &program, entry, entry_function.clone())
         };
         if let Err(failure) = result {
             cvex_restore(&mut interp.out, point, backup);
@@ -552,13 +567,7 @@ pub(super) fn run_surface_program(
         iterations: 0,
         rand_state: 0x9E37_79B9_7F4A_7C15,
     };
-    let flow = interp.exec_block(&program.statements)?;
-    match flow {
-        Flow::Normal | Flow::Return(_) => {}
-        Flow::Break | Flow::Continue => {
-            return Err(interp.rt("break or continue outside a loop"));
-        }
-    }
+    exec_top(&mut interp, &program)?;
     let out = &interp.out;
     Ok(super::SurfaceSample {
         position: out.positions.first().copied().unwrap_or(input.position),
@@ -659,13 +668,7 @@ pub(super) fn run_light_program(
         iterations: 0,
         rand_state: 0x9E37_79B9_7F4A_7C15,
     };
-    let flow = interp.exec_block(&program.statements)?;
-    match flow {
-        Flow::Normal | Flow::Return(_) => {}
-        Flow::Break | Flow::Continue => {
-            return Err(interp.rt("break or continue outside a loop"));
-        }
-    }
+    exec_top(&mut interp, &program)?;
     let out = &interp.out;
     let float = |name: &str, fallback: f32| {
         out.attributes
@@ -744,30 +747,20 @@ pub(super) fn run_cop_program(
             };
             // The geometry has one point, so the interpreter works on element
             // 0; a runtime error still names the pixel that failed.
-            let flow = match interp.exec_block(&program.statements) {
-                Ok(flow) => flow,
+            match exec_top(&mut interp, &program) {
+                Ok(()) => {}
                 Err(VexError::Runtime {
                     message,
-                    node: name,
+                    node: error_node,
                     ..
                 }) => {
                     return Err(VexError::Runtime {
                         message,
-                        node: name,
+                        node: error_node,
                         element: Some(index),
                     });
                 }
                 Err(other) => return Err(other),
-            };
-            match flow {
-                Flow::Normal | Flow::Return(_) => {}
-                Flow::Break | Flow::Continue => {
-                    return Err(VexError::Runtime {
-                        message: "break or continue outside a loop".to_string(),
-                        node: node.to_string(),
-                        element: Some(index),
-                    });
-                }
             }
             let color = interp.out.colors.first().copied().unwrap_or(Vec3::ZERO);
             let alpha = interp
@@ -1345,101 +1338,103 @@ impl<'a> Interp<'a> {
         })
     }
 
-    fn eval_expr(&mut self, expression: &Expr) -> Result<Value, VexError> {
+    pub(super) fn read_name(&self, name: &str) -> Result<Value, VexError> {
+        if let Some(var) = self.lookup(name) {
+            return Ok(var.value.clone());
+        }
+        match name {
+            "ptnum" => return Ok(Value::Int(self.elem as i64)),
+            "numpt" => return Ok(Value::Int(self.out.positions.len() as i64)),
+            "numprim" => return Ok(Value::Int(self.out.logical_prim_count() as i64)),
+            "primnum" => {
+                let value = match self.mode {
+                    RunMode::Primitives => self.elem as i64,
+                    RunMode::Vertices => self
+                        .out
+                        .logical_vertex_location(self.elem)
+                        .map(|(prim, _)| prim as i64)
+                        .unwrap_or(-1),
+                    _ => -1,
+                };
+                return Ok(Value::Int(value));
+            }
+            "vtxnum" | "vtx" | "elemnum" => return Ok(Value::Int(self.elem as i64)),
+            _ => {}
+        }
+        match name {
+            "PI" | "M_PI" => Ok(Value::Float(std::f64::consts::PI)),
+            "E" => Ok(Value::Float(std::f64::consts::E)),
+            "TAU" => Ok(Value::Float(std::f64::consts::TAU)),
+            "$T" => Ok(Value::Float(self.context.time as f64)),
+            "$FF" => Ok(Value::Float(self.context.frame as f64)),
+            "$C" => self
+                .context
+                .chop
+                .map(|sample| Value::Float(sample.index as f64))
+                .ok_or_else(|| self.rt("$C is only available in a CHOP")),
+            "$NC" => self
+                .context
+                .chop
+                .map(|sample| Value::Float(sample.count as f64))
+                .ok_or_else(|| self.rt("$NC is only available in a CHOP")),
+            "$V" => {
+                if let Some(cop) = self.context.cop {
+                    let span = cop.height.saturating_sub(1).max(1);
+                    return Ok(Value::Float(cop.y as f64 / span as f64));
+                }
+                self.context
+                    .chop
+                    .map(|sample| Value::Float(sample.rate as f64))
+                    .ok_or_else(|| self.rt("$V is only available in a CHOP"))
+            }
+            "$X" => self
+                .context
+                .cop
+                .map(|cop| Value::Float(cop.x as f64))
+                .ok_or_else(|| self.rt("$X is only available in a COP")),
+            "$Y" => self
+                .context
+                .cop
+                .map(|cop| Value::Float(cop.y as f64))
+                .ok_or_else(|| self.rt("$Y is only available in a COP")),
+            "$W" => self
+                .context
+                .cop
+                .map(|cop| Value::Float(cop.width as f64))
+                .ok_or_else(|| self.rt("$W is only available in a COP")),
+            "$H" => self
+                .context
+                .cop
+                .map(|cop| Value::Float(cop.height as f64))
+                .ok_or_else(|| self.rt("$H is only available in a COP")),
+            "$U" => self
+                .context
+                .cop
+                .map(|cop| {
+                    let span = cop.width.saturating_sub(1).max(1);
+                    Value::Float(cop.x as f64 / span as f64)
+                })
+                .ok_or_else(|| self.rt("$U is only available in a COP")),
+            other if other.starts_with('$') => {
+                let channel = &other[1..];
+                self.context
+                    .channels
+                    .iter()
+                    .find(|(name, _)| name == channel)
+                    .map(|(_, value)| Value::Float(*value))
+                    .ok_or_else(|| self.rt(format!("undefined channel variable {other}")))
+            }
+            _ => Err(self.rt(format!("undefined variable {name}"))),
+        }
+    }
+
+    pub(super) fn eval_expr(&mut self, expression: &Expr) -> Result<Value, VexError> {
         match expression {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
             Expr::Str(value) => Ok(Value::Str(value.clone())),
             Expr::Attr(index) => self.read_attr(*index),
-            Expr::Var(name) => {
-                if let Some(var) = self.lookup(name) {
-                    return Ok(var.value.clone());
-                }
-                match name.as_str() {
-                    "ptnum" => return Ok(Value::Int(self.elem as i64)),
-                    "numpt" => return Ok(Value::Int(self.out.positions.len() as i64)),
-                    "numprim" => return Ok(Value::Int(self.out.logical_prim_count() as i64)),
-                    "primnum" => {
-                        let value = match self.mode {
-                            RunMode::Primitives => self.elem as i64,
-                            RunMode::Vertices => self
-                                .out
-                                .logical_vertex_location(self.elem)
-                                .map(|(prim, _)| prim as i64)
-                                .unwrap_or(-1),
-                            _ => -1,
-                        };
-                        return Ok(Value::Int(value));
-                    }
-                    "vtxnum" | "vtx" | "elemnum" => return Ok(Value::Int(self.elem as i64)),
-                    _ => {}
-                }
-                match name.as_str() {
-                    "PI" | "M_PI" => Ok(Value::Float(std::f64::consts::PI)),
-                    "E" => Ok(Value::Float(std::f64::consts::E)),
-                    "TAU" => Ok(Value::Float(std::f64::consts::TAU)),
-                    "$T" => Ok(Value::Float(self.context.time as f64)),
-                    "$FF" => Ok(Value::Float(self.context.frame as f64)),
-                    "$C" => self
-                        .context
-                        .chop
-                        .map(|sample| Value::Float(sample.index as f64))
-                        .ok_or_else(|| self.rt("$C is only available in a CHOP")),
-                    "$NC" => self
-                        .context
-                        .chop
-                        .map(|sample| Value::Float(sample.count as f64))
-                        .ok_or_else(|| self.rt("$NC is only available in a CHOP")),
-                    "$V" => {
-                        if let Some(cop) = self.context.cop {
-                            let span = cop.height.saturating_sub(1).max(1);
-                            return Ok(Value::Float(cop.y as f64 / span as f64));
-                        }
-                        self.context
-                            .chop
-                            .map(|sample| Value::Float(sample.rate as f64))
-                            .ok_or_else(|| self.rt("$V is only available in a CHOP"))
-                    }
-                    "$X" => self
-                        .context
-                        .cop
-                        .map(|cop| Value::Float(cop.x as f64))
-                        .ok_or_else(|| self.rt("$X is only available in a COP")),
-                    "$Y" => self
-                        .context
-                        .cop
-                        .map(|cop| Value::Float(cop.y as f64))
-                        .ok_or_else(|| self.rt("$Y is only available in a COP")),
-                    "$W" => self
-                        .context
-                        .cop
-                        .map(|cop| Value::Float(cop.width as f64))
-                        .ok_or_else(|| self.rt("$W is only available in a COP")),
-                    "$H" => self
-                        .context
-                        .cop
-                        .map(|cop| Value::Float(cop.height as f64))
-                        .ok_or_else(|| self.rt("$H is only available in a COP")),
-                    "$U" => self
-                        .context
-                        .cop
-                        .map(|cop| {
-                            let span = cop.width.saturating_sub(1).max(1);
-                            Value::Float(cop.x as f64 / span as f64)
-                        })
-                        .ok_or_else(|| self.rt("$U is only available in a COP")),
-                    other if other.starts_with('$') => {
-                        let channel = &other[1..];
-                        self.context
-                            .channels
-                            .iter()
-                            .find(|(name, _)| name == channel)
-                            .map(|(_, value)| Value::Float(*value))
-                            .ok_or_else(|| self.rt(format!("undefined channel variable {other}")))
-                    }
-                    _ => Err(self.rt(format!("undefined variable {name}"))),
-                }
-            }
+            Expr::Var(name) => self.read_name(name),
             Expr::Array(items) => Ok(Value::Array(
                 items
                     .iter()
@@ -1521,7 +1516,7 @@ impl<'a> Interp<'a> {
         self.apply_binary(BinOp::Add, value, Value::Float(amount))
     }
 
-    fn component(&self, value: &Value, name: &str) -> Result<Value, VexError> {
+    pub(super) fn component(&self, value: &Value, name: &str) -> Result<Value, VexError> {
         if let Value::Struct(_, fields) = value {
             return fields
                 .get(name)
@@ -1579,7 +1574,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn index_value(&self, base: &Value, index: &Value) -> Result<Value, VexError> {
+    pub(super) fn index_value(&self, base: &Value, index: &Value) -> Result<Value, VexError> {
         match base {
             Value::Array(items) => {
                 let index = index.as_i64().map_err(|message| self.rt(message))?;
@@ -1650,7 +1645,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn read_attr(&self, index: u32) -> Result<Value, VexError> {
+    pub(super) fn read_attr(&self, index: u32) -> Result<Value, VexError> {
         let binding = self
             .bindings
             .get(index as usize)
@@ -1815,7 +1810,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn write_attr(&mut self, index: u32, value: Value) -> Result<(), VexError> {
+    pub(super) fn write_attr(&mut self, index: u32, value: Value) -> Result<(), VexError> {
         let binding = self
             .bindings
             .get(index as usize)
@@ -2128,7 +2123,7 @@ impl<'a> Interp<'a> {
     }
 
     /// `Particle(1.5, {0, 1, 0})` builds a struct in field declaration order.
-    fn build_struct(
+    pub(super) fn build_struct(
         &mut self,
         name: &str,
         fields: &[(String, Type)],
@@ -2246,7 +2241,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn apply_unary(&self, op: UnOp, value: Value) -> Result<Value, VexError> {
+    pub(super) fn apply_unary(&self, op: UnOp, value: Value) -> Result<Value, VexError> {
         match op {
             UnOp::Neg => match value {
                 Value::Int(value) => Ok(Value::Int(-value)),
@@ -2267,7 +2262,12 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn apply_binary(&self, op: BinOp, left: Value, mut right: Value) -> Result<Value, VexError> {
+    pub(super) fn apply_binary(
+        &self,
+        op: BinOp,
+        left: Value,
+        mut right: Value,
+    ) -> Result<Value, VexError> {
         if let Value::Mat3(_) = left {
             if matches!(right, Value::Array(_)) {
                 right = Value::Vec3(right.as_vec3().map_err(|m| self.rt(m))?);
@@ -2463,7 +2463,7 @@ fn set_vector_column(
     column[index] = value;
 }
 
-fn default_value(ty: &Type) -> Value {
+pub(super) fn default_value(ty: &Type) -> Value {
     match ty {
         Type::Int => Value::Int(0),
         Type::Float => Value::Float(0.0),
@@ -2482,7 +2482,7 @@ fn default_value(ty: &Type) -> Value {
 }
 
 impl Type {
-    fn from_value(value: &Value) -> Type {
+    pub(super) fn from_value(value: &Value) -> Type {
         match value {
             Value::Int(_) => Type::Int,
             Value::Float(_) => Type::Float,
@@ -2639,7 +2639,7 @@ fn mul_matrices(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
     out
 }
 
-fn set_component(value: &mut Value, name: &str, new_value: Value) -> Result<(), String> {
+pub(super) fn set_component(value: &mut Value, name: &str, new_value: Value) -> Result<(), String> {
     if let Value::Struct(_, fields) = value {
         return match fields.get_mut(name) {
             Some(field) => {

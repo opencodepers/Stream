@@ -4,11 +4,14 @@ Stream has a real VEX interpreter for the Attribute Wrangle SOP, the CVEX SOP
 runner, the POP Wrangle and VOP nodes, the DOP VEX Microsolver, the VEX CHOP
 and the VEX Generator and VEX Filter COPs. It parses a snippet once, then runs
 it over points, primitives, vertices, the detail, DOP steps, CHOP samples, COP
-pixels or CVEX runs. It is not a Houdini compiler, but it covers the language
-that most wrangles use.
+pixels or CVEX runs. It also has an optional register bytecode compiler and
+virtual machine (VCC), described in [VCC.md](VCC.md); the interpreter remains
+the default. It is not a Houdini compiler, but it covers the language that
+most wrangles use.
 
 Source: `src/vex/lexer.rs`, `src/vex/ast.rs`, `src/vex/eval.rs`,
-`src/vex/stdlib.rs`. Tests: `tests/vex/` and `src/vex/tests.rs`.
+`src/vex/stdlib.rs`, `src/vex/vm.rs`. Tests: `tests/vex/` and
+`src/vex/tests.rs`.
 
 ## Types
 
@@ -620,6 +623,28 @@ paths), `src/app.rs` (docs shot with and without an error) and
 `docs/shots/vex-light/` (screenshots at 1440x900 and 1280x800 plus
 `headless.png`).
 
+## Compiled path (VCC)
+
+Every parsed snippet also carries register bytecode compiled once at parse time
+(`src/vex/vm.rs`). The interpreter is the default. To run the bytecode machine
+instead, set `STREAM_VEX_BYTECODE=1` (or `STREAM_VEX_VM=1`), pass `--vex-vm` on
+the command line, or call `vex::set_bytecode_enabled(true)` from Rust. The
+switch covers the Attribute Wrangle, CVEX, Fur CVEX, VOP Network, VEX
+Generator/Filter, VEX Surface/Displacement and VEX Light/Shadow paths, plus the
+VOP wrangle and POP/DOP wrangles through `run_mode`. The VEX CHOP stays
+interpreter-only. `clear_bytecode_override()` returns the thread to the
+environment/default setting, and the Parameters pane shows **VEX engine:
+Interpreter (default)** or **VEX engine: Bytecode (VCC)** for VEX nodes.
+
+Inspect the generated instructions with `stream --vex-compile <snippet|file|->`.
+The compiler covers the same language subset as the interpreter, and the
+shared runtime helpers keep results, error messages and element indices
+identical. Both engines return the same compile errors (line and column) and
+runtime errors; the module has no warning channel. `--vex-compare` times a
+4,096-point loop with a `point()` geometry query on both engines and verifies
+that the outputs match; see [VCC.md](VCC.md) for the measured numbers, what
+compiles, what stays interpreter-only, and the full command list.
+
 ## Errors
 
 A compile error names the line and column and never panics:
@@ -707,8 +732,11 @@ int a = 2 + 3 * 4;
 ...
 ```
 
-`src/vex/tests.rs` runs every file on a three-point triangle and compares each
-`name@index` against the output geometry. `src/cvex.rs` adds the CVEX runner:
+`src/vex/tests.rs` runs every file on a three-point triangle through both the
+interpreter and the bytecode machine, compares the full geometry between the
+two, and checks each `name@index` against the output geometry. Additional
+bytecode tests cover the error matrix, CVEX, Fur CVEX, surface/displacement,
+light/shadow, VEX Generator/Filter COPs, geometry creation and disassembly. `src/cvex.rs` adds the CVEX runner:
 all six attributes, the surface input and `@uv`, compile and runtime error
 isolation, compile-once reuse and the scene save and load round trip. Shader
 tests cover the surface inputs and outputs, the plain-diffuse default, output
@@ -737,8 +765,9 @@ runner compares attribute values and not point counts.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
 - **Particles:** there is no VEX in the Python or HOM layer.
-- No machine code: the tree is cached and interpreted, so VEX runs slower than
-  compiled Houdini VEX on the same snippet.
+- No native machine code: the tree is cached and interpreted by default, and
+  the optional VCC bytecode machine is a portable register VM, so VEX still
+  runs slower than machine-code Houdini VEX on the same snippet.
 - `primuv` reads a value only; writing a point through `primuv` is not
   supported, and `intersect` does not take the extra max-distance argument.
 - `addprim` builds triangles only: no polyline, n-gon, sphere or curve
