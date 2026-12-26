@@ -213,3 +213,30 @@ particle count, not with the source size.
 - No trail, no `up`, no orientation, and no per-particle scale over life
   except the ones listed above.
 - The cache is JSON, not Houdini's binary format.
+
+## POP library nodes
+
+The POP Network node now carries a real POP library. Each node is a `PopNode`
+variant in `src/pop.rs`, owns a parameter block in the POP Network node (so it
+saves and loads with the scene), appears in the POP pane **Add node** menu
+(`pop::LIBRARY`) and runs in the per-frame chain. Group filters are All,
+Group 0 and Group 1.
+
+| Node | Parameters and behaviour |
+| --- | --- |
+| **POP Source** | On/off, rate, impulse, life, life variance, seed, group filter. Emits particles from the source surface, launches them along the normal with impulse, varies life with seed, groups them and writes their velocity. |
+| **POP Force** | On/off, gravity, wind, drag, group filter, plus wind noise amplitude/scale/seed (time-varying wind), vortex strength/axis/center, drag. Replaces the old plain gravity+wind Force with the full set. |
+| **POP Attractor** | On/off, strength, falloff, kill radius, group filter. Pulls particles toward the origin with `strength / (1 + falloff * distance^2)` and removes particles inside the kill radius. |
+| **POP Collision** | On/off, mode (Kill, Slide), bounce, friction, group filter, ground plane on/off and height, Stick on hit. Tests collider geometry in slot 1 and the ground plane; Slide keeps particles, and Stick on hit zeroes velocity, stops further motion and writes `stuck = 1`. |
+| **POP Replicate** | On/off, count, offset, jitter, group filter. Copies each particle up to count copies spaced by offset with seeded jitter, once per particle (`replicated` attribute). |
+| **POP Color** | On/off, colour, mode (Set, Add, Multiply), group filter. Writes `Cd`. |
+| **POP Sprite** | On/off, size, alpha, group filter. Sets billboard size (`pscale` and `radius`), writes `alpha` and `sprite = 1`. |
+| **POP Kill** | On/off, mode (Group, Life, Expression), group filter, VEX expression. Group removes accepted particles; Life removes particles past their life; Expression runs VEX over the particle geometry and removes accepted particles whose `@kill` is 1. |
+
+Result attributes also include `stuck`, `alpha`, `sprite` and `replicated`.
+The per-frame chain order is Source, Birth, Emit Velocity, Force, Attractor,
+Replicate, integrate, Collision, Age, Kill, Color, Sprite, Group, Wrangle,
+VOP. Unit tests in `src/pop.rs` cover one effect per new node (point counts,
+positions, velocity, `stuck`, colours, `pscale`/`alpha`, replication and kill),
+and `tests/pop_library.rs` cooks new library nodes through the real binary.
+Shots are in `docs/shots/pop-library/`.

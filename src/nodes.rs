@@ -335,6 +335,8 @@ pub enum NodeKind {
     CollisionGround,
     /// Glue bonds between neighbouring fractured pieces.
     Glue,
+    /// Constraint geometry for the RBD and cloth solvers.
+    ConstraintNetwork,
     Ocean,
     Hair,
     Wire,
@@ -385,7 +387,7 @@ impl Category {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 256] = [
+    pub const PRIMARY: [NodeKind; 257] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -625,6 +627,7 @@ impl NodeKind {
         NodeKind::RbdSolve,
         NodeKind::CollisionGround,
         NodeKind::Glue,
+        NodeKind::ConstraintNetwork,
         NodeKind::Ocean,
         NodeKind::Hair,
         NodeKind::Wire,
@@ -908,6 +911,7 @@ impl NodeKind {
             NodeKind::RbdSolve => "RBD Solve",
             NodeKind::CollisionGround => "Collision Ground",
             NodeKind::Glue => "Glue",
+            NodeKind::ConstraintNetwork => "Constraint Network",
             NodeKind::Ocean => "Ocean",
             NodeKind::Hair => "Hair Guides",
             NodeKind::Wire => "Wire",
@@ -1081,7 +1085,8 @@ impl NodeKind {
             | NodeKind::Fracture
             | NodeKind::FracturePoints
             | NodeKind::RbdSolve
-            | NodeKind::Glue => Category::Modifier,
+            | NodeKind::Glue
+            | NodeKind::ConstraintNetwork => Category::Modifier,
             NodeKind::Loft | NodeKind::Skin | NodeKind::Join => Category::Combiner,
             NodeKind::GroupTransfer | NodeKind::AttributeInterpolate => Category::Combiner,
             NodeKind::Revolve
@@ -1506,7 +1511,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
-        NodeKind::ClothSolve | NodeKind::RbdSolve => 2,
+        NodeKind::ClothSolve | NodeKind::RbdSolve => 3,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
@@ -3229,6 +3234,10 @@ fn eval_glue(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::rigid::glue_geometry(primary(inputs), p)
 }
 
+fn eval_constraint_network(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::constraints::constraint_geometry(primary(inputs), p)
+}
+
 fn eval_ocean(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::sop_labs::ocean(
         p.f(0),
@@ -3817,6 +3826,44 @@ for point in geo.points():
                 boolean("VOP network", false),
                 text("VOP graph", &crate::pop_vop::default_graph_text()),
                 choice("VOP group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("POP Source", false),
+                float("Source rate", 20.0, 0.0, 100000.0),
+                float("Source impulse", 2.5, -100.0, 100.0),
+                float("Source life", 1.5, 0.01, 600.0),
+                float("Source variance", 0.2, 0.0, 1.0),
+                int("Source seed", 1, 0, 9999),
+                choice("Source group", 0, &["All", "Group 0", "Group 1"]),
+                float("Wind noise", 0.0, 0.0, 100.0),
+                float("Wind noise scale", 0.8, 0.001, 20.0),
+                int("Wind seed", 3, 0, 9999),
+                float("Vortex", 0.0, -100.0, 100.0),
+                vector("Vortex axis", Vec3::Y),
+                vector("Vortex center", Vec3::ZERO),
+                boolean("POP Attractor", false),
+                float("Attractor strength", 4.0, -100.0, 100.0),
+                float("Attractor falloff", 0.35, 0.0, 100.0),
+                float("Attractor kill radius", 0.0, 0.0, 100.0),
+                choice("Attractor group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("Collision ground", false),
+                float("Ground height", 0.0, -100.0, 100.0),
+                boolean("Stick on hit", false),
+                boolean("POP Replicate", false),
+                int("Replicate count", 2, 1, 16),
+                vector("Replicate offset", Vec3::new(0.15, 0.0, 0.0)),
+                float("Replicate jitter", 0.05, 0.0, 100.0),
+                choice("Replicate group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("POP Color", false),
+                vector("POP color", Vec3::new(0.95, 0.42, 0.18)),
+                choice("Color mode", 0, &["Set", "Add", "Multiply"]),
+                choice("Color group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("POP Sprite", false),
+                float("Sprite size", 0.16, 0.001, 100.0),
+                float("Sprite alpha", 0.85, 0.0, 1.0),
+                choice("Sprite group", 0, &["All", "Group 0", "Group 1"]),
+                boolean("POP Kill", false),
+                choice("Kill mode", 0, &["Group", "Life", "Expression"]),
+                choice("Kill group", 0, &["All", "Group 0", "Group 1"]),
+                text("Kill expression", "@kill = @age > 0.5;"),
             ],
             eval: eval_pop_network,
         },
@@ -5898,6 +5945,30 @@ for point in geo.points():
             eval: eval_glue,
         },
         NodeDef {
+            kind: NodeKind::ConstraintNetwork,
+            label: "Constraint Network",
+            category: Category::Modifier,
+            params: vec![
+                choice(
+                    "Constraint type",
+                    0,
+                    &["Pin", "Hinge", "Spring", "Glue", "Soft"],
+                ),
+                text("Group", ""),
+                float("Max distance", 1.0, 0.0, 1000.0),
+                float("Stiffness", 0.9, 0.0, 10.0),
+                float("Damping", 0.15, 0.0, 10.0),
+                float("Breaking impulse", 2.0, 0.0, 10000.0),
+                float("Breaking distance", 0.35, 0.0, 1000.0),
+                vector("Hinge axis", Vec3::Y),
+                float("Angle min", -45.0, -360.0, 360.0),
+                float("Angle max", 45.0, -360.0, 360.0),
+                int("Target point", -1, -1, 1000000),
+                float("Falloff", 0.0, 0.0, 1000.0),
+            ],
+            eval: eval_constraint_network,
+        },
+        NodeDef {
             kind: NodeKind::CollisionGround,
             label: "Collision Ground",
             category: Category::Generator,
@@ -7175,17 +7246,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_556_kinds_and_552_geometry_sops() {
+    fn the_library_has_557_kinds_and_553_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 556);
-        assert_eq!(NodeKind::PRIMARY.len(), 256);
+        assert_eq!(all.len(), 557);
+        assert_eq!(NodeKind::PRIMARY.len(), 257);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            552
+            553
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 556, "node labels must be unique");
+        assert_eq!(labels.len(), 557, "node labels must be unique");
     }
 
     #[test]

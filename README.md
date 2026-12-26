@@ -20,11 +20,13 @@ Terrain nodes build and erode heightfields: Heightfield Noise (Perlin, Simplex, 
 
 Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind build position-based cloth with pin sets, wind with simple noise, and collision against a ground plane and a sphere. Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface build an SPH fluid with a box container, viscosity, surface tension and an isosurface mesh. Both solvers are deterministic for a seed, follow the frame range, and write and resume per-frame cache files for playback.
 
-Fracture and rigid body nodes: Fracture cuts a closed mesh into seeded Voronoi pieces with jitter, clustering, an optional impact-point bias and a minimum piece volume. Each piece has a point group, a piece id and a centroid, and Fracture Points puts one point at each centroid. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse passes the break threshold. Both follow the frame range and write and resume per-frame cache files.
+Fracture and rigid body nodes: Fracture cuts a closed mesh into seeded Voronoi pieces with jitter, clustering, an optional impact-point bias and a minimum piece volume. Each piece has a point group, a piece id and a centroid, and Fracture Points puts one point at each centroid. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse or distance threshold passes.
+
+The Constraint Network SOP writes constraints as geometry attributes the existing solvers read through input 2: Pin (hard lock to a target or rest position), Hinge (one axis with angle limits), Spring (stiffness and damping), Glue (break above an impulse or distance threshold and write `broken` back) and Soft (distance goal with stiffness falloff). RBD Solve and Cloth Solve both respect the constraints; no second solver is used. Settings save with the scene and edit in the Parameters pane.
 
 The CVEX SOP compiles one VEX snippet once and runs it over input points, or over a second surface input when Run Over is Surface. A snippet reads and writes `@P`, `@N`, `@Cd`, `@A`, `@v` and `@up` (`@P` moves the points), and a surface run also supplies `@uv` and writes `@Cd` per surface point. It uses the same VEX parser and interpreter as every other node, shows `No error` or the error line in the parameter pane, and saves with the scene.
 
-Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or fracture constraints other than glue.
+Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or collision-aware hinge stops and joint motors beyond the point constraint goals.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
@@ -36,6 +38,10 @@ Cannot do: volumes, polygon soup repair, instancing beyond copy-to-points, inter
 
 ![Fracture: a fractured wall breaking apart over the ground](docs/shots/fracture/mid_break.png)
 
+![Constraints: a fractured block glued by a Constraint Network and solved by RBD Solve, with the parameters open](docs/shots/sim-constraints/1440x900.png)
+
+![Constraints headless capture: the same constrained sim rendered at frame 24](docs/shots/sim-constraints/headless.png)
+
 ### DOP (Dynamic Operators)
 
 A rigid-body and particle simulation network. Objects fall under gravity, collide with colliders, and settle. Microsolvers run in order. State can be resumed from a cached frame.
@@ -46,11 +52,13 @@ Cannot do: soft bodies, fluids, cloth, or a real solver farm.
 
 ### POP (Particle Operators)
 
-A particle system. Birth, emit velocity, forces (gravity, wind, drag) and collision run as a chain in order. Particles carry age, life, group and position.
+A particle system. The POP library has real nodes with parameters, group fields and defaults: POP Source (birth rate, impulse, life, life variance, seed), POP Force (gravity, drag, wind with noise, vortex), POP Attractor (strength, falloff, kill radius), POP Collision (ground plane and object colliders, bounce, friction, `stuck` on hit), POP Replicate, POP Color, POP Sprite and POP Kill (group, life or expression), plus the existing birth, emit, age, group, wrangle and VOP nodes. Each node appears in the POP pane Add node menu, saves and loads with the scene, and runs in the per-frame chain. Particles carry age, life, group, position, `Cd`, `pscale`, `alpha`, `sprite`, `replicated` and `stuck`.
 
 Cannot do: POP groups driven by VEX, or POP networks inside DOPs as full solvers.
 
 ![POP network: a grid emitter and its particle solve at frame 24](docs/shots/pop.png)
+
+![POP library: Source, Force, Attractor, Replicate, Collision, Color, Sprite and Kill active in one chain with a particle result](docs/shots/pop-library/1440x900.png)
 
 ### FEM (Finite Elements)
 
@@ -111,9 +119,9 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 ## What it does today
 
 - 316 parity audit rows, 159 Done and 157 Missing.
-- 901 tests passing, 1 ignored.
+- 932 tests passing, 1 ignored.
 - 20 panes.
-- 166 shelf tools across 14 tabs, plus the New shelf with all 555 node kinds.
+- 166 shelf tools across 14 tabs, plus the New shelf with all 557 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.

@@ -4355,6 +4355,8 @@ impl App {
                 | "pop"
                 | "pop-wrangle"
                 | "pop-vop"
+                | "sim-constraints"
+                | "pop-library"
                 | "vex-dops"
                 | "fem"
                 | "vop"
@@ -4459,6 +4461,294 @@ impl App {
                 app.graph.set_display(Some(sim));
                 app.selected = Some(sim);
                 Some(Pane::DopNetwork)
+            }
+            "sim-constraints" => {
+                // A fractured block glued by a Constraint Network and dropped
+                // by RBD Solve. The Constraint Network is selected so its
+                // parameters are open; the viewport shows the solved pieces
+                // and the constraint markers together.
+                let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    block,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.4, 1.4, 1.4)),
+                );
+                docs_set(&mut app.graph, block, 1, Value::Int(8));
+                let lift = docs_add(&mut app.graph, "lift", NodeKind::Transform, [200.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    lift,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 2.2, 0.0)),
+                );
+                let fracture =
+                    docs_add(&mut app.graph, "fracture", NodeKind::Fracture, [400.0, 0.0]);
+                docs_set(&mut app.graph, fracture, 0, Value::Int(8));
+                docs_set(&mut app.graph, fracture, 1, Value::Int(5));
+                let network = docs_add(
+                    &mut app.graph,
+                    "constraints",
+                    NodeKind::ConstraintNetwork,
+                    [600.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    network,
+                    crate::constraints::P_TYPE,
+                    Value::Enum(crate::constraints::GLUE as usize),
+                );
+                docs_set(
+                    &mut app.graph,
+                    network,
+                    crate::constraints::P_MAX_DISTANCE,
+                    Value::Float(1.5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    network,
+                    crate::constraints::P_BREAK_DISTANCE,
+                    Value::Float(0.22),
+                );
+                docs_set(
+                    &mut app.graph,
+                    network,
+                    crate::constraints::P_BREAK_IMPULSE,
+                    Value::Float(2.0),
+                );
+                let ground = docs_add(
+                    &mut app.graph,
+                    "ground",
+                    NodeKind::CollisionGround,
+                    [600.0, 200.0],
+                );
+                docs_set(&mut app.graph, ground, 3, Value::Bool(false));
+                let solve = docs_add(
+                    &mut app.graph,
+                    "rbd_solve",
+                    NodeKind::RbdSolve,
+                    [820.0, 0.0],
+                );
+                docs_set(&mut app.graph, solve, 0, Value::Float(24.0));
+                docs_set(&mut app.graph, solve, 12, Value::Int(60));
+                let merge = docs_add(&mut app.graph, "show", NodeKind::Merge, [1040.0, 0.0]);
+                docs_connect(&mut app.graph, block, lift);
+                docs_connect(&mut app.graph, lift, fracture);
+                docs_connect(&mut app.graph, fracture, network);
+                docs_connect(&mut app.graph, fracture, solve);
+                docs_connect(&mut app.graph, ground, solve);
+                docs_set(&mut app.graph, solve, 0, Value::Float(24.0));
+                app.graph.connect(network, solve, 2);
+                docs_connect(&mut app.graph, solve, merge);
+                app.graph.connect(network, merge, 1);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(network);
+                None
+            }
+            "pop-library" => {
+                // Several POP library nodes in one chain: Source emits, Force
+                // pushes, Attractor pulls, Replicate copies, Color and Sprite
+                // dress, and Collision keeps particles on the ground.
+                let emitter = docs_add(&mut app.graph, "emitter", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    emitter,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.4, 0.0, 2.4)),
+                );
+                docs_set(&mut app.graph, emitter, 1, Value::Int(16));
+                let spray = docs_add(&mut app.graph, "pop", NodeKind::PopNetwork, [250.0, 0.0]);
+                docs_set(&mut app.graph, spray, crate::pop::P_FRAME, Value::Int(24));
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_BIRTH_ON,
+                    Value::Bool(false),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_EMIT_ON,
+                    Value::Bool(false),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_AGE_ON,
+                    Value::Bool(false),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SOURCE_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SOURCE_RATE,
+                    Value::Float(36.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SOURCE_IMPULSE,
+                    Value::Float(2.6),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SOURCE_LIFE,
+                    Value::Float(2.5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SOURCE_GROUP,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_GRAVITY,
+                    Value::Vec3(glam::Vec3::new(0.0, -2.5, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_WIND,
+                    Value::Vec3(glam::Vec3::new(0.7, 0.2, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_DRAG,
+                    Value::Float(0.15),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_FORCE_WIND_NOISE,
+                    Value::Float(0.5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_VORTEX,
+                    Value::Float(0.8),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_ATTRACTOR_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_ATTRACTOR_STRENGTH,
+                    Value::Float(1.4),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_ATTRACTOR_FALLOFF,
+                    Value::Float(0.5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_REPLICATE_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_REPLICATE_COUNT,
+                    Value::Int(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_REPLICATE_OFFSET,
+                    Value::Vec3(glam::Vec3::new(0.12, 0.03, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_COLLISION_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_COLLISION_MODE,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_COLLISION_GROUND,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_BOUNCE,
+                    Value::Float(0.35),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_COLOR_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_COLOR_VALUE,
+                    Value::Vec3(glam::Vec3::new(0.96, 0.42, 0.16)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SPRITE_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SPRITE_SIZE,
+                    Value::Float(0.16),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_SPRITE_ALPHA,
+                    Value::Float(0.85),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_KILL_ON,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_KILL_MODE,
+                    Value::Enum(0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spray,
+                    crate::pop::P_KILL_GROUP,
+                    Value::Enum(2),
+                );
+                docs_connect(&mut app.graph, emitter, spray);
+                app.graph.set_display(Some(spray));
+                app.selected = Some(spray);
+                Some(Pane::PopNetwork)
             }
             "vex-dops" => {
                 // A block dropped by a rigid-body solve, with a VEX microsolver
@@ -5419,7 +5709,8 @@ impl App {
             "composite" => Some(Pane::CompositeView),
             "motionfx" => Some(Pane::MotionFxView),
             "dop" => Some(Pane::DopNetwork),
-            "pop" | "pop-wrangle" | "pop-vop" => Some(Pane::PopNetwork),
+            "pop" | "pop-wrangle" | "pop-vop" | "pop-library" => Some(Pane::PopNetwork),
+            "sim-constraints" => Some(Pane::Network),
             "vex-dops" => Some(Pane::DopNetwork),
             "vex-chops" => Some(Pane::ChopNetwork),
             "fem" => Some(Pane::FemNetwork),

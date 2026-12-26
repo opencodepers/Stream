@@ -3769,6 +3769,28 @@ impl PaneViewer<'_> {
         changed: &mut bool,
         skip_vop_editor: bool,
     ) {
+        if is_pop && let Some(node) = selected.and_then(|id| self.graph.node(id)) {
+            let active: Vec<&str> = chain
+                .iter()
+                .filter(|(_, params)| {
+                    params
+                        .first()
+                        .and_then(|index| node.params.0.get(*index))
+                        .is_some_and(|value| matches!(value, Value::Bool(true)))
+                })
+                .map(|(name, _)| *name)
+                .collect();
+            if !active.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    theme::overline(ui, "Active");
+                    ui.label(
+                        RichText::new(active.join(" → "))
+                            .font(theme::body_small())
+                            .color(theme::text_primary()),
+                    );
+                });
+            }
+        }
         ui.horizontal(|ui| {
             theme::overline(ui, "Particles");
             let count = state
@@ -3819,6 +3841,27 @@ impl PaneViewer<'_> {
                     .color(theme::text_muted()),
             );
             return;
+        }
+        let mut add_node: Option<usize> = None;
+        ui.horizontal(|ui| {
+            theme::overline(ui, "Add node");
+            egui::ComboBox::from_id_salt("pop-add-node")
+                .selected_text("choose a POP node")
+                .show_ui(ui, |ui| {
+                    for (label, on_param) in pop::LIBRARY {
+                        if ui.selectable_label(false, label).clicked() {
+                            add_node = Some(on_param);
+                        }
+                    }
+                });
+        });
+        if let Some(on_param) = add_node {
+            if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
+                if let Some(slot) = node.params.0.get_mut(on_param) {
+                    *slot = Value::Bool(true);
+                    *changed = true;
+                }
+            }
         }
         for (name, params) in chain {
             ui.add_space(6.0);
@@ -7092,39 +7135,44 @@ fn tet_table(ui: &mut egui::Ui, state: &fem::FemState) {
 }
 
 fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
-    egui::Grid::new("pop-particles")
-        .num_columns(6)
-        .striped(true)
-        .spacing([14.0, 3.0])
+    egui::ScrollArea::vertical()
+        .id_salt("pop-particles-scroll")
+        .max_height(210.0)
         .show(ui, |ui| {
-            for header in ["ID", "Group", "Age", "Life", "Speed", "Position"] {
-                ui.label(
-                    RichText::new(header)
-                        .font(theme::label_small())
-                        .color(theme::text_muted()),
-                );
-            }
-            ui.end_row();
-            for particle in state.particles.iter().take(300) {
-                for cell in [
-                    format!("{}", particle.id),
-                    format!("{}", particle.group),
-                    format!("{:.2}", particle.age),
-                    format!("{:.2}", particle.life),
-                    format!("{:.2}", particle.velocity.length()),
-                    format!(
-                        "{:.2}, {:.2}, {:.2}",
-                        particle.position.x, particle.position.y, particle.position.z
-                    ),
-                ] {
-                    ui.label(
-                        RichText::new(cell)
-                            .font(theme::body_small())
-                            .color(theme::text_primary()),
-                    );
-                }
-                ui.end_row();
-            }
+            egui::Grid::new("pop-particles")
+                .num_columns(6)
+                .striped(true)
+                .spacing([14.0, 3.0])
+                .show(ui, |ui| {
+                    for header in ["ID", "Group", "Age", "Life", "Speed", "Position"] {
+                        ui.label(
+                            RichText::new(header)
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                    }
+                    ui.end_row();
+                    for particle in state.particles.iter().take(300) {
+                        for cell in [
+                            format!("{}", particle.id),
+                            format!("{}", particle.group),
+                            format!("{:.2}", particle.age),
+                            format!("{:.2}", particle.life),
+                            format!("{:.2}", particle.velocity.length()),
+                            format!(
+                                "{:.2}, {:.2}, {:.2}",
+                                particle.position.x, particle.position.y, particle.position.z
+                            ),
+                        ] {
+                            ui.label(
+                                RichText::new(cell)
+                                    .font(theme::body_small())
+                                    .color(theme::text_primary()),
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
         });
 }
 

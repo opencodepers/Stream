@@ -40,6 +40,8 @@ mod chop;
 mod chop_scenarios;
 #[path = "../src/cloth.rs"]
 mod cloth;
+#[path = "../src/constraints.rs"]
+mod constraints;
 #[path = "../src/cop.rs"]
 mod cop;
 #[cfg(test)]

@@ -454,6 +454,8 @@ mod tests {
             "pop",
             "pop-wrangle",
             "pop-vop",
+            "sim-constraints",
+            "pop-library",
             "vex-dops",
             "vex-chops",
             "vex-cops",

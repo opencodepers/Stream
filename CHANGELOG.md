@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Simulation depth: constraints and the POP library
+
+- **Constraint Network SOP:** new `NodeKind::ConstraintNetwork` (`src/constraints.rs`) outputs constraint geometry between points with Pin, Hinge, Spring, Glue and Soft types. All settings are point attributes (`constraint_type`, targets, rest length, stiffness, damping, breaking impulse/distance, hinge axis and angle limits, falloff, `broken`) and all parameters save with the scene and edit in the Parameters pane.
+- **RBD Solve constraints:** input 2 accepts constraint geometry. The existing impulse solver now respects Pin, Hinge angle limits, Spring stiffness/damping, Glue impulse or distance breaking and Soft goals, and writes the `broken` attribute back on the result. Existing glue bonds and cache/resume stay unchanged.
+- **Cloth Solve constraints:** input 2 accepts constraint geometry. The existing PBD cloth solver respects Pin targets, Spring and Glue distance goals with distance breaking and `broken`, and Soft goals with per-point falloff grabs.
+- **POP library:** POP Network gains POP Source, POP Force (wind noise and vortex), POP Attractor, POP Collision (ground plane, stick on hit, `stuck`), POP Replicate, POP Color, POP Sprite and POP Kill (group, life, expression). Each has parameters, group filters, defaults, an Add node menu entry in the POP pane, scene save/load and checks in the per-frame chain. Result geometry adds `stuck`, `alpha`, `sprite` and `replicated`.
+- **Tests and docs:** unit tests in `src/constraints.rs`, `src/rigid.rs`, `src/cloth.rs` and `src/pop.rs`; integration tests `tests/sim_constraints.rs` and `tests/pop_library.rs`; `docs/PARITY.md`, `docs/DOP.md`, `docs/POP.md`, `README.md`; shots in `docs/shots/sim-constraints/` (1440x900, 1280x800, headless capture) and `docs/shots/pop-library/` (1440x900, 1280x800).
+
 ### Python runner, startup scripts and HOM depth
 
 - **hython:** `stream hython script.py` and `stream hython -c "<code>"` run

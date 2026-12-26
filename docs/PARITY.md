@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 256 primary entries, 300 breadth presets, 556 node kinds total
+# 257 primary entries, 300 breadth presets, 557 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -66,6 +66,9 @@ sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 
 Result at audit time: 256 primary node entries + 300 presets = **556 node
 kinds**. Camera and Light are scene objects, so **552 are geometry SOPs**.
+
+After phase 3: 257 primary node entries + 300 presets = **557 node kinds**;
+Camera and Light are scene objects, so **553 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
@@ -125,11 +128,14 @@ state and GPU/OpenCL paths. Stream: a DOP Network node (`src/dop.rs`) that
 holds solver objects with their own transform, mass, velocity and lifetime,
 runs an ordered chain of eight microsolvers on them, writes one JSON state file
 per frame and resumes from it bit for bit; beside it the standalone solver
-SOPs, the per-frame File Cache, wire colliders and plasticity, and a POP
-Network node (`src/pop.rs`) that holds a particle stream, runs an ordered chain
-of six POP nodes on it every frame, and saves and resumes the whole stream.
-There is no separate DOP graph context, no constraints, no gas fields and no
-POP node library beyond those six nodes yet.
+SOPs, the per-frame File Cache, wire colliders and plasticity, the Constraint
+Network SOP (`src/constraints.rs`) that writes Pin, Hinge, Spring, Glue and
+Soft constraints as geometry attributes read by RBD Solve and Cloth Solve, and
+a POP Network node (`src/pop.rs`) that holds a particle stream, runs an ordered
+chain of POP nodes on it every frame (including the new POP Source, Force,
+Attractor, Collision, Replicate, Color, Sprite and Kill nodes), and saves and
+resumes the whole stream. There is no separate DOP graph context, no gas
+fields and no full 70-node POP library yet.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -137,17 +143,17 @@ POP node library beyond those six nodes yet.
 | Simulation state cache | `.sim` and bgeo cache, resume, retime | File Cache SOP writes one JSON `.sim` file per frame, reads it back on the next cook, and has a retime offset (`src/cache.rs`, `tests/sim/cache_*.json`); the DOP network writes and resumes `dop.NNNN.dop` state files the same way, and frames 21-40 from the saved frame 20 match a fresh 1-40 cook (`src/dop.rs`, `tests/dop/resume.json`); Fluid Solve and Cloth Solve write and resume `fluid.NNNN.fluid` and `cloth.NNNN.cloth` state files with a matching bake and resume check (`src/fluid.rs`, `src/cloth.rs`); RBD Solve writes and resumes `rigid.NNNN.rbd` state files the same way (`src/rigid.rs`) | Done | - |
 | RBD rigid body solver | Rigid bodies with floor and body collisions | Sphere, box and floor collisions, body-body contacts, restitution and friction in the DOP chain, plus the single-SOP version (`src/dop.rs`, `src/sim.rs`, `tests/dop/rigid_settles.json`, `tests/dop/box_collider.json`); Fracture, Glue, RBD Solve and Collision Ground add fractured pieces with mass from volume, vertex contacts against a ground plane and a sphere, piece bounding sphere contacts, restitution, friction, damping and cached `rigid.NNNN.rbd` state (`src/fracture.rs`, `src/rigid.rs`) | Done | - |
 | Voronoi fracture | Voronoi fracture of a closed mesh into pieces with glue | Fracture clips an input mesh into seeded Voronoi cells with jitter, clustering, impact-point bias and a minimum piece volume, and writes one point group per piece plus a `piece` id and `centroid` attribute; Fracture Points puts one point at each centroid (`src/fracture.rs`) | Done | - |
-| RBD constraints | Pin, spring, glue, angular, hard | Glue bonds between neighbouring pieces hold as one cluster until a contact impulse passes the break threshold; no pin, spring, angular or hard constraints | Missing | L |
+| RBD constraints | Pin, spring, glue, angular, hard | Constraint Network SOP writes Pin, Hinge, Spring, Glue and Soft constraints as point attributes with editable parameters; RBD Solve reads them from input 2. Pin locks a piece to a target, Hinge limits rotation to one axis and angle range, Spring pulls pairs to rest with stiffness and damping, Glue breaks above an impulse or distance threshold and writes `broken` back, Soft pulls toward a goal with falloff (`src/constraints.rs`, `src/rigid.rs`, `docs/DOP.md`, `docs/shots/sim-constraints/`) | Done | - |
 | Vellum cloth | Cloth with structural, shear and bend constraints | Structural, shear, bend, pins, wind, floor (`src/sim.rs`); Cloth Grid, Cloth Pin, Cloth Solve and Wind add position-based cloth with pin sets, wind with noise, and ground and sphere collisions (`src/cloth.rs`) | Done | - |
-| Vellum constraints | Stitch, plastic, attach, collide | Pins, wind and ground and sphere collision; no stitch, plastic or attach | Missing | L |
+| Vellum constraints | Stitch, plastic, attach, collide | Pins, wind and ground and sphere collision, plus Constraint Network Pin, Spring, Glue, Soft goals and falloff grabs read from Cloth Solve input 2 (`src/constraints.rs`, `src/cloth.rs`, `docs/DOP.md`); no stitch or plastic | Missing | L |
 | Wire solver | Cable with pinned ends and gravity | Verlet cable with pinned ends (`sop_labs.rs`) | Done | - |
 | Wire constraints and collision | Elasticity, plasticity, collider objects | Elasticity, plasticity with permanent rest length, floor, sphere collider, and collider points with `radius` or `pscale` from a second input (`src/sop_labs.rs`, `tests/sim/wire_*.json`) | Done | - |
 | FLIP fluid | Particle-grid fluid with pressure and walls | Particle-grid fluid with walls (`src/sim.rs`); Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface add an SPH solver with a box container, gravity, viscosity, surface tension and an isosurface mesh (`src/fluid.rs`) | Done | - |
 | FLIP extras | Whitewater, foam, spray, surface tension, viscosity | Viscosity and surface tension in the SPH solver; no whitewater, foam or spray | Missing | L |
 | Pyro solver | Grid smoke with buoyancy and pressure | Density, buoyancy, dissipation, Jacobi pressure (`src/sim.rs`) | Done | - |
 | Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | None | Missing | XL |
-| POP network context | Particle stream with an ordered POP chain and cached state | One POP Network SOP node with two inputs: a particle stream with id, position, velocity, age, life, group and its own attributes, the fixed chain Birth, Emit Velocity, Force, Collision, Age, Group, and `pop.NNNN.pop` state that resumes (`src/pop.rs`, `tests/pop/*.json`, `docs/POP.md`) | Done | - |
-| POP node library | About 70 POP nodes | Birth, Emit Velocity, Force, Collision, Age, Group, Wrangle and VOP, with a group filter on five of them; no streams, events, instances, sprites, drag, turbulence, Python POP or per-point birth probability (`src/pop.rs`, `src/pop_vop.rs`) | Missing | XL |
+| POP network context | Particle stream with an ordered POP chain and cached state | One POP Network SOP node with two inputs: a particle stream with id, position, velocity, age, life, group, stuck, alpha and sprite attributes, the ordered chain Source, Birth, Emit Velocity, Force, Attractor, Replicate, Collision, Age, Kill, Color, Sprite, Group, Wrangle, VOP, and `pop.NNNN.pop` state that resumes (`src/pop.rs`, `tests/pop/*.json`, `docs/POP.md`) | Done | - |
+| POP node library | About 70 POP nodes | Birth, Emit Velocity, Force (gravity, drag, wind with noise, vortex), Collision (ground plane and object colliders, bounce, friction, `stuck` on hit), Age, Group, Wrangle, VOP, plus POP Source, POP Attractor, POP Replicate, POP Color, POP Sprite and POP Kill; every library node has parameters, group fields and defaults, appears in the POP pane Add node menu, saves with the scene and runs in the per-frame chain (`src/pop.rs`, `src/panes.rs`, `tests/pop_library.rs`, `docs/POP.md`, `docs/shots/pop-library/`) | Done | - |
 | MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
 | MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
 | FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |

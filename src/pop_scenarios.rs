@@ -69,6 +69,12 @@ fn build_network(scenario: &Json) -> Network {
         wind: vector(scenario, "wind"),
         drag: number(scenario, "drag"),
         group: filter(integer(scenario, "force_group")),
+        wind_noise: 0.0,
+        wind_scale: 0.8,
+        seed: 3,
+        vortex: 0.0,
+        vortex_axis: Vec3::Y,
+        vortex_center: Vec3::ZERO,
     }));
     if op == "collision" {
         nodes.push(PopNode::Collision(Collision {
@@ -80,6 +86,9 @@ fn build_network(scenario: &Json) -> Network {
             bounce: number(scenario, "bounce"),
             friction: number(scenario, "friction"),
             group: GroupFilter::All,
+            ground: false,
+            ground_height: 0.0,
+            stick: false,
         }));
     }
     nodes.push(PopNode::Age(Age {

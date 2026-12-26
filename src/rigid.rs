@@ -41,6 +41,12 @@ pub struct GlueBond {
     pub a: u32,
     pub b: u32,
     pub threshold: f32,
+    /// Rest distance for a distance-breaking glue constraint; 0 disables it.
+    #[serde(default)]
+    pub rest_distance: f32,
+    /// Break when the pair separates by more than this from rest; 0 disables.
+    #[serde(default)]
+    pub break_distance: f32,
 }
 
 /// Glue payload carried on the Geometry from a Glue node.
@@ -74,6 +80,8 @@ pub struct RbdConfig {
     pub start_frame: i32,
     pub end_frame: i32,
     pub seed: u32,
+    /// Constraint geometry passed to the solver next to the glue payload.
+    pub constraints: Vec<crate::constraints::Constraint>,
 }
 
 impl RbdConfig {
@@ -92,6 +100,7 @@ impl RbdConfig {
             start_frame,
             end_frame: p.iv(12).max(start_frame),
             seed: p.iv(13).max(0) as u32,
+            constraints: Vec::new(),
         }
     }
 }
@@ -445,7 +454,13 @@ fn resolve_contact(
     }
 }
 
-fn step_frame(config: &RbdConfig, pieces: &[RigidPiece], bonds: &[GlueBond], state: &mut RbdState) {
+fn step_frame(
+    config: &RbdConfig,
+    pieces: &[RigidPiece],
+    bonds: &[GlueBond],
+    constraints: &[crate::constraints::Constraint],
+    state: &mut RbdState,
+) {
     if state.bodies.is_empty() || pieces.is_empty() {
         state.frame += 1;
         return;
@@ -461,11 +476,12 @@ fn step_frame(config: &RbdConfig, pieces: &[RigidPiece], bonds: &[GlueBond], sta
     let sphere_center = config.sphere_center;
 
     for _ in 0..substeps {
-        let (mut clusters, _piece_cluster) =
+        let (mut clusters, piece_cluster) =
             build_clusters(&state.bodies, pieces, bonds, &state.broken);
         if clusters.is_empty() {
             break;
         }
+        apply_constraint_forces(&mut clusters, pieces, &piece_cluster, constraints, dt);
         // Integrate each cluster as one rigid body.
         for cluster in &mut clusters {
             cluster.v.y += config.gravity * dt;
@@ -646,8 +662,124 @@ fn step_frame(config: &RbdConfig, pieces: &[RigidPiece], bonds: &[GlueBond], sta
                 body.angular = cluster.w;
             }
         }
+        apply_constraint_locks(pieces, constraints, &mut state.bodies);
+        // Distance-breaking glue constraints break when the pair pulls apart.
+        if !bonds.is_empty() {
+            let position_of = |id: u32| {
+                pieces
+                    .iter()
+                    .enumerate()
+                    .find(|(_, piece)| piece.id == id)
+                    .and_then(|(index, _)| state.bodies.get(index))
+                    .map(|body| body.position)
+            };
+            for (bond_index, bond) in bonds.iter().enumerate() {
+                if state.broken.get(bond_index).copied().unwrap_or(false)
+                    || bond.break_distance <= 0.0
+                {
+                    continue;
+                }
+                if let (Some(pa), Some(pb)) = (position_of(bond.a), position_of(bond.b)) {
+                    if pa.distance(pb) > bond.rest_distance + bond.break_distance {
+                        if let Some(slot) = state.broken.get_mut(bond_index) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
     }
     state.frame += 1;
+}
+
+fn apply_constraint_forces(
+    clusters: &mut [WorkCluster],
+    pieces: &[RigidPiece],
+    piece_cluster: &HashMap<u32, usize>,
+    constraints: &[crate::constraints::Constraint],
+    dt: f32,
+) {
+    for constraint in constraints {
+        match constraint.kind {
+            crate::constraints::SPRING => {
+                if constraint.b < 0 {
+                    continue;
+                }
+                let (Some(&ca), Some(&cb)) = (
+                    piece_cluster.get(&constraint.a),
+                    piece_cluster.get(&(constraint.b as u32)),
+                ) else {
+                    continue;
+                };
+                if ca == cb {
+                    continue;
+                }
+                let delta = clusters[cb].c - clusters[ca].c;
+                let distance = delta.length();
+                if distance < 1e-5 {
+                    continue;
+                }
+                let direction = delta / distance;
+                let stretch = distance - constraint.rest_length;
+                let relative = (clusters[cb].v - clusters[ca].v).dot(direction);
+                let impulse = (stretch * constraint.stiffness * 90.0
+                    + relative * constraint.damping * 12.0)
+                    * dt;
+                clusters[ca].v += direction * impulse;
+                clusters[cb].v -= direction * impulse;
+            }
+            crate::constraints::SOFT => {
+                let Some(&ca) = piece_cluster.get(&constraint.a) else {
+                    continue;
+                };
+                let delta = constraint.target - clusters[ca].c;
+                let pull = constraint.stiffness * 45.0;
+                let damp = constraint.damping.clamp(0.0, 1.0) * 6.0;
+                clusters[ca].v += delta * pull * dt - clusters[ca].v * damp * dt;
+            }
+            _ => {}
+        }
+    }
+    let _ = pieces;
+}
+
+fn apply_constraint_locks(
+    pieces: &[RigidPiece],
+    constraints: &[crate::constraints::Constraint],
+    bodies: &mut [RbdBody],
+) {
+    let index_of = |id: u32| pieces.iter().position(|piece| piece.id == id);
+    for constraint in constraints {
+        let Some(index) = index_of(constraint.a) else {
+            continue;
+        };
+        let Some(body) = bodies.get_mut(index) else {
+            continue;
+        };
+        match constraint.kind {
+            crate::constraints::PIN => {
+                body.position = constraint.target;
+                body.linear = Vec3::ZERO;
+                body.angular = Vec3::ZERO;
+            }
+            crate::constraints::HINGE => {
+                let axis = constraint.axis.normalize_or(Vec3::Y);
+                let q = body.rotation.normalize();
+                let sin_half = q.xyz().dot(axis);
+                let mut angle = 2.0 * sin_half.atan2(q.w);
+                if angle > std::f32::consts::PI {
+                    angle -= std::f32::consts::TAU;
+                } else if angle < -std::f32::consts::PI {
+                    angle += std::f32::consts::TAU;
+                }
+                let clamped = angle.clamp(constraint.angle_min, constraint.angle_max);
+                body.rotation = Quat::from_axis_angle(axis, clamped);
+                let spin = body.angular.dot(axis);
+                body.angular = axis * spin;
+            }
+            _ => {}
+        }
+    }
 }
 
 // ---- cache ------------------------------------------------------------------
@@ -747,7 +879,7 @@ pub fn cook(
     // A resumed state may sit before the start if the cache was made with a
     // different range; step it forward normally.
     while state.frame < target_frame {
-        step_frame(config, pieces, bonds, &mut state);
+        step_frame(config, pieces, bonds, &config.constraints, &mut state);
         stepped += 1;
         if write {
             save_state(cache, &state)?;
@@ -778,7 +910,7 @@ pub fn bake(
     save_state(directory, &state)?;
     let mut frames = vec![start];
     while state.frame < end {
-        step_frame(config, pieces, bonds, &mut state);
+        step_frame(config, pieces, bonds, &config.constraints, &mut state);
         save_state(directory, &state)?;
         frames.push(state.frame);
     }
@@ -850,6 +982,8 @@ pub fn glue_geometry(input: Option<&Geometry>, p: &Values) -> Geometry {
                     a: ranges[i].0,
                     b: ranges[j].0,
                     threshold: break_impulse,
+                    rest_distance: 0.0,
+                    break_distance: 0.0,
                 });
             }
         }
@@ -919,11 +1053,29 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         config.friction = ground.friction;
         config.restitution = ground.restitution;
     }
-    let bonds: Vec<GlueBond> = geometry
+    let mut bonds: Vec<GlueBond> = geometry
         .glue
         .as_ref()
         .map(|glue| glue.bonds.clone())
         .unwrap_or_default();
+    let constraints = inputs
+        .get(2)
+        .copied()
+        .flatten()
+        .map(crate::constraints::parse)
+        .unwrap_or_default();
+    for constraint in &constraints {
+        if constraint.kind == crate::constraints::GLUE && constraint.b >= 0 {
+            bonds.push(GlueBond {
+                a: constraint.a,
+                b: constraint.b as u32,
+                threshold: constraint.break_impulse,
+                rest_distance: constraint.rest_length,
+                break_distance: constraint.break_distance,
+            });
+        }
+    }
+    config.constraints = constraints.clone();
     let cache = p.string(14);
     let resume = p.bv(15);
     let write = p.bv(16);
@@ -931,6 +1083,24 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         Ok(result) => {
             let mut out = move_geometry(geometry, &pieces, &result.state);
             let broken = result.state.broken.iter().filter(|flag| **flag).count();
+            let broken_links: Vec<(u32, u32)> = bonds
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| result.state.broken.get(*index).copied().unwrap_or(false))
+                .map(|(_, bond)| (bond.a, bond.b))
+                .collect();
+            out.attributes.floats.insert(
+                "broken".to_string(),
+                crate::constraints::broken_points(geometry, &broken_links),
+            );
+            out.detail_attributes.floats.insert(
+                "constraint_broken".to_string(),
+                vec![broken_links.len() as f32],
+            );
+            out.detail_attributes.floats.insert(
+                "constraint_count".to_string(),
+                vec![constraints.len() as f32],
+            );
             out.detail_attributes
                 .floats
                 .insert("rbd_frame".to_string(), vec![result.state.frame as f32]);
@@ -1383,5 +1553,174 @@ mod tests {
         graph.set_frame(25.0);
         let later = graph.evaluate().expect("later");
         assert_ne!(solved.positions, later.positions);
+    }
+
+    fn constraint_network_on(
+        input: &Geometry,
+        kind: u8,
+        group: &str,
+        max_distance: f32,
+        impulse: f32,
+    ) -> Geometry {
+        let kind_node = NodeKind::ConstraintNetwork;
+        let mut values = crate::nodes::defaults(kind_node);
+        values.0[crate::constraints::P_TYPE] = Value::Enum(kind as usize);
+        values.0[crate::constraints::P_GROUP] = Value::Text(group.to_string());
+        values.0[crate::constraints::P_MAX_DISTANCE] = Value::Float(max_distance);
+        values.0[crate::constraints::P_BREAK_IMPULSE] = Value::Float(impulse);
+        values.0[crate::constraints::P_BREAK_DISTANCE] = Value::Float(0.0);
+        crate::nodes::evaluate(kind_node, &[Some(input)], &values)
+    }
+
+    #[test]
+    fn glued_rbd_pair_holds_under_small_impulse_and_breaks_above_threshold() {
+        let source = box_scene(Vec3::new(1.2, 1.2, 1.2), 1.8);
+        let fractured =
+            crate::nodes::evaluate(NodeKind::Fracture, &[Some(&source)], &fracture_params(2, 4));
+        let ranges = crate::fracture::piece_ranges(&fractured);
+        assert!(ranges.len() >= 2, "need two rigid pieces");
+        let strong = constraint_network_on(&fractured, crate::constraints::GLUE, "", 10.0, 1000.0);
+        let weak = constraint_network_on(&fractured, crate::constraints::GLUE, "", 10.0, 0.25);
+        let parsed = crate::constraints::parse(&strong);
+        assert!(
+            !parsed.is_empty(),
+            "the constraint network must emit a glue pair"
+        );
+        let kind = NodeKind::RbdSolve;
+        let early = rbd_values(3.0, 0.0, Vec3::ZERO, 0.0, false);
+        let late = rbd_values(35.0, 0.0, Vec3::ZERO, 0.0, false);
+        let held_early =
+            crate::nodes::evaluate(kind, &[Some(&fractured), None, Some(&strong)], &early);
+        assert_eq!(held_early.detail_attributes.floats["rbd_broken"], vec![0.0]);
+        let held = crate::nodes::evaluate(kind, &[Some(&fractured), None, Some(&strong)], &late);
+        assert_eq!(
+            held.detail_attributes.floats["rbd_broken"],
+            vec![0.0],
+            "strong glue holds"
+        );
+        let before = piece_centroids(&fractured);
+        let after = piece_centroids(&held);
+        let ids: Vec<u32> = before.keys().copied().collect();
+        let preserved = ids.iter().enumerate().all(|(i, &a)| {
+            ids[i + 1..].iter().all(|&b| {
+                let d0 = before[&a].distance(before[&b]);
+                let d1 = after[&a].distance(after[&b]);
+                (d1 - d0).abs() < 0.12
+            })
+        });
+        assert!(preserved, "strong glue keeps the pair together");
+
+        let weak_early =
+            crate::nodes::evaluate(kind, &[Some(&fractured), None, Some(&weak)], &early);
+        assert_eq!(weak_early.detail_attributes.floats["rbd_broken"], vec![0.0]);
+        let scattered = crate::nodes::evaluate(kind, &[Some(&fractured), None, Some(&weak)], &late);
+        assert!(
+            scattered.detail_attributes.floats["rbd_broken"][0] >= 1.0,
+            "weak glue breaks above its threshold"
+        );
+        let broken_points = scattered.attributes.floats["broken"]
+            .iter()
+            .filter(|v| **v >= 0.5)
+            .count();
+        assert!(broken_points > 0, "broken attribute is written back");
+    }
+
+    #[test]
+    fn hinge_limits_rotation_to_its_angle_range() {
+        let source = box_scene(Vec3::new(1.0, 1.0, 1.0), 2.0);
+        let fractured =
+            crate::nodes::evaluate(NodeKind::Fracture, &[Some(&source)], &fracture_params(4, 2));
+        let pieces = extract_pieces(&fractured);
+        assert!(!pieces.is_empty());
+        let config = RbdConfig::from_values(&rbd_values(1.0, 0.0, Vec3::ZERO, 0.0, false));
+        let mut state = initial_state(&config, &pieces, 0);
+        state.bodies[0].angular = Vec3::new(0.0, 9.0, 0.0);
+        let axis = Vec3::Y;
+        let max = 12.0f32.to_radians();
+        let constraints = vec![crate::constraints::Constraint {
+            kind: crate::constraints::HINGE,
+            a: pieces[0].id,
+            b: -1,
+            target: pieces[0].center,
+            rest_length: 0.0,
+            stiffness: 0.0,
+            damping: 0.0,
+            break_impulse: 0.0,
+            break_distance: 0.0,
+            angle_min: -max,
+            angle_max: max,
+            axis,
+            falloff: 0.0,
+        }];
+        for _ in 0..24 {
+            step_frame(&config, &pieces, &[], &constraints, &mut state);
+        }
+        let q = state.bodies[0].rotation.normalize();
+        let angle = 2.0 * q.xyz().dot(axis).atan2(q.w);
+        assert!(
+            angle >= -max - 1e-4 && angle <= max + 1e-4,
+            "hinge rotation {angle} outside -{max}..{max}"
+        );
+        assert!(
+            angle >= max * 0.85,
+            "the hinge should rotate up to its upper limit: {angle} vs {max}"
+        );
+    }
+
+    #[test]
+    fn spring_returns_to_its_rest_length() {
+        let source = box_scene(Vec3::new(1.4, 0.8, 0.8), 0.0);
+        let fractured =
+            crate::nodes::evaluate(NodeKind::Fracture, &[Some(&source)], &fracture_params(2, 4));
+        let mut pieces = extract_pieces(&fractured);
+        assert!(pieces.len() >= 2);
+        for piece in &mut pieces {
+            piece.contact_radius = 0.005;
+        }
+        let ids: Vec<u32> = pieces.iter().map(|piece| piece.id).collect();
+        let initial = pieces[0].center.distance(pieces[1].center);
+        let rest = initial * 0.55;
+        let mut config = RbdConfig::from_values(&rbd_values(1.0, 0.0, Vec3::ZERO, 0.0, false));
+        config.gravity = 0.0;
+        config.seed = 0;
+        config.start_frame = 1;
+        config.end_frame = 80;
+        config.constraints = vec![crate::constraints::Constraint {
+            kind: crate::constraints::SPRING,
+            a: ids[0],
+            b: ids[1] as i32,
+            target: (pieces[0].center + pieces[1].center) * 0.5,
+            rest_length: rest,
+            stiffness: 1.4,
+            damping: 0.9,
+            break_impulse: 0.0,
+            break_distance: 0.0,
+            angle_min: 0.0,
+            angle_max: 0.0,
+            axis: Vec3::Y,
+            falloff: 0.0,
+        }];
+        let cooked = cook(&config, &pieces, &[], 70.0, "", false, false).expect("spring cook");
+        let a = cooked
+            .state
+            .bodies
+            .iter()
+            .find(|body| body.piece == ids[0])
+            .unwrap();
+        let b = cooked
+            .state
+            .bodies
+            .iter()
+            .find(|body| body.piece == ids[1])
+            .unwrap();
+        let settled = a.position.distance(b.position);
+        assert!(
+            settled > initial * 0.4 && settled < initial * 0.85,
+            "spring should settle near rest {rest}, started {initial}, settled {settled}"
+        );
+        assert!(
+            (settled - rest).abs() < 0.12,
+            "spring should return to rest {rest}: {settled}"
+        );
     }
 }

@@ -486,7 +486,12 @@ const CHARACTER: [ShelfTool; 5] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const CONSTRAINTS: [ShelfTool; 4] = [
+const CONSTRAINTS: [ShelfTool; 5] = [
+    tool(
+        "Constraint Network",
+        Icon::Magnet,
+        NodeKind::ConstraintNetwork,
+    ),
     tool("Merge", Icon::Group, NodeKind::Merge),
     tool("Null", Icon::Null, NodeKind::Null),
     tool("Switch", Icon::Snap, NodeKind::Switch),
@@ -579,7 +584,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 256] = [
+const NEW: [ShelfTool; 257] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -917,6 +922,11 @@ const NEW: [ShelfTool; 256] = [
     tool("Fracture", Icon::Polyhedron, NodeKind::Fracture),
     tool("Fracture Points", Icon::Group, NodeKind::FracturePoints),
     tool("Glue", Icon::Magnet, NodeKind::Glue),
+    tool(
+        "Constraint Network",
+        Icon::Magnet,
+        NodeKind::ConstraintNetwork,
+    ),
     tool("RBD Solve", Icon::Shaded, NodeKind::RbdSolve),
     tool("Collision Ground", Icon::Box, NodeKind::CollisionGround),
     tool("Ocean", Icon::Scale, NodeKind::Ocean),
@@ -1222,7 +1232,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Wind => Icon::Curve,
         NodeKind::Fracture => Icon::Polyhedron,
         NodeKind::FracturePoints => Icon::Group,
-        NodeKind::Glue => Icon::Magnet,
+        NodeKind::Glue | NodeKind::ConstraintNetwork => Icon::Magnet,
         NodeKind::RbdSolve => Icon::Shaded,
         NodeKind::CollisionGround => Icon::Box,
         NodeKind::Ocean => Icon::Scale,

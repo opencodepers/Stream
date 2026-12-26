@@ -66,6 +66,22 @@ pub struct Particle {
     pub source_velocity: Vec3,
     /// Set once the Emit Velocity node has given this particle its velocity.
     pub emitted: bool,
+    /// Set by POP Collision when the particle sticks on hit.
+    #[serde(default)]
+    pub stuck: bool,
+    /// Set by POP Replicate so a particle is copied only once.
+    #[serde(default)]
+    pub replicated: bool,
+    /// Sprite opacity written by POP Sprite.
+    #[serde(default = "one")]
+    pub alpha: f32,
+    /// True once POP Sprite has set the particle's billboard size.
+    #[serde(default)]
+    pub sprite: bool,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Particle {
@@ -143,6 +159,20 @@ pub enum CollisionMode {
     Slide,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorMode {
+    Set,
+    Add,
+    Multiply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillMode {
+    Group,
+    Life,
+    Expression,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Birth {
     pub rate: f32,
@@ -166,6 +196,12 @@ pub struct Force {
     pub wind: Vec3,
     pub drag: f32,
     pub group: GroupFilter,
+    pub wind_noise: f32,
+    pub wind_scale: f32,
+    pub seed: i32,
+    pub vortex: f32,
+    pub vortex_axis: Vec3,
+    pub vortex_center: Vec3,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +210,65 @@ pub struct Collision {
     pub bounce: f32,
     pub friction: f32,
     pub group: GroupFilter,
+    pub ground: bool,
+    pub ground_height: f32,
+    pub stick: bool,
+}
+
+/// POP Source: a self-contained emitter with a birth rate, launch impulse,
+/// life, variance and seed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub rate: f32,
+    pub impulse: f32,
+    pub life: f32,
+    pub life_variance: f32,
+    pub seed: i32,
+    pub group: GroupFilter,
+}
+
+/// POP Attractor: pulls particles toward the origin with a falloff and kills
+/// particles inside the kill radius.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attractor {
+    pub strength: f32,
+    pub falloff: f32,
+    pub kill_radius: f32,
+    pub group: GroupFilter,
+}
+
+/// POP Replicate: copies every accepted particle a fixed number of times.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replicate {
+    pub count: i32,
+    pub offset: Vec3,
+    pub jitter: f32,
+    pub group: GroupFilter,
+}
+
+/// POP Color: sets, adds or multiplies each accepted particle's colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Color {
+    pub color: Vec3,
+    pub mode: ColorMode,
+    pub group: GroupFilter,
+}
+
+/// POP Sprite: billboard size and opacity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sprite {
+    pub size: f32,
+    pub alpha: f32,
+    pub group: GroupFilter,
+}
+
+/// POP Kill: remove particles by group, by end of life or by a VEX expression
+/// that writes `@kill`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kill {
+    pub mode: KillMode,
+    pub group: GroupFilter,
+    pub expression: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,10 +303,16 @@ pub struct Vop {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopNode {
     Birth(Birth),
+    Source(Source),
     EmitVelocity(EmitVelocity),
     Force(Force),
+    Attractor(Attractor),
+    Replicate(Replicate),
     Collision(Collision),
     Age(Age),
+    Kill(Kill),
+    Color(Color),
+    Sprite(Sprite),
     Group(Group),
     Wrangle(Wrangle),
     Vop(Vop),
@@ -221,10 +322,16 @@ impl PopNode {
     pub fn name(&self) -> &'static str {
         match self {
             PopNode::Birth(_) => "Birth",
+            PopNode::Source(_) => "POP Source",
             PopNode::EmitVelocity(_) => "Emit Velocity",
             PopNode::Force(_) => "Force",
+            PopNode::Attractor(_) => "POP Attractor",
+            PopNode::Replicate(_) => "POP Replicate",
             PopNode::Collision(_) => "Collision",
             PopNode::Age(_) => "Age",
+            PopNode::Kill(_) => "POP Kill",
+            PopNode::Color(_) => "POP Color",
+            PopNode::Sprite(_) => "POP Sprite",
             PopNode::Group(_) => "Group",
             PopNode::Wrangle(_) => "Wrangle",
             PopNode::Vop(_) => "VOP",
@@ -234,10 +341,16 @@ impl PopNode {
     pub fn tag(&self) -> &'static str {
         match self {
             PopNode::Birth(_) => "Birth",
+            PopNode::Source(_) => "Source",
             PopNode::EmitVelocity(_) => "EmitVelocity",
             PopNode::Force(_) => "Force",
+            PopNode::Attractor(_) => "Attractor",
+            PopNode::Replicate(_) => "Replicate",
             PopNode::Collision(_) => "Collision",
             PopNode::Age(_) => "Age",
+            PopNode::Kill(_) => "Kill",
+            PopNode::Color(_) => "Color",
+            PopNode::Sprite(_) => "Sprite",
             PopNode::Group(_) => "Group",
             PopNode::Wrangle(_) => "Wrangle",
             PopNode::Vop(_) => "Vop",
@@ -248,10 +361,16 @@ impl PopNode {
     pub fn params(&self) -> &'static [usize] {
         match self {
             PopNode::Birth(_) => &BIRTH_PARAMS,
+            PopNode::Source(_) => &SOURCE_PARAMS,
             PopNode::EmitVelocity(_) => &EMIT_PARAMS,
             PopNode::Force(_) => &FORCE_PARAMS,
+            PopNode::Attractor(_) => &ATTRACTOR_PARAMS,
+            PopNode::Replicate(_) => &REPLICATE_PARAMS,
             PopNode::Collision(_) => &COLLISION_PARAMS,
             PopNode::Age(_) => &AGE_PARAMS,
+            PopNode::Kill(_) => &KILL_PARAMS,
+            PopNode::Color(_) => &COLOR_PARAMS,
+            PopNode::Sprite(_) => &SPRITE_PARAMS,
             PopNode::Group(_) => &GROUP_PARAMS,
             PopNode::Wrangle(_) => &WRANGLE_PARAMS,
             PopNode::Vop(_) => &VOP_PARAMS,
@@ -299,6 +418,57 @@ pub const P_WRANGLE_GROUP: usize = 35;
 pub const P_VOP_ON: usize = 36;
 pub const P_VOP_GRAPH: usize = 37;
 pub const P_VOP_GROUP: usize = 38;
+pub const P_SOURCE_ON: usize = 39;
+pub const P_SOURCE_RATE: usize = 40;
+pub const P_SOURCE_IMPULSE: usize = 41;
+pub const P_SOURCE_LIFE: usize = 42;
+pub const P_SOURCE_VARIANCE: usize = 43;
+pub const P_SOURCE_SEED: usize = 44;
+pub const P_SOURCE_GROUP: usize = 45;
+pub const P_FORCE_WIND_NOISE: usize = 46;
+pub const P_FORCE_WIND_SCALE: usize = 47;
+pub const P_FORCE_SEED: usize = 48;
+pub const P_VORTEX: usize = 49;
+pub const P_VORTEX_AXIS: usize = 50;
+pub const P_VORTEX_CENTER: usize = 51;
+pub const P_ATTRACTOR_ON: usize = 52;
+pub const P_ATTRACTOR_STRENGTH: usize = 53;
+pub const P_ATTRACTOR_FALLOFF: usize = 54;
+pub const P_ATTRACTOR_KILL_RADIUS: usize = 55;
+pub const P_ATTRACTOR_GROUP: usize = 56;
+pub const P_COLLISION_GROUND: usize = 57;
+pub const P_COLLISION_GROUND_HEIGHT: usize = 58;
+pub const P_COLLISION_STICK: usize = 59;
+pub const P_REPLICATE_ON: usize = 60;
+pub const P_REPLICATE_COUNT: usize = 61;
+pub const P_REPLICATE_OFFSET: usize = 62;
+pub const P_REPLICATE_JITTER: usize = 63;
+pub const P_REPLICATE_GROUP: usize = 64;
+pub const P_COLOR_ON: usize = 65;
+pub const P_COLOR_VALUE: usize = 66;
+pub const P_COLOR_MODE: usize = 67;
+pub const P_COLOR_GROUP: usize = 68;
+pub const P_SPRITE_ON: usize = 69;
+pub const P_SPRITE_SIZE: usize = 70;
+pub const P_SPRITE_ALPHA: usize = 71;
+pub const P_SPRITE_GROUP: usize = 72;
+pub const P_KILL_ON: usize = 73;
+pub const P_KILL_MODE: usize = 74;
+pub const P_KILL_GROUP: usize = 75;
+pub const P_KILL_EXPRESSION: usize = 76;
+
+/// The POP library entries shown in the POP pane's Add node menu. The second
+/// value is the on/off parameter that enables the node in the chain.
+pub const LIBRARY: [(&str, usize); 8] = [
+    ("POP Source", P_SOURCE_ON),
+    ("POP Force", P_FORCE_ON),
+    ("POP Attractor", P_ATTRACTOR_ON),
+    ("POP Collision", P_COLLISION_ON),
+    ("POP Replicate", P_REPLICATE_ON),
+    ("POP Color", P_COLOR_ON),
+    ("POP Sprite", P_SPRITE_ON),
+    ("POP Kill", P_KILL_ON),
+];
 
 pub const BIRTH_PARAMS: [usize; 7] = [
     P_BIRTH_ON,
@@ -310,14 +480,55 @@ pub const BIRTH_PARAMS: [usize; 7] = [
     P_BIRTH_RADIUS,
 ];
 pub const EMIT_PARAMS: [usize; 4] = [P_EMIT_ON, P_EMIT_MODE, P_EMIT_SPEED, P_EMIT_CONE];
-pub const FORCE_PARAMS: [usize; 5] = [P_FORCE_ON, P_GRAVITY, P_WIND, P_DRAG, P_FORCE_GROUP];
-pub const COLLISION_PARAMS: [usize; 5] = [
+pub const FORCE_PARAMS: [usize; 11] = [
+    P_FORCE_ON,
+    P_GRAVITY,
+    P_WIND,
+    P_DRAG,
+    P_FORCE_GROUP,
+    P_FORCE_WIND_NOISE,
+    P_FORCE_WIND_SCALE,
+    P_FORCE_SEED,
+    P_VORTEX,
+    P_VORTEX_AXIS,
+    P_VORTEX_CENTER,
+];
+pub const COLLISION_PARAMS: [usize; 8] = [
     P_COLLISION_ON,
     P_COLLISION_MODE,
     P_BOUNCE,
     P_FRICTION,
     P_COLLISION_GROUP,
+    P_COLLISION_GROUND,
+    P_COLLISION_GROUND_HEIGHT,
+    P_COLLISION_STICK,
 ];
+pub const SOURCE_PARAMS: [usize; 7] = [
+    P_SOURCE_ON,
+    P_SOURCE_RATE,
+    P_SOURCE_IMPULSE,
+    P_SOURCE_LIFE,
+    P_SOURCE_VARIANCE,
+    P_SOURCE_SEED,
+    P_SOURCE_GROUP,
+];
+pub const ATTRACTOR_PARAMS: [usize; 5] = [
+    P_ATTRACTOR_ON,
+    P_ATTRACTOR_STRENGTH,
+    P_ATTRACTOR_FALLOFF,
+    P_ATTRACTOR_KILL_RADIUS,
+    P_ATTRACTOR_GROUP,
+];
+pub const REPLICATE_PARAMS: [usize; 5] = [
+    P_REPLICATE_ON,
+    P_REPLICATE_COUNT,
+    P_REPLICATE_OFFSET,
+    P_REPLICATE_JITTER,
+    P_REPLICATE_GROUP,
+];
+pub const COLOR_PARAMS: [usize; 4] = [P_COLOR_ON, P_COLOR_VALUE, P_COLOR_MODE, P_COLOR_GROUP];
+pub const SPRITE_PARAMS: [usize; 4] = [P_SPRITE_ON, P_SPRITE_SIZE, P_SPRITE_ALPHA, P_SPRITE_GROUP];
+pub const KILL_PARAMS: [usize; 4] = [P_KILL_ON, P_KILL_MODE, P_KILL_GROUP, P_KILL_EXPRESSION];
 pub const AGE_PARAMS: [usize; 3] = [P_AGE_ON, P_AGE_KILL, P_AGE_GROUP];
 pub const GROUP_PARAMS: [usize; 3] = [P_GROUP_ON, P_GROUP_FROM, P_GROUP_TO];
 pub const WRANGLE_PARAMS: [usize; 3] = [P_WRANGLE_ON, P_WRANGLE_CODE, P_WRANGLE_GROUP];
@@ -364,6 +575,16 @@ impl Network {
                 radius: values.f(P_BIRTH_RADIUS).max(0.001),
             }));
         }
+        if values.bv(P_SOURCE_ON) {
+            nodes.push(PopNode::Source(Source {
+                rate: values.f(P_SOURCE_RATE).max(0.0),
+                impulse: values.f(P_SOURCE_IMPULSE),
+                life: values.f(P_SOURCE_LIFE).max(0.01),
+                life_variance: values.f(P_SOURCE_VARIANCE).clamp(0.0, 1.0),
+                seed: values.iv(P_SOURCE_SEED),
+                group: GroupFilter::from_index(values.iv(P_SOURCE_GROUP)),
+            }));
+        }
         if values.bv(P_EMIT_ON) {
             nodes.push(PopNode::EmitVelocity(EmitVelocity {
                 mode: match values.iv(P_EMIT_MODE) {
@@ -381,6 +602,28 @@ impl Network {
                 wind: vector(values, P_WIND),
                 drag: values.f(P_DRAG).max(0.0),
                 group: GroupFilter::from_index(values.iv(P_FORCE_GROUP)),
+                wind_noise: values.f(P_FORCE_WIND_NOISE).max(0.0),
+                wind_scale: values.f(P_FORCE_WIND_SCALE).max(0.001),
+                seed: values.iv(P_FORCE_SEED).max(0),
+                vortex: values.f(P_VORTEX),
+                vortex_axis: vector(values, P_VORTEX_AXIS).normalize_or(Vec3::Y),
+                vortex_center: vector(values, P_VORTEX_CENTER),
+            }));
+        }
+        if values.bv(P_ATTRACTOR_ON) {
+            nodes.push(PopNode::Attractor(Attractor {
+                strength: values.f(P_ATTRACTOR_STRENGTH),
+                falloff: values.f(P_ATTRACTOR_FALLOFF).max(0.0),
+                kill_radius: values.f(P_ATTRACTOR_KILL_RADIUS).max(0.0),
+                group: GroupFilter::from_index(values.iv(P_ATTRACTOR_GROUP)),
+            }));
+        }
+        if values.bv(P_REPLICATE_ON) {
+            nodes.push(PopNode::Replicate(Replicate {
+                count: values.iv(P_REPLICATE_COUNT).clamp(1, 16),
+                offset: vector(values, P_REPLICATE_OFFSET),
+                jitter: values.f(P_REPLICATE_JITTER).max(0.0),
+                group: GroupFilter::from_index(values.iv(P_REPLICATE_GROUP)),
             }));
         }
         if values.bv(P_COLLISION_ON) {
@@ -393,6 +636,9 @@ impl Network {
                 bounce: values.f(P_BOUNCE).clamp(0.0, 0.95),
                 friction: values.f(P_FRICTION).clamp(0.0, 1.0),
                 group: GroupFilter::from_index(values.iv(P_COLLISION_GROUP)),
+                ground: values.bv(P_COLLISION_GROUND),
+                ground_height: values.f(P_COLLISION_GROUND_HEIGHT),
+                stick: values.bv(P_COLLISION_STICK),
             }));
         }
         if values.bv(P_AGE_ON) {
@@ -400,6 +646,35 @@ impl Network {
                 increment: true,
                 kill: values.bv(P_AGE_KILL),
                 group: GroupFilter::from_index(values.iv(P_AGE_GROUP)),
+            }));
+        }
+        if values.bv(P_COLOR_ON) {
+            nodes.push(PopNode::Color(Color {
+                color: vector(values, P_COLOR_VALUE),
+                mode: match values.iv(P_COLOR_MODE) {
+                    1 => ColorMode::Add,
+                    2 => ColorMode::Multiply,
+                    _ => ColorMode::Set,
+                },
+                group: GroupFilter::from_index(values.iv(P_COLOR_GROUP)),
+            }));
+        }
+        if values.bv(P_SPRITE_ON) {
+            nodes.push(PopNode::Sprite(Sprite {
+                size: values.f(P_SPRITE_SIZE).max(0.001),
+                alpha: values.f(P_SPRITE_ALPHA).clamp(0.0, 1.0),
+                group: GroupFilter::from_index(values.iv(P_SPRITE_GROUP)),
+            }));
+        }
+        if values.bv(P_KILL_ON) {
+            nodes.push(PopNode::Kill(Kill {
+                mode: match values.iv(P_KILL_MODE) {
+                    1 => KillMode::Life,
+                    2 => KillMode::Expression,
+                    _ => KillMode::Group,
+                },
+                group: GroupFilter::from_index(values.iv(P_KILL_GROUP)),
+                expression: values.string(P_KILL_EXPRESSION).to_string(),
             }));
         }
         if values.bv(P_GROUP_ON) {
@@ -445,6 +720,9 @@ impl Network {
         if let Some(PopNode::Birth(settings)) = self.node("Birth") {
             self.birth(state, settings, dt, source);
         }
+        if let Some(PopNode::Source(settings)) = self.node("Source") {
+            self.source(state, settings, dt, source);
+        }
         if let Some(node) = self.node("EmitVelocity") {
             self.emit(state, node, dt);
         }
@@ -453,16 +731,87 @@ impl Network {
                 if !settings.group.accepts(particle.group) {
                     continue;
                 }
-                particle.velocity += (settings.gravity + settings.wind) * dt;
+                if particle.stuck {
+                    continue;
+                }
+                let mut force = settings.gravity + settings.wind;
+                if settings.wind_noise > 0.0 {
+                    let time = frame as f32 / self.fps.max(1.0);
+                    let p = particle.position * settings.wind_scale
+                        + Vec3::splat(settings.seed as f32 * 0.37);
+                    force += Vec3::new(
+                        (p.x * 1.7 + time * 2.1 + p.y * 0.9).sin(),
+                        (p.z * 1.3 + time * 1.7 + p.x * 0.4).cos() * 0.5,
+                        (p.y * 1.9 + time * 1.3 + p.z * 0.7).sin(),
+                    ) * settings.wind_noise;
+                }
+                if settings.vortex != 0.0 {
+                    let offset = particle.position - settings.vortex_center;
+                    let axis = settings.vortex_axis.normalize_or(Vec3::Y);
+                    let inward = axis.cross(offset).cross(axis);
+                    force += axis.cross(inward) * settings.vortex + inward * settings.vortex * 0.15;
+                }
+                particle.velocity += force * dt;
                 if settings.drag > 0.0 {
                     particle.velocity *= (1.0 - (settings.drag * dt).clamp(0.0, 1.0)).max(0.0);
                 }
             }
         }
+        if let Some(PopNode::Attractor(settings)) = self.node("Attractor") {
+            for particle in &mut state.particles {
+                if !settings.group.accepts(particle.group) || particle.stuck {
+                    continue;
+                }
+                let offset = -particle.position;
+                let distance = offset.length();
+                if settings.kill_radius > 0.0 && distance <= settings.kill_radius {
+                    particle.life = 0.0;
+                    particle.age = particle.age.max(particle.life);
+                    continue;
+                }
+                if distance > 1e-5 {
+                    let falloff = (1.0 + settings.falloff * distance * distance).max(1.0);
+                    particle.velocity += offset / distance * (settings.strength / falloff) * dt;
+                }
+            }
+            state.particles.retain(|particle| particle.alive());
+        }
+        if let Some(PopNode::Replicate(settings)) = self.node("Replicate") {
+            let mut next = Vec::with_capacity(state.particles.len());
+            let mut next_id = state.next_id;
+            for mut particle in state.particles.drain(..) {
+                if particle.replicated || !settings.group.accepts(particle.group) {
+                    next.push(particle);
+                    continue;
+                }
+                particle.replicated = true;
+                let base = particle.clone();
+                next.push(particle);
+                for copy in 1..settings.count.max(1) {
+                    let seed = next_id.wrapping_mul(2_654_435_761).wrapping_add(17);
+                    let jitter = Vec3::new(
+                        random01(seed) - 0.5,
+                        random01(seed.wrapping_add(1)) - 0.5,
+                        random01(seed.wrapping_add(2)) - 0.5,
+                    ) * settings.jitter;
+                    let mut clone = base.clone();
+                    clone.id = next_id;
+                    clone.position = base.position + settings.offset * copy as f32 + jitter;
+                    clone.replicated = true;
+                    clone.stuck = false;
+                    next.push(clone);
+                    next_id += 1;
+                }
+            }
+            state.next_id = next_id;
+            state.particles = next;
+        }
         // The solver's own step: the chain has set the velocities, so move the
         // particles once before the collision pass sees them.
         for particle in &mut state.particles {
-            particle.position += particle.velocity * dt;
+            if !particle.stuck {
+                particle.position += particle.velocity * dt;
+            }
         }
         if let Some(PopNode::Collision(settings)) = self.node("Collision") {
             self.collide(state, settings, collision);
@@ -480,6 +829,33 @@ impl Network {
                 state
                     .particles
                     .retain(|particle| !settings.group.accepts(particle.group) || particle.alive());
+            }
+        }
+        if let Some(node) = self.node("Kill") {
+            if let PopNode::Kill(settings) = node {
+                self.kill(state, frame, settings);
+            }
+        }
+        if let Some(PopNode::Color(settings)) = self.node("Color") {
+            for particle in &mut state.particles {
+                if !settings.group.accepts(particle.group) {
+                    continue;
+                }
+                particle.color = match settings.mode {
+                    ColorMode::Set => settings.color,
+                    ColorMode::Add => particle.color + settings.color,
+                    ColorMode::Multiply => particle.color * settings.color,
+                };
+            }
+        }
+        if let Some(PopNode::Sprite(settings)) = self.node("Sprite") {
+            for particle in &mut state.particles {
+                if !settings.group.accepts(particle.group) {
+                    continue;
+                }
+                particle.radius = settings.size * 0.5;
+                particle.alpha = settings.alpha;
+                particle.sprite = true;
             }
         }
         if let Some(PopNode::Group(settings)) = self.node("Group") {
@@ -633,6 +1009,10 @@ impl Network {
                 normal,
                 source_velocity,
                 emitted: false,
+                stuck: false,
+                replicated: false,
+                alpha: 1.0,
+                sprite: false,
             });
         }
     }
@@ -666,20 +1046,140 @@ impl Network {
         }
     }
 
+    fn source(&self, state: &mut PopState, settings: &Source, dt: f32, source: &Geometry) {
+        for particle in &mut state.particles {
+            if settings.group.accepts(particle.group) {
+                particle.age += dt;
+            }
+        }
+        state
+            .particles
+            .retain(|particle| !settings.group.accepts(particle.group) || particle.alive());
+        if source.positions.is_empty() {
+            return;
+        }
+        state.birth_remainder += settings.rate * dt;
+        let count = state.birth_remainder.floor() as u32;
+        state.birth_remainder -= count as f32;
+        let sampler = Birth {
+            rate: settings.rate,
+            life: settings.life,
+            life_variance: settings.life_variance,
+            mode: BirthMode::Surface,
+            group: 0,
+            radius: 0.05,
+        };
+        for _ in 0..count {
+            let id = state.next_id;
+            state.next_id += 1;
+            let seed = settings.seed.max(0) as u32;
+            let (position, normal, _) =
+                sample_source(source, &sampler, id.wrapping_add(seed.wrapping_mul(9973)));
+            let spread = random01(id.wrapping_mul(2).wrapping_add(seed).wrapping_add(11));
+            let life = (settings.life * (1.0 + (spread - 0.5) * settings.life_variance)).max(0.01);
+            let group = match settings.group {
+                GroupFilter::Only(group) => group,
+                GroupFilter::All => (id % 2) as u8,
+            };
+            let color = if group == 0 {
+                Vec3::new(0.35, 0.62, 1.0)
+            } else {
+                Vec3::new(1.0, 0.62, 0.28)
+            };
+            state.particles.push(Particle {
+                id,
+                position,
+                velocity: normal.normalize_or(Vec3::Y) * settings.impulse,
+                age: 0.0,
+                life,
+                group,
+                mass: 1.0,
+                radius: 0.05,
+                color,
+                normal,
+                source_velocity: Vec3::ZERO,
+                emitted: true,
+                stuck: false,
+                replicated: false,
+                alpha: 1.0,
+                sprite: false,
+            });
+        }
+    }
+
+    fn kill(&self, state: &mut PopState, frame: i32, settings: &Kill) {
+        match settings.mode {
+            KillMode::Group => {
+                state
+                    .particles
+                    .retain(|particle| !settings.group.accepts(particle.group));
+            }
+            KillMode::Life => {
+                state
+                    .particles
+                    .retain(|particle| !settings.group.accepts(particle.group) || particle.alive());
+            }
+            KillMode::Expression => {
+                let code = settings.expression.trim();
+                if code.is_empty() || state.particles.is_empty() {
+                    return;
+                }
+                let mut geometry = state_to_geometry(state);
+                geometry
+                    .attributes
+                    .floats
+                    .insert("kill".to_string(), vec![0.0; state.particles.len()]);
+                crate::vex::set_frame(frame as f32);
+                let killed =
+                    match crate::vex::run_mode(code, &geometry, crate::vex::RunMode::Points) {
+                        Ok(result) => result
+                            .attributes
+                            .floats
+                            .get("kill")
+                            .cloned()
+                            .unwrap_or_default(),
+                        Err(error) => {
+                            WRANGLE_ERROR.with(|slot| {
+                                *slot.borrow_mut() = Some(format!("Kill: {error}"));
+                            });
+                            return;
+                        }
+                    };
+                let mut index = 0usize;
+                state.particles.retain(|particle| {
+                    let dead = settings.group.accepts(particle.group)
+                        && killed.get(index).copied().unwrap_or(0.0) >= 0.5;
+                    index += 1;
+                    !dead
+                });
+            }
+        }
+    }
+
     fn collide(&self, state: &mut PopState, settings: &Collision, collision: &Geometry) {
         let colliders = colliders_from_geometry(Some(collision));
-        if colliders.is_empty() {
+        if colliders.is_empty() && !settings.ground {
             return;
         }
         let mut keep: Vec<Particle> = Vec::with_capacity(state.particles.len());
         for particle in state.particles.drain(..) {
-            if !settings.group.accepts(particle.group) {
+            if !settings.group.accepts(particle.group) || particle.stuck {
                 keep.push(particle);
                 continue;
             }
             let mut hit = false;
             let mut position = particle.position;
             let mut velocity = particle.velocity;
+            if settings.ground && position.y - particle.radius <= settings.ground_height {
+                position.y = settings.ground_height + particle.radius;
+                if velocity.y < 0.0 {
+                    velocity.y = -velocity.y * settings.bounce;
+                }
+                let grip = settings.friction.clamp(0.0, 1.0);
+                velocity.x *= 1.0 - grip;
+                velocity.z *= 1.0 - grip;
+                hit = true;
+            }
             for collider in &colliders {
                 let (resolved, resolved_velocity, touched) = collider.resolve(
                     position,
@@ -703,7 +1203,12 @@ impl Network {
                 CollisionMode::Slide => {
                     let mut particle = particle;
                     particle.position = position;
-                    particle.velocity = velocity;
+                    if settings.stick {
+                        particle.velocity = Vec3::ZERO;
+                        particle.stuck = true;
+                    } else {
+                        particle.velocity = velocity;
+                    }
                     keep.push(particle);
                 }
             }
@@ -917,6 +1422,10 @@ pub fn state_to_geometry(state: &PopState) -> Geometry {
     let mut radii = Vec::with_capacity(count);
     let mut velocities = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(count);
+    let mut stuck = Vec::with_capacity(count);
+    let mut alpha = Vec::with_capacity(count);
+    let mut sprite = Vec::with_capacity(count);
+    let mut replicated = Vec::with_capacity(count);
     for particle in &state.particles {
         out.add_point(
             particle.position,
@@ -932,6 +1441,10 @@ pub fn state_to_geometry(state: &PopState) -> Geometry {
         radii.push(particle.radius);
         velocities.push(particle.velocity);
         normals.push(particle.normal);
+        stuck.push(if particle.stuck { 1.0 } else { 0.0 });
+        alpha.push(particle.alpha);
+        sprite.push(if particle.sprite { 1.0 } else { 0.0 });
+        replicated.push(if particle.replicated { 1.0 } else { 0.0 });
     }
     out.attributes.floats.insert("age".to_string(), age);
     out.attributes.floats.insert("life".to_string(), life);
@@ -939,6 +1452,12 @@ pub fn state_to_geometry(state: &PopState) -> Geometry {
     out.attributes.floats.insert("group".to_string(), groups);
     out.attributes.floats.insert("mass".to_string(), masses);
     out.attributes.floats.insert("radius".to_string(), radii);
+    out.attributes.floats.insert("stuck".to_string(), stuck);
+    out.attributes.floats.insert("alpha".to_string(), alpha);
+    out.attributes.floats.insert("sprite".to_string(), sprite);
+    out.attributes
+        .floats
+        .insert("replicated".to_string(), replicated);
     out.attributes.vectors.insert("v".to_string(), velocities);
     out.attributes.vectors.insert("N".to_string(), normals);
     out.detail_attributes
@@ -1026,6 +1545,10 @@ mod tests {
             Value::Text(crate::pop_vop::default_graph_text()),
             Value::Int(0),
         ]);
+        let defaults = crate::nodes::defaults(crate::nodes::NodeKind::PopNetwork);
+        while values.0.len() < defaults.0.len() {
+            values.0.push(defaults.0[values.0.len()].clone());
+        }
         for (index, value) in overrides {
             values.0[*index] = value.clone();
         }
@@ -1511,6 +2034,349 @@ mod tests {
             crate::pop_vop::Graph::parse(reloaded_params.string(P_VOP_GRAPH)).expect("graph"),
             graph,
             "the VOP graph comes back from the scene file"
+        );
+    }
+
+    fn library_values(overrides: &[(usize, Value)]) -> Values {
+        let mut base = vec![
+            (P_BIRTH_ON, Value::Bool(false)),
+            (P_EMIT_ON, Value::Bool(false)),
+            (P_FORCE_ON, Value::Bool(false)),
+            (P_COLLISION_ON, Value::Bool(false)),
+            (P_AGE_ON, Value::Bool(false)),
+            (P_FRAME, Value::Int(3)),
+        ];
+        base.extend_from_slice(overrides);
+        values(&base)
+    }
+
+    fn eval_pop(values: &Values) -> Geometry {
+        let grid = source_grid();
+        crate::nodes::evaluate(
+            crate::nodes::NodeKind::PopNetwork,
+            &[Some(&grid), None],
+            values,
+        )
+    }
+
+    #[test]
+    fn pop_source_emits_particles_with_impulse_and_life() {
+        let source = library_values(&[
+            (P_BIRTH_ON, Value::Bool(false)),
+            (P_SOURCE_ON, Value::Bool(true)),
+            (P_SOURCE_RATE, Value::Float(48.0)),
+            (P_SOURCE_IMPULSE, Value::Float(3.0)),
+            (P_SOURCE_LIFE, Value::Float(0.2)),
+            (P_SOURCE_VARIANCE, Value::Float(0.5)),
+            (P_SOURCE_SEED, Value::Int(7)),
+            (P_FRAME, Value::Int(3)),
+        ]);
+        let out = eval_pop(&source);
+        assert!(out.point_count() > 0, "POP Source must birth particles");
+        assert!(
+            out.positions.iter().all(|p| p.y > 2.0),
+            "the launch impulse must move particles upward from the emitter"
+        );
+        let short = library_values(&[
+            (P_SOURCE_ON, Value::Bool(true)),
+            (P_SOURCE_RATE, Value::Float(48.0)),
+            (P_SOURCE_IMPULSE, Value::Float(0.0)),
+            (P_SOURCE_LIFE, Value::Float(0.05)),
+            (P_SOURCE_VARIANCE, Value::Float(0.0)),
+            (P_FRAME, Value::Int(6)),
+        ]);
+        let dead = eval_pop(&short);
+        assert!(
+            dead.point_count() <= 4,
+            "POP Source life must expire older particles, leaving only newborns: {}",
+            dead.point_count()
+        );
+    }
+
+    #[test]
+    fn pop_force_applies_gravity_wind_noise_vortex_and_drag() {
+        let plain = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FORCE_ON, Value::Bool(true)),
+            (P_GRAVITY, Value::Vec3(Vec3::ZERO)),
+            (P_WIND, Value::Vec3(Vec3::new(2.0, 0.0, 0.0))),
+            (P_DRAG, Value::Float(0.0)),
+            (P_FRAME, Value::Int(4)),
+        ]);
+        let shaped = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FORCE_ON, Value::Bool(true)),
+            (P_GRAVITY, Value::Vec3(Vec3::new(0.0, -1.0, 0.0))),
+            (P_WIND, Value::Vec3(Vec3::new(2.0, 0.0, 0.0))),
+            (P_DRAG, Value::Float(0.6)),
+            (P_FORCE_WIND_NOISE, Value::Float(0.8)),
+            (P_FORCE_WIND_SCALE, Value::Float(0.7)),
+            (P_FORCE_SEED, Value::Int(5)),
+            (P_VORTEX, Value::Float(1.5)),
+            (P_VORTEX_AXIS, Value::Vec3(Vec3::Y)),
+            (P_FRAME, Value::Int(4)),
+        ]);
+        let a = eval_pop(&plain);
+        let b = eval_pop(&shaped);
+        assert!(a.point_count() > 2 && b.point_count() == a.point_count());
+        assert!(
+            a.positions != b.positions,
+            "noise, vortex, drag and gravity must change the motion"
+        );
+        let velocities = &b.attributes.vectors["v"];
+        assert!(velocities.iter().any(|v| v.y < 0.0 || v.z.abs() > 0.01));
+    }
+
+    #[test]
+    fn pop_attractor_pulls_and_kills_inside_the_kill_radius() {
+        let pull = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_ATTRACTOR_ON, Value::Bool(true)),
+            (P_ATTRACTOR_STRENGTH, Value::Float(12.0)),
+            (P_ATTRACTOR_FALLOFF, Value::Float(0.0)),
+            (P_ATTRACTOR_KILL_RADIUS, Value::Float(0.0)),
+            (P_FRAME, Value::Int(6)),
+        ]);
+        let pulled = eval_pop(&pull);
+        assert!(pulled.point_count() > 0);
+        assert!(
+            pulled.positions.iter().all(|p| p.y < 1.995),
+            "POP Attractor must pull particles toward its centre"
+        );
+        let mean_y =
+            pulled.positions.iter().map(|p| p.y).sum::<f32>() / pulled.positions.len() as f32;
+        assert!(
+            mean_y < 1.9,
+            "POP Attractor must pull the stream down: {mean_y}"
+        );
+        let kill = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_ATTRACTOR_ON, Value::Bool(true)),
+            (P_ATTRACTOR_STRENGTH, Value::Float(0.0)),
+            (P_ATTRACTOR_KILL_RADIUS, Value::Float(3.0)),
+            (P_FRAME, Value::Int(3)),
+        ]);
+        assert_eq!(
+            eval_pop(&kill).point_count(),
+            0,
+            "kill radius removes particles"
+        );
+    }
+
+    #[test]
+    fn pop_collision_ground_bounces_slides_and_writes_stuck() {
+        let values = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FORCE_ON, Value::Bool(true)),
+            (P_GRAVITY, Value::Vec3(Vec3::new(0.0, -20.0, 0.0))),
+            (P_COLLISION_ON, Value::Bool(true)),
+            (P_COLLISION_MODE, Value::Enum(1)),
+            (P_COLLISION_GROUND, Value::Bool(true)),
+            (P_COLLISION_GROUND_HEIGHT, Value::Float(0.0)),
+            (P_COLLISION_STICK, Value::Bool(true)),
+            (P_BOUNCE, Value::Float(0.2)),
+            (P_FRICTION, Value::Float(0.5)),
+            (P_FRAME, Value::Int(14)),
+        ]);
+        let out = eval_pop(&values);
+        assert!(
+            out.point_count() > 0,
+            "sliding particles survive the collision"
+        );
+        let no_collision = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FORCE_ON, Value::Bool(true)),
+            (P_GRAVITY, Value::Vec3(Vec3::new(0.0, -20.0, 0.0))),
+            (P_FRAME, Value::Int(14)),
+        ]);
+        let (positive_before, _) = (eval_pop(&no_collision).point_count(), 0);
+        assert!(
+            out.positions.iter().all(|p| p.y >= 0.05 - 0.02),
+            "the ground plane must keep particles above it"
+        );
+        assert!(
+            out.attributes.floats["stuck"].iter().any(|v| *v >= 0.5),
+            "stick on hit must write stuck = 1"
+        );
+        let unstick = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FORCE_ON, Value::Bool(true)),
+            (P_GRAVITY, Value::Vec3(Vec3::new(0.0, -20.0, 0.0))),
+            (P_COLLISION_ON, Value::Bool(true)),
+            (P_COLLISION_MODE, Value::Enum(0)),
+            (P_COLLISION_GROUND, Value::Bool(true)),
+            (P_FRAME, Value::Int(14)),
+        ]);
+        let killed = eval_pop(&unstick).point_count();
+        assert!(
+            killed < positive_before,
+            "Kill mode removes particles that hit the ground: {killed} of {positive_before}"
+        );
+    }
+
+    #[test]
+    fn pop_replicate_copies_particles_with_an_offset() {
+        let single = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_FRAME, Value::Int(2)),
+        ]);
+        let replicated = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_REPLICATE_ON, Value::Bool(true)),
+            (P_REPLICATE_COUNT, Value::Int(3)),
+            (P_REPLICATE_OFFSET, Value::Vec3(Vec3::new(0.5, 0.0, 0.0))),
+            (P_REPLICATE_JITTER, Value::Float(0.0)),
+            (P_FRAME, Value::Int(2)),
+        ]);
+        let before = eval_pop(&single);
+        let after = eval_pop(&replicated);
+        assert!(before.point_count() > 0);
+        assert_eq!(after.point_count(), before.point_count() * 3);
+        assert!(
+            after.attributes.floats["replicated"]
+                .iter()
+                .all(|v| *v >= 0.5)
+        );
+        let xs: Vec<f32> = after.positions.iter().map(|p| p.x).collect();
+        let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min >= 1.0, "the copy offset must spread the copies");
+    }
+
+    #[test]
+    fn pop_color_sets_particle_colors() {
+        let color = Vec3::new(0.2, 0.7, 0.3);
+        let values = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_COLOR_ON, Value::Bool(true)),
+            (P_COLOR_VALUE, Value::Vec3(color)),
+            (P_COLOR_MODE, Value::Enum(0)),
+            (P_FRAME, Value::Int(2)),
+        ]);
+        let out = eval_pop(&values);
+        assert!(out.point_count() > 0);
+        assert!(out.colors.iter().all(|c| c.distance(color) < 1e-4));
+        let add = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_COLOR_ON, Value::Bool(true)),
+            (P_COLOR_VALUE, Value::Vec3(Vec3::new(0.1, 0.0, 0.0))),
+            (P_COLOR_MODE, Value::Enum(1)),
+            (P_FRAME, Value::Int(2)),
+        ]);
+        let added = eval_pop(&add);
+        assert!(
+            added
+                .colors
+                .iter()
+                .any(|c| (c.x - 0.45).abs() < 1e-4 || (c.x - 1.1).abs() < 1e-4)
+        );
+    }
+
+    #[test]
+    fn pop_sprite_sets_size_and_alpha() {
+        let values = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_SPRITE_ON, Value::Bool(true)),
+            (P_SPRITE_SIZE, Value::Float(0.4)),
+            (P_SPRITE_ALPHA, Value::Float(0.3)),
+            (P_FRAME, Value::Int(2)),
+        ]);
+        let out = eval_pop(&values);
+        assert!(out.point_count() > 0);
+        assert!(out.pscale.iter().all(|size| (size - 0.2).abs() < 1e-5));
+        assert!(
+            out.attributes.floats["alpha"]
+                .iter()
+                .all(|a| (a - 0.3).abs() < 1e-5)
+        );
+        assert!(out.attributes.floats["sprite"].iter().all(|s| *s >= 0.5));
+    }
+
+    #[test]
+    fn pop_kill_removes_by_group_life_or_expression() {
+        let without = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_BIRTH_GROUP, Value::Int(0)),
+            (P_FRAME, Value::Int(3)),
+        ]);
+        let baseline = eval_pop(&without);
+        assert!(baseline.point_count() > 0);
+        let by_group = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_KILL_ON, Value::Bool(true)),
+            (P_KILL_MODE, Value::Enum(0)),
+            (P_KILL_GROUP, Value::Enum(1)),
+            (P_FRAME, Value::Int(3)),
+        ]);
+        assert_eq!(eval_pop(&by_group).point_count(), 0, "Kill group filter");
+        let without_life_kill = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(0.05)),
+            (P_AGE_ON, Value::Bool(true)),
+            (P_AGE_KILL, Value::Bool(false)),
+            (P_FRAME, Value::Int(5)),
+        ]);
+        let by_life = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(0.05)),
+            (P_AGE_ON, Value::Bool(true)),
+            (P_AGE_KILL, Value::Bool(false)),
+            (P_KILL_ON, Value::Bool(true)),
+            (P_KILL_MODE, Value::Enum(1)),
+            (P_FRAME, Value::Int(5)),
+        ]);
+        let life_left = eval_pop(&by_life).point_count();
+        assert!(
+            life_left < eval_pop(&without_life_kill).point_count(),
+            "Kill life mode removes particles past their life: {life_left}"
+        );
+        let by_expression = library_values(&[
+            (P_BIRTH_ON, Value::Bool(true)),
+            (P_BIRTH_RATE, Value::Float(48.0)),
+            (P_BIRTH_LIFE, Value::Float(5.0)),
+            (P_KILL_ON, Value::Bool(true)),
+            (P_KILL_MODE, Value::Enum(2)),
+            (P_KILL_GROUP, Value::Enum(0)),
+            (
+                P_KILL_EXPRESSION,
+                Value::Text("@kill = @P.x > 0.0;".to_string()),
+            ),
+            (P_FRAME, Value::Int(3)),
+        ]);
+        let killed = eval_pop(&by_expression);
+        assert!(
+            killed.point_count() > 0 && killed.point_count() < baseline.point_count(),
+            "Kill expression removes only the accepted particles"
         );
     }
 }

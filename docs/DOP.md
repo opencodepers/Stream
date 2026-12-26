@@ -255,3 +255,45 @@ and back on every frame.
   takes.
 - State files are JSON, not Houdini's binary `.sim`, and a resume needs the
   whole state of the frame, not just a partial object stream.
+
+## Constraint Network and solver constraints
+
+**Constraint Network** (`NodeKind::ConstraintNetwork`, `src/constraints.rs`)
+reads its input geometry and a point group, and outputs one constraint point per
+constraint with its settings as point attributes: `constraint_type` (Pin=0,
+Hinge=1, Spring=2, Glue=3, Soft=4), `constraint_a`, `constraint_b`,
+`constraint_target`, `constraint_rest_length`, `constraint_stiffness`,
+`constraint_damping`, `constraint_breaking_impulse`,
+`constraint_breaking_distance`, `constraint_angle_min`, `constraint_angle_max`,
+`constraint_axis`, `constraint_falloff` and `broken` (0 initially).
+
+The SOP parameters (all editable in the Parameters pane and saved with the
+scene) are: Constraint type, Group, Max distance, Stiffness, Damping, Breaking
+impulse, Breaking distance, Hinge axis, Angle min, Angle max, Target point and
+Falloff. When the input is fractured pieces, targets are piece ids: Pin, Hinge
+and Soft make one constraint per selected piece, and Spring and Glue make pairs
+of pieces within Max distance. When the input is a point mesh (cloth), targets
+are point indices and Spring/Glue follow mesh edges within Max distance.
+
+The constraints feed the existing solvers through input 2:
+
+- **RBD Solve** reads constraint geometry in slot 2 next to the pieces in slot
+  0 and Collision Ground in slot 1. Pin locks a piece to its target position;
+  Hinge keeps rotation on one axis and clamps its angle to the range; Spring
+  applies stiffness and damping along the pair direction toward rest length;
+  Glue adds glue bonds that break above the breaking impulse or when the pair
+  separates past rest length plus breaking distance; Soft pulls toward the
+  goal with stiffness and damping. A broken glue bond sets the `broken` point
+  attribute written back on the RBD Solve result (plus the `rbd_broken`,
+  `constraint_broken` and `constraint_count` detail values).
+- **Cloth Solve** reads constraint geometry in slot 2 next to the cloth mesh in
+  slot 0 and Wind in slot 1. Pin holds points at their target, Spring and Glue
+  add distance goals (Glue breaks past its distance threshold and writes
+  `broken` back), and Soft pulls the grabbed point or the points inside the
+  Falloff radius toward their rest positions with per-point falloff stiffness.
+
+The proof tests cover a glued RBD pair that holds under a small impulse and
+breaks above threshold with `broken` set, a hinge that clamps rotation to its
+range, a spring that returns to rest length, and Constraint Network pins and
+soft grabs on cloth (`src/rigid.rs`, `src/cloth.rs`, `src/constraints.rs`,
+`tests/sim_constraints.rs`). Shots are in `docs/shots/sim-constraints/`.

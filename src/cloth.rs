@@ -81,6 +81,10 @@ pub struct ClothConfig {
     pub sphere_center: Vec3,
     pub sphere_radius: f32,
     pub friction: f32,
+    /// Extra constraints from Constraint Network geometry, in slot 2.
+    pub extras: Vec<ClothExtra>,
+    /// Pin constraints from Constraint Network geometry.
+    pub pins: Vec<(usize, Vec3)>,
 }
 
 impl ClothConfig {
@@ -99,6 +103,8 @@ impl ClothConfig {
             sphere_center: p.v(11),
             sphere_radius: p.f(12).max(0.0),
             friction: p.f(13).clamp(0.0, 1.0),
+            extras: Vec::new(),
+            pins: Vec::new(),
         }
     }
 }
@@ -109,6 +115,9 @@ pub struct ClothState {
     pub frame: i32,
     pub positions: Vec<Vec3>,
     pub velocities: Vec<Vec3>,
+    /// Broken glue constraints, one flag per extra constraint.
+    #[serde(default)]
+    pub broken: Vec<bool>,
 }
 
 /// Result of one cloth cook up to the requested frame.
@@ -126,6 +135,19 @@ pub struct Constraint {
     pub b: u32,
     pub rest: f32,
     pub stiffness: f32,
+}
+
+/// A constraint read from Constraint Network geometry: spring, glue or soft.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClothExtra {
+    pub kind: u8,
+    pub a: u32,
+    pub b: i32,
+    pub target: Vec3,
+    pub rest: f32,
+    pub stiffness: f32,
+    pub break_distance: f32,
+    pub falloff: f32,
 }
 
 /// Cloth Grid: a triangle grid in the XZ plane at `center.y`.
@@ -371,11 +393,25 @@ fn step_frame(
     wind: Option<&Wind>,
     state: &mut ClothState,
 ) {
+    let extras = &config.extras;
+    let grabs = &config.pins;
     let count = state.positions.len();
     if count == 0 || pinned.len() != count {
         state.frame += 1;
         return;
     }
+    if state.broken.len() != extras.len() {
+        state.broken.resize(extras.len(), false);
+    }
+    let dynamic: Vec<Option<Vec3>> = {
+        let mut list = vec![None; count];
+        for &(index, target) in grabs {
+            if index < count {
+                list[index] = Some(target);
+            }
+        }
+        list
+    };
     let substeps = config.substeps.clamp(1, 4) as usize;
     let dt = 1.0 / (config.fps.max(1.0) * substeps as f32);
     let time = state.frame as f32 / config.fps.max(1.0);
@@ -393,6 +429,11 @@ fn step_frame(
         for index in 0..count {
             if pinned[index] {
                 state.positions[index] = rest[index];
+                state.velocities[index] = Vec3::ZERO;
+                continue;
+            }
+            if let Some(target) = dynamic[index] {
+                state.positions[index] = target;
                 state.velocities[index] = Vec3::ZERO;
                 continue;
             }
@@ -429,10 +470,95 @@ fn step_frame(
                     state.positions[ib] -= delta * (correction * wb / total);
                 }
             }
+            // Spring, glue and soft constraints from the Constraint Network.
+            for (extra_index, extra) in extras.iter().enumerate() {
+                if state.broken.get(extra_index).copied().unwrap_or(false) {
+                    continue;
+                }
+                let ia = extra.a as usize;
+                if ia >= count {
+                    continue;
+                }
+                if extra.b >= 0 {
+                    let ib = extra.b as usize;
+                    if ib >= count || ia == ib {
+                        continue;
+                    }
+                    if extra.kind == crate::constraints::GLUE
+                        && extra.break_distance > 0.0
+                        && !pinned[ia]
+                        && !pinned[ib]
+                        && dynamic[ia].is_none()
+                        && dynamic[ib].is_none()
+                    {
+                        let distance = state.positions[ia].distance(state.positions[ib]);
+                        if distance > extra.rest + extra.break_distance {
+                            if let Some(slot) = state.broken.get_mut(extra_index) {
+                                *slot = true;
+                            }
+                            continue;
+                        }
+                    }
+                    let wa = if pinned[ia] || dynamic[ia].is_some() {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    let wb = if pinned[ib] || dynamic[ib].is_some() {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    let total = wa + wb;
+                    if total <= 0.0 {
+                        continue;
+                    }
+                    let delta = state.positions[ib] - state.positions[ia];
+                    let distance = delta.length();
+                    if distance < 1e-8 {
+                        continue;
+                    }
+                    let stiffness = if extra.kind == crate::constraints::GLUE {
+                        1.0
+                    } else {
+                        extra.stiffness.clamp(0.0, 1.0)
+                    };
+                    let correction = (distance - extra.rest) / distance * stiffness;
+                    if wa > 0.0 {
+                        state.positions[ia] += delta * (correction * wa / total);
+                    }
+                    if wb > 0.0 {
+                        state.positions[ib] -= delta * (correction * wb / total);
+                    }
+                } else if extra.kind == crate::constraints::SOFT {
+                    if extra.falloff > 0.0 {
+                        let center = rest[ia];
+                        for j in 0..count {
+                            if pinned[j] || dynamic[j].is_some() {
+                                continue;
+                            }
+                            let distance = rest[j].distance(center);
+                            if distance <= extra.falloff {
+                                let weight = extra.stiffness.clamp(0.0, 1.0)
+                                    * (1.0 - 0.5 * distance / extra.falloff);
+                                state.positions[j] =
+                                    state.positions[j].lerp(rest[j], weight.clamp(0.0, 1.0));
+                            }
+                        }
+                    } else if !pinned[ia] && dynamic[ia].is_none() {
+                        let weight = extra.stiffness.clamp(0.0, 1.0);
+                        state.positions[ia] = state.positions[ia].lerp(extra.target, weight);
+                    }
+                }
+            }
             // Collisions: ground plane and sphere.
             for index in 0..count {
                 if pinned[index] {
                     state.positions[index] = rest[index];
+                    continue;
+                }
+                if let Some(target) = dynamic[index] {
+                    state.positions[index] = target;
                     continue;
                 }
                 let mut position = state.positions[index];
@@ -473,6 +599,11 @@ fn step_frame(
         for index in 0..count {
             if pinned[index] {
                 state.positions[index] = rest[index];
+                state.velocities[index] = Vec3::ZERO;
+                continue;
+            }
+            if let Some(target) = dynamic[index] {
+                state.positions[index] = target;
                 state.velocities[index] = Vec3::ZERO;
                 continue;
             }
@@ -582,6 +713,7 @@ pub fn cook(
         frame: start,
         positions: rest.to_vec(),
         velocities: vec![Vec3::ZERO; count],
+        broken: vec![false; config.extras.len()],
     };
     let resumed = if resume {
         latest_state(cache, target_frame)
@@ -631,6 +763,7 @@ pub fn bake(
         frame: start,
         positions: rest.to_vec(),
         velocities: vec![Vec3::ZERO; rest.len()],
+        broken: vec![false; config.extras.len()],
     };
     save_state(directory, &state)?;
     let mut frames = vec![start];
@@ -658,10 +791,55 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         .copied()
         .flatten()
         .and_then(|wind_geometry| wind_geometry.wind.clone());
-    let config = ClothConfig::from_values(p);
+    let mut config = ClothConfig::from_values(p);
     let rest = &geometry.positions;
     let pinned = pinned_points(geometry);
     let constraints = build_constraints(rest, &geometry.indices, config.stiffness);
+    let parsed = inputs
+        .get(2)
+        .copied()
+        .flatten()
+        .map(crate::constraints::parse)
+        .unwrap_or_default();
+    for constraint in &parsed {
+        let ia = constraint.a as usize;
+        match constraint.kind {
+            crate::constraints::PIN => {
+                if ia < rest.len() {
+                    config.pins.push((ia, constraint.target));
+                }
+            }
+            crate::constraints::SPRING | crate::constraints::GLUE => {
+                if constraint.b >= 0 && ia < rest.len() && (constraint.b as usize) < rest.len() {
+                    config.extras.push(ClothExtra {
+                        kind: constraint.kind,
+                        a: constraint.a,
+                        b: constraint.b,
+                        target: constraint.target,
+                        rest: constraint.rest_length,
+                        stiffness: constraint.stiffness,
+                        break_distance: constraint.break_distance,
+                        falloff: constraint.falloff,
+                    });
+                }
+            }
+            crate::constraints::SOFT => {
+                if ia < rest.len() {
+                    config.extras.push(ClothExtra {
+                        kind: constraint.kind,
+                        a: constraint.a,
+                        b: -1,
+                        target: constraint.target,
+                        rest: 0.0,
+                        stiffness: constraint.stiffness,
+                        break_distance: 0.0,
+                        falloff: constraint.falloff,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
     let cache = p.string(14);
     let resume = p.bv(15);
     let write = p.bv(16);
@@ -706,6 +884,27 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
             out.detail_attributes
                 .floats
                 .insert("cloth_stepped".to_string(), vec![result.stepped as f32]);
+            let broken_links: Vec<(u32, u32)> = config
+                .extras
+                .iter()
+                .enumerate()
+                .filter(|(index, extra)| {
+                    extra.kind == crate::constraints::GLUE
+                        && result.state.broken.get(*index).copied().unwrap_or(false)
+                })
+                .map(|(_, extra)| (extra.a, extra.b.max(0) as u32))
+                .collect();
+            out.attributes.floats.insert(
+                "broken".to_string(),
+                crate::constraints::broken_points(geometry, &broken_links),
+            );
+            out.detail_attributes.floats.insert(
+                "constraint_broken".to_string(),
+                vec![broken_links.len() as f32],
+            );
+            out.detail_attributes
+                .floats
+                .insert("constraint_count".to_string(), vec![parsed.len() as f32]);
             out
         }
         Err(error) => {
@@ -1125,5 +1324,61 @@ mod tests {
             "graph evaluation is deterministic"
         );
         assert!(late.normals.iter().all(|normal| normal.is_finite()));
+    }
+
+    #[test]
+    fn constraint_network_pins_and_soft_grabs_cloth() {
+        let grid = nodes::evaluate(
+            NodeKind::ClothGrid,
+            &[None],
+            &grid_values(5, 5, 1.6, 1.6, Vec3::new(0.0, 1.8, 0.0)),
+        );
+        let mut grouped = grid.clone();
+        grouped.groups.points.insert("grab".to_string(), vec![0]);
+        let mut pin_values = nodes::defaults(NodeKind::ConstraintNetwork);
+        pin_values.0[crate::constraints::P_TYPE] = Value::Enum(crate::constraints::PIN as usize);
+        pin_values.0[crate::constraints::P_GROUP] = Value::Text("grab".to_string());
+        let pin_geo = nodes::evaluate(NodeKind::ConstraintNetwork, &[Some(&grouped)], &pin_values);
+        assert_eq!(crate::constraints::parse(&pin_geo).len(), 1);
+        let solve = NodeKind::ClothSolve;
+        let pinned = nodes::evaluate(
+            solve,
+            &[Some(&grouped), None, Some(&pin_geo)],
+            &solve_values(24.0),
+        );
+        assert!(
+            pinned.positions[0].distance(grid.positions[0]) < 1e-3,
+            "the Constraint Network pin must hold point 0 at its target"
+        );
+        assert!(
+            pinned.positions[12].y < grid.positions[12].y - 0.03,
+            "the rest of the cloth must fall"
+        );
+
+        let plain = nodes::evaluate(solve, &[Some(&grid), None, None], &solve_values(24.0));
+        let mut soft_grouped = grid.clone();
+        soft_grouped
+            .groups
+            .points
+            .insert("soft".to_string(), vec![12]);
+        let mut soft_values = nodes::defaults(NodeKind::ConstraintNetwork);
+        soft_values.0[crate::constraints::P_TYPE] = Value::Enum(crate::constraints::SOFT as usize);
+        soft_values.0[crate::constraints::P_GROUP] = Value::Text("soft".to_string());
+        soft_values.0[crate::constraints::P_STIFFNESS] = Value::Float(0.95);
+        soft_values.0[crate::constraints::P_FALLOFF] = Value::Float(0.45);
+        let soft_geo = nodes::evaluate(
+            NodeKind::ConstraintNetwork,
+            &[Some(&soft_grouped)],
+            &soft_values,
+        );
+        let soft = nodes::evaluate(
+            solve,
+            &[Some(&soft_grouped), None, Some(&soft_geo)],
+            &solve_values(24.0),
+        );
+        assert!(
+            soft.positions[12].y > plain.positions[12].y + 0.05,
+            "the soft grab with falloff must hold its grabbed region closer to rest"
+        );
     }
 }

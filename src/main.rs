@@ -19,6 +19,7 @@ mod chop;
 #[cfg(test)]
 mod chop_scenarios;
 mod cloth;
+mod constraints;
 mod cop;
 #[cfg(test)]
 mod cop_scenarios;
@@ -872,6 +873,12 @@ fn pop_benchmark() {
                 wind: Vec3::ZERO,
                 drag: 0.0,
                 group: GroupFilter::All,
+                wind_noise: 0.0,
+                wind_scale: 0.8,
+                seed: 3,
+                vortex: 0.0,
+                vortex_axis: Vec3::Y,
+                vortex_center: Vec3::ZERO,
             }),
             crate::pop::PopNode::Age(crate::pop::Age {
                 increment: true,
@@ -905,6 +912,9 @@ fn pop_benchmark() {
             bounce: 0.2,
             friction: 0.5,
             group: GroupFilter::All,
+            ground: false,
+            ground_height: 0.0,
+            stick: false,
         }));
     let start = std::time::Instant::now();
     let cook = crate::pop::cook(&colliding, &source, &floor, 60).expect("pop collision cook");
