@@ -59,6 +59,10 @@ M1 and M2 are done. The target column is the original estimate and is not
 re-based. The order of the remaining milestones is still the useful part; the
 concrete build order is at the end of [PARITY.md](PARITY.md).
 
+## HDA and extensibility
+
+- **Third-party Houdini add-ons:** `.hda` and `.otl` assets from Houdini are **not supported yet** and are **wanted**. Stream currently reads and writes only its own saved Subnet assets (`.streamhda`).
+
 ## Houdini UI and keyboard parity
 
 Sources: SideFX's [hotkey quick reference](https://www.sidefx.com/docs/houdini/start/hotkeys),
