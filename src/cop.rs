@@ -308,8 +308,10 @@ pub enum CopKind {
     Noise,
     File,
     RopFileOutput,
+    Render,
     ColorCorrect,
     Blur,
+    Sharpen,
     Composite,
     Transform2D,
     Crop,
@@ -322,14 +324,16 @@ pub enum CopKind {
 }
 
 impl CopKind {
-    pub const ALL: [CopKind; 16] = [
+    pub const ALL: [CopKind; 18] = [
         CopKind::Constant,
         CopKind::Ramp,
         CopKind::Noise,
         CopKind::File,
         CopKind::RopFileOutput,
+        CopKind::Render,
         CopKind::ColorCorrect,
         CopKind::Blur,
+        CopKind::Sharpen,
         CopKind::Composite,
         CopKind::Transform2D,
         CopKind::Crop,
@@ -348,8 +352,10 @@ impl CopKind {
             CopKind::Noise => "Noise",
             CopKind::File => "File",
             CopKind::RopFileOutput => "ROP File Output",
+            CopKind::Render => "Render",
             CopKind::ColorCorrect => "Color Correct",
             CopKind::Blur => "Blur",
+            CopKind::Sharpen => "Sharpen",
             CopKind::Composite => "Composite",
             CopKind::Transform2D => "Transform 2D",
             CopKind::Crop => "Crop",
@@ -363,10 +369,17 @@ impl CopKind {
     }
 
     pub fn from_name(name: &str) -> Option<CopKind> {
+        let wanted = name.trim();
+        if wanted.eq_ignore_ascii_case("Color") {
+            return Some(CopKind::ColorCorrect);
+        }
+        if wanted.eq_ignore_ascii_case("Transform") {
+            return Some(CopKind::Transform2D);
+        }
         CopKind::ALL
             .iter()
             .copied()
-            .find(|kind| kind.name().eq_ignore_ascii_case(name.trim()))
+            .find(|kind| kind.name().eq_ignore_ascii_case(wanted))
     }
 
     pub fn is_known(name: &str) -> bool {
@@ -379,8 +392,9 @@ impl CopKind {
             | CopKind::Ramp
             | CopKind::Noise
             | CopKind::File
+            | CopKind::Render
             | CopKind::VexGenerator => &[],
-            CopKind::Composite => &["bg", "fg"],
+            CopKind::Composite => &["bg", "fg", "mask"],
             CopKind::Switch => &["a", "b"],
             CopKind::Merge => &["a", "b", "c", "d"],
             _ => &["input"],
@@ -397,9 +411,13 @@ impl CopKind {
             // Amplitude, frequency, seed, type.
             CopKind::Noise => vec![1.0, 4.0, 0.0, 0.0],
             CopKind::File | CopKind::RopFileOutput => Vec::new(),
+            // Width, height.
+            CopKind::Render => vec![256.0, 256.0],
             // Brightness, contrast, gamma, saturation.
             CopKind::ColorCorrect => vec![1.0, 1.0, 1.0, 1.0],
             CopKind::Blur => vec![1.0],
+            // Amount, radius in pixels.
+            CopKind::Sharpen => vec![0.5, 1.0],
             // Operation, opacity.
             CopKind::Composite => vec![0.0, 1.0],
             // Translate X, translate Y, rotate, scale, filter.
@@ -434,8 +452,10 @@ impl CopKind {
             | CopKind::Subnet
             | CopKind::VexGenerator
             | CopKind::VexFilter => &[],
+            CopKind::Render => &["Width", "Height"],
             CopKind::ColorCorrect => &["Brightness", "Contrast", "Gamma", "Saturation"],
             CopKind::Blur => &["Radius (px)"],
+            CopKind::Sharpen => &["Amount", "Radius (px)"],
             CopKind::Composite => &["Operation", "Opacity"],
             CopKind::Transform2D => &["Translate X", "Translate Y", "Rotate", "Scale", "Filter"],
             CopKind::Crop => &["X0", "Y0", "X1", "Y1"],
@@ -461,6 +481,7 @@ impl CopKind {
     pub fn text_label(self) -> Option<&'static str> {
         match self {
             CopKind::File | CopKind::RopFileOutput => Some("Path"),
+            CopKind::Render => Some("SOP node"),
             CopKind::Subnet => Some("Nested graph"),
             CopKind::VexGenerator | CopKind::VexFilter => Some("VEXpression"),
             _ => None,
@@ -475,8 +496,10 @@ impl CopKind {
             CopKind::Noise => "noise",
             CopKind::File => "file",
             CopKind::RopFileOutput => "rop",
+            CopKind::Render => "render",
             CopKind::ColorCorrect => "correct",
             CopKind::Blur => "blur",
+            CopKind::Sharpen => "sharpen",
             CopKind::Composite => "composite",
             CopKind::Transform2D => "transform",
             CopKind::Crop => "crop",
@@ -629,6 +652,7 @@ impl Graph {
             text: match kind {
                 CopKind::VexGenerator => "@Cd = { $U, $V, 0.5 }; @A = 1.0;".to_string(),
                 CopKind::VexFilter => "@Cd = @Cd * 0.5; @A = @A * 0.5;".to_string(),
+                CopKind::Render => "Torus".to_string(),
                 _ => String::new(),
             },
         };
@@ -846,6 +870,7 @@ pub struct Report {
 thread_local! {
     static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static LAST_IMAGE: RefCell<Option<Image>> = const { RefCell::new(None) };
+    static LAST_PREVIEWS: RefCell<Vec<(u32, Image)>> = const { RefCell::new(Vec::new()) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     static LAST_VEX_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -856,6 +881,25 @@ pub fn last_report() -> Option<Report> {
 
 pub fn last_image() -> Option<Image> {
     LAST_IMAGE.with(|image| image.borrow().clone())
+}
+
+/// The picture each COP node produced during the last cook, for live pane
+/// thumbnails. A node that could not cook is left out.
+pub fn previews() -> Vec<(u32, Image)> {
+    LAST_PREVIEWS.with(|previews| previews.borrow().clone())
+}
+
+/// Run each node as its own output to make a thumbnail per node.
+pub fn node_previews(graph: &Graph, settings: &Settings) -> Vec<(u32, Image)> {
+    let mut out = Vec::new();
+    for node in &graph.nodes {
+        let mut single = graph.clone();
+        single.output = Some(node.id);
+        if let Ok((image, _)) = run(&single, settings) {
+            out.push((node.id, image));
+        }
+    }
+    out
 }
 
 pub fn last_error() -> Option<String> {
@@ -1119,6 +1163,28 @@ fn eval_step(
             writes.push(path.to_string());
             Ok(image.clone())
         }
+        CopKind::Render => {
+            let soppath = if step.text.trim().is_empty() {
+                "Torus"
+            } else {
+                step.text.trim()
+            };
+            let width = value(values, 0, settings.width as f32).max(1.0) as u32;
+            let height = value(values, 1, settings.height as f32).max(1.0) as u32;
+            let frame = (crate::vex::current_time() * 24.0).round().max(1.0) as u32;
+            let rendered = crate::top::render_sop_frame(soppath, 0.0, frame, width, height)?;
+            let mut image = Image::new(rendered.width, rendered.height, Depth::Float);
+            for y in 0..rendered.height {
+                for x in 0..rendered.width {
+                    let color = rendered.at(x, y);
+                    image.set("R", x, y, color.x);
+                    image.set("G", x, y, color.y);
+                    image.set("B", x, y, color.z);
+                    image.set("A", x, y, 1.0);
+                }
+            }
+            Ok(image)
+        }
         CopKind::ColorCorrect => {
             let image = needed(inputs, 0, base, step)?;
             Ok(color_correct(
@@ -1133,12 +1199,18 @@ fn eval_step(
             let image = needed(inputs, 0, base, step)?;
             Ok(blur(image, value(values, 0, 1.0)))
         }
+        CopKind::Sharpen => {
+            let image = needed(inputs, 0, base, step)?;
+            Ok(sharpen(image, value(values, 0, 0.5), value(values, 1, 1.0)))
+        }
         CopKind::Composite => {
             let background = needed(inputs, 0, base, step)?;
             let foreground = needed(inputs, 1, None, step)?;
-            Ok(composite(
+            let mask = input_or(inputs, 2, None);
+            Ok(composite_with_mask(
                 background,
                 foreground,
+                mask,
                 value(values, 0, 0.0) as usize,
                 value(values, 1, 1.0),
             ))
@@ -1455,8 +1527,45 @@ fn blur(image: &Image, radius: f32) -> Image {
     out
 }
 
+/// Unsharp mask: `original + amount * (original - blur(original))`, clamped
+/// to the 0..1 range for every plane, including alpha and extra planes.
+fn sharpen(image: &Image, amount: f32, radius: f32) -> Image {
+    let amount = amount.max(0.0);
+    if amount == 0.0 {
+        return image.clone();
+    }
+    let blurred = blur(image, radius);
+    let mut out = image.clone();
+    for plane in &image.planes {
+        let Some(soft) = blurred.plane(plane.name) else {
+            continue;
+        };
+        let Some(target) = out.plane_mut(plane.name) else {
+            continue;
+        };
+        for index in 0..plane.samples.len() {
+            let original = plane.samples[index];
+            let blur_value = soft.samples.get(index).copied().unwrap_or(original);
+            target.samples[index] = (original + amount * (original - blur_value)).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
 /// Composite a foreground over a background with straight alpha.
 fn composite(background: &Image, foreground: &Image, operation: usize, opacity: f32) -> Image {
+    composite_with_mask(background, foreground, None, operation, opacity)
+}
+
+/// Composite with an optional mask image. The mask's luma times its alpha
+/// scales the foreground's alpha, so black hides and white shows the foreground.
+fn composite_with_mask(
+    background: &Image,
+    foreground: &Image,
+    mask: Option<&Image>,
+    operation: usize,
+    opacity: f32,
+) -> Image {
     let mut out = background.clone();
     let opacity = opacity.clamp(0.0, 1.0);
     for y in 0..background.height {
@@ -1467,7 +1576,15 @@ fn composite(background: &Image, foreground: &Image, operation: usize, opacity: 
             } else {
                 [0.0, 0.0, 0.0, 0.0]
             };
-            let k = (front[3] * opacity).clamp(0.0, 1.0);
+            let masked = match mask {
+                Some(mask) if x < mask.width && y < mask.height => {
+                    let value = mask.color(x, y);
+                    (luma(value) * value[3]).clamp(0.0, 1.0)
+                }
+                Some(_) => 0.0,
+                None => 1.0,
+            };
+            let k = (front[3] * opacity * masked).clamp(0.0, 1.0);
             let mut color = [0.0f32; 4];
             match operation {
                 1 => {
@@ -1610,6 +1727,7 @@ pub fn cook(values: &Values) -> Result<Report, String> {
         Ok((image, report)) => {
             LAST_IMAGE.with(|slot| *slot.borrow_mut() = Some(image));
             LAST_REPORT.with(|slot| *slot.borrow_mut() = Some(report.clone()));
+            LAST_PREVIEWS.with(|slot| *slot.borrow_mut() = node_previews(&graph, &settings));
             LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
             Ok(report)
         }
@@ -1617,6 +1735,7 @@ pub fn cook(values: &Values) -> Result<Report, String> {
             LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(error.clone()));
             LAST_REPORT.with(|slot| *slot.borrow_mut() = None);
             LAST_IMAGE.with(|slot| *slot.borrow_mut() = None);
+            LAST_PREVIEWS.with(|slot| slot.borrow_mut().clear());
             Err(error)
         }
     }

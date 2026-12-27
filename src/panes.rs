@@ -8520,6 +8520,11 @@ impl PaneViewer<'_> {
         let report = cop::last_report();
         let error = cop::last_error();
         let image = cop::last_image();
+        let previews = cop::previews();
+        let settings = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::CopNetwork)
+            .map(|node| cop::Settings::from_values(&node.params));
         if self.cop_selected == 0 {
             self.cop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
         }
@@ -8657,6 +8662,39 @@ impl PaneViewer<'_> {
                     ),
                 }
 
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Output PNG");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cop_out_path)
+                            .desired_width(150.0)
+                            .font(theme::body_small()),
+                    );
+                    if ui.button("Write PNG").clicked() {
+                        let out_path = self.cop_out_path.trim().to_string();
+                        match &settings {
+                            None => self.cop_message = "no COP Network selected".to_string(),
+                            Some(settings) => match cop::run(&graph, settings) {
+                                Ok((picture, _)) => {
+                                    match cop::write_png(std::path::Path::new(&out_path), &picture)
+                                    {
+                                        Ok(()) => self.cop_message = format!("wrote {out_path}"),
+                                        Err(error) => self.cop_message = error,
+                                    }
+                                }
+                                Err(error) => self.cop_message = error,
+                            },
+                        }
+                    }
+                });
+                if !self.cop_message.is_empty() {
+                    ui.label(
+                        RichText::new(&self.cop_message)
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                }
+
                 if let Some(report) = &report {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -8719,6 +8757,36 @@ impl PaneViewer<'_> {
                             .join("  ")
                     };
                     ui.horizontal(|ui| {
+                        if let Some((_, thumb)) = previews.iter().find(|(id, _)| *id == node.id) {
+                            let colors = egui::ColorImage::from_rgba_unmultiplied(
+                                [thumb.width as usize, thumb.height as usize],
+                                &thumb.to_rgba8(),
+                            );
+                            if let Some(handle) = self.cop_thumbs.get_mut(&node.id) {
+                                handle.set(colors, egui::TextureOptions::NEAREST);
+                            } else {
+                                let handle = ui.ctx().load_texture(
+                                    format!("cop-thumb-{}", node.id),
+                                    colors,
+                                    egui::TextureOptions::NEAREST,
+                                );
+                                self.cop_thumbs.insert(node.id, handle);
+                            }
+                            if let Some(handle) = self.cop_thumbs.get(&node.id) {
+                                let aspect = thumb.width as f32 / thumb.height.max(1) as f32;
+                                let size = Vec2::new(44.0 * aspect.clamp(0.5, 1.6), 32.0);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                ui.painter().image(
+                                    handle.id(),
+                                    rect,
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
                         if ui
                             .selectable_label(
                                 self.cop_selected == node.id,
@@ -8795,6 +8863,8 @@ impl PaneViewer<'_> {
                                     "a nested COP graph in JSON"
                                 } else if vex {
                                     "a VEX snippet, for example @Cd = { $U, $V, 0.5 };"
+                                } else if kind == cop::CopKind::Render {
+                                    "a SOP node type, for example Torus"
                                 } else {
                                     "a .png path"
                                 };

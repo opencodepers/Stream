@@ -281,23 +281,25 @@ with its own layer and prim model (`src/lop.rs`), a stage exporter
 Houdini 20.5 has the legacy COP2 network and the new GPU Copernicus COP
 (beta in 20.5, production work continued in 21). Stream has a COP Network SOP
 node with an image model of its own (`src/cop.rs`): a picture is a resolution, a
-sample depth and a list of planes of float samples, and 16 nodes make or filter
-it on the CPU, including VEX Generator and VEX Filter. The Composite View pane is still an empty placeholder.
+sample depth and a list of planes of float samples, and 18 nodes make or filter
+it on the CPU, including CPU Render, Sharpen, VEX Generator and VEX Filter. The
+COPs pane previews the output with live per-node thumbnails and writes PNGs.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| COP network context | Node graph for 2D/3D image layers | One COP Network SOP node holding an ordered graph of 16 image operators: an image has a resolution, an 8-bit or 32-bit float depth and a list of planes, each a float sample per pixel, and the graph cooks it (`src/cop.rs`, `tests/cop/*.json`, `docs/COP.md`) | Done | - |
+| COP network context | Node graph for 2D/3D image layers | One COP Network node holding an ordered graph of 18 image operators: an image has a resolution, an 8-bit or 32-bit float depth and RGBA plus optional depth/mask planes, each a float sample per pixel; the graph saves in scene JSON and the COPs pane shows the output and a live thumbnail per node (`src/cop.rs`, `src/graph.rs`, `src/panes.rs`, `tests/cops.rs`, `docs/COPS.md`) | Done | - |
 | Copernicus COP | GPU, 2D+3D, ONNX, slap comp | None | Missing | XL |
-| Compositing operators | Over, merge, color correct, blur, key | Composite with Over, Add, Multiply and Screen and a straight alpha; Color Correct with brightness, contrast, gamma and saturation; a separable Gaussian Blur with a radius in pixels; Transform 2D, Crop, Resize, Merge, Switch and Subnet. No keyer (`src/cop.rs`, `tests/cop/composite_*.json`, `blur_pixel.json`, `color_correct.json`, `transform_half.json`) | Done | - |
+| Compositing operators | Over, merge, color correct, blur, key | Composite with Over, Add, Multiply and Screen, straight alpha, opacity and an optional mask input (mask luma times alpha scales foreground alpha); Color/Color Correct with brightness, contrast, gamma and saturation; separable Gaussian Blur; Sharpen (unsharp mask amount and radius); Transform 2D/Transform, Crop, Resize, Merge, Switch and Subnet. No keyer (`src/cop.rs`, `tests/cop/*.json`, `tests/cops.rs`) | Done | - |
 | 2D layers and extra planes | Layer types with depth and geometry | An image holds R, G, B, A and any further plane a node adds, so `depth` and `mask` travel through a filter and a Merge; no 3D layer, no geometry and no layer stack with its own transform (`src/cop.rs`, `tests/cop/merge_planes.json`) | Done | - |
 | 3D layers with geometry | Layers that carry geometry and a camera | None: every plane is 2D | Missing | L |
 | GPU rasterizer | Vulkan geometry rasterizer | None | Missing | L |
 | ONNX inference | ML nodes in Copernicus | None | Missing | L |
 | Slap comp viewer | Compare renders beside the viewport | None | Missing | M |
 | COP VEX | VEX generator and filter | A VEX Generator COP and a VEX Filter COP run one shared VEX snippet per pixel with `$X`, `$Y`, `$W`, `$H`, `$U`, `$V` and `$T`; `@Cd` and `@A` are writable and the filter also reads the original pixel as `@input`; errors show in the COP pane and leave the input image unchanged (`src/cop.rs`, `src/vex/`, `tests/cop/vex_cops.json`, `docs/VEX.md`, `docs/shots/vex-cops/`) | Done | - |
-| PNG image input and output | EXR and other image input/output | A File node reads an 8-bit PNG (grey, RGB and their alpha forms, every filter type) and a ROP File Output node writes one; writing then reading gives the samples back within half a level (`src/png.rs`, `src/cop.rs`, `tests/cop/file.json`, `png_round_trip.json`) | Done | - |
+| PNG image input and output | EXR and other image input/output | A File node reads an 8-bit PNG (grey, RGB and their alpha forms, every filter type); ROP File Output, the pane's Write PNG button, CLI `stream cop cook --out` and MCP `stream_cop_cook` write the output PNG; writing then reading gives the samples back within half a level (`src/png.rs`, `src/cop.rs`, `src/main.rs`, `tests/cops.rs`, `tests/cop/file.json`) | Done | - |
+| Render COP | Render SOPs into the image network | A Render node renders a SOP node type (Torus, Box, Grid, ...) with Stream's CPU material renderer into an RGBA float image at its Width x Height values (`src/cop.rs`, `src/top.rs`, `tests/cops.rs`) | Done | - |
 | EXR, 16-bit and image sequences | Half float and float EXR, 16-bit PNG, `$F` sequences | None: 8-bit PNG only, one file, no frame substitution | Missing | M |
-| Composite View pane | Working viewer | Placeholder empty state | Missing | M |
+| Composite View pane | Working viewer | The **COP Network** pane shows the output image preview, hover pixel values, plane stats, **Output PNG** field and **Write PNG** button, a live preview thumbnail for every node, the node editor, add menu and output picker (`src/panes.rs`, `src/cop.rs`, `tests/cops.rs`, `docs/COPS.md`) | Done | - |
 
 ## 7. CHOPs (channels)
 
@@ -482,7 +484,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, VEXpression and channel declaration fields with a `No error` or error line for a VEX node, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
-| COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, the node list, the selected node's name, path, values and wires, an add node menu and the output node (`src/panes.rs`, `src/cop.rs`) | Done | - |
+| COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, an Output PNG field with Write PNG, the graph list with a live preview thumbnail per node, the selected node's name, text, values and wires (including Composite's mask input), an add node menu and the output node (`src/panes.rs`, `src/cop.rs`, `tests/cops.rs`) | Done | - |
 | APEX context | Rig and animation graph | APEX joints, parenting, rest and local transforms, skinning, clips, pose and cook (`src/graph.rs`) | Done | - |
 | Node recipes | Quick node presets | None | Missing | M |
 | Bundle list | Named bundles | A **Bundles** pane and named `NodeBundle` sets matched by name/type patterns (`*`, `?`, `!`, `name:`, `type:`) plus explicit nodes, saved in scene JSON; selected nodes persist in scene `selection`; usable from CLI `stream bundle`/`stream parm --bundle`, MCP bundle tools and Python `hou.nodeBundle`/`nodeBundles`/`addNodeBundle` (`src/graph.rs`, `src/panes.rs`, `src/main.rs`, `src/hou.py`, `tests/bundles.rs`) | Done | - |

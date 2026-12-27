@@ -89,3 +89,47 @@ See `docs/CHOPS.md` for node behaviour, data format and limits.
 counts and `TOP item` lines.
 
 See `docs/TOPS.md` for nodes, attributes, cook keys and limits.
+
+## COPs
+
+### COPs pane
+
+- **Preview** shows the output image at its cooked resolution and depth, the
+  plane list and hover pixel values; **Planes** lists every plane's min, max
+  and mean.
+- **Graph** lists every node with a live thumbnail of that node's cooked
+  image, its kind, name, wires and inputs. Select a node to edit its Name,
+  text field (PNG path, SOP node, VEXpression or nested graph), wires, values
+  and choices, or remove it.
+- **Output PNG** holds the destination path; **Write PNG** cooks the network
+  and writes its output image there.
+- **Add node** adds any of the 18 COP kinds (including Render and Sharpen)
+  wired after the previous node; **Output** picks the node whose image leaves
+  the network. `Composite` has `bg`, `fg` and optional `mask` inputs and
+  `Over`/`Add`/`Multiply`/`Screen` operations. `Color` and `Transform` are
+  accepted graph kinds for Color Correct and Transform 2D.
+
+### CLI (`stream cop`)
+
+```
+stream cop cook scene.json [--net <title>] [--out <file.png>] [--frame <frame>]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--net <title>` | Select the COP Network by node title or Name parameter. |
+| `--out <file.png>` | Cook and write the output image as an 8-bit RGBA PNG. |
+| `--frame <frame>` | Frame used by `$T` in VEX COPs. |
+
+The command prints `COP <title>: WxH <depth> <n> nodes, <steps> steps, <ms>
+ms`, `COP plane <name> <min> - <max> mean <mean>` lines and `COP wrote
+<file>` when `--out` is given.
+
+### MCP
+
+- `stream_cop_cook` (`net`, `out`, `frame`) cooks a COP Network and writes the
+  PNG when `out` is given.
+- `stream_cop_info` (`net`, `frame`) cooks and lists every graph node's kind,
+  name and wires without writing a file.
+
+See `docs/COPS.md` for node parameters, graph JSON, resolutions and limits.

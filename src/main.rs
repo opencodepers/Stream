@@ -153,6 +153,7 @@ fn main() -> eframe::Result<()> {
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
             "top" => cli_top(&args),
+            "cop" => cli_cop(&args),
             "info" => cli_info(&args),
             "pick" => cli_pick(&args),
             "shot" => cli_shot(&args),
@@ -160,7 +161,16 @@ fn main() -> eframe::Result<()> {
         };
         if matches!(
             command.as_str(),
-            "cook" | "export" | "parm" | "bundle" | "chop" | "top" | "info" | "pick" | "shot"
+            "cook"
+                | "export"
+                | "parm"
+                | "bundle"
+                | "chop"
+                | "top"
+                | "cop"
+                | "info"
+                | "pick"
+                | "shot"
         ) {
             match result {
                 Ok(()) => return Ok(()),
@@ -3372,6 +3382,112 @@ fn validate_chop_target(graph: &crate::graph::Graph, target: &str) -> Result<(),
     Ok(())
 }
 
+/// Format a COP cook as lines shared by the CLI and MCP.
+#[cfg(not(target_arch = "wasm32"))]
+fn cop_report_text(title: &str, report: &crate::cop::Report) -> String {
+    let mut lines = vec![format!(
+        "COP {title}: {}x{} {} {} nodes, {} steps, {:.1} ms",
+        report.width,
+        report.height,
+        report.depth.name(),
+        report.nodes,
+        report.steps,
+        report.milliseconds
+    )];
+    for plane in &report.planes {
+        lines.push(format!(
+            "COP plane {} {:.3} - {:.3} mean {:.3}",
+            plane.name, plane.min, plane.max, plane.mean
+        ));
+    }
+    for write in &report.writes {
+        lines.push(format!("COP wrote {write}"));
+    }
+    lines.join("\n")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_cop(args: &[String]) -> Result<(), String> {
+    let mut file: Option<String> = None;
+    let mut net: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut frame: Option<f32> = None;
+    let mut index = 1;
+    if args.get(1).map(String::as_str) == Some("cook") {
+        index = 2;
+    }
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--net" => {
+                index += 1;
+                net = Some(
+                    args.get(index)
+                        .ok_or_else(|| "cop: --net needs a network name".to_string())?
+                        .clone(),
+                );
+            }
+            "--out" => {
+                index += 1;
+                out = Some(
+                    args.get(index)
+                        .ok_or_else(|| "cop: --out needs a PNG path".to_string())?
+                        .clone(),
+                );
+            }
+            "--frame" => {
+                index += 1;
+                let text = args
+                    .get(index)
+                    .ok_or_else(|| "cop: --frame needs a number".to_string())?;
+                frame = Some(
+                    text.parse::<f32>()
+                        .map_err(|_| format!("cop: --frame needs a number, got {text}"))?,
+                );
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("cop: unknown option {other}"));
+            }
+            other => {
+                if file.is_some() {
+                    return Err(format!("cop: unexpected argument {other}"));
+                }
+                file = Some(other.to_string());
+            }
+        }
+        index += 1;
+    }
+    let file = file.ok_or_else(|| "cop: missing scene file".to_string())?;
+    if !std::path::Path::new(&file).exists() {
+        return Err(format!("cop: missing scene file {file}"));
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("cop: could not read {file}: {error}"))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("cop: {error}"))?;
+    graph.set_frame(frame.unwrap_or(playback.frame));
+    let id = graph
+        .cop_network(net.as_deref())
+        .ok_or_else(|| match &net {
+            Some(name) => format!("cop: no COP Network named {name}"),
+            None => "cop: the scene has no COP Network".to_string(),
+        })?;
+    let title = graph
+        .node(id)
+        .map(|node| node.title.clone())
+        .unwrap_or_default();
+    let (image, report) = graph
+        .cop_cook_at(id)
+        .map_err(|error| format!("cop: {error}"))?;
+    println!("{}", cop_report_text(&title, &report));
+    if let Some(out) = out {
+        crate::cop::write_png(std::path::Path::new(&out), &image)
+            .map_err(|error| format!("cop: {error}"))?;
+        println!("COP wrote {out}");
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_chop(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -3807,6 +3923,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_chop_cook","description":"Alias of stream_chop_list: cook a CHOP Network and report its channels.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_top_cook","description":"Cook a TOP Network headless with local workers and a cook-key cache folder, reporting every item state.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"workers":{"type":"integer"},"cache":{"type":"string"},"log":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_top_plan","description":"Plan a TOP Network without running work, reporting item states.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"cache":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_cop_cook","description":"Cook a COP Network headless, optionally writing its output image to a PNG file, and report resolution, planes and nodes.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"out":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_cop_info","description":"Cook and describe a COP Network: graph nodes, resolution and plane values.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_set_bundle","description":"Create or replace a named bundle of nodes from a name/type pattern and optional node names.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"pattern":{"type":"string"},"nodes":{"type":["array","string"],"items":{"type":"string"}}},"required":["name"]}},
         {"name":"stream_destroy_bundle","description":"Delete a named bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
         {"name":"stream_bundle_members","description":"List the member node names of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
@@ -4576,6 +4694,75 @@ fn run_mcp() -> Result<(), String> {
                                     match net {
                                         Some(name) => format!("no TOP Network named {name}"),
                                         None => "no TOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_cop_cook" | "stream_cop_info" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let out = arguments
+                            .get("out")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string);
+                        let frame = arguments.get("frame").and_then(|value| {
+                            value
+                                .as_f64()
+                                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                        });
+                        if let Some(graph) = &mut state_graph {
+                            if let Some(frame) = frame {
+                                graph.set_frame(frame as f32);
+                            }
+                            match graph.cop_network(net) {
+                                Some(id) => {
+                                    let title = graph
+                                        .node(id)
+                                        .map(|node| node.title.clone())
+                                        .unwrap_or_default();
+                                    match graph.cop_cook_at(id) {
+                                        Ok((image, report)) => {
+                                            let mut text = cop_report_text(&title, &report);
+                                            if tool_name == "stream_cop_info" {
+                                                if let Ok((cop_graph, _)) = graph.cop_graph_at(id) {
+                                                    for node in &cop_graph.nodes {
+                                                        text.push_str(&format!(
+                                                            "\nCOP node {} {} name={} inputs={:?}",
+                                                            node.id,
+                                                            node.kind,
+                                                            node.label(),
+                                                            node.inputs
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            if let Some(out) = out {
+                                                match crate::cop::write_png(
+                                                    std::path::Path::new(&out),
+                                                    &image,
+                                                ) {
+                                                    Ok(()) => {
+                                                        text.push_str(&format!(
+                                                            "\nCOP wrote {out}"
+                                                        ));
+                                                        (text, false)
+                                                    }
+                                                    Err(error) => (error, true),
+                                                }
+                                            } else {
+                                                (text, false)
+                                            }
+                                        }
+                                        Err(error) => (error, true),
+                                    }
+                                }
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no COP Network named {name}"),
+                                        None => "no COP Network in scene".to_string(),
                                     },
                                     true,
                                 ),

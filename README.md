@@ -102,11 +102,11 @@ Cannot do: binary USD, variants beyond simple ones, or a full Solaris-style cont
 
 ### COP (Compositing Operators)
 
-An image network. Generators, filters, transforms, blends and colour corrections cook into an RGBA image, read and written as PNG.
+An image context. Render renders any SOP node with the CPU renderer into the network; File loads a PNG; Ramp, Color, Noise, Constant, Blur, Sharpen, Composite (over, add, multiply, screen, with an optional mask), Crop, Resize, Transform, Merge, VEX Generator and VEX Filter cook real RGBA float buffers with their own resolutions. The COPs pane previews the output image with every node's live thumbnail and writes it as PNG with **Write PNG**; `stream cop cook scene.json --out file.png` and MCP `stream_cop_cook` do the same headless. The network saves in scene JSON.
 
-Cannot do: GPU COPs, deep images, or time-dependent compositing beyond frames.
+Cannot do: GPU COPs, EXR, deep images, or time-dependent compositing beyond frames.
 
-![COP network: the generated image, its node graph and the viewport result](docs/shots/cop.png)
+![COPs pane: rendered torus and VEX ring composited with live node thumbnails and the output PNG field](docs/shots/cops/1440x900.png)
 
 ### MAT (Material Operators)
 

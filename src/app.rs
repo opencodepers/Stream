@@ -4465,6 +4465,9 @@ impl App {
             lop_prim: 0,
             cop_selected: 0,
             cop_texture: None,
+            cop_thumbs: std::collections::BTreeMap::new(),
+            cop_out_path: "target/cop.png".to_string(),
+            cop_message: String::new(),
             mat_selected: 0,
             mat_texture: None,
             mat_preview_key: 0,
@@ -6170,11 +6173,41 @@ impl App {
                 Some(Pane::CopNetwork)
             }
             "cop" => {
-                // The COP preview is the picture; the paint node gives the viewport colour.
+                // A compositing network: a CPU render of a torus, a gold VEX
+                // ring over it with a mask, sharpen, bloom and a colour grade,
+                // plus a ramp, noise and constant kept as live preview nodes.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
                 docs_set(&mut app.graph, ring, 0, Value::Float(1.2));
                 docs_set(&mut app.graph, ring, 1, Value::Float(0.4));
                 let plate = docs_add(&mut app.graph, "plate", NodeKind::CopNetwork, [250.0, 0.0]);
+                let cop_graph = crate::cop::Graph::parse(
+                    r#"{"nodes":[
+                        {"id":1,"kind":"Render","name":"torus","text":"Torus","values":[160.0,120.0]},
+                        {"id":2,"kind":"VEX Generator","name":"ring","text":"float dx = $U - 0.5; float dy = ($V - 0.5) * 0.75; float d = sqrt(dx*dx + dy*dy); float ring = clamp(1.0 - abs(d - 0.25) / 0.045, 0.0, 1.0); @Cd = { 0.98 * ring, 0.72 * ring, 0.28 * ring }; @A = ring;"},
+                        {"id":3,"kind":"Composite","name":"over","inputs":[1,2,10],"values":[0.0,1.0]},
+                        {"id":4,"kind":"Sharpen","name":"crisp","inputs":[3],"values":[0.45,1.0]},
+                        {"id":5,"kind":"Blur","name":"bloom","inputs":[4],"values":[2.0]},
+                        {"id":6,"kind":"Composite","name":"bloommix","inputs":[4,5],"values":[3,0.35]},
+                        {"id":7,"kind":"Color","name":"grade","inputs":[6],"values":[1.12,1.05,1.0,1.1]},
+                        {"id":8,"kind":"Ramp","name":"sky","values":[1.0,0.0,0.04,0.08,0.22,0.9,0.4,0.22]},
+                        {"id":9,"kind":"Noise","name":"grain","values":[0.3,5.0,3.0,0.0]},
+                        {"id":10,"kind":"Constant","name":"mask","values":[1.0,1.0,1.0,1.0,0.0,1.0]}
+                    ],"output":7}"#,
+                ).unwrap_or_default();
+                docs_set(
+                    &mut app.graph,
+                    plate,
+                    crate::cop::P_NAME,
+                    Value::Text("paint".to_string()),
+                );
+                docs_set(&mut app.graph, plate, crate::cop::P_WIDTH, Value::Int(160));
+                docs_set(&mut app.graph, plate, crate::cop::P_HEIGHT, Value::Int(120));
+                docs_set(
+                    &mut app.graph,
+                    plate,
+                    crate::cop::P_GRAPH,
+                    Value::Text(cop_graph.to_text()),
+                );
                 let tint = docs_add(&mut app.graph, "tint", NodeKind::Color, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -6927,6 +6960,12 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) cop_selected: u32,
     /// The preview texture the COP pane keeps between frames.
     pub(crate) cop_texture: Option<egui::TextureHandle>,
+    /// Live preview texture for every COP node in the pane's graph.
+    pub(crate) cop_thumbs: std::collections::BTreeMap<u32, egui::TextureHandle>,
+    /// Where the COP pane's Write PNG button writes the output image.
+    pub(crate) cop_out_path: String,
+    /// What the last output write said.
+    pub(crate) cop_message: String,
     /// The shading node the Material pane has selected.
     pub(crate) mat_selected: u32,
     /// The preview texture the Material pane keeps between frames.

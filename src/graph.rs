@@ -1934,6 +1934,64 @@ impl Graph {
         crate::top::cook(&graph, &options)
     }
 
+    /// The id of a COP Network node, by title or Name parameter (or the first
+    /// one when no name is given).
+    pub fn cop_network(&self, name: Option<&str>) -> Option<NodeId> {
+        let wanted = name.map(|name| name.trim().to_ascii_lowercase());
+        self.g.node_indices().find(|id| {
+            self.g.node_weight(*id).is_some_and(|node| {
+                node.kind == NodeKind::CopNetwork
+                    && wanted.as_deref().is_none_or(|wanted| {
+                        node.title.to_ascii_lowercase() == wanted
+                            || node
+                                .params
+                                .string(crate::cop::P_NAME)
+                                .eq_ignore_ascii_case(wanted)
+                    })
+            })
+        })
+    }
+
+    /// Every COP Network node in graph order.
+    pub fn cop_networks(&self) -> Vec<NodeId> {
+        self.g
+            .node_indices()
+            .filter(|id| {
+                self.g
+                    .node_weight(*id)
+                    .is_some_and(|node| node.kind == NodeKind::CopNetwork)
+            })
+            .collect()
+    }
+
+    /// The COP graph and settings stored on a COP Network node at the current
+    /// frame.
+    pub fn cop_graph_at(
+        &self,
+        id: NodeId,
+    ) -> Result<(crate::cop::Graph, crate::cop::Settings), String> {
+        let node = self
+            .g
+            .node_weight(id)
+            .filter(|node| node.kind == NodeKind::CopNetwork)
+            .ok_or_else(|| "COP Network node not found".to_string())?;
+        let values = node.resolved(self.frame);
+        Ok((
+            crate::cop::graph_from_values(&values),
+            crate::cop::Settings::from_values(&values),
+        ))
+    }
+
+    /// Cook one COP Network headless at the current frame and return its image
+    /// and report.
+    pub fn cop_cook_at(
+        &self,
+        id: NodeId,
+    ) -> Result<(crate::cop::Image, crate::cop::Report), String> {
+        let (graph, settings) = self.cop_graph_at(id)?;
+        crate::cop::run(&graph, &settings)
+    }
+
     /// The keyframes an Animation CHOP names, written `node.parameter`. This is
     /// the app's own animation, so a channel graph and the playbar share one set
     /// of keys.

@@ -875,15 +875,14 @@ fn write_sop_geometry(
     Ok((geometry.positions.len(), triangles))
 }
 
-/// Render a SOP node to a PNG with the CPU material renderer.
-fn render_sop_png(
+/// Render a SOP node with the CPU material renderer and return the float frame.
+pub(crate) fn render_sop_frame(
     soppath: &str,
     wedge: f32,
     frame: u32,
     width: u32,
     height: u32,
-    path: &Path,
-) -> Result<(), String> {
+) -> Result<crate::matrender::Frame, String> {
     use crate::matrender::{self, Camera};
     let geometry = build_sop_geometry(soppath, wedge, frame)?;
     let material = SurfaceShader::compile(&crate::shader::principled_graph(
@@ -923,7 +922,19 @@ fn render_sop_png(
         width.clamp(16, 2048),
         height.clamp(16, 2048),
     );
-    rendered.write_png(path)
+    Ok(rendered)
+}
+
+/// Render a SOP node to a PNG with the CPU material renderer.
+fn render_sop_png(
+    soppath: &str,
+    wedge: f32,
+    frame: u32,
+    width: u32,
+    height: u32,
+    path: &Path,
+) -> Result<(), String> {
+    render_sop_frame(soppath, wedge, frame, width, height)?.write_png(path)
 }
 
 fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<Vec<u32>, String> {
