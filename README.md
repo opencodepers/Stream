@@ -124,16 +124,17 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 316 parity audit rows, 165 Done and 151 Missing.
-- 1038 tests passing, 1 ignored.
-- 20 panes.
+- 316 parity audit rows, 167 Done and 149 Missing.
+- 1,092 tests passing, 1 ignored.
+- 21 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
+- HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
 - 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
 - DOP: 4 rigid objects, 120 frames: 0.07-0.14 ms total.
 - LOP: a 10 node graph and a flatten of 100 prims.
-- Every network shot in `docs/shots/` is 1600x900.
+- New docs shots are 1440x900 and 1280x800; older network shots are 1600x900.
 
 ## Theme
 
@@ -143,7 +144,7 @@ The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_emb
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam.
+No farm, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
 
 ## Install and run
 
@@ -268,6 +269,45 @@ module and shows a fallback error pane if a saved layout names a Python panel.
 ![The Resolution example panel open beside the Grid parameters and Scene View](docs/shots/python-panels/1440x900.png)
 
 ![The Resolution example panel at 1280x800](docs/shots/python-panels/1280x800.png)
+
+### HScript
+
+HScript is Houdini's text command language. Run it from the command line or
+from the app's **Console** pane; both use the same Rust engine
+(`src/hscript.rs`), including the browser build.
+
+```sh
+stream hscript -c "echo hello; frame 24; opset /obj/grid Rows 24"
+stream hscript script.hscript
+stream hscript --scene scene.json --save out.json script.hscript
+```
+
+The language has commands `opcd`, `ls`, `opexist`, `opset`/`opparm`,
+`set`, `setenv`, `exread`, `echo`, `faketime`/`frame`, `source`, `exit` and
+`break`/`continue`; `$VAR` and `` `expr` `` expansion; single and double quotes;
+`#` comments; `if`/`else if`/`else`/`endif`; `foreach`/`end`; and user
+expression functions loaded with `exread`. `opset` writes a node parameter and
+re-cooks the graph. `frame` moves the timeline frame. Unknown commands and bad
+expressions report `source: line N: message`; the script keeps going and the
+CLI exits non-zero; `exit [code]` stops the script cleanly. `set /obj/grid Rows
+24` also writes a parameter as a convenience. Two examples live in
+`examples/hscript/`: `demo.hscript` and `funcs.hscript`.
+
+Open **Console** from any pane's **+** menu. The transcript shows commands and
+output, Up/Down walks history, and the session keeps variables, functions,
+working operator and frame between lines. The pane saves in layouts as
+`Console`. The CLI also supports interactive input, stdin (`-`), `--scene`,
+`--save` and `--frame`.
+
+The command reference, expression functions, error rules and differences from
+Houdini are in `docs/HSCRIPT.md`. In the browser build the same commands run in
+the Console; `source` and `exread` resolve the bundled examples from inside
+the wasm binary, while arbitrary local files and `--scene`/`--save` are
+desktop CLI features.
+
+![The HScript Console pane with commands and output beside the Scene View](docs/shots/hscript/1440x900.png)
+
+![The HScript Console pane at 1280x800](docs/shots/hscript/1280x800.png)
 
 Render a still:
 
