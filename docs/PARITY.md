@@ -234,7 +234,7 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | hython shell | Standalone Python with HOM | `stream hython [--scene <path>] [--save <out.json>] script.py`, `stream hython -c "<code>"` and the interactive `stream hython` REPL (prompts, blank-line-ended blocks, printed results, errors that keep the session alive, Ctrl-D exit, `hou.replHistory()`) run the same embedded CPython and `hou` module with no window or GPU; `--scene` loads and `--save` writes Stream scene JSON; exit 0 on success and 1 with a traceback on error (`src/main.rs`, `src/python.rs`, `src/graph.rs`, `tests/hython.rs`, `docs/shots/hython-scene/`) | Done | - |
 | PDG Python API | `pdg` module | None | Missing | L |
 | Houdini Engine Python | `hapi` wrapper | None | Missing | XL |
-| HScript | Documented command language | None | Missing | XL |
+| HScript | Documented command language | Shared Rust engine for `stream hscript -c "..."` / `script.hscript` (also stdin, `--scene`, `--save`, `--frame`) and the in-app Console pane; commands `opcd`, `ls`, `opexist`, `opset`/`opparm`, `set`, `setenv`, `exread`, `echo`, `faketime`/`frame`, `source`, `exit`, `break`, `continue`; `$VAR`, `${VAR:modifier}` and `` `expr` `` expansion, single/double quotes, comments and `;`; `if`/`else if`/`else`/`endif`, `foreach`/`end`; user expression functions; line-numbered errors that keep the script going, non-zero CLI exit, 200k-command guard; same engine in wasm with bundled example files (`src/hscript.rs`, `src/main.rs`, `src/panes.rs`, `examples/hscript/`, `tests/hscript.rs`, `docs/HSCRIPT.md`) | Done | - |
 | Expression arithmetic | `$F`, `$T`, operators | `$F`, `$T`, `+ - * / % ^`, comparisons (`src/expr.rs`) | Done | - |
 | Global frame variables | `$F`, `$FF`, `$FPS`, `$FSTART`, `$FEND`, `$NFRAMES` | `$F`, `$T` only | Missing | S |
 | Path and environment variables | `$HIP`, `$JOB`, `$HOME`, env | None | Missing | S |
@@ -242,7 +242,7 @@ Python parameter expressions, plus the older arithmetic expression evaluator
 | Attribute references | `@name` in parameter expressions | None | Missing | M |
 | Expression functions | Hundreds of HScript functions | 16 (`src/expr.rs`) | Missing | L |
 | String and date functions | String, time and matrix functions | None | Missing | M |
-| Custom expression functions | exread-defined functions | None | Missing | M |
+| Custom expression functions | exread-defined functions | `exread` loads `name(args) = expr`, `func`/`def` and C-like `type name(args) { return expr; }` definitions as HScript expression functions; parameters work as bare or `$` names; bad lines report file and line (`src/hscript.rs`, `examples/hscript/funcs.hscript`, `docs/HSCRIPT.md`) | Done | - |
 | Expression error reporting | Node error/warning badges | Inline error in the parameter pane | Done | - |
 
 ## 5. LOPs and USD (Solaris)
@@ -611,8 +611,8 @@ The five largest gaps in plain terms:
    hython, an interactive REPL, Python SOP, parameter expressions, the three
    startup scripts and `stream.panels` custom panels with two examples. Panel
    widgets are immediate-mode egui controls, not Qt or HOM panel objects. There
-   are no viewer states, PDG, Houdini Engine or HScript, and `hipFile` uses
-   Stream scene JSON, not `.hip` files.
+   are no viewer states, PDG or Houdini Engine, and `hipFile` uses Stream
+   scene JSON, not `.hip` files.
 4. Most standalone solvers are single SOPs with no constraints; the cloth
    solver has structural and bend constraints and pin sets, the fluid solver is
    SPH particles with a surface mesh, and the rigid solver has fractured pieces

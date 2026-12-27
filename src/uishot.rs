@@ -475,6 +475,7 @@ mod tests {
             "vex-light",
             "top",
             "python-runner",
+            "hscript",
             "viewport",
             "main",
         ];

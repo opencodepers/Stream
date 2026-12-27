@@ -1,0 +1,7 @@
+# User expression functions for exread.
+# Run `exread examples/hscript/funcs.hscript` in HScript, then:
+#   echo `double(4)` `add(2, 3)` `clamp01(1.5)`
+
+double(x) = x * 2
+func add(a, b) = a + b
+float clamp01(float x) { return min(max(x, 0), 1); }

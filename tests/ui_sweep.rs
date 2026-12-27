@@ -77,6 +77,8 @@ mod hda;
 mod headless;
 #[path = "../src/heightfield.rs"]
 mod heightfield;
+#[path = "../src/hscript.rs"]
+mod hscript;
 #[path = "../src/icons.rs"]
 mod icons;
 #[path = "../src/imageio.rs"]

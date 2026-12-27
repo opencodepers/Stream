@@ -40,6 +40,7 @@ mod hda;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
 mod heightfield;
+mod hscript;
 mod icons;
 mod imageio;
 mod import;
@@ -117,6 +118,16 @@ fn main() -> eframe::Result<()> {
     if let Some(command) = args.first().cloned() {
         if command == "hython" {
             match cli_hython(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if command == "hscript" {
+            match cli_hscript(&args[1..]) {
                 Ok(0) => return Ok(()),
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
@@ -792,6 +803,220 @@ fn cli_panels(args: &[String]) -> Result<i32, String> {
             "unknown panels command {other:?}; use 'stream panels list' or 'stream panels check <file>'"
         )),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_hscript(args: &[String]) -> Result<i32, String> {
+    let mut code: Option<String> = None;
+    let mut script: Option<std::path::PathBuf> = None;
+    let mut scene: Option<std::path::PathBuf> = None;
+    let mut save: Option<std::path::PathBuf> = None;
+    let mut initial_frame: Option<f32> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--no-startup-scripts" => index += 1,
+            "-c" => {
+                let Some(text) = args.get(index + 1) else {
+                    return Err("hscript -c needs commands".to_string());
+                };
+                if code.is_some() || script.is_some() {
+                    return Err("hscript takes either a script or -c, not both".to_string());
+                }
+                code = Some(text.clone());
+                index += 2;
+            }
+            "--scene" | "-scene" => {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("hscript --scene needs a path".to_string());
+                };
+                scene = Some(std::path::PathBuf::from(path));
+                index += 2;
+            }
+            "--save" | "-save" => {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("hscript --save needs a path".to_string());
+                };
+                save = Some(std::path::PathBuf::from(path));
+                index += 2;
+            }
+            "--frame" | "-frame" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("hscript --frame needs a number".to_string());
+                };
+                initial_frame = Some(
+                    value
+                        .parse::<f32>()
+                        .map_err(|_| format!("hscript --frame: bad number '{value}'"))?,
+                );
+                index += 2;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "stream hscript [--scene <path>] [--save <out.json>] [--frame <n>] (-c <commands> | <script.hscript>)"
+                );
+                return Ok(0);
+            }
+            "-" if code.is_none() && script.is_none() => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                    .map_err(|error| format!("hscript: could not read stdin: {error}"))?;
+                code = Some(text);
+                index += 1;
+            }
+            flag if flag.starts_with('-') && code.is_none() && script.is_none() => {
+                return Err(format!("unknown hscript argument {flag}"));
+            }
+            arg => {
+                if script.is_none() && code.is_none() {
+                    script = Some(std::path::PathBuf::from(arg));
+                } else {
+                    return Err("hscript takes one script path".to_string());
+                }
+                index += 1;
+            }
+        }
+    }
+    let (mut graph, mut playback) = if let Some(path) = scene.as_deref() {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        graph::Graph::from_scene_json(&text)?
+    } else {
+        (graph::Graph::new(), anim::Playback::default())
+    };
+    if let Some(frame) = initial_frame {
+        playback.frame = frame;
+    }
+    graph.set_playback(playback);
+    graph.set_frame(playback.frame);
+
+    let write_scene = |graph: &graph::Graph,
+                       playback: &anim::Playback,
+                       path: &std::path::Path|
+     -> Result<(), String> {
+        let text = graph.to_scene_json(playback)?;
+        std::fs::write(path, text)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    };
+
+    if code.is_none() && script.is_none() {
+        let mut session = crate::hscript::HscriptSession::new();
+        session.set_playback(&playback);
+        session.frame = playback.frame;
+        let stdin = std::io::stdin();
+        let interactive = {
+            use std::io::IsTerminal;
+            stdin.is_terminal()
+        };
+        let exit_code;
+        if interactive {
+            use std::io::{BufRead, Write};
+            let mut buffer = String::new();
+            let mut code = 0;
+            let mut lines = String::new();
+            loop {
+                let prompt = if buffer.trim().is_empty() {
+                    "hscript> "
+                } else {
+                    "......> "
+                };
+                print!("{prompt}");
+                let _ = std::io::stdout().flush();
+                lines.clear();
+                match stdin.lock().read_line(&mut lines) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) => return Err(format!("hscript: could not read stdin: {error}")),
+                }
+                if lines.trim() == "exit" && buffer.trim().is_empty() {
+                    break;
+                }
+                buffer.push_str(&lines);
+                if crate::hscript::needs_more_lines(&buffer) {
+                    continue;
+                }
+                let report = session.run(&mut graph, &buffer, "<stdin>");
+                print!("{}", report.stdout);
+                if !report.errors.is_empty() {
+                    eprintln!("{}", report.error_text());
+                    code = 1;
+                }
+                if let Some(status) = report.exit_status {
+                    if status != 0 {
+                        code = status.clamp(1, 255);
+                    } else if !report.errors.is_empty() {
+                        code = code.max(1);
+                    }
+                }
+                let stop = report.exit_status.is_some_and(|status| status != 0);
+                buffer.clear();
+                if stop {
+                    break;
+                }
+            }
+            let _ = std::io::stdout().flush();
+            exit_code = code;
+        } else {
+            use std::io::Read;
+            let mut text = String::new();
+            stdin
+                .lock()
+                .read_to_string(&mut text)
+                .map_err(|error| format!("hscript: could not read stdin: {error}"))?;
+            let report = session.run(&mut graph, &text, "<stdin>");
+            print!("{}", report.stdout);
+            if !report.errors.is_empty() {
+                eprintln!("{}", report.error_text());
+            }
+            exit_code = report.exit_code();
+        }
+        playback.frame = session.frame;
+        graph.set_playback(playback);
+        graph.set_frame(session.frame);
+        if let Some(path) = save.as_deref() {
+            write_scene(&graph, &playback, path)?;
+        }
+        return Ok(exit_code);
+    }
+
+    let script_path = script.clone();
+    let (source, filename) = match (code, script) {
+        (Some(code), None) => (code, "<hscript -c>".to_string()),
+        (None, Some(path)) => {
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            (source, path.display().to_string())
+        }
+        (Some(_), Some(_)) => {
+            return Err("hscript takes either a script or -c, not both".to_string());
+        }
+        (None, None) => return Err("hscript needs a script path or -c <commands>".to_string()),
+    };
+    let mut session = crate::hscript::HscriptSession::new();
+    session.set_playback(&playback);
+    session.frame = playback.frame;
+    if let Some(path) = scene.as_deref().or(script_path.as_deref()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            session.hip = parent.display().to_string();
+        }
+    }
+    let report = session.run(&mut graph, &source, &filename);
+    print!("{}", report.stdout);
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    if !report.errors.is_empty() {
+        eprintln!("{}", report.error_text());
+    }
+    playback.frame = session.frame;
+    graph.set_playback(playback);
+    graph.set_frame(session.frame);
+    if let Some(path) = save.as_deref() {
+        write_scene(&graph, &playback, path)?;
+    }
+    Ok(report.exit_code())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

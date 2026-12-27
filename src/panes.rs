@@ -489,8 +489,159 @@ impl PaneViewer<'_> {
             Pane::MaterialPalette => self.material_palette(ui),
             Pane::DopeSheet => self.dope_sheet(ui),
             Pane::UvView => self.uv_view(ui),
+            Pane::Console => self.console_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }
+    }
+
+    /// HScript Console: a transcript over a one-line input. Commands run in
+    /// the shared HScript engine; `opset` writes parameters and re-cooks.
+    fn console_pane(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("HScript")
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+            let cwd = self.console.session.cwd.clone();
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(cwd)
+                    .font(theme::mono(11.5))
+                    .color(theme::text_secondary()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let frame = self.console.session.frame;
+                ui.label(
+                    RichText::new(format!(
+                        "frame {}",
+                        crate::hscript::format_number(frame as f64)
+                    ))
+                    .font(theme::mono(11.5))
+                    .color(theme::text_muted()),
+                );
+            });
+        });
+
+        let body = ui.available_rect_before_wrap();
+        ui.allocate_rect(body, Sense::hover());
+        let painter = ui.painter_at(body);
+        painter.rect_filled(body, CornerRadius::same(0), theme::bg_canvas());
+
+        let input_height = 34.0;
+        let input_rect = egui::Rect::from_min_max(
+            egui::pos2(body.left(), body.bottom() - input_height),
+            body.max,
+        );
+        let transcript_rect =
+            egui::Rect::from_min_max(body.min, egui::pos2(body.right(), input_rect.top()));
+        ui.painter()
+            .rect_filled(input_rect, CornerRadius::same(0), theme::bg_surface());
+        ui.painter().hline(
+            input_rect.x_range(),
+            input_rect.top(),
+            Stroke::new(1.0, theme::border_subtle()),
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(transcript_rect.shrink2(Vec2::new(10.0, 8.0)))
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("hscript-console-scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for line in &self.console.lines {
+                            let (prefix, color) = match line.kind {
+                                crate::hscript::ConsoleLineKind::Input => ("> ", theme::accent()),
+                                crate::hscript::ConsoleLineKind::Output => {
+                                    ("", theme::text_primary())
+                                }
+                                crate::hscript::ConsoleLineKind::Error => {
+                                    ("", Color32::from_rgb(236, 120, 110))
+                                }
+                                crate::hscript::ConsoleLineKind::Info => ("", theme::text_muted()),
+                            };
+                            let text = format!("{prefix}{}", line.text);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(text).font(theme::mono(11.5)).color(color),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            },
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(input_rect.shrink2(Vec2::new(10.0, 4.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.label(
+                    RichText::new(">")
+                        .font(theme::mono(12.0))
+                        .color(theme::accent()),
+                );
+                let input_id = egui::Id::new("hscript-console-input");
+                // A single-line TextEdit gives up focus on Enter, so remember
+                // whether it was focused before this frame handled the key.
+                let was_focused = ui.memory(|memory| memory.has_focus(input_id));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.console.input)
+                        .id(input_id)
+                        .font(theme::mono(12.0))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("HScript command…")
+                        .frame(egui::Frame::NONE)
+                        .margin(Margin::same(0)),
+                );
+                if self.console.focus_input {
+                    response.request_focus();
+                    self.console.focus_input = false;
+                }
+                let focused = was_focused || response.has_focus();
+                let (up, down, enter) = ui.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::ArrowUp),
+                        input.key_pressed(egui::Key::ArrowDown),
+                        input.key_pressed(egui::Key::Enter),
+                    )
+                });
+                if (up || down) && focused {
+                    let count = self.console.history.len();
+                    if count > 0 {
+                        let next = match (self.console.history_at, up, down) {
+                            (None, true, _) => Some(count - 1),
+                            (Some(index), true, _) => Some(index.saturating_sub(1)),
+                            (Some(index), _, true) if index + 1 < count => Some(index + 1),
+                            (Some(_), _, true) => None,
+                            (index, _, _) => index,
+                        };
+                        self.console.history_at = next;
+                        self.console.input = next
+                            .map(|index| self.console.history[index].clone())
+                            .unwrap_or_default();
+                    }
+                } else if enter && focused {
+                    let text = std::mem::take(&mut self.console.input);
+                    if !text.trim().is_empty() {
+                        let report = self.console.submit(self.graph, self.timeline, &text);
+                        if report.mutations > 0 {
+                            self.mutated = true;
+                        }
+                        if let Some(error) = report.errors.first() {
+                            self.set_feedback(format!("HScript: {error}"));
+                        }
+                    }
+                    self.console.focus_input = true;
+                }
+            },
+        );
     }
 
     /// Draw a user Python panel.  Python errors become an error pane; a Rust

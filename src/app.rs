@@ -47,13 +47,15 @@ pub enum Pane {
     MaterialPalette,
     DopeSheet,
     UvView,
+    /// The HScript text console.
+    Console,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
 }
 
 impl Pane {
-    pub const ALL: [Pane; 20] = [
+    pub const ALL: [Pane; 21] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -74,6 +76,7 @@ impl Pane {
         Pane::MaterialPalette,
         Pane::DopeSheet,
         Pane::UvView,
+        Pane::Console,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -103,6 +106,7 @@ impl Pane {
             Pane::MaterialPalette => "MaterialPalette".to_string(),
             Pane::DopeSheet => "DopeSheet".to_string(),
             Pane::UvView => "UvView".to_string(),
+            Pane::Console => "Console".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -130,6 +134,7 @@ impl Pane {
             "MaterialPalette" => Pane::MaterialPalette,
             "DopeSheet" => Pane::DopeSheet,
             "UvView" => Pane::UvView,
+            "Console" => Pane::Console,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -162,6 +167,7 @@ impl Pane {
             Pane::MaterialPalette => "Material Palette".to_string(),
             Pane::DopeSheet => "Dope Sheet".to_string(),
             Pane::UvView => "UV View".to_string(),
+            Pane::Console => "Console".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -527,6 +533,8 @@ pub struct App {
     last_tool: Option<ShelfTool>,
     /// A TOP cook prepared for a docs shot, so the TOP pane opens on real items.
     top_shot_cook: Option<crate::top::Cook>,
+    /// The in-app HScript Console transcript, session and input line.
+    console: crate::hscript::ConsoleState,
     /// The inner VOP node selected in the VOP Network editor and Properties.
     vop_selected: u32,
     /// All VOP nodes selected on the canvas; the primary is `vop_selected`.
@@ -785,6 +793,7 @@ impl App {
             subnet_labels: Vec::new(),
             last_tool: None,
             top_shot_cook: None,
+            console: crate::hscript::ConsoleState::default(),
             vop_selected: 0,
             vop_selected_many: Vec::new(),
             vop_link: None,
@@ -4227,6 +4236,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::TopNetwork,
             Pane::DopeSheet,
             Pane::UvView,
+            Pane::Console,
         ],
     );
     let _ = surface.set_active_tab(lower, 0);
@@ -4244,7 +4254,7 @@ fn build_main_dock() -> DockState<Pane> {
     let [_, lower] = surface.split_below(
         right,
         0.55,
-        vec![Pane::TreeView, Pane::DopeSheet, Pane::UvView],
+        vec![Pane::TreeView, Pane::DopeSheet, Pane::UvView, Pane::Console],
     );
     let _ = surface.set_active_tab(lower, 0);
     let [_, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
@@ -4433,6 +4443,7 @@ impl App {
             top_node: 0,
             top_cook: self.top_shot_cook.clone(),
             top_message: String::new(),
+            console: &mut self.console,
         }
     }
 
@@ -4606,6 +4617,7 @@ impl App {
                 | "top"
                 | "python-runner"
                 | "python-panels"
+                | "hscript"
         ) {
             return None;
         }
@@ -6058,6 +6070,16 @@ impl App {
                 app.selected = Some(grid);
                 Some(Pane::PythonPanel("resolution".to_string()))
             }
+            "hscript" => {
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                let xform = docs_add(&mut app.graph, "xform", NodeKind::Transform, [240.0, 0.0]);
+                let color = docs_add(&mut app.graph, "color", NodeKind::Color, [480.0, 0.0]);
+                docs_connect(&mut app.graph, grid, xform);
+                docs_connect(&mut app.graph, xform, color);
+                app.graph.set_display(Some(color));
+                app.selected = Some(grid);
+                Some(Pane::Console)
+            }
             "about" => None,
             _ => unreachable!(),
         };
@@ -6066,6 +6088,9 @@ impl App {
         // gives the detail pane the height it needs to show the whole picture.
         app.main_dock = build_docs_dock(detail);
         app.graph.set_frame(24.0);
+        if what == "hscript" {
+            app.console.prepare_docs(&mut app.graph, &mut app.timeline);
+        }
         if what == "python-runner" {
             app.startup_ready();
         }
@@ -6325,6 +6350,7 @@ impl App {
             Pane::MaterialPalette => "palette",
             Pane::DopeSheet => "dope",
             Pane::UvView => "uv",
+            Pane::Console => "console",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -6358,6 +6384,7 @@ impl App {
             "top" => Some(Pane::TopNetwork),
             "python-runner" => Some(Pane::Parameters),
             "python-panels" => Some(Pane::PythonPanel("resolution".to_string())),
+            "console" | "hscript" => Some(Pane::Console),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -6638,6 +6665,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) top_cook: Option<crate::top::Cook>,
     /// What the last TOP cook said.
     pub(crate) top_message: String,
+    /// The in-app HScript console state and transcript.
+    pub(crate) console: &'a mut crate::hscript::ConsoleState,
 }
 
 #[cfg(test)]
@@ -7271,6 +7300,132 @@ mod history_tests {
                 .iter_all_tabs()
                 .any(|(_, tab)| tab == &Pane::PythonPanel(name.clone())),
             "the failing panel stays in its own tab"
+        );
+    }
+
+    #[test]
+    fn hscript_console_pane_takes_typed_input_from_pointer_and_keys() {
+        let mut app = App::headless();
+        app.workspace_tab = WorkspaceTab::Build;
+        app.ensure_pane(Pane::Console);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(1.0);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let pos = egui::pos2(1250.0, 772.0);
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>, app: &mut App| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.workspace(ui));
+            output.textures_delta.clear();
+        };
+        run(Vec::new(), &mut app);
+        run(vec![egui::Event::PointerMoved(pos)], &mut app);
+        for pressed in [true, false] {
+            run(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut app,
+            );
+        }
+        run(vec![egui::Event::Text("echo hi".to_string())], &mut app);
+        assert_eq!(
+            app.console.input, "echo hi",
+            "typing must reach the focused console input"
+        );
+        run(
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut app,
+        );
+        assert!(
+            app.console
+                .lines
+                .iter()
+                .any(|line| line.kind == crate::hscript::ConsoleLineKind::Output
+                    && line.text == "hi"),
+            "Enter runs the typed command"
+        );
+        assert!(
+            app.console.focus_input,
+            "the input asks for focus again after a command"
+        );
+    }
+
+    #[test]
+    fn hscript_console_pane_runs_commands_and_updates_the_app() {
+        let mut app = App::headless();
+        let grid = app.graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        if let Some(node) = app.graph.node_mut(grid) {
+            node.title = "grid".to_string();
+        }
+        app.graph.set_display(Some(grid));
+        app.selected = Some(grid);
+
+        let report =
+            app.console
+                .submit(&mut app.graph, &mut app.timeline, "opset /obj/grid Rows 14");
+        assert!(report.errors.is_empty(), "{}", report.error_text());
+        assert_eq!(report.mutations, 1);
+        let rows = app
+            .graph
+            .hom_context()
+            .nodes
+            .into_iter()
+            .find(|node| node.path == "/obj/grid")
+            .and_then(|node| {
+                node.params
+                    .into_iter()
+                    .find(|(label, _)| label == "Rows")
+                    .map(|(_, value)| value)
+            });
+        assert!(matches!(rows, Some(crate::python::ParamValue::Int(14))));
+
+        let report = app
+            .console
+            .submit(&mut app.graph, &mut app.timeline, "frame 36");
+        assert!(report.errors.is_empty(), "{}", report.error_text());
+        assert_eq!(app.timeline.frame, 36.0);
+        assert_eq!(app.graph.hom_context().frame, 36.0);
+
+        let report = app
+            .console
+            .submit(&mut app.graph, &mut app.timeline, "nope");
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].line, 1);
+        assert!(
+            app.console
+                .lines
+                .iter()
+                .any(|line| line.text.contains("unknown command"))
+        );
+
+        assert_eq!(
+            Pane::from_type_name(&Pane::Console.type_name()),
+            Pane::Console
+        );
+        let docs = App::docs("hscript").expect("hscript docs shot");
+        assert!(
+            docs.main_dock
+                .iter_all_tabs()
+                .any(|(_, tab)| tab == &Pane::Console),
+            "the docs shot opens the Console pane"
         );
     }
 }

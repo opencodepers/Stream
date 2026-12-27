@@ -1,0 +1,30 @@
+# HScript demo: run it with `stream hscript examples/hscript/demo.hscript`
+# or `source examples/hscript/demo.hscript` in the app's Console pane.
+
+set rows = `ch("/obj/grid/Rows")`
+echo "Grid has $rows rows at frame $F (time $T s)"
+
+# Write a parameter and re-cook the scene.
+opset /obj/grid/Rows 24
+opset /obj/grid/Size 16 10
+echo "Rows now `ch("/obj/grid/Rows")` at `opfullpath("grid")`"
+
+# Blocks: if / else if / else / endif and foreach / end.
+if (`opexist("/obj/grid")`) then
+  echo "Found /obj/grid"
+else
+  echo "No grid in this scene"
+endif
+
+foreach name (`run("ls")`)
+  echo "operator: $name"
+end
+
+# Loop over numbers, test expressions and print the current frame.
+set total = 0
+foreach n (1 2 3 4)
+  set total = `$total + $n`
+end
+echo "sum 1..4 = $total"
+opcd /obj
+pwd
