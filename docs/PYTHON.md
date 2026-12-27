@@ -619,7 +619,8 @@ Font hole, proving each keeps logical polygons and avoids unintended triangles.
 - `Vector2`, `Vector3` and `Matrix4` cover the common arithmetic; `Matrix4`
   has no inverse, transpose, determinant or matrix parameters/attributes, and
   `Vector2`/`Vector3` have no rotation or matrix helpers beyond `transform`.
-- No groups, bundles, viewport, viewer states, PDG (`pdg`), Houdini Engine
+- Named node bundles are available: `hou.nodeBundle(name)` returns the bundle or `None`, `hou.nodeBundles()` lists every bundle, and `hou.addNodeBundle(name)` creates one. A `NodeBundle` has `name()`, `pattern()`, `setPattern()`, `nodes()`, `nodePaths()`, `contains()`, `addNode()`, `removeNode()` and `destroy()`; membership follows name/type patterns and explicit nodes, and changes are saved with the scene.
+- No groups, viewport, viewer states, PDG (`pdg`), Houdini Engine
   (`hapi`) or HScript. Python panels and the panel context selection helpers
   are available through `stream.panels`; HOM itself has no panel objects.
 - `hipFile` reads and writes Stream scene JSON only: no `.hip`/`.hiplc` binary

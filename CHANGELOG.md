@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Node bundles and selection
+
+- **Named bundles:** A graph holds named bundles (`NodeBundle`) whose pattern covers node names and types with `*` and `?` globs, `!` exclusions and `name:`/`title:`/`type:` tokens, plus optional explicit node names. Membership follows the scene and survives renames. Bundles live per network and are saved in scene JSON for the main graph and every subnet.
+- **Selection persistence:** The primary and multi-node selection is written to the scene JSON `selection` field and restored on load and in CLI/hython round trips.
+- **Bundles panel:** A **Bundles** pane lists every bundle with its member count, edits patterns, creates bundles from a pattern or the selected node, selects members and deletes bundles.
+- **CLI, MCP and hython inputs:** `stream bundle` lists, adds, removes and shows bundle members; `stream parm --bundle <name>` (or `--node <bundle>`) sets a parameter on every member. MCP adds `stream_set_bundle`, `stream_destroy_bundle`, `stream_bundle_members`, `stream_bundle`, `stream_list_bundles`, `stream_select_bundle`, `stream_selection`, `stream_save`, and `stream_set_parm` accepts a bundle name. Python adds `hou.nodeBundle`, `hou.nodeBundles` and `hou.addNodeBundle` with `nodes()`, `nodePaths()`, `contains()`, `addNode()`, `removeNode()`, `setPattern()`, `pattern()` and `destroy()`. `tests/bundles.rs` covers patterns, persistence, the panel, CLI, MCP and Python.
+
 ### VOP canvas finish
 
 - **Light and shading VOPs:** Light Colour, Light Intensity, Light Position, Light Direction, Light Shadow, Lambert, Specular, Fresnel, Bump, Displace on Surface and Illum Loop are in the VOP node library. They compile to VEX builtins (`light_color`, `light_intensity`, `light_position`, `light_direction`, `light_shadow`, `lambert`, `specular`, `fresnel`, `bump`, `displace_surface`, `illum_loop`) and run through both the interpreter and the bytecode VM. Light Shadow traces a shadow ray against the input mesh.

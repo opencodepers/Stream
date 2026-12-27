@@ -209,6 +209,20 @@ Describe a scene:
 stream info scene.json
 ```
 
+### Node bundles
+
+A node bundle is a named set of nodes. A bundle can match nodes by a pattern of names and types (`*` and `?` globs, `!` exclusions, `name:`/`title:`/`type:` tokens, separated by commas or spaces) and can also list explicit node names. Membership updates as the scene changes and is saved in scene JSON.
+
+```sh
+stream bundle scene.json --add geometry --pattern "type:Box, type:Grid, !back_*" --nodes warp --save
+stream bundle scene.json --members geometry
+stream bundle scene.json geometry
+stream parm scene.json --bundle geometry --set Rows=24 --save
+stream bundle scene.json --remove geometry --save
+```
+
+A bundle name also works where `stream parm --node` takes a node name. The **Bundles** pane creates, edits, selects and deletes bundles in the window. The selection state is saved with the scene and restored on load.
+
 ### Python: hython and startup scripts
 
 Run Python with the same `hou` module and no window or GPU:
@@ -221,7 +235,7 @@ stream hython script.py --scene in.json --save out.json
 stream hython
 ```
 
-With no script, `stream hython` starts a REPL: `>>> ` and `... ` prompts, blank line ends a multi-line block, results print, errors keep the session alive, `Ctrl-D` exits, and `hou.replHistory()` keeps the session lines. Hython can build a scene with `createNode`, `setInput`, `destroy` and `moveTo`, set `Vector3` and `Matrix4` maths values, and save or load Stream scene JSON with `hou.hipFile.save/load`. The mesh generator SOPs and topology modifiers also output logical polygons: a default Grid is 100 quads with 121 points, a default Box is 6 quads, and Subdivide keeps quads, while Triangulate is the node that makes triangles. Refine, PolySplit, PolyCut, PolySoup, PolyReduce, Boolean, PolyWire and Font glyphs (with holes as separate polygons) also keep logical polygons; Triangulate 2D and TriDivide stay deliberate triangle makers and say so in their tooltips. A Python SOP can also build its own mesh: `geo.createPoints`, `createPolygon`, `createPoly`, `createPolyline`, `createBox` and `createSphere`, plus generic `createPrim`/`addPrim` for `poly`, `polyline`, `mesh`, `tet`, `circle`, `sphere` and `tube`. Logical quads and n-gons stay polygons in the viewport, headless renderer and VEX (`primnum`, `nprims`, `primpoints()`, `primverts()` count and return the polygon's own points), with point, vertex and primitive attributes including strings, dicts and string arrays. `addGroup` writes named groups that SOP group fields resolve, and `findPointAttrib` finds point attributes; `createPrim` shapes also write point `N`, `Ng` and `up`. **Run over** supports Detail (default), Primitives, Points, Vertices and Numbers with `Number of iterations` and `Merge`. The worked examples are in `docs/PYTHON.md`; the scene-building shots plus `repl.txt` are in `docs/shots/hython-scene/`, the script-built mesh shots, `build_scene.py`, `scene.json` and `headless.png` are in `docs/shots/python-geometry/`, and the flat-shaded quad shots with the one-primitive-per-quad count are in `docs/shots/poly-quads/`, the Grid, Box and Subdivide polygon-chain shots are in `docs/shots/sop-quads/`, and the Boolean and PolyWire polygon shots are in `docs/shots/sop-polys/`. The default polygon counts for every generator SOP and the outcomes for the remaining polygon SOPs are in tables in `docs/PYTHON.md`. A scene saved by hython opens in the app:
+With no script, `stream hython` starts a REPL: `>>> ` and `... ` prompts, blank line ends a multi-line block, results print, errors keep the session alive, `Ctrl-D` exits, and `hou.replHistory()` keeps the session lines. Hython can build a scene with `createNode`, `setInput`, `destroy` and `moveTo`, set `Vector3` and `Matrix4` maths values, and save or load Stream scene JSON with `hou.hipFile.save/load`. The mesh generator SOPs and topology modifiers also output logical polygons: a default Grid is 100 quads with 121 points, a default Box is 6 quads, and Subdivide keeps quads, while Triangulate is the node that makes triangles. Refine, PolySplit, PolyCut, PolySoup, PolyReduce, Boolean, PolyWire and Font glyphs (with holes as separate polygons) also keep logical polygons; Triangulate 2D and TriDivide stay deliberate triangle makers and say so in their tooltips. A Python SOP can also build its own mesh: `geo.createPoints`, `createPolygon`, `createPoly`, `createPolyline`, `createBox` and `createSphere`, plus generic `createPrim`/`addPrim` for `poly`, `polyline`, `mesh`, `tet`, `circle`, `sphere` and `tube`. Logical quads and n-gons stay polygons in the viewport, headless renderer and VEX (`primnum`, `nprims`, `primpoints()`, `primverts()` count and return the polygon's own points), with point, vertex and primitive attributes including strings, dicts and string arrays. `addGroup` writes named groups that SOP group fields resolve, and `findPointAttrib` finds point attributes; `createPrim` shapes also write point `N`, `Ng` and `up`. `hou.nodeBundle(name)`, `hou.nodeBundles()` and `hou.addNodeBundle(name)` read and edit named bundles, with `nodes()`, `nodePaths()`, `contains()`, `addNode()`, `removeNode()`, `setPattern()` and `destroy()`. **Run over** supports Detail (default), Primitives, Points, Vertices and Numbers with `Number of iterations` and `Merge`. The worked examples are in `docs/PYTHON.md`; the scene-building shots plus `repl.txt` are in `docs/shots/hython-scene/`, the script-built mesh shots, `build_scene.py`, `scene.json` and `headless.png` are in `docs/shots/python-geometry/`, and the flat-shaded quad shots with the one-primitive-per-quad count are in `docs/shots/poly-quads/`, the Grid, Box and Subdivide polygon-chain shots are in `docs/shots/sop-quads/`, and the Boolean and PolyWire polygon shots are in `docs/shots/sop-polys/`. The default polygon counts for every generator SOP and the outcomes for the remaining polygon SOPs are in tables in `docs/PYTHON.md`. A scene saved by hython opens in the app:
 
 ![The app after opening the Box, Transform and Color scene hython saved, with Translate shown as a Vector3](docs/shots/hython-scene/1440x900.png)
 
@@ -357,7 +371,7 @@ Run `stream --mcp` and it speaks MCP over stdio, one JSON-RPC 2.0 message per li
 }
 ```
 
-Tools: `stream_open`, `stream_info`, `stream_add_node`, `stream_connect`, `stream_set_parm`, `stream_cook`, `stream_export`, `stream_shot`, `stream_list_node_types`. Each returns text with real numbers. A bad tool name or bad argument comes back as a tool error.
+Tools: `stream_open`, `stream_info`, `stream_add_node`, `stream_connect`, `stream_set_parm`, `stream_cook`, `stream_export`, `stream_shot`, `stream_list_node_types`, `stream_set_bundle`, `stream_destroy_bundle`, `stream_bundle_members`, `stream_bundle`, `stream_list_bundles`, `stream_select_bundle`, `stream_selection`, `stream_save`. Each returns text with real numbers. `stream_set_parm` accepts a bundle name as `node` and sets the parameter on every member. A bad tool name or bad argument comes back as a tool error.
 
 Example session:
 

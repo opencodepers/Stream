@@ -194,6 +194,124 @@ pub struct NetworkBox {
     pub nodes: Vec<NodeId>,
 }
 
+/// A Houdini-style bundle: a named set of nodes selected by a pattern of node
+/// names and types, by an explicit list of node titles, or by both. Patterns
+/// are comma- or space-separated globs (`*`, `?`); `!token` excludes, `name:`
+/// matches titles only, `type:` (or `@type=`) matches node types only. A bare
+/// token matches a title, a node type label, its HOM type name or its variant
+/// name, ignoring ASCII case.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct NodeBundle {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
+}
+
+/// Short alias used by callers and docs that say "bundle".
+pub type Bundle = NodeBundle;
+
+fn bundle_glob_matches(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let text: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = p;
+            mark = t;
+            p += 1;
+        } else if star != usize::MAX {
+            p = star + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn bundle_token_matches(token: &str, title: &str, kind: NodeKind) -> bool {
+    let lower = token.to_ascii_lowercase();
+    let mut type_only = false;
+    let mut name_only = false;
+    let mut pattern = token;
+    if let Some(rest) = lower.strip_prefix("type:") {
+        type_only = true;
+        pattern = &token[token.len() - rest.len()..];
+    } else if let Some(rest) = lower.strip_prefix("@type=") {
+        type_only = true;
+        pattern = &token[token.len() - rest.len()..];
+    } else if let Some(rest) = lower.strip_prefix("@type:") {
+        type_only = true;
+        pattern = &token[token.len() - rest.len()..];
+    } else if let Some(rest) = lower.strip_prefix("name:") {
+        name_only = true;
+        pattern = &token[token.len() - rest.len()..];
+    } else if let Some(rest) = lower.strip_prefix("title:") {
+        name_only = true;
+        pattern = &token[token.len() - rest.len()..];
+    }
+    if name_only {
+        return bundle_glob_matches(pattern, title);
+    }
+    if type_only {
+        let variant = format!("{kind:?}");
+        return bundle_glob_matches(pattern, kind.label())
+            || bundle_glob_matches(pattern, kind.type_name())
+            || bundle_glob_matches(pattern, &variant);
+    }
+    let variant = format!("{kind:?}");
+    bundle_glob_matches(pattern, title)
+        || bundle_glob_matches(pattern, kind.label())
+        || bundle_glob_matches(pattern, kind.type_name())
+        || bundle_glob_matches(pattern, &variant)
+}
+
+/// True when `pattern` selects a node with this title and kind.
+pub fn bundle_pattern_matches(pattern: &str, title: &str, kind: NodeKind) -> bool {
+    let mut has_positive = false;
+    let mut positive = false;
+    let mut excluded = false;
+    for raw in pattern.split(|c: char| c == ',' || c.is_whitespace()) {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix('!') {
+            let rest = rest.trim();
+            if !rest.is_empty() && bundle_token_matches(rest, title, kind) {
+                excluded = true;
+            }
+        } else {
+            has_positive = true;
+            if bundle_token_matches(token, title, kind) {
+                positive = true;
+            }
+        }
+    }
+    if excluded {
+        return false;
+    }
+    if has_positive {
+        positive
+    } else {
+        !pattern.trim().is_empty()
+    }
+}
+
+fn bundle_title(name: &str) -> &str {
+    name.trim().strip_prefix("/obj/").unwrap_or(name.trim())
+}
+
 #[derive(Serialize, Deserialize)]
 struct SceneNode {
     title: String,
@@ -255,6 +373,8 @@ struct SceneSubnet {
     boxes: Vec<SceneBox>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bookmarks: Vec<NetworkBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<NodeBundle>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -297,6 +417,12 @@ struct Scene {
     boxes: Vec<SceneBox>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bookmarks: Vec<NetworkBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<NodeBundle>,
+    /// Selected node indices (the first is the primary selection). Omitted
+    /// when no selection state has been recorded by the app or a caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<SceneLayout>,
 }
@@ -508,6 +634,11 @@ pub struct Graph {
     pub notes: Vec<NetworkNote>,
     pub boxes: Vec<NetworkBox>,
     pub bookmarks: Vec<NetworkBookmark>,
+    /// Named bundles of nodes. Membership is evaluated from the bundle's
+    /// pattern and explicit node titles, so it follows graph edits.
+    pub bundles: Vec<NodeBundle>,
+    selection: Vec<NodeId>,
+    selection_saved: bool,
     cache: HashMap<NodeId, CacheEntry>,
     frame: f32,
     /// The playbar range used by Python's `hou.playbar()`.
@@ -601,6 +732,9 @@ impl Graph {
             notes: Vec::new(),
             boxes: Vec::new(),
             bookmarks: Vec::new(),
+            bundles: Vec::new(),
+            selection: Vec::new(),
+            selection_saved: false,
             cache: HashMap::new(),
             frame: 1.0,
             playback: Playback::default(),
@@ -610,6 +744,133 @@ impl Graph {
             evaluate_runs: 0,
             evaluate_hits: 0,
         }
+    }
+
+    /// Add or replace a bundle (same name replaces in place).
+    pub fn set_bundle(&mut self, name: &str, pattern: &str, nodes: Vec<String>) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let bundle = NodeBundle {
+            name: name.to_string(),
+            pattern: pattern.trim().to_string(),
+            nodes: nodes
+                .into_iter()
+                .map(|node| bundle_title(&node).to_string())
+                .filter(|node| !node.is_empty())
+                .collect(),
+        };
+        if let Some(existing) = self.bundles.iter_mut().find(|item| item.name == name) {
+            *existing = bundle;
+        } else {
+            self.bundles.push(bundle);
+        }
+        true
+    }
+
+    /// Add a pattern bundle; an existing bundle with the same name is replaced.
+    pub fn add_bundle(&mut self, name: &str, pattern: &str) -> bool {
+        self.set_bundle(name, pattern, Vec::new())
+    }
+
+    pub fn remove_bundle(&mut self, name: &str) -> bool {
+        let before = self.bundles.len();
+        self.bundles.retain(|bundle| bundle.name != name.trim());
+        self.bundles.len() != before
+    }
+
+    pub fn bundle(&self, name: &str) -> Option<&NodeBundle> {
+        self.bundles
+            .iter()
+            .find(|bundle| bundle.name == name.trim())
+    }
+
+    pub fn bundle_names(&self) -> Vec<String> {
+        self.bundles
+            .iter()
+            .map(|bundle| bundle.name.clone())
+            .collect()
+    }
+
+    /// Nodes selected by a bundle, in graph order. Unknown bundle names give
+    /// an empty list.
+    pub fn bundle_members(&self, name: &str) -> Vec<NodeId> {
+        let Some(bundle) = self.bundle(name) else {
+            return Vec::new();
+        };
+        let explicit: HashSet<&str> = bundle.nodes.iter().map(|node| bundle_title(node)).collect();
+        self.nodes()
+            .into_iter()
+            .filter(|id| {
+                self.g.node_weight(*id).is_some_and(|node| {
+                    explicit.contains(node.title.as_str())
+                        || bundle_pattern_matches(&bundle.pattern, &node.title, node.kind)
+                })
+            })
+            .collect()
+    }
+
+    /// Member node titles of a bundle, in graph order.
+    pub fn bundle_member_titles(&self, name: &str) -> Vec<String> {
+        self.bundle_members(name)
+            .into_iter()
+            .filter_map(|id| self.g.node_weight(id).map(|node| node.title.clone()))
+            .collect()
+    }
+
+    pub fn node_in_bundle(&self, node: NodeId, name: &str) -> bool {
+        self.bundle_members(name).contains(&node)
+    }
+
+    /// Names of every bundle that contains `node`.
+    pub fn node_bundles(&self, node: NodeId) -> Vec<String> {
+        self.bundles
+            .iter()
+            .filter(|bundle| self.bundle_members(&bundle.name).contains(&node))
+            .map(|bundle| bundle.name.clone())
+            .collect()
+    }
+
+    /// Record the primary selection as the saved selection state.
+    pub fn select(&mut self, selected: Option<NodeId>) {
+        self.selection.clear();
+        if let Some(id) = selected
+            && self.g.node_weight(id).is_some()
+        {
+            self.selection.push(id);
+        }
+        self.selection_saved = true;
+    }
+
+    /// Record a multi-node selection (the first node is the primary).
+    pub fn set_selection(&mut self, nodes: &[NodeId]) {
+        self.selection.clear();
+        for id in nodes {
+            if self.g.node_weight(*id).is_some() && !self.selection.contains(id) {
+                self.selection.push(*id);
+            }
+        }
+        self.selection_saved = true;
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.selection_saved = true;
+    }
+
+    pub fn selection(&self) -> &[NodeId] {
+        &self.selection
+    }
+
+    pub fn selected(&self) -> Option<NodeId> {
+        self.selection.first().copied()
+    }
+
+    /// True when a scene load or `select`/`set_selection` recorded selection
+    /// state, including an intentional empty selection.
+    pub fn has_selection_state(&self) -> bool {
+        self.selection_saved
     }
 
     /// The workspace layout stored in the scene file, if any.
@@ -855,7 +1116,14 @@ impl Graph {
         if self.g.node_weight(id).is_none() {
             return false;
         }
+        let removed_title = self.g.node_weight(id).map(|node| node.title.clone());
         self.g.remove_node(id);
+        self.selection.retain(|selected| *selected != id);
+        if let Some(title) = removed_title {
+            for bundle in &mut self.bundles {
+                bundle.nodes.retain(|name| bundle_title(name) != title);
+            }
+        }
         self.cache.remove(&id);
         self.bump_epoch();
         if self.display == Some(id) {
@@ -1558,9 +1826,19 @@ impl Graph {
                     .map(|node| format!("/obj/{}", node.title))
             })
             .unwrap_or_else(|| "/obj".to_string());
+        let bundles = self
+            .bundles
+            .iter()
+            .map(|bundle| crate::python::BundleSnapshot {
+                name: bundle.name.clone(),
+                pattern: bundle.pattern.clone(),
+                nodes: bundle.nodes.clone(),
+            })
+            .collect();
         crate::python::Context {
             pwd,
             nodes,
+            bundles,
             frame: self.frame,
             start: self.playback.start,
             end: self.playback.end,
@@ -1840,6 +2118,13 @@ impl Graph {
                         if let Some(node) = graph.node_mut(id) {
                             node.title = name.clone();
                         }
+                        for bundle in &mut graph.bundles {
+                            for entry in &mut bundle.nodes {
+                                if bundle_title(entry) == old_title {
+                                    *entry = name.clone();
+                                }
+                            }
+                        }
                         graph.touch(id);
                         continue;
                     }
@@ -1909,6 +2194,16 @@ impl Graph {
                     } else if graph.display == Some(id) {
                         graph.set_display(None);
                     }
+                }
+                SceneOp::SetBundle {
+                    name,
+                    pattern,
+                    nodes,
+                } => {
+                    self.set_bundle(name, pattern, nodes.clone());
+                }
+                SceneOp::DestroyBundle { name } => {
+                    self.remove_bundle(name);
                 }
             }
         }
@@ -2171,6 +2466,18 @@ impl Graph {
             notes: body.notes,
             boxes: body.boxes,
             bookmarks: body.bookmarks,
+            bundles: body.bundles,
+            selection: if self.selection_saved {
+                let nodes = self.nodes();
+                Some(
+                    self.selection
+                        .iter()
+                        .filter_map(|id| nodes.iter().position(|node| node == id))
+                        .collect(),
+                )
+            } else {
+                None
+            },
             layout: self.layout.clone(),
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
@@ -2240,6 +2547,7 @@ impl Graph {
                 .filter(|group| !group.nodes.is_empty())
                 .collect(),
             bookmarks: self.bookmarks.clone(),
+            bundles: self.bundles.clone(),
         }
     }
 
@@ -2253,6 +2561,7 @@ impl Graph {
             notes,
             boxes,
             bookmarks,
+            bundles,
         } = body;
         let mut graph = Graph::new();
         let mut ids = Vec::with_capacity(nodes.len());
@@ -2315,6 +2624,10 @@ impl Graph {
             })
             .collect();
         graph.bookmarks = bookmarks;
+        graph.bundles = bundles
+            .into_iter()
+            .filter(|bundle| !bundle.name.trim().is_empty())
+            .collect();
         graph
     }
 
@@ -2339,11 +2652,20 @@ impl Graph {
             notes: scene.notes,
             boxes: scene.boxes,
             bookmarks: scene.bookmarks,
+            bundles: scene.bundles,
         });
         playback.clamp();
         graph.playback = playback;
         graph.set_frame(playback.frame);
         graph.layout = scene.layout;
+        if let Some(indices) = scene.selection {
+            let nodes = graph.nodes();
+            let selected: Vec<NodeId> = indices
+                .into_iter()
+                .filter_map(|index| nodes.get(index).copied())
+                .collect();
+            graph.set_selection(&selected);
+        }
         Ok((graph, playback))
     }
 

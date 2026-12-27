@@ -484,7 +484,7 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | TOP context | PDG network | None | Missing | XL |
 | APEX context | Rig and animation graph | APEX joints, parenting, rest and local transforms, skinning, clips, pose and cook (`src/graph.rs`) | Done | - |
 | Node recipes | Quick node presets | None | Missing | M |
-| Bundle list | Named bundles | None | Missing | S |
+| Bundle list | Named bundles | A **Bundles** pane and named `NodeBundle` sets matched by name/type patterns (`*`, `?`, `!`, `name:`, `type:`) plus explicit nodes, saved in scene JSON; selected nodes persist in scene `selection`; usable from CLI `stream bundle`/`stream parm --bundle`, MCP bundle tools and Python `hou.nodeBundle`/`nodeBundles`/`addNodeBundle` (`src/graph.rs`, `src/panes.rs`, `src/main.rs`, `src/hou.py`, `tests/bundles.rs`) | Done | - |
 | Take list | Takes | None | Missing | M |
 | Render scheduler pane | Queue monitor | None | Missing | M |
 | Performance monitor | Profile and timings | None | Missing | M |

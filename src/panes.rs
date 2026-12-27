@@ -496,6 +496,7 @@ impl PaneViewer<'_> {
             Pane::DopeSheet => self.dope_sheet(ui),
             Pane::UvView => self.uv_view(ui),
             Pane::Console => self.console_pane(ui),
+            Pane::Bundles => self.bundles_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }
     }
@@ -3505,6 +3506,301 @@ impl PaneViewer<'_> {
         self.mutated |= mutated;
     }
 
+    // ---- bundles -----------------------------------------------------------
+
+    fn bundles_pane(&mut self, ui: &mut egui::Ui) {
+        let state_key = egui::Id::new("bundles-panel-state");
+        let mut state = ui
+            .data(|data| data.get_temp::<BundlePanelState>(state_key))
+            .unwrap_or_default();
+        let selected_node = *self.selected;
+        let selected_title = selected_node
+            .and_then(|id| self.graph.node(id))
+            .map(|node| node.title.clone());
+        let bundles: Vec<(
+            String,
+            String,
+            Vec<String>,
+            Vec<(NodeId, String)>,
+            Vec<String>,
+        )> = self
+            .graph
+            .bundles
+            .iter()
+            .map(|bundle| {
+                let members: Vec<(NodeId, String)> = self
+                    .graph
+                    .bundle_members(&bundle.name)
+                    .into_iter()
+                    .filter_map(|id| self.graph.node(id).map(|node| (id, node.title.clone())))
+                    .collect();
+                (
+                    bundle.name.clone(),
+                    bundle.pattern.clone(),
+                    bundle.nodes.clone(),
+                    members,
+                    self.graph.bundle_member_titles(&bundle.name),
+                )
+            })
+            .collect();
+        if !state.selected.is_empty() && !bundles.iter().any(|(name, ..)| *name == state.selected) {
+            state.selected.clear();
+        }
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("Bundles")
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} bundle{}",
+                        bundles.len(),
+                        if bundles.len() == 1 { "" } else { "s" }
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+                );
+            });
+        });
+
+        let mut add_action: Option<(String, String, Vec<String>)> = None;
+        let mut pattern_action: Option<(String, String)> = None;
+        let mut remove_action: Option<String> = None;
+        let mut select_node: Option<NodeId> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("bundles-panel-scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("NEW BUNDLE")
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Name")
+                                    .font(theme::body_small())
+                                    .color(theme::text_secondary()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.new_name)
+                                    .desired_width(150.0)
+                                    .hint_text("lights"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Pattern")
+                                    .font(theme::body_small())
+                                    .color(theme::text_secondary()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.new_pattern)
+                                    .desired_width(190.0)
+                                    .hint_text("type:Grid, box*, !Box2"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            let can_add = !state.new_name.trim().is_empty();
+                            if ui
+                                .add_enabled(can_add, egui::Button::new("Add bundle"))
+                                .clicked()
+                            {
+                                add_action = Some((
+                                    state.new_name.trim().to_string(),
+                                    state.new_pattern.clone(),
+                                    Vec::new(),
+                                ));
+                            }
+                            if ui
+                                .add_enabled(selected_node.is_some(), egui::Button::new("From selected"))
+                                .clicked()
+                                && let (Some(id), Some(title)) = (selected_node, selected_title.as_ref())
+                            {
+                                let name = if state.new_name.trim().is_empty() {
+                                    title.clone()
+                                } else {
+                                    state.new_name.trim().to_string()
+                                };
+                                add_action = Some((name, String::new(), vec![title.clone()]));
+                                let _ = id;
+                            }
+                        });
+                        ui.label(
+                            RichText::new("Patterns match node names and types: * and ? wildcards, ! to exclude, type: / name: prefixes. Separate tokens with commas or spaces.")
+                                .font(theme::body_small())
+                                .color(theme::text_muted()),
+                        );
+                        if !state.message.is_empty() {
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(&state.message)
+                                    .font(theme::body_small())
+                                    .color(theme::accent()),
+                            );
+                        }
+                        if bundles.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("No bundles yet. Create one from a pattern or the selected node.")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        }
+                    });
+
+                for (name, pattern, explicit, members, member_titles) in &bundles {
+                    let is_selected = state.selected == *name;
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .fill(if is_selected {
+                            theme::accent_faint()
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(
+                                        is_selected,
+                                        RichText::new(name).font(theme::medium(12.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    state.selected = name.clone();
+                                    state.edit_pattern = pattern.clone();
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} member{}",
+                                        members.len(),
+                                        if members.len() == 1 { "" } else { "s" }
+                                    ))
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                                );
+                            });
+                            if pattern.is_empty() {
+                                ui.label(
+                                    RichText::new("explicit nodes only")
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("pattern: {pattern}"))
+                                        .font(theme::mono(10.5))
+                                        .color(theme::text_secondary()),
+                                );
+                            }
+                            if is_selected {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Pattern")
+                                            .font(theme::body_small())
+                                            .color(theme::text_secondary()),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut state.edit_pattern)
+                                            .desired_width(170.0),
+                                    );
+                                    if ui.button("Apply pattern").clicked() {
+                                        pattern_action =
+                                            Some((name.clone(), state.edit_pattern.clone()));
+                                    }
+                                });
+                                ui.add_space(3.0);
+                                if members.is_empty() {
+                                    ui.label(
+                                        RichText::new("No nodes match this bundle.")
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (id, title) in members {
+                                            let is_primary = selected_node == Some(*id);
+                                            if ui
+                                                .selectable_label(
+                                                    is_primary,
+                                                    RichText::new(title).font(theme::body_small()),
+                                                )
+                                                .clicked()
+                                            {
+                                                select_node = Some(*id);
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Select first member").clicked()
+                                        && let Some((id, _)) = members.first()
+                                    {
+                                        select_node = Some(*id);
+                                    }
+                                    if ui.button("Delete bundle").clicked() {
+                                        remove_action = Some(name.clone());
+                                    }
+                                });
+                                let _ = explicit;
+                                let _ = member_titles;
+                            }
+                        });
+                    ui.separator();
+                }
+            });
+
+        if let Some((name, pattern, nodes)) = add_action {
+            let count = self.graph.bundle_members(&name).len();
+            let _ = count;
+            if self.graph.set_bundle(&name, &pattern, nodes) {
+                let members = self.graph.bundle_member_titles(&name);
+                state.selected = name.clone();
+                state.edit_pattern = pattern.clone();
+                state.new_name.clear();
+                state.new_pattern.clear();
+                state.message = format!("Bundle {name}: {} member(s)", members.len());
+                self.mutated = true;
+            }
+        }
+        if let Some((name, pattern)) = pattern_action {
+            let explicit = self
+                .graph
+                .bundle(&name)
+                .map(|bundle| bundle.nodes.clone())
+                .unwrap_or_default();
+            if self.graph.set_bundle(&name, &pattern, explicit) {
+                let members = self.graph.bundle_member_titles(&name);
+                state.edit_pattern = pattern.clone();
+                state.message = format!("Bundle {name}: {} member(s)", members.len());
+                self.mutated = true;
+            }
+        }
+        if let Some(name) = remove_action {
+            if self.graph.remove_bundle(&name) {
+                if state.selected == name {
+                    state.selected.clear();
+                }
+                state.message = format!("Removed bundle {name}");
+                self.mutated = true;
+            }
+        }
+        if let Some(id) = select_node {
+            *self.selected = Some(id);
+        }
+        ui.data_mut(|data| data.insert_temp(state_key, state));
+    }
+
     // ---- material palette --------------------------------------------------
 
     fn material_palette(&mut self, ui: &mut egui::Ui) {
@@ -4423,6 +4719,15 @@ struct VopSnapshot {
 
 /// Undo and redo snapshots for one VOP canvas. The app keeps one map so a new
 /// or loaded scene can clear every canvas history at once.
+#[derive(Clone, Default)]
+struct BundlePanelState {
+    new_name: String,
+    new_pattern: String,
+    selected: String,
+    edit_pattern: String,
+    message: String,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct VopHistory {
     undo: Vec<VopSnapshot>,

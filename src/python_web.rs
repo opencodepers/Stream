@@ -57,6 +57,22 @@ pub enum SceneOp {
         path: String,
         value: bool,
     },
+    SetBundle {
+        name: String,
+        pattern: String,
+        nodes: Vec<String>,
+    },
+    DestroyBundle {
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct BundleSnapshot {
+    pub name: String,
+    pub pattern: String,
+    pub nodes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +80,7 @@ pub enum SceneOp {
 pub struct Context {
     pub pwd: String,
     pub nodes: Vec<NodeSnapshot>,
+    pub bundles: Vec<BundleSnapshot>,
     pub frame: f32,
     pub start: f32,
     pub end: f32,
@@ -74,6 +91,7 @@ impl Context {
         Self {
             pwd: "/obj/python1".to_string(),
             nodes: Vec::new(),
+            bundles: Vec::new(),
             frame: 1.0,
             start: 1.0,
             end: 120.0,

@@ -11,6 +11,7 @@ import codeop
 import json
 import math
 import os
+import re
 import sys
 import traceback
 
@@ -1838,6 +1839,178 @@ class Node:
         raise OperationError("hou.Node.%s is not implemented" % name)
 
 
+def _bundle_glob(pattern, text):
+    regex = "^" + "".join(
+        ".*" if ch == "*" else "." if ch == "?" else re.escape(ch)
+        for ch in pattern.lower()
+    ) + "$"
+    return re.match(regex, text.lower()) is not None
+
+
+def _bundle_token_matches(token, title, record):
+    lowered = token.lower()
+    type_only = False
+    name_only = False
+    pattern = token
+    for prefix in ("type:", "@type=", "@type:"):
+        if lowered.startswith(prefix):
+            type_only = True
+            pattern = token[len(prefix):]
+            break
+    if not type_only:
+        for prefix in ("name:", "title:"):
+            if lowered.startswith(prefix):
+                name_only = True
+                pattern = token[len(prefix):]
+                break
+    if name_only:
+        return _bundle_glob(pattern, title)
+    kinds = [
+        str(record.get("kind", "")),
+        str(record.get("type", "")),
+        str(record.get("label", "")),
+    ]
+    if type_only:
+        return any(candidate and _bundle_glob(pattern, candidate) for candidate in kinds)
+    return _bundle_glob(pattern, title) or any(
+        candidate and _bundle_glob(pattern, candidate) for candidate in kinds
+    )
+
+
+def _bundle_pattern_matches(pattern, title, record):
+    has_positive = False
+    positive = False
+    excluded = False
+    for raw in re.split(r"[,\s]+", pattern or ""):
+        token = raw.strip()
+        if not token:
+            continue
+        if token.startswith("!"):
+            rest = token[1:].strip()
+            if rest and _bundle_token_matches(rest, title, record):
+                excluded = True
+        else:
+            has_positive = True
+            if _bundle_token_matches(token, title, record):
+                positive = True
+    if excluded:
+        return False
+    if has_positive:
+        return positive
+    return bool((pattern or "").strip())
+
+
+def _bundle_normalise_title(value):
+    if isinstance(value, Node):
+        path = value.path()
+        if _parent_path(path) != "/obj":
+            raise OperationError("bundle nodes must be top-level nodes under /obj")
+        return path.rsplit("/", 1)[-1]
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("/obj/"):
+            text = text[len("/obj/"):].strip("/")
+        if not text or "/" in text:
+            raise OperationError('bundle node needs a node or a top-level name, got "%s"' % value)
+        path = "/obj/" + text
+        if path not in _nodes:
+            raise OperationError('No node found at path "%s"' % path)
+        return text
+    raise OperationError("bundle membership needs a Node or a node name")
+
+
+def _bundle_title_exists(title):
+    return ("/obj/" + title) in _nodes
+
+
+class NodeBundle:
+    """A named set of nodes, selected by patterns and explicit node names."""
+
+    def __init__(self, name):
+        self._name = str(name)
+
+    def name(self):
+        return self._name
+
+    def _record(self):
+        if self._name not in _bundles:
+            raise OperationError('No node bundle named "%s"' % self._name)
+        return _bundles[self._name]
+
+    def _commit(self):
+        record = self._record()
+        _ops.append(
+            {
+                "op": "setBundle",
+                "name": self._name,
+                "pattern": record.get("pattern", ""),
+                "nodes": list(record.get("nodes", [])),
+            }
+        )
+
+    def pattern(self):
+        return self._record().get("pattern", "")
+
+    def setPattern(self, pattern):
+        record = self._record()
+        record["pattern"] = str(pattern)
+        self._commit()
+        return None
+
+    def nodePaths(self):
+        return tuple(
+            "/obj/" + title for title in _bundle_member_titles(self._name)
+        )
+
+    def nodes(self):
+        return tuple(Node("/obj/" + title) for title in _bundle_member_titles(self._name))
+
+    def contains(self, node):
+        title = _bundle_normalise_title(node)
+        return title in _bundle_member_titles(self._name)
+
+    def __contains__(self, node):
+        try:
+            return self.contains(node)
+        except OperationError:
+            return False
+
+    def addNode(self, node):
+        title = _bundle_normalise_title(node)
+        record = self._record()
+        explicit = list(record.get("nodes", []))
+        if title not in explicit:
+            explicit.append(title)
+            record["nodes"] = explicit
+            self._commit()
+        return None
+
+    def removeNode(self, node):
+        title = _bundle_normalise_title(node)
+        record = self._record()
+        record["nodes"] = [name for name in record.get("nodes", []) if name != title]
+        path = "/obj/" + title
+        if path in _nodes and _bundle_pattern_matches(
+            record.get("pattern", ""), title, _nodes[path]
+        ):
+            pattern = record.get("pattern", "").strip()
+            token = "!" + title
+            record["pattern"] = (pattern + " " + token).strip() if pattern else token
+        self._commit()
+        return None
+
+    def destroy(self):
+        _bundles.pop(self._name, None)
+        _ops.append({"op": "destroyBundle", "name": self._name})
+        return None
+
+    def isPacked(self):
+        return False
+
+    def __repr__(self):
+        return "NodeBundle(%r)" % self._name
+
+
 class Playbar:
     def frame(self):
         return _frame
@@ -1864,6 +2037,7 @@ playbar = Playbar()
 
 
 _nodes = {}
+_bundles = {}
 _pwd = "/obj/python1"
 _geometry = None
 _frame = 1.0
@@ -1892,6 +2066,27 @@ def _refresh_outputs():
         for source in record.get("slots", []):
             if source is not None and source in _nodes and path not in _nodes[source]["outputs"]:
                 _nodes[source]["outputs"].append(path)
+
+
+def _bundle_member_titles(name):
+    record = _bundles.get(name)
+    if record is None:
+        return []
+    explicit = set()
+    for entry in record.get("nodes", []):
+        text = str(entry).strip()
+        if text.startswith("/obj/"):
+            text = text[len("/obj/"):]
+        explicit.add(text)
+    pattern = record.get("pattern", "")
+    members = []
+    for path, node in _nodes.items():
+        if _parent_path(path) != "/obj":
+            continue
+        title = node.get("name", path.rsplit("/", 1)[-1])
+        if title in explicit or _bundle_pattern_matches(pattern, title, node):
+            members.append(title)
+    return members
 
 
 def _pending_payload():
@@ -1931,6 +2126,32 @@ def node(path):
     if path not in _nodes:
         raise OperationError('No node found at path "%s"' % path)
     return Node(path)
+
+
+def nodeBundle(name):
+    if not isinstance(name, str):
+        raise OperationError("hou.nodeBundle needs a bundle name string")
+    name = name.strip()
+    if name in _bundles:
+        return NodeBundle(name)
+    return None
+
+
+def nodeBundles():
+    return tuple(NodeBundle(name) for name in _bundles)
+
+
+def addNodeBundle(name):
+    if not isinstance(name, str):
+        raise OperationError("hou.addNodeBundle needs a bundle name string")
+    name = name.strip()
+    if not name:
+        raise OperationError("hou.addNodeBundle needs a non-empty bundle name")
+    if name in _bundles:
+        raise OperationError('A node bundle named "%s" already exists' % name)
+    _bundles[name] = {"name": name, "pattern": "", "nodes": []}
+    _ops.append({"op": "setBundle", "name": name, "pattern": "", "nodes": []})
+    return NodeBundle(name)
 
 
 def pwd():
@@ -1990,8 +2211,15 @@ def parmTuple(path):
 
 
 def _begin(state):
-    global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
+    global _nodes, _bundles, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
     _nodes = state.get("nodes", {})
+    _bundles = {}
+    for bundle_name, record in state.get("bundles", {}).items():
+        _bundles[bundle_name] = {
+            "name": bundle_name,
+            "pattern": record.get("pattern", ""),
+            "nodes": list(record.get("nodes", [])),
+        }
     _pwd = state.get("pwd", "/obj/python1")
     if "geometry" in state:
         _geometry = Geometry(state.get("geometry", {}))

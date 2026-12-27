@@ -50,13 +50,15 @@ pub enum Pane {
     UvView,
     /// The HScript text console.
     Console,
+    /// Named node bundles with patterns and members.
+    Bundles,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
 }
 
 impl Pane {
-    pub const ALL: [Pane; 21] = [
+    pub const ALL: [Pane; 22] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -78,6 +80,7 @@ impl Pane {
         Pane::DopeSheet,
         Pane::UvView,
         Pane::Console,
+        Pane::Bundles,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -108,6 +111,7 @@ impl Pane {
             Pane::DopeSheet => "DopeSheet".to_string(),
             Pane::UvView => "UvView".to_string(),
             Pane::Console => "Console".to_string(),
+            Pane::Bundles => "Bundles".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -136,6 +140,7 @@ impl Pane {
             "DopeSheet" => Pane::DopeSheet,
             "UvView" => Pane::UvView,
             "Console" => Pane::Console,
+            "Bundles" => Pane::Bundles,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -169,6 +174,7 @@ impl Pane {
             Pane::DopeSheet => "Dope Sheet".to_string(),
             Pane::UvView => "UV View".to_string(),
             Pane::Console => "Console".to_string(),
+            Pane::Bundles => "Bundles".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -841,7 +847,11 @@ impl App {
             match std::fs::read_to_string(&path) {
                 Ok(text) => match Graph::from_scene_json(&text) {
                     Ok((graph, playback)) => {
-                        app.selected = graph.display;
+                        app.selected = if graph.has_selection_state() {
+                            graph.selected()
+                        } else {
+                            graph.display
+                        };
                         app.timeline = playback;
                         app.graph = graph;
                         app.scene_path = path.display().to_string();
@@ -2982,7 +2992,11 @@ impl App {
         self.scene_path = source.to_string();
         self.timeline = playback;
         self.playing = false;
-        self.selected = None;
+        self.selected = if self.graph.has_selection_state() {
+            self.graph.selected()
+        } else {
+            None
+        };
         if let Some(layout) = self.graph.layout().cloned() {
             self.apply_layout(&layout);
         }
@@ -3039,6 +3053,7 @@ impl App {
 
         match self.prompt.mode {
             PromptMode::Save => {
+                self.graph.select(self.selected);
                 self.graph.set_layout(Some(self.layout_snapshot()));
                 match self.graph.to_scene_json(&self.timeline) {
                     Ok(text) => {
@@ -4246,6 +4261,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::DopeSheet,
             Pane::UvView,
             Pane::Console,
+            Pane::Bundles,
         ],
     );
     let _ = surface.set_active_tab(lower, 0);
@@ -4263,7 +4279,13 @@ fn build_main_dock() -> DockState<Pane> {
     let [_, lower] = surface.split_below(
         right,
         0.55,
-        vec![Pane::TreeView, Pane::DopeSheet, Pane::UvView, Pane::Console],
+        vec![
+            Pane::TreeView,
+            Pane::DopeSheet,
+            Pane::UvView,
+            Pane::Console,
+            Pane::Bundles,
+        ],
     );
     let _ = surface.set_active_tab(lower, 0);
     let [_, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
@@ -6590,6 +6612,7 @@ impl App {
             Pane::DopeSheet => "dope",
             Pane::UvView => "uv",
             Pane::Console => "console",
+            Pane::Bundles => "bundles",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -6624,6 +6647,7 @@ impl App {
             "python-runner" => Some(Pane::Parameters),
             "python-panels" => Some(Pane::PythonPanel("resolution".to_string())),
             "console" | "hscript" => Some(Pane::Console),
+            "bundles" => Some(Pane::Bundles),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),

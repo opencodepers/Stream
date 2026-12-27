@@ -150,6 +150,7 @@ fn main() -> eframe::Result<()> {
             "cook" => cli_cook(&args),
             "export" => cli_export(&args),
             "parm" => cli_parm(&args),
+            "bundle" => cli_bundle(&args),
             "info" => cli_info(&args),
             "pick" => cli_pick(&args),
             "shot" => cli_shot(&args),
@@ -157,7 +158,7 @@ fn main() -> eframe::Result<()> {
         };
         if matches!(
             command.as_str(),
-            "cook" | "export" | "parm" | "info" | "pick" | "shot"
+            "cook" | "export" | "parm" | "bundle" | "info" | "pick" | "shot"
         ) {
             match result {
                 Ok(()) => return Ok(()),
@@ -3017,9 +3018,148 @@ fn find_node_by_path(graph: &crate::graph::Graph, path: &str) -> Option<crate::g
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn cli_bundle(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut list = false;
+    let mut members: Option<String> = None;
+    let mut add: Option<String> = None;
+    let mut pattern = String::new();
+    let mut nodes: Vec<String> = Vec::new();
+    let mut remove: Option<String> = None;
+    let mut save = false;
+    let mut positional: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--list" => {
+                list = true;
+                index += 1;
+            }
+            "--members" => {
+                members = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--add" | "--set" => {
+                add = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--pattern" => {
+                pattern = args.get(index + 1).cloned().unwrap_or_default();
+                index += 2;
+            }
+            "--nodes" => {
+                nodes = args
+                    .get(index + 1)
+                    .map(|value| {
+                        value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                index += 2;
+            }
+            "--remove" => {
+                remove = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--save" => {
+                save = true;
+                index += 1;
+            }
+            other => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(other));
+                } else if positional.is_none() && !other.starts_with("--") {
+                    positional = Some(other.to_string());
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "bundle: missing scene file".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("bundle: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("bundle: {error}"))?;
+    let mut changed = false;
+    if let Some(name) = &add {
+        if name.trim().is_empty() {
+            return Err("bundle: --add needs a name".to_string());
+        }
+        if graph.set_bundle(name, &pattern, nodes.clone()) {
+            changed = true;
+        }
+    }
+    if let Some(name) = &remove {
+        if graph.remove_bundle(name) {
+            changed = true;
+        } else {
+            return Err(format!("bundle: no bundle named {name}"));
+        }
+    }
+    if save && changed {
+        let serialized = graph
+            .to_scene_json(&playback)
+            .map_err(|error| format!("bundle: {error}"))?;
+        std::fs::write(&file, serialized)
+            .map_err(|error| format!("bundle: could not write {}: {error}", file.display()))?;
+    }
+    let show = members.or(positional);
+    if let Some(name) = show {
+        if graph.bundle(&name).is_none() {
+            return Err(format!("bundle: no bundle named {name}"));
+        }
+        for title in graph.bundle_member_titles(&name) {
+            println!("{title}");
+        }
+        return Ok(());
+    }
+    if changed && !list {
+        if let Some(name) = &add {
+            let titles = graph.bundle_member_titles(name);
+            let bundle = graph.bundle(name).cloned().unwrap_or_default();
+            println!(
+                "{}bundle {} pattern={:?} nodes={} [{}]",
+                if save { "saved " } else { "" },
+                name,
+                bundle.pattern,
+                titles.len(),
+                titles.join(", ")
+            );
+        }
+        if let Some(name) = &remove {
+            println!("{}removed bundle {name}", if save { "saved " } else { "" });
+        }
+    }
+    for bundle in &graph.bundles {
+        let titles = graph.bundle_member_titles(&bundle.name);
+        println!(
+            "bundle {} pattern={:?} members={} [{}]",
+            bundle.name,
+            bundle.pattern,
+            titles.len(),
+            titles.join(", ")
+        );
+    }
+    if graph.has_selection_state() {
+        let selected: Vec<String> = graph
+            .selection()
+            .iter()
+            .filter_map(|id| graph.node(*id).map(|node| node.title.clone()))
+            .collect();
+        println!("selection: [{}]", selected.join(", "));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut node_path = None;
+    let mut bundle_name: Option<String> = None;
     let mut set = None;
     let mut save = false;
     let mut index = 1;
@@ -3027,6 +3167,10 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
         match args[index].as_str() {
             "--node" => {
                 node_path = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--bundle" => {
+                bundle_name = args.get(index + 1).cloned();
                 index += 2;
             }
             "--set" => {
@@ -3046,7 +3190,6 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
         }
     }
     let file = file.ok_or_else(|| "parm: missing scene file".to_string())?;
-    let node_path = node_path.ok_or_else(|| "parm: missing --node".to_string())?;
     let set = set.ok_or_else(|| "parm: missing --set".to_string())?;
     let (name, value) = set
         .split_once('=')
@@ -3055,19 +3198,41 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("parm: could not read {}: {error}", file.display()))?;
     let (mut graph, playback) =
         crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("parm: {error}"))?;
-    let id = find_node_by_path(&graph, &node_path)
-        .ok_or_else(|| format!("parm: no node named {node_path}"))?;
-    let kind = graph.node(id).unwrap().kind;
-    let def = crate::nodes::def(kind);
-    let param_index = def
-        .params
-        .iter()
-        .position(|param| param.label == name)
-        .ok_or_else(|| format!("parm: {kind:?} has no parameter named {name}"))?;
-    let new_value = crate::nodes::parse_param_value(&def.params[param_index].default, value);
-    {
-        let node = graph.node_mut(id).ok_or("parm: node vanished")?;
-        node.params.0[param_index] = new_value;
+    // A bundle name is accepted wherever a node can be named, and `--bundle`
+    // names one explicitly, so one command can set a parameter on a set of
+    // nodes.
+    let targets: Vec<crate::graph::NodeId> = if let Some(bundle) = bundle_name.as_deref() {
+        if graph.bundle(bundle).is_none() {
+            return Err(format!("parm: no bundle named {bundle}"));
+        }
+        graph.bundle_members(bundle)
+    } else if let Some(node_path) = node_path.as_deref() {
+        match find_node_by_path(&graph, node_path) {
+            Some(id) => vec![id],
+            None if graph.bundle(node_path).is_some() => graph.bundle_members(node_path),
+            None => return Err(format!("parm: no node or bundle named {node_path}")),
+        }
+    } else {
+        return Err("parm: missing --node".to_string());
+    };
+    if targets.is_empty() {
+        return Err("parm: the target bundle has no nodes".to_string());
+    }
+    let mut changed = Vec::new();
+    for id in targets {
+        let kind = graph.node(id).unwrap().kind;
+        let def = crate::nodes::def(kind);
+        let param_index = def
+            .params
+            .iter()
+            .position(|param| param.label == name)
+            .ok_or_else(|| format!("parm: {kind:?} has no parameter named {name}"))?;
+        let new_value = crate::nodes::parse_param_value(&def.params[param_index].default, value);
+        {
+            let node = graph.node_mut(id).ok_or("parm: node vanished")?;
+            node.params.0[param_index] = new_value;
+        }
+        changed.push(graph.node(id).unwrap().title.clone());
     }
     if save {
         let serialized = graph
@@ -3075,19 +3240,13 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
             .map_err(|error| format!("parm: {error}"))?;
         std::fs::write(&file, serialized)
             .map_err(|error| format!("parm: could not write {}: {error}", file.display()))?;
-        println!(
-            "saved {} ({} = {})",
-            graph.node(id).unwrap().title,
-            name,
-            value
-        );
+        for title in &changed {
+            println!("saved {title} ({name} = {value})");
+        }
     } else {
-        println!(
-            "set {} ({} = {}) (not saved)",
-            graph.node(id).unwrap().title,
-            name,
-            value
-        );
+        for title in &changed {
+            println!("set {title} ({name} = {value}) (not saved)");
+        }
     }
     Ok(())
 }
@@ -3112,6 +3271,24 @@ fn cli_info(args: &[String]) -> Result<(), String> {
                 .unwrap_or_default()
         ),
         None => println!("display: none"),
+    }
+    for bundle in &graph.bundles {
+        let titles = graph.bundle_member_titles(&bundle.name);
+        println!(
+            "bundle: {} pattern={:?} members={} [{}]",
+            bundle.name,
+            bundle.pattern,
+            titles.len(),
+            titles.join(", ")
+        );
+    }
+    if graph.has_selection_state() {
+        let selected: Vec<String> = graph
+            .selection()
+            .iter()
+            .filter_map(|id| graph.node(*id).map(|node| node.title.clone()))
+            .collect();
+        println!("selection: [{}]", selected.join(", "));
     }
     for id in graph.nodes() {
         if let Some(node) = graph.node(id) {
@@ -3235,6 +3412,14 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render a PNG of the display geometry.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"}},"required":["path"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_set_bundle","description":"Create or replace a named bundle of nodes from a name/type pattern and optional node names.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"pattern":{"type":"string"},"nodes":{"type":["array","string"],"items":{"type":"string"}}},"required":["name"]}},
+        {"name":"stream_destroy_bundle","description":"Delete a named bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
+        {"name":"stream_bundle_members","description":"List the member node names of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
+        {"name":"stream_bundle","description":"List the member node names of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
+        {"name":"stream_list_bundles","description":"List every bundle with its pattern and members.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_select_bundle","description":"Select every member of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
+        {"name":"stream_selection","description":"List the selected node names.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_save","description":"Save the open scene JSON, optionally to a new path.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}},
         {"name":"stream_add_obj","description":"Add an object node to the open scene.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"title":{"type":"string"},"parent":{"type":"string"}},"required":["kind"]}},
         {"name":"stream_set_parent","description":"Set an object's parent.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"parent":{"type":"string"}},"required":["node","parent"]}},
         {"name":"stream_cook_obj","description":"Cook the display (or named) object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"}}}},
@@ -3399,26 +3584,215 @@ fn run_mcp() -> Result<(), String> {
                                 .get("value")
                                 .and_then(|value| value.as_str())
                                 .unwrap_or("");
-                            let id = find_node_by_path(graph, node_name);
-                            match id {
-                                Some(id) => {
-                                    let node = graph.node_mut(id).unwrap();
+                            let targets: Vec<crate::graph::NodeId> =
+                                match find_node_by_path(graph, node_name) {
+                                    Some(id) => vec![id],
+                                    None if graph.bundle(node_name).is_some() => {
+                                        graph.bundle_members(node_name)
+                                    }
+                                    None => Vec::new(),
+                                };
+                            if targets.is_empty() {
+                                let message = if graph.bundle(node_name).is_some() {
+                                    format!("bundle {node_name} has no nodes")
+                                } else {
+                                    "node not found".to_string()
+                                };
+                                (message, true)
+                            } else {
+                                let mut result: Result<Vec<String>, String> = Ok(Vec::new());
+                                for id in targets {
+                                    let Some(node) = graph.node_mut(id) else {
+                                        continue;
+                                    };
                                     let kind = node.kind;
                                     let def = crate::nodes::def(kind);
-                                    if let Some(param_index) =
+                                    let Some(param_index) =
                                         def.params.iter().position(|param| param.label == name)
-                                    {
-                                        let new_value = crate::nodes::parse_param_value(
-                                            &def.params[param_index].default,
-                                            &value,
-                                        );
-                                        node.params.0[param_index] = new_value;
-                                        ("set".to_string(), false)
-                                    } else {
-                                        (format!("no parameter named {name}"), true)
+                                    else {
+                                        result = Err(format!("no parameter named {name}"));
+                                        break;
+                                    };
+                                    let new_value = crate::nodes::parse_param_value(
+                                        &def.params[param_index].default,
+                                        value,
+                                    );
+                                    node.params.0[param_index] = new_value;
+                                    let title = node.title.clone();
+                                    graph.touch(id);
+                                    if let Ok(titles) = &mut result {
+                                        titles.push(title);
                                     }
                                 }
-                                None => ("node not found".to_string(), true),
+                                match result {
+                                    Ok(titles) if titles.len() == 1 => ("set".to_string(), false),
+                                    Ok(titles) => (
+                                        format!(
+                                            "set {} nodes: {}",
+                                            titles.len(),
+                                            titles.join(", ")
+                                        ),
+                                        false,
+                                    ),
+                                    Err(error) => (error, true),
+                                }
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_set_bundle" | "stream_add_bundle" | "stream_create_bundle" => {
+                        let name = arguments
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let pattern = arguments
+                            .get("pattern")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let nodes: Vec<String> = match arguments.get("nodes") {
+                            Some(serde_json::Value::Array(items)) => items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_string))
+                                .collect(),
+                            Some(serde_json::Value::String(text)) => text
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|node| !node.is_empty())
+                                .map(str::to_string)
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if let Some(graph) = &mut state_graph {
+                            if name.is_empty() {
+                                ("bundle name is required".to_string(), true)
+                            } else if graph.set_bundle(&name, &pattern, nodes) {
+                                let members = graph.bundle_member_titles(&name);
+                                (
+                                    format!(
+                                        "bundle {name}: {} nodes [{}]",
+                                        members.len(),
+                                        members.join(", ")
+                                    ),
+                                    false,
+                                )
+                            } else {
+                                ("could not set bundle".to_string(), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_destroy_bundle" => {
+                        let name = arguments
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        if let Some(graph) = &mut state_graph {
+                            if graph.remove_bundle(name) {
+                                (format!("removed bundle {name}"), false)
+                            } else {
+                                (format!("no bundle named {name}"), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_bundle_members" | "stream_bundle" => {
+                        let name = arguments
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        if let Some(graph) = &state_graph {
+                            if graph.bundle(name).is_some() {
+                                (graph.bundle_member_titles(name).join("\n"), false)
+                            } else {
+                                (format!("no bundle named {name}"), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_list_bundles" => {
+                        if let Some(graph) = &state_graph {
+                            let lines: Vec<String> = graph
+                                .bundles
+                                .iter()
+                                .map(|bundle| {
+                                    format!(
+                                        "{} pattern={:?} members=[{}]",
+                                        bundle.name,
+                                        bundle.pattern,
+                                        graph.bundle_member_titles(&bundle.name).join(", ")
+                                    )
+                                })
+                                .collect();
+                            (lines.join("\n"), false)
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_select_bundle" => {
+                        let name = arguments
+                            .get("name")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        if let Some(graph) = &mut state_graph {
+                            if graph.bundle(name).is_some() {
+                                let members = graph.bundle_members(name);
+                                let titles = graph.bundle_member_titles(name);
+                                graph.set_selection(&members);
+                                (
+                                    format!(
+                                        "selected {} nodes: {}",
+                                        titles.len(),
+                                        titles.join(", ")
+                                    ),
+                                    false,
+                                )
+                            } else {
+                                (format!("no bundle named {name}"), true)
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_selection" => {
+                        if let Some(graph) = &state_graph {
+                            let titles: Vec<String> = graph
+                                .selection()
+                                .iter()
+                                .filter_map(|id| graph.node(*id).map(|node| node.title.clone()))
+                                .collect();
+                            (titles.join("\n"), false)
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_save" => {
+                        if let Some(graph) = &state_graph {
+                            let target = arguments
+                                .get("path")
+                                .and_then(|value| value.as_str())
+                                .map(std::path::PathBuf::from)
+                                .or_else(|| state_file.clone());
+                            match target {
+                                Some(path) => match graph.to_scene_json(&graph.playback) {
+                                    Ok(text) => match std::fs::write(&path, text) {
+                                        Ok(()) => {
+                                            if arguments.get("path").is_some() {
+                                                state_file = Some(path.clone());
+                                            }
+                                            (format!("wrote {}", path.display()), false)
+                                        }
+                                        Err(error) => (format!("write failed: {error}"), true),
+                                    },
+                                    Err(error) => (format!("save failed: {error}"), true),
+                                },
+                                None => ("no file path".to_string(), true),
                             }
                         } else {
                             ("no scene open".to_string(), true)

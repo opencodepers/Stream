@@ -73,12 +73,29 @@ pub enum SceneOp {
         path: String,
         value: bool,
     },
+    SetBundle {
+        name: String,
+        pattern: String,
+        nodes: Vec<String>,
+    },
+    DestroyBundle {
+        name: String,
+    },
+}
+
+/// A bundle passed to `hou` scripts as pattern plus explicit node titles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BundleSnapshot {
+    pub name: String,
+    pub pattern: String,
+    pub nodes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Context {
     pub pwd: String,
     pub nodes: Vec<NodeSnapshot>,
+    pub bundles: Vec<BundleSnapshot>,
     pub frame: f32,
     pub start: f32,
     pub end: f32,
@@ -128,6 +145,7 @@ impl Context {
             frame: 1.0,
             start: 1.0,
             end: 120.0,
+            bundles: Vec::new(),
         }
     }
 }
@@ -1674,6 +1692,15 @@ fn script_state<'py>(py: Python<'py>, context: &Context) -> PyResult<Bound<'py, 
         nodes.set_item(node.path.as_str(), node_to_py(py, node)?)?;
     }
     state.set_item("nodes", nodes)?;
+    let bundles = PyDict::new(py);
+    for bundle in &context.bundles {
+        let record = PyDict::new(py);
+        record.set_item("name", bundle.name.as_str())?;
+        record.set_item("pattern", bundle.pattern.as_str())?;
+        record.set_item("nodes", bundle.nodes.clone())?;
+        bundles.set_item(bundle.name.as_str(), record)?;
+    }
+    state.set_item("bundles", bundles)?;
     Ok(state)
 }
 
@@ -1760,6 +1787,28 @@ fn parse_changes(value: &Bound<'_, PyAny>) -> Result<ScriptChanges, String> {
                             value,
                         }
                     }
+                    "setBundle" | "createBundle" => {
+                        let pattern = op
+                            .get_item("pattern")
+                            .ok()
+                            .flatten()
+                            .and_then(|value| value.extract::<String>().ok())
+                            .unwrap_or_default();
+                        let nodes = op
+                            .get_item("nodes")
+                            .ok()
+                            .flatten()
+                            .and_then(|value| value.extract::<Vec<String>>().ok())
+                            .unwrap_or_default();
+                        SceneOp::SetBundle {
+                            name: field("name")?,
+                            pattern,
+                            nodes,
+                        }
+                    }
+                    "destroyBundle" => SceneOp::DestroyBundle {
+                        name: field("name")?,
+                    },
                     other => return Err(format!("unknown scene operation {other}")),
                 };
                 changes.ops.push(parsed);
