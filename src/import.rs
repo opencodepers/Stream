@@ -1,7 +1,8 @@
 //! Model importers for the File SOP and drag-and-drop.
 //!
 //! Supports Wavefront OBJ, ASCII and binary STL, glTF 2.0 (embedded, external
-//! or GLB), ASCII/binary FBX mesh exports, and ASCII USD (`.usda`) meshes.
+//! or GLB), ASCII/binary FBX mesh exports, ASCII USD (`.usda`) meshes, and
+//! Houdini `.bgeo` / gzip `.bgeo.sc` polygon geometry.
 //! Everything is converted to the same `Geometry` the procedural operators
 //! produce, so imported models flow through Transform, Subdivide, Merge and
 //! the rest of the SOP network.
@@ -18,7 +19,7 @@ use serde_json::Value;
 
 use crate::geometry::{self, Geometry};
 
-pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA";
+pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA · BGEO";
 
 /// Refuse gigantic assets before `std::fs::read` can exhaust memory.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -34,10 +35,18 @@ pub enum Format {
     Fbx,
     /// ASCII USD (`.usda`); binary usd crate files are not readable here.
     Usd,
+    /// Houdini binary JSON geometry (`.bgeo`).
+    Bgeo,
+    /// Gzip-wrapped Houdini binary JSON geometry (`.bgeo.sc`).
+    BgeoSc,
 }
 
 impl Format {
     pub fn from_path(path: &str) -> Option<Self> {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".bgeo.sc") {
+            return Some(Format::BgeoSc);
+        }
         let extension = Path::new(path)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -48,6 +57,7 @@ impl Format {
             "glb" | "gltf" => Some(Format::Gltf),
             "fbx" => Some(Format::Fbx),
             "usda" | "usd" => Some(Format::Usd),
+            "bgeo" => Some(Format::Bgeo),
             _ => None,
         }
     }
@@ -59,6 +69,7 @@ impl Format {
             Format::Gltf => "glTF",
             Format::Fbx => "FBX",
             Format::Usd => "USD",
+            Format::Bgeo | Format::BgeoSc => "BGEO",
         }
     }
 }
@@ -66,6 +77,11 @@ impl Format {
 /// Detect a model by extension and load it. The error string is written for the
 /// parameter pane, so it names the file and what went wrong.
 pub fn load_path(path: &str) -> Result<Geometry, String> {
+    let path = path.trim();
+    if path.starts_with("data:") {
+        let (format, bytes) = decode_inline_model(path)?;
+        return load(&bytes, format, None);
+    }
     let format = Format::from_path(path)
         .ok_or_else(|| format!("unsupported model format · use one of {FORMAT_HINT}"))?;
     let metadata =
@@ -94,6 +110,8 @@ pub fn load(bytes: &[u8], format: Format, base: Option<&Path>) -> Result<Geometr
         Format::Gltf => parse_gltf(bytes, base)?,
         Format::Fbx => parse_fbx(bytes)?,
         Format::Usd => parse_usda(bytes)?,
+        Format::Bgeo => crate::bgeo::decode(bytes, false)?,
+        Format::BgeoSc => crate::bgeo::decode(bytes, true)?,
     };
     if geometry.point_count() == 0 || geometry.tri_count() == 0 {
         return Err("the file contains no drawable triangles".to_string());
@@ -1744,7 +1762,76 @@ fn fbx_array(node: &FbxNode, name: &str) -> Option<Vec<f64>> {
     }
 }
 
-// ---- base64 ----------------------------------------------------------------
+// ---- base64 and inline model references ------------------------------------
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16);
+            let low = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decode a browser model reference: `data:application/octet-stream;name=mesh.bgeo.sc;base64,...`.
+/// The optional `name` parameter supplies the extension so the right importer
+/// is chosen; without it the magic bytes identify a bgeo payload.
+fn decode_inline_model(reference: &str) -> Result<(Format, Vec<u8>), String> {
+    let rest = reference
+        .strip_prefix("data:")
+        .ok_or_else(|| "an inline model reference must start with data:".to_string())?;
+    let (meta, payload) = rest
+        .split_once(',')
+        .ok_or_else(|| "an inline model reference has no payload".to_string())?;
+    let mut name = String::new();
+    let mut base64 = false;
+    for part in meta.split(';') {
+        if part.eq_ignore_ascii_case("base64") {
+            base64 = true;
+        } else if let Some(value) = part.strip_prefix("name=") {
+            name = percent_decode(value);
+        }
+    }
+    if !base64 {
+        return Err("an inline model reference must be base64 encoded".to_string());
+    }
+    let bytes = decode_base64(payload)
+        .ok_or_else(|| "the inline model base64 payload is invalid".to_string())?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "the inline model is {:.1} MB · the importer limit is {} MB",
+            bytes.len() as f64 / (1024.0 * 1024.0),
+            MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    let format = Format::from_path(&name).or_else(|| {
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            Some(Format::BgeoSc)
+        } else if bytes.starts_with(&crate::bgeo::MAGIC) {
+            Some(Format::Bgeo)
+        } else {
+            None
+        }
+    });
+    let format = format.ok_or_else(|| {
+        format!(
+            "inline model {} has no supported extension · use {FORMAT_HINT}",
+            if name.is_empty() { "(unnamed)" } else { &name }
+        )
+    })?;
+    Ok((format, bytes))
+}
 
 fn decode_data_uri(uri: &str) -> Result<Vec<u8>, String> {
     let payload = uri

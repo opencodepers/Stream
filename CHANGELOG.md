@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Houdini `.bgeo` and gzip `.bgeo.sc` geometry files
+
+- **Reader and writer:** `src/bgeo.rs` is a pure-Rust Houdini 13+ binary JSON codec (magic `0x7f NSJb`, tokens, uniform arrays, gzip `.bgeo.sc` with CRC32 and ISIZE trailer). Polygons write as a `Polygon_run` with `nvertices_rle` corner runs, so mixed triangles, quads and n-gons keep their vertex lists. Attributes survive on point, vertex, primitive and detail scopes: float, int (new `Attributes::ints` column), vector3, colour `Cd` and string; point and primitive groups keep their membership. The reader also handles Houdini paged `P` (`rawpagedata`/`packing`/`constantpageflags`) and `Poly`/`Poly` runs. Classic `PGEOMETRY`/`Bgeo`, non-gzip `.bgeo.sc`, open polygons and unsupported primitive types return clear errors.
+- **Every entry point:** File SOP import accepts `.bgeo` and `.bgeo.sc`; File → Import Model, Ctrl+I and drop accept both, and the browser picker reads the bytes into an inline base64 reference that the same importer decodes. File → Export BGEO… exports the display geometry; `stream export scene.json --bgeo out.bgeo|out.bgeo.sc` and MCP `stream_export` (`format` `bgeo` or `bgeo.sc`) write both containers. The File SOP status line reports inline failures too.
+- **Docs and tests:** `docs/BGEO.md` documents the header and sizes, `.sc` gzip wrapper, attribute mapping, limits and what was not checked in Houdini (not installed; verified with Stream's own parser); `docs/PARITY.md` updates the file-format row. New shots are `docs/shots/bgeo/`. Tests cover mixed-polygon round trips with all attribute scopes and groups in both containers, header/RLE/gzip trailer sizes, paged point data, error paths, CLI export and File SOP import (including inline browser references), and MCP export.
+
 ### HDR environment light with importance sampling
 
 - **Map parameters and picker:** Environment lights load equirectangular Radiance `.hdr` and OpenEXR `.exr` maps. Light and Light Object nodes gain `Env map`, `Env intensity`, `Env rotation` and `Env tint` after the existing parameters, so the light linker and old scenes keep working. The Parameters pane has **Load map…**, **Clear**, the map summary (size, average, peak, sun direction) or the error, and the browser build picks binary maps into inline base64 references.

@@ -55,6 +55,9 @@ pub enum PickedFile {
     Scene,
     Asset,
     EnvMap,
+    /// A model file (`.bgeo`, `.bgeo.sc`, OBJ, glTF and the rest) read as
+    /// bytes and kept as an inline data reference for the File SOP.
+    Model,
 }
 
 /// Open the browser file picker for a scene JSON file.
@@ -71,6 +74,16 @@ pub fn pick_asset_file(accept: &str) {
 /// comes back as an inline base64 data reference.
 pub fn pick_env_map_file() {
     pick_file_for(PickedFile::EnvMap, ".hdr,.exr");
+}
+
+/// Open the browser file picker for a model file. Bytes come back as an
+/// inline base64 data reference carrying the file name so the importer picks
+/// the right format (including `.bgeo` and gzip `.bgeo.sc`).
+pub fn pick_model_file() {
+    pick_file_for(
+        PickedFile::Model,
+        ".bgeo,.bgeo.sc,.obj,.stl,.glb,.gltf,.fbx,.usda,.usd",
+    );
 }
 
 fn pick_file_for(kind: PickedFile, accept: &str) {
@@ -118,6 +131,28 @@ fn pick_file_for(kind: PickedFile, accept: &str) {
                     });
                     REPAINT.with(|slot| {
                         if let Some(ctx) = slot.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            });
+        } else if kind == PickedFile::Model {
+            let promise = file.array_buffer();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await {
+                    let bytes = js_sys::Uint8Array::new(&value).to_vec();
+                    let encoded_name = js_sys::encode_uri_component(&name)
+                        .as_string()
+                        .unwrap_or_else(|| name.clone());
+                    let reference = format!(
+                        "data:application/octet-stream;name={encoded_name};base64,{}",
+                        crate::texture::encode_base64(&bytes)
+                    );
+                    PICKED.with(|slot| {
+                        slot.borrow_mut().push((kind, name, reference));
+                    });
+                    REPAINT.with(|slot| {
+                        if let Some(ctx) = slot.borrow_mut().as_ref() {
                             ctx.request_repaint();
                         }
                     });

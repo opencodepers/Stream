@@ -871,6 +871,17 @@ fn collapse_attributes(source: &Attributes, rows: &[Option<usize>]) -> Attribute
                 .collect(),
         );
     }
+    for (name, column) in &source.ints {
+        out.ints.insert(
+            name.clone(),
+            rows.iter()
+                .map(|row| {
+                    row.and_then(|index| column.get(index).copied())
+                        .unwrap_or(0)
+                })
+                .collect(),
+        );
+    }
     for (name, column) in &source.vectors {
         out.vectors.insert(
             name.clone(),

@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attributes {
     pub floats: BTreeMap<String, Vec<f32>>,
+    /// Integer attributes: one `i32` per column row (`.bgeo` integer attributes).
+    #[serde(default)]
+    pub ints: BTreeMap<String, Vec<i32>>,
     pub vectors: BTreeMap<String, Vec<Vec3>>,
     /// Array attributes: one `Vec<f32>` per point or primitive. VEX can read
     /// and write these; the rest of the SOP library treats them as opaque.
@@ -42,6 +45,27 @@ impl Attributes {
     /// Read one float attribute on one point.
     pub fn float(&self, name: &str, point: usize) -> Option<f32> {
         self.floats.get(name)?.get(point).copied()
+    }
+
+    /// Read one integer attribute on one point.
+    pub fn int(&self, name: &str, point: usize) -> Option<i32> {
+        self.ints.get(name)?.get(point).copied()
+    }
+
+    /// Write `value` on `indices`, creating the integer column when it is new
+    /// and resizing it when the row count changed.
+    pub fn set_int(&mut self, name: &str, points: usize, indices: &[u32], value: i32) {
+        let name = name.trim();
+        if name.is_empty() || points == 0 {
+            return;
+        }
+        let column = self.ints.entry(name.to_string()).or_default();
+        column.resize(points, 0);
+        for &index in indices {
+            if let Some(slot) = column.get_mut(index as usize) {
+                *slot = value;
+            }
+        }
     }
 
     /// Read one vector attribute on one point.
@@ -70,6 +94,7 @@ impl Attributes {
     /// Drop a named float, vector or array attribute.
     pub fn remove(&mut self, name: &str) {
         self.floats.remove(name);
+        self.ints.remove(name);
         self.vectors.remove(name);
         self.arrays.remove(name);
         self.vector_arrays.remove(name);
@@ -168,6 +193,8 @@ impl Attributes {
         }
         if let Some(column) = self.floats.get(from) {
             self.floats.insert(to.to_string(), column.clone());
+        } else if let Some(column) = self.ints.get(from) {
+            self.ints.insert(to.to_string(), column.clone());
         } else if let Some(column) = self.vectors.get(from) {
             self.vectors.insert(to.to_string(), column.clone());
         } else if let Some(column) = self.arrays.get(from) {
@@ -195,6 +222,9 @@ impl Attributes {
         if let Some(column) = self.floats.remove(from) {
             self.floats.insert(to.to_string(), column);
         }
+        if let Some(column) = self.ints.remove(from) {
+            self.ints.insert(to.to_string(), column);
+        }
         if let Some(column) = self.vectors.remove(from) {
             self.vectors.insert(to.to_string(), column);
         }
@@ -215,10 +245,11 @@ impl Attributes {
         }
     }
 
-    /// Every attribute name, floats first and then vectors, for the
-    /// spreadsheet's attribute list.
+    /// Every attribute name, floats first and then integers and vectors, for
+    /// the spreadsheet's attribute list.
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.floats.keys().cloned().collect();
+        names.extend(self.ints.keys().cloned());
         names.extend(self.vectors.keys().cloned());
         names.extend(self.arrays.keys().cloned());
         names.extend(self.vector_arrays.keys().cloned());

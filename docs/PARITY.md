@@ -525,7 +525,7 @@ promoted parameter interface saved as JSON (`src/hda.rs`).
 ## 14. File formats
 
 Houdini: native bgeo/geo, USD, Alembic, FBX, OBJ, glTF, image formats and
-simulation caches. Stream: six import paths and two geometry export paths.
+simulation caches. Stream: seven import paths and three geometry export paths.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -539,7 +539,7 @@ simulation caches. Stream: six import paths and two geometry export paths.
 | Scene JSON | Houdini .hip | Stream scene JSON | Done | - |
 | PNG output | Yes | `src/png.rs` | Done | - |
 | PNG and PPM texture read | Yes | `src/render.rs` | Done | - |
-| bgeo, geo and bgeo.sc | Native Houdini geometry | None | Missing | L |
+| bgeo and gzip bgeo.sc | Native Houdini geometry | Houdini 13+ binary JSON polygon geometry read and written in `src/bgeo.rs`: mixed `Polygon_run` polygons, float/int/vector3/colour/string attributes on point, vertex, primitive and detail scopes, point and primitive groups; File SOP import, CLI `--bgeo`, MCP `stream_export bgeo`, browser Import Model and Export BGEO (`docs/BGEO.md`, `tests/bgeo.rs`). `.bgeo.sc` is gzip here (Houdini 13+ uses Blosc for `.sc`), so plain `.bgeo` is the Houdini-readable output; no `.geo` text, classic PGEOMETRY, PolySoup, curves, volumes or packed primitives; not opened in Houdini itself | Done | M |
 | Alembic | `.abc` in and out | None | Missing | L |
 | Binary USD | `.usdc` | `.usdc` crate files via `openusd`, guessed from the extension (`src/lop.rs` `read_file`/`write_flat`) | Done | - |
 | USDZ | `.usdz` | None | Missing | M |

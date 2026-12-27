@@ -81,6 +81,15 @@ fn copied_attributes(src: &Geometry, sources: &[usize]) -> Attributes {
                 .collect(),
         );
     }
+    for (name, column) in &src.attributes.ints {
+        out.ints.insert(
+            name.clone(),
+            sources
+                .iter()
+                .map(|index| column.get(*index).copied().unwrap_or(0))
+                .collect(),
+        );
+    }
     for (name, column) in &src.attributes.vectors {
         out.vectors.insert(
             name.clone(),

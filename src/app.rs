@@ -402,6 +402,29 @@ pub enum SpreadsheetMode {
     Detail,
 }
 
+fn model_import_title(name: &str) -> String {
+    let file_name = std::path::Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(name);
+    let lower = file_name.to_ascii_lowercase();
+    let stem = if lower.ends_with(".bgeo.sc") {
+        &file_name[..file_name.len() - ".bgeo.sc".len()]
+    } else {
+        std::path::Path::new(file_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(file_name)
+    };
+    let title = stem.replace(['_', '-'], " ");
+    let title = title.trim();
+    if title.is_empty() {
+        "Import".to_string()
+    } else {
+        title.to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     NewScene,
@@ -410,6 +433,7 @@ enum Action {
     Import,
     Export,
     ExportUsd,
+    ExportBgeo,
     SaveAsset,
     LoadAsset,
     Render,
@@ -450,6 +474,7 @@ enum PromptMode {
     Import,
     Export,
     ExportUsd,
+    ExportBgeo,
     SaveAsset,
     LoadAsset,
     EnvMap,
@@ -464,6 +489,7 @@ impl PromptMode {
             PromptMode::Import => "Import model",
             PromptMode::Export => "Export OBJ",
             PromptMode::ExportUsd => "Export USD stage",
+            PromptMode::ExportBgeo => "Export BGEO",
             PromptMode::SaveAsset => "Save HDA asset",
             PromptMode::LoadAsset => "Load HDA asset",
             PromptMode::EnvMap => "Load environment map",
@@ -475,6 +501,7 @@ impl PromptMode {
         match self {
             PromptMode::Export => "export.obj",
             PromptMode::ExportUsd => "export.usda",
+            PromptMode::ExportBgeo => "export.bgeo",
             PromptMode::Import => "model.glb",
             PromptMode::SaveAsset | PromptMode::LoadAsset => "asset.streamhda",
             PromptMode::EnvMap => "environment.hdr",
@@ -489,6 +516,9 @@ impl PromptMode {
             PromptMode::Export => "export.obj",
             PromptMode::ExportUsd => {
                 "export.usda · stage with a mesh or instancer, camera, lights and a preview material"
+            }
+            PromptMode::ExportBgeo => {
+                "export.bgeo or export.bgeo.sc · Houdini binary JSON polygon geometry (gzip .sc)"
             }
             PromptMode::SaveAsset | PromptMode::LoadAsset => {
                 "asset.streamhda · Subnet plus promoted parameter interface"
@@ -508,6 +538,7 @@ impl PromptMode {
             PromptMode::Import => "Import",
             PromptMode::Export => "Export",
             PromptMode::ExportUsd => "Export",
+            PromptMode::ExportBgeo => "Export",
             PromptMode::SaveAsset => "Save asset",
             PromptMode::LoadAsset => "Load asset",
             PromptMode::EnvMap => "Load map",
@@ -1478,9 +1509,18 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.prompt.open_as(PromptMode::Load);
             }
-            Action::Import => self.prompt.open_as(PromptMode::Import),
+            Action::Import => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web::pick_model_file();
+                    self.notify(ctx, "Choose a model file");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.prompt.open_as(PromptMode::Import);
+            }
             Action::Export => self.prompt.open_as(PromptMode::Export),
             Action::ExportUsd => self.prompt.open_as(PromptMode::ExportUsd),
+            Action::ExportBgeo => self.prompt.open_as(PromptMode::ExportBgeo),
             Action::SaveAsset => self.prompt.open_as(PromptMode::SaveAsset),
             Action::LoadAsset => {
                 #[cfg(target_arch = "wasm32")]
@@ -1783,6 +1823,9 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.prompt.open_as(PromptMode::Load);
             } else if i {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::pick_model_file();
+                #[cfg(not(target_arch = "wasm32"))]
                 self.prompt.open_as(PromptMode::Import);
             } else if c {
                 self.copy_selected(ctx);
@@ -2312,6 +2355,10 @@ impl App {
                 }
                 if theme::menu_item_shortcut(ui, "Export USD Stage…", "") {
                     action = Some(Action::ExportUsd);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Export BGEO…", "") {
+                    action = Some(Action::ExportBgeo);
                     ui.close();
                 }
                 if theme::menu_item_shortcut(ui, "Render Still…", "") {
@@ -3361,6 +3408,61 @@ impl App {
                     }
                 }
             }
+            PromptMode::ExportBgeo => {
+                let Some(geometry) = self.graph.evaluate() else {
+                    self.prompt.error =
+                        Some("The display operator produced no geometry".to_string());
+                    return;
+                };
+                let compress = path.to_ascii_lowercase().ends_with(".bgeo.sc");
+                let bytes = match crate::bgeo::encode(&geometry, compress) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.prompt.error = Some(error);
+                        return;
+                    }
+                };
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export.bgeo")
+                        .to_string();
+                    crate::web::download(&name, "application/octet-stream", &bytes);
+                    self.prompt.open = false;
+                    self.notify(
+                        ctx,
+                        format!(
+                            "Exported {} points as download {name} · {} bytes BGEO",
+                            geometry.point_count(),
+                            bytes.len()
+                        ),
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Some(parent) = std::path::Path::new(&path).parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&path, &bytes) {
+                        Ok(()) => {
+                            self.prompt.open = false;
+                            self.notify(
+                                ctx,
+                                format!(
+                                    "Exported {} points to {path} · {} bytes BGEO",
+                                    geometry.point_count(),
+                                    bytes.len()
+                                ),
+                            );
+                        }
+                        Err(error) => self.prompt.error = Some(error.to_string()),
+                    }
+                }
+            }
             PromptMode::SaveAsset => {
                 let Some(id) = self.selected else {
                     self.prompt.error = Some("Select a Subnet to save as an asset".to_string());
@@ -3556,24 +3658,52 @@ impl App {
         if path.is_empty() {
             return Err("A file path is required".to_string());
         }
-        let Some(format) = crate::import::Format::from_path(path) else {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(path)
+            .to_string();
+        let title = model_import_title(&name);
+        self.import_model_as(ctx, path, &name, &title)
+    }
+
+    /// Import a model picked in the browser. The reference is an inline data
+    /// URI and `display_name` is the original file name with its extension.
+    fn import_model_reference(
+        &mut self,
+        ctx: &egui::Context,
+        display_name: &str,
+        reference: &str,
+    ) -> Result<(String, usize), String> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return Err("the model file is empty".to_string());
+        }
+        let name = display_name.trim();
+        let name = if name.is_empty() {
+            "model.bgeo.sc"
+        } else {
+            name
+        };
+        let title = model_import_title(name);
+        self.import_model_as(ctx, reference, name, &title)
+    }
+
+    fn import_model_as(
+        &mut self,
+        ctx: &egui::Context,
+        reference: &str,
+        display_name: &str,
+        title: &str,
+    ) -> Result<(String, usize), String> {
+        let inline = reference.starts_with("data:");
+        let format_source = if inline { display_name } else { reference };
+        let Some(format) = crate::import::Format::from_path(format_source) else {
             return Err(format!(
                 "unsupported model format · use {}",
                 crate::import::FORMAT_HINT
             ));
         };
-        let file = std::path::Path::new(path);
-        let name = file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(path)
-            .to_string();
-        let title = file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(|stem| stem.replace(['_', '-'], " "))
-            .filter(|stem| !stem.trim().is_empty())
-            .unwrap_or_else(|| "Import".to_string());
 
         let before = self.graph.clone();
         let previous_selected = self.selected;
@@ -3581,12 +3711,12 @@ impl App {
             subnet_graph_mut(&mut self.graph, &self.subnet_path),
             &mut self.selected,
             NodeKind::File,
-            Some(&title),
+            Some(title),
         );
         {
             let graph = subnet_graph_mut(&mut self.graph, &self.subnet_path);
             if let Some(node) = graph.node_mut(id) {
-                node.params.0[0] = Value::Text(path.to_string());
+                node.params.0[0] = Value::Text(reference.to_string());
             }
             graph.touch(id);
             graph.set_display(Some(id));
@@ -3599,7 +3729,7 @@ impl App {
             .evaluate_node(id)
             .filter(|geometry| geometry.tri_count() > 0);
         let Some(geometry) = geometry else {
-            let error = nodes::file_status(path)
+            let error = nodes::file_status(reference)
                 .unwrap_or_else(|| "no drawable triangles in the file".to_string());
             self.graph = before;
             self.selected = previous_selected;
@@ -3608,18 +3738,18 @@ impl App {
 
         // The caller owns the undo entry: drag-and-drop records one snapshot
         // for the whole frame, and the prompt records on success only.
-        nodes::remember_file_ok(path);
+        nodes::remember_file_ok(reference);
         self.free_camera();
         self.viewport.camera.frame(&geometry);
         self.notify(
             ctx,
             format!(
-                "Imported {name} · {} · {} points",
+                "Imported {display_name} · {} · {} points",
                 format.label(),
                 geometry.point_count()
             ),
         );
-        Ok((name, geometry.point_count()))
+        Ok((display_name.to_string(), geometry.point_count()))
     }
 
     /// Handle files dropped anywhere on the window, the fastest way to bring a
@@ -4595,6 +4725,16 @@ impl eframe::App for App {
                             self.notify(&ctx, format!("Could not open {name}: {error}"));
                         }
                     }
+                    crate::web::PickedFile::Model => {
+                        let before = self.graph.clone();
+                        let previous_selected = self.selected;
+                        match self.import_model_reference(&ctx, &name, &text) {
+                            Ok(_) => self.record(before, previous_selected, self.timeline),
+                            Err(error) => {
+                                self.notify(&ctx, format!("Could not import {name}: {error}"))
+                            }
+                        }
+                    }
                     crate::web::PickedFile::Scene => {
                         if let Err(error) = self.apply_scene_text(&ctx, &name, &text) {
                             self.notify(&ctx, format!("Could not open {name}: {error}"));
@@ -4849,6 +4989,7 @@ impl App {
                 | "camera-effects"
                 | "lights"
                 | "env-light"
+                | "bgeo"
         ) {
             return None;
         }
@@ -6922,6 +7063,23 @@ impl App {
                 app.selected = Some(light);
                 None
             }
+            "bgeo" => {
+                // A mixed quad and triangle mesh imported from a .bgeo file by
+                // the File SOP. The selected node shows the file path and the
+                // spreadsheet shows the imported point attributes and groups.
+                let file = docs_add(&mut app.graph, "bgeo_import", NodeKind::File, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    file,
+                    0,
+                    Value::Text("docs/shots/bgeo/scene.bgeo".to_string()),
+                );
+                app.graph.set_display(Some(file));
+                app.selected = Some(file);
+                app.network.fit = true;
+                app.spreadsheet_mode = SpreadsheetMode::Points;
+                Some(Pane::GeometrySpreadsheet)
+            }
             "camera-effects" => {
                 // Two balls at different depths with the Camera node selected,
                 // so the Parameters pane shows Focus distance and F-stop.
@@ -7344,6 +7502,7 @@ impl App {
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
+            || name == "bgeo"
             || Self::pane_from_shot(name).is_some()
     }
 }

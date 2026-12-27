@@ -1640,6 +1640,24 @@ fn file_cache() -> &'static Mutex<HashMap<String, (SystemTime, Option<String>)>>
 }
 
 pub fn file_status(path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.starts_with("data:") {
+        let cache = file_cache();
+        if let Ok(cache) = cache.lock()
+            && let Some((_, status)) = cache.get(path)
+        {
+            return status.clone();
+        }
+        let status = match crate::import::load_path(path) {
+            Ok(geometry) if !geometry.is_empty() && geometry.tri_count() > 0 => None,
+            Ok(_) => Some("no drawable triangles in the file".to_string()),
+            Err(error) => Some(error),
+        };
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(path.to_string(), (SystemTime::UNIX_EPOCH, status.clone()));
+        }
+        return status;
+    }
     let modified = match std::fs::metadata(path) {
         Ok(metadata) => metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         Err(_) => return Some("file not found · check the path".to_string()),
@@ -1666,6 +1684,13 @@ pub fn file_status(path: &str) -> Option<String> {
 /// Record a path that an import just evaluated successfully, so the parameter
 /// pane does not parse the same large asset a second time on its first frame.
 pub fn remember_file_ok(path: &str) {
+    let path = path.trim();
+    if path.starts_with("data:") {
+        if let Ok(mut cache) = file_cache().lock() {
+            cache.insert(path.to_string(), (SystemTime::UNIX_EPOCH, None));
+        }
+        return;
+    }
     let Ok(metadata) = std::fs::metadata(path) else {
         return;
     };

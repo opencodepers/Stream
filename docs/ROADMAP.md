@@ -29,7 +29,7 @@ percentage is re-measured when it lands, not promised in advance.
 | VEX/VOPs/Python/hscript | a VEX interpreter (types, structs, control flow, functions, strings, dictionaries, 72 built-ins, geometry queries and creation, four run modes), a Python SOP, Python parameter expressions, hython with HOM, startup scripts and Python parameter expressions; no VOP networks or hscript | 17 of 23 audit rows are Done |
 | Shading, materials, textures | a 17 node shading graph, VEX Surface and bounded VEX Displacement, VEX Light and VEX Shadow on scene lights, per-vertex `Cd` and `pscale`, one image texture in the still renderer; no texture files in a shader, MaterialX or VOP shader network | ~30% |
 | Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG output, HDR `.hdr`/`.exr` environment lights with luminance importance sampling and MIS in the path tracer, and 16 bounces; no shader graph or render farm | ~48% |
-| File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD meshes in; OBJ and ASCII USD out; scene JSON | ~7% |
+| File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD and `.bgeo`/gzip `.bgeo.sc` polygon meshes in; OBJ, ASCII USD and `.bgeo`/gzip `.bgeo.sc` out; scene JSON | ~8% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
 | HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; no asset manager or Houdini Engine | ~45% |

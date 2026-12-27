@@ -16,6 +16,10 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 Builds geometry. Generators (box, sphere, grid, torus, tube, cone, circle, line, font, platonic) feed modifiers (transform, mountain, noise, twist, bend, taper, color, normal, subdivide, smooth, mirror) and combiners (merge, copy to points, boolean, fuse, peak, carve). Geometry is points, primitives and attributes, exported as OBJ or saved as JSON.
 
+Houdini geometry files: the File SOP imports `.bgeo` (binary JSON, Houdini 13 and later) and gzip `.bgeo.sc` polygon geometry with mixed polygon sizes, float/int/vector3/colour/string attributes on points, vertices, primitives and detail, and point and primitive groups. File → Import Model, Ctrl+I and drag-and-drop accept `.bgeo` and `.bgeo.sc`, and the browser picker keeps the picked bytes as an inline reference. File → Export BGEO…, `stream export --bgeo` and MCP `stream_export bgeo` write plain `.bgeo` or gzip `.bgeo.sc`. In Stream `.bgeo.sc` is gzip (Houdini 13+ uses Blosc for `.sc`), so use plain `.bgeo` to open a file in Houdini; Houdini was not installed to test against. See [docs/BGEO.md](docs/BGEO.md).
+
+![BGEO: a mixed quad and triangle mesh imported from a .bgeo file into the File SOP, with its points listed in the spreadsheet](docs/shots/bgeo/bgeo-1440x900.png)
+
 Terrain nodes build and erode heightfields: Heightfield Noise (Perlin, Simplex, Worley), Heightfield Pattern (cone, ridge, island falloff, ramp), Heightfield Blur, Heightfield Adjust, Mask by Slope, Mask by Height, Mask by Curvature, Hydraulic Erosion, Thermal Erosion, Slump, Heightfield to Mesh and Scatter on Heightfield. Scatter feeds Copy to Points to place trees on flat ground and rocks on steep slopes.
 
 Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind build position-based cloth with pin sets, wind with simple noise, and collision against a ground plane and a sphere. Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface build an SPH fluid with a box container, viscosity, surface tension and an isosurface mesh. Both solvers are deterministic for a seed, follow the frame range, and write and resume per-frame cache files for playback.
@@ -156,8 +160,8 @@ Cannot do: PDG Python, a farm scheduler, feedback loops, retries or distributed 
 
 ## What it does today
 
-- 319 parity audit rows, 180 Done, 129 Missing and 10 Partial.
-- 1,219 tests passing, 1 ignored.
+- 319 parity audit rows, 181 Done, 128 Missing and 10 Partial.
+- 1,229 tests passing, 1 ignored.
 - 21 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
@@ -219,11 +223,13 @@ Cook the display node and print point and primitive counts:
 stream cook scene.json --frame 24
 ```
 
-Export as OBJ or USDA:
+Export as OBJ, USDA or bgeo:
 
 ```sh
 stream export scene.json --frame 24 --obj out.obj
 stream export scene.json --frame 24 --usda out.usda
+stream export scene.json --frame 24 --bgeo out.bgeo
+stream export scene.json --frame 24 --bgeo out.bgeo.sc
 ```
 
 Set a parameter (add `--save` to write the file back):

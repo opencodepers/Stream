@@ -15,6 +15,7 @@
 mod anim;
 mod app;
 mod attributes;
+mod bgeo;
 mod cache;
 mod chop;
 #[cfg(test)]
@@ -2953,6 +2954,7 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     let mut obj = None;
     let mut usda = None;
     let mut gltf = None;
+    let mut bgeo = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -2974,6 +2976,10 @@ fn cli_export(args: &[String]) -> Result<(), String> {
                 gltf = args.get(index + 1).cloned();
                 index += 2;
             }
+            "--bgeo" => {
+                bgeo = args.get(index + 1).cloned();
+                index += 2;
+            }
             _ => {
                 if file.is_none() {
                     file = Some(std::path::PathBuf::from(&args[index]));
@@ -2983,8 +2989,8 @@ fn cli_export(args: &[String]) -> Result<(), String> {
         }
     }
     let file = file.ok_or_else(|| "export: missing scene file".to_string())?;
-    if obj.is_none() && usda.is_none() && gltf.is_none() {
-        return Err("export: need --obj, --usda or --gltf".to_string());
+    if obj.is_none() && usda.is_none() && gltf.is_none() && bgeo.is_none() {
+        return Err("export: need --obj, --usda, --gltf or --bgeo".to_string());
     }
     let text = std::fs::read_to_string(&file)
         .map_err(|error| format!("export: could not read {}: {error}", file.display()))?;
@@ -3028,6 +3034,14 @@ fn cli_export(args: &[String]) -> Result<(), String> {
             .map_err(|error| format!("export: {error}"))?;
         write_gltf_file(std::path::Path::new(path), &geometry, material.as_ref())?;
         println!("wrote {path}");
+    }
+    if let Some(path) = &bgeo {
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
+        let path = std::path::Path::new(path);
+        crate::bgeo::write_path(path, &geometry).map_err(|error| format!("export: {error}"))?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }
@@ -4597,7 +4611,7 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_set_parm","description":"Set a parameter on a node. Choice parameters accept a label or index.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
         {"name":"stream_light_link","description":"Set the node-pattern light linker on a Light or ObjLight: Include and Exclude are comma-separated name patterns (* and ? wildcards), exclude wins, empty include means every object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"include":{"type":"string"},"exclude":{"type":"string"}},"required":["node"]}},
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
-        {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
+        {"name":"stream_export","description":"Export the display geometry (obj, usda, gltf, glb, bgeo, bgeo.sc).","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
@@ -5137,6 +5151,25 @@ fn run_mcp() -> Result<(), String> {
                                     }
                                 } else {
                                     ("no file path".to_string(), true)
+                                }
+                            } else if format == "bgeo" || format == "bgeo.sc" {
+                                match graph.evaluate() {
+                                    Some(geometry) => {
+                                        let path_compressed = crate::bgeo::path_is_compressed(
+                                            std::path::Path::new(path),
+                                        );
+                                        let compress = format == "bgeo.sc" || path_compressed;
+                                        match crate::bgeo::encode(&geometry, compress) {
+                                            Ok(bytes) => match std::fs::write(path, bytes) {
+                                                Ok(()) => (format!("wrote {path}"), false),
+                                                Err(error) => {
+                                                    (format!("write failed: {error}"), true)
+                                                }
+                                            },
+                                            Err(error) => (format!("export failed: {error}"), true),
+                                        }
+                                    }
+                                    None => ("cook failed".to_string(), true),
                                 }
                             } else if format == "gltf" || format == "glb" {
                                 match graph.evaluate() {

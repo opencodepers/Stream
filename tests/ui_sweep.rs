@@ -31,6 +31,8 @@ mod anim;
 mod app;
 #[path = "../src/attributes.rs"]
 mod attributes;
+#[path = "../src/bgeo.rs"]
+mod bgeo;
 #[path = "../src/cache.rs"]
 mod cache;
 #[path = "../src/chop.rs"]
