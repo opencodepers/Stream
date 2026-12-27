@@ -32,6 +32,7 @@ mod dop_scenarios;
 mod envmap;
 mod expr;
 mod exr;
+mod farm;
 mod fem;
 #[cfg(test)]
 mod fem_scenarios;
@@ -133,6 +134,26 @@ fn main() -> eframe::Result<()> {
         }
         if command == "hscript" {
             match cli_hscript(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if command == "farm" {
+            match cli_farm(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if command == "worker" {
+            match cli_worker(&args[1..]) {
                 Ok(0) => return Ok(()),
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
@@ -517,6 +538,25 @@ fn main() -> eframe::Result<()> {
                 println!(
                     "  panels check <file>     load one Python panel script and report errors"
                 );
+                println!(
+                    "  farm serve [--port N] [--bind ADDR]  run the local render farm HTTP JSON server"
+                );
+                println!(
+                    "  farm submit <scene.json> [--frames A-B[:step]] [--chunk-size N] [--priority N]"
+                );
+                println!(
+                    "              [--depends ID,ID] [--output PATTERN] [--width N] [--height N] [--samples N]"
+                );
+                println!(
+                    "              [--server HOST:PORT]  submit a render job to the farm queue"
+                );
+                println!(
+                    "  farm list | status <id> | pause <id> | resume <id> | cancel <id> | retry <id>"
+                );
+                println!(
+                    "  worker --server HOST:PORT [--name NAME] [--once] [--max-chunks N] [--idle-exit-ms MS]"
+                );
+                println!("              [--poll-ms MS]  run a render farm worker");
                 return Ok(());
             }
             _ => index += 1,
@@ -4547,6 +4587,439 @@ fn cli_render(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// `stream farm ...`: talk to the local render farm HTTP JSON server.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_farm(args: &[String]) -> Result<i32, String> {
+    const USAGE: &str = "stream farm serve [--port N] [--bind ADDR]\nstream farm submit <scene.json> [--frames A-B[:step]] [--chunk-size N] [--priority N] [--depends ID,ID] [--output PATTERN] [--format png|exr|jpg] [--width N] [--height N] [--samples N] [--bounces N] [--path-trace] [--overwrite] [--server HOST:PORT]\nstream farm list [--server HOST:PORT]\nstream farm status <id> [--json] [--server HOST:PORT]\nstream farm pause|resume|cancel|retry <id> [--server HOST:PORT]";
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        println!("{USAGE}");
+        return Ok(0);
+    }
+    if args[0] == "serve" {
+        let mut port = crate::farm::DEFAULT_PORT;
+        let mut bind = "127.0.0.1".to_string();
+        let mut index = 1;
+        while index < args.len() {
+            match args[index].as_str() {
+                "--port" | "-p" => {
+                    let value = args
+                        .get(index + 1)
+                        .ok_or_else(|| "farm serve: --port needs a value".to_string())?;
+                    port = value
+                        .parse::<u16>()
+                        .map_err(|_| format!("farm serve: bad port {value:?}"))?;
+                    index += 2;
+                }
+                "--bind" => {
+                    bind = args
+                        .get(index + 1)
+                        .cloned()
+                        .ok_or_else(|| "farm serve: --bind needs an address".to_string())?;
+                    index += 2;
+                }
+                "-h" | "--help" => {
+                    println!("stream farm serve [--port N] [--bind ADDR]");
+                    return Ok(0);
+                }
+                other => return Err(format!("farm serve: unknown option '{other}'")),
+            }
+        }
+        crate::farm::serve(&bind, port, |address| {
+            println!("farm server listening on {address}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        })?;
+        return Ok(0);
+    }
+    // Pull --server out so it works before or after the subcommand.
+    let mut server = crate::farm::DEFAULT_SERVER.to_string();
+    let mut rest: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--server" {
+            server = args
+                .get(index + 1)
+                .cloned()
+                .ok_or_else(|| "farm: --server needs host:port".to_string())?;
+            index += 2;
+        } else {
+            rest.push(args[index].clone());
+            index += 1;
+        }
+    }
+    let Some(command) = rest.first().cloned() else {
+        return Err(USAGE.to_string());
+    };
+    let next_value = |index: usize, flag: &str| -> Result<String, String> {
+        rest.get(index + 1)
+            .cloned()
+            .ok_or_else(|| format!("farm {command}: {flag} needs a value"))
+    };
+    match command.as_str() {
+        "submit" => {
+            let mut scene: Option<std::path::PathBuf> = None;
+            let mut name: Option<String> = None;
+            let mut start = 1i32;
+            let mut end = 1i32;
+            let mut step = 1i32;
+            let mut chunk_size = 1i32;
+            let mut priority = 0i32;
+            let mut depends_on: Vec<u64> = Vec::new();
+            let mut output: Option<String> = None;
+            let mut format: Option<String> = None;
+            let mut width: Option<u32> = None;
+            let mut height: Option<u32> = None;
+            let mut samples: Option<u32> = None;
+            let mut bounces: Option<u32> = None;
+            let mut path_trace = false;
+            let mut overwrite = false;
+            let mut exr_half = true;
+            let mut aovs: Vec<String> = Vec::new();
+            let mut aov_layers = true;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--name" => {
+                        name = Some(next_value(i, "--name")?);
+                        i += 2;
+                    }
+                    "--frames" => {
+                        let (s, e, st) = crate::farm::parse_frames(&next_value(i, "--frames")?)?;
+                        start = s;
+                        end = e;
+                        step = st;
+                        i += 2;
+                    }
+                    "--start" => {
+                        start = next_value(i, "--start")?
+                            .parse()
+                            .map_err(|_| "farm submit: bad --start".to_string())?;
+                        i += 2;
+                    }
+                    "--end" => {
+                        end = next_value(i, "--end")?
+                            .parse()
+                            .map_err(|_| "farm submit: bad --end".to_string())?;
+                        i += 2;
+                    }
+                    "--step" => {
+                        step = next_value(i, "--step")?
+                            .parse::<i32>()
+                            .map_err(|_| "farm submit: bad --step".to_string())?
+                            .max(1);
+                        i += 2;
+                    }
+                    "--chunk-size" | "--chunk" => {
+                        chunk_size = next_value(i, "--chunk-size")?
+                            .parse::<i32>()
+                            .map_err(|_| "farm submit: bad --chunk-size".to_string())?
+                            .max(1);
+                        i += 2;
+                    }
+                    "--priority" | "-p" => {
+                        priority = next_value(i, "--priority")?
+                            .parse::<i32>()
+                            .map_err(|_| "farm submit: bad --priority".to_string())?;
+                        i += 2;
+                    }
+                    "--depends" | "--depends-on" => {
+                        for part in next_value(i, "--depends")?.split([',', ' ']) {
+                            let part = part.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            let id = part
+                                .parse::<u64>()
+                                .map_err(|_| format!("farm submit: bad dependency id '{part}'"))?;
+                            if !depends_on.contains(&id) {
+                                depends_on.push(id);
+                            }
+                        }
+                        i += 2;
+                    }
+                    "--output" | "-o" => {
+                        output = Some(next_value(i, "--output")?);
+                        i += 2;
+                    }
+                    "--format" => {
+                        format = Some(next_value(i, "--format")?);
+                        i += 2;
+                    }
+                    "--width" => {
+                        width = Some(
+                            next_value(i, "--width")?
+                                .parse::<u32>()
+                                .map_err(|_| "farm submit: bad --width".to_string())?,
+                        );
+                        i += 2;
+                    }
+                    "--height" => {
+                        height = Some(
+                            next_value(i, "--height")?
+                                .parse::<u32>()
+                                .map_err(|_| "farm submit: bad --height".to_string())?,
+                        );
+                        i += 2;
+                    }
+                    "--samples" => {
+                        samples = Some(
+                            next_value(i, "--samples")?
+                                .parse::<u32>()
+                                .map_err(|_| "farm submit: bad --samples".to_string())?,
+                        );
+                        i += 2;
+                    }
+                    "--bounces" => {
+                        bounces = Some(
+                            next_value(i, "--bounces")?
+                                .parse::<u32>()
+                                .map_err(|_| "farm submit: bad --bounces".to_string())?,
+                        );
+                        i += 2;
+                    }
+                    "--path-trace" | "--trace" => {
+                        path_trace = true;
+                        i += 1;
+                    }
+                    "--overwrite" => {
+                        overwrite = true;
+                        i += 1;
+                    }
+                    "--exr-half" | "--half" => {
+                        exr_half = true;
+                        i += 1;
+                    }
+                    "--float" => {
+                        exr_half = false;
+                        i += 1;
+                    }
+                    "--aov" => {
+                        for part in next_value(i, "--aov")?.split(',') {
+                            let part = part.trim();
+                            if !part.is_empty() {
+                                aovs.push(part.to_ascii_lowercase());
+                            }
+                        }
+                        i += 2;
+                    }
+                    "--aov-files" => {
+                        aov_layers = false;
+                        i += 1;
+                    }
+                    "--aov-layers" => {
+                        aov_layers = true;
+                        i += 1;
+                    }
+                    "-h" | "--help" => {
+                        println!("{USAGE}");
+                        return Ok(0);
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(format!("farm submit: unknown option '{other}'"));
+                    }
+                    other => {
+                        if scene.is_none() {
+                            scene = Some(std::path::PathBuf::from(other));
+                        } else {
+                            return Err(format!("farm submit: unexpected argument '{other}'"));
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let scene = scene.ok_or_else(|| "farm submit: need a scene.json path".to_string())?;
+            let scene_text = std::fs::read_to_string(&scene).map_err(|error| {
+                format!("farm submit: could not read {}: {error}", scene.display())
+            })?;
+            let mut request = crate::farm::JobRequest::new(scene_text);
+            request.name = name.unwrap_or_else(|| {
+                scene
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("job")
+                    .to_string()
+            });
+            request.start = start;
+            request.end = end;
+            request.step = step;
+            request.chunk_size = chunk_size;
+            request.priority = priority;
+            request.depends_on = depends_on;
+            if let Some(output) = output {
+                request.output = output;
+            }
+            if let Some(format) = format {
+                request.format = format;
+            } else {
+                request.format.clear();
+            }
+            if let Some(width) = width {
+                request.width = width;
+            }
+            if let Some(height) = height {
+                request.height = height;
+            }
+            if let Some(samples) = samples {
+                request.samples = samples;
+            }
+            if let Some(bounces) = bounces {
+                request.bounces = bounces;
+            }
+            request.path_trace = path_trace;
+            request.overwrite = overwrite;
+            request.exr_half = exr_half;
+            request.aovs = aovs;
+            request.aov_layers = aov_layers;
+            let detail = crate::farm::client_submit(&server, &request)?;
+            println!(
+                "job {} submitted: {} · {} chunk(s) · priority {} · frames {}-{} step {} · {}x{} · {} samples",
+                detail.job.id,
+                detail.job.state.label(),
+                detail.job.chunks_total,
+                detail.job.priority,
+                detail.job.start,
+                detail.job.end,
+                detail.job.step,
+                detail.job.width,
+                detail.job.height,
+                detail.job.samples
+            );
+            Ok(0)
+        }
+        "list" => {
+            let json = rest.iter().any(|arg| arg == "--json");
+            let snapshot = crate::farm::client_snapshot(&server)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&snapshot).map_err(|error| error.to_string())?
+                );
+            } else if snapshot.jobs.is_empty() {
+                println!("queue is empty");
+            } else {
+                for job in &snapshot.jobs {
+                    println!("{}", crate::farm::job_line(job));
+                }
+            }
+            Ok(0)
+        }
+        "status" => {
+            let json = rest.iter().any(|arg| arg == "--json");
+            let id = rest
+                .iter()
+                .skip(1)
+                .find(|arg| !arg.starts_with('-'))
+                .ok_or_else(|| "farm status: need a job id".to_string())?
+                .parse::<u64>()
+                .map_err(|_| "farm status: job id must be a number".to_string())?;
+            let detail = crate::farm::client_job(&server, id)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&detail).map_err(|error| error.to_string())?
+                );
+            } else {
+                print!("{}", crate::farm::job_status_text(&detail));
+            }
+            Ok(0)
+        }
+        "pause" | "resume" | "cancel" | "retry" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| format!("farm {command}: need a job id"))?
+                .parse::<u64>()
+                .map_err(|_| format!("farm {command}: job id must be a number"))?;
+            let detail = crate::farm::client_action(&server, id, &command)?;
+            println!(
+                "job {} {}: {} · {}/{} chunks done",
+                id,
+                command,
+                detail.job.state.label(),
+                detail.job.chunks_done,
+                detail.job.chunks_total
+            );
+            Ok(0)
+        }
+        other => Err(format!("farm: unknown command '{other}'\n{USAGE}")),
+    }
+}
+
+/// `stream worker --server host:port`: claim and render farm chunks.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_worker(args: &[String]) -> Result<i32, String> {
+    let mut options = crate::farm::WorkerOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--server" | "-s" => {
+                options.server = args
+                    .get(index + 1)
+                    .cloned()
+                    .ok_or_else(|| "worker: --server needs host:port".to_string())?;
+                index += 2;
+            }
+            "--name" | "-n" => {
+                options.name = args
+                    .get(index + 1)
+                    .cloned()
+                    .ok_or_else(|| "worker: --name needs a value".to_string())?;
+                index += 2;
+            }
+            "--max-chunks" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "worker: --max-chunks needs a number".to_string())?;
+                options.max_chunks = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("worker: bad --max-chunks {value:?}"))?;
+                index += 2;
+            }
+            "--once" => {
+                options.max_chunks = 1;
+                index += 1;
+            }
+            "--idle-exit-ms" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "worker: --idle-exit-ms needs milliseconds".to_string())?;
+                options.idle_exit_ms = value
+                    .parse::<u64>()
+                    .map_err(|_| format!("worker: bad --idle-exit-ms {value:?}"))?;
+                index += 2;
+            }
+            "--poll-ms" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "worker: --poll-ms needs milliseconds".to_string())?;
+                options.poll_ms = value
+                    .parse::<u64>()
+                    .map_err(|_| format!("worker: bad --poll-ms {value:?}"))?;
+                index += 2;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "stream worker --server HOST:PORT [--name NAME] [--once] [--max-chunks N] [--idle-exit-ms MS] [--poll-ms MS]"
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("worker: unknown option '{other}'")),
+        }
+    }
+    let summary = crate::farm::run_worker(&options)?;
+    println!(
+        "worker {}: {} chunk(s) done, {} failed{}",
+        summary.name,
+        summary.chunks_done,
+        summary.chunks_failed,
+        if summary.idle_exit {
+            " · idle exit"
+        } else {
+            ""
+        }
+    );
+    Ok(0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn cli_shot(args: &[String]) -> Result<(), String> {
     let mut file = None;
     let mut frame = 1.0f32;
@@ -4614,6 +5087,13 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_export","description":"Export the display geometry (obj, usda, gltf, glb, bgeo, bgeo.sc).","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
+        {"name":"stream_farm_submit","description":"Submit a render job to the local render farm HTTP JSON server. scene is a path to a scene JSON file; frames uses A-B[:step].","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"frames":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"step":{"type":"integer"},"chunk_size":{"type":"integer"},"priority":{"type":"integer"},"depends_on":{"type":["array","string"],"items":{"type":"integer"}},"output":{"type":"string"},"format":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"samples":{"type":"integer"},"bounces":{"type":"integer"},"path_trace":{"type":"boolean"},"overwrite":{"type":"boolean"}},"required":["scene"]}},
+        {"name":"stream_farm_list","description":"List the farm queue jobs with state, priority, chunk progress and name.","inputSchema":{"type":"object","properties":{"server":{"type":"string"}}}},
+        {"name":"stream_farm_status","description":"Show one farm job with its chunks, workers, attempts, files and errors.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"integer"}},"required":["id"]}},
+        {"name":"stream_farm_pause","description":"Pause a farm job so no new chunks start.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"integer"}},"required":["id"]}},
+        {"name":"stream_farm_resume","description":"Resume a paused farm job.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"integer"}},"required":["id"]}},
+        {"name":"stream_farm_cancel","description":"Cancel a farm job and its pending chunks.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"integer"}},"required":["id"]}},
+        {"name":"stream_farm_retry","description":"Retry a failed or cancelled farm job, reopening its failed and cancelled chunks.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"id":{"type":"integer"}},"required":["id"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_chop_list","description":"List the channels of a CHOP Network with sample count, range and current value.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_eval","description":"Evaluate CHOP Network channels at a frame.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]},"channel":{"type":"string"}}}},
@@ -5685,6 +6165,183 @@ fn run_mcp() -> Result<(), String> {
                             }
                         } else {
                             ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_farm_submit" => {
+                        let server = arguments
+                            .get("server")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or(crate::farm::DEFAULT_SERVER)
+                            .to_string();
+                        let result = (|| -> Result<String, String> {
+                            let scene_path = arguments
+                                .get("scene")
+                                .and_then(|value| value.as_str())
+                                .ok_or_else(|| "scene path is required".to_string())?;
+                            let scene_text = std::fs::read_to_string(scene_path)
+                                .map_err(|error| format!("could not read {scene_path}: {error}"))?;
+                            let mut request = crate::farm::JobRequest::new(scene_text);
+                            if let Some(name) =
+                                arguments.get("name").and_then(|value| value.as_str())
+                            {
+                                request.name = name.to_string();
+                            }
+                            if let Some(frames) =
+                                arguments.get("frames").and_then(|value| value.as_str())
+                            {
+                                let (start, end, step) = crate::farm::parse_frames(frames)?;
+                                request.start = start;
+                                request.end = end;
+                                request.step = step;
+                            }
+                            if let Some(value) =
+                                arguments.get("start").and_then(|value| value.as_i64())
+                            {
+                                request.start = value as i32;
+                            }
+                            if let Some(value) =
+                                arguments.get("end").and_then(|value| value.as_i64())
+                            {
+                                request.end = value as i32;
+                            }
+                            if let Some(value) =
+                                arguments.get("step").and_then(|value| value.as_i64())
+                            {
+                                request.step = (value as i32).max(1);
+                            }
+                            if let Some(value) =
+                                arguments.get("chunk_size").and_then(|value| value.as_i64())
+                            {
+                                request.chunk_size = (value as i32).max(1);
+                            }
+                            if let Some(value) =
+                                arguments.get("priority").and_then(|value| value.as_i64())
+                            {
+                                request.priority = value as i32;
+                            }
+                            match arguments.get("depends_on") {
+                                Some(serde_json::Value::Array(items)) => {
+                                    for item in items {
+                                        if let Some(id) = item.as_u64() {
+                                            request.depends_on.push(id);
+                                        } else if let Some(id) = item
+                                            .as_str()
+                                            .and_then(|text| text.trim().parse::<u64>().ok())
+                                        {
+                                            request.depends_on.push(id);
+                                        }
+                                    }
+                                }
+                                Some(serde_json::Value::String(text)) => {
+                                    for part in text.split([',', ' ']) {
+                                        let part = part.trim();
+                                        if part.is_empty() {
+                                            continue;
+                                        }
+                                        let id = part
+                                            .parse::<u64>()
+                                            .map_err(|_| format!("bad dependency id '{part}'"))?;
+                                        request.depends_on.push(id);
+                                    }
+                                }
+                                Some(serde_json::Value::Number(number)) => {
+                                    if let Some(id) = number.as_u64() {
+                                        request.depends_on.push(id);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if let Some(output) =
+                                arguments.get("output").and_then(|value| value.as_str())
+                            {
+                                request.output = output.to_string();
+                            }
+                            if let Some(format) =
+                                arguments.get("format").and_then(|value| value.as_str())
+                            {
+                                request.format = format.to_string();
+                            } else if arguments.get("output").is_some() {
+                                request.format.clear();
+                            }
+                            if let Some(value) =
+                                arguments.get("width").and_then(|value| value.as_u64())
+                            {
+                                request.width = value as u32;
+                            }
+                            if let Some(value) =
+                                arguments.get("height").and_then(|value| value.as_u64())
+                            {
+                                request.height = value as u32;
+                            }
+                            if let Some(value) =
+                                arguments.get("samples").and_then(|value| value.as_u64())
+                            {
+                                request.samples = value as u32;
+                            }
+                            if let Some(value) =
+                                arguments.get("bounces").and_then(|value| value.as_u64())
+                            {
+                                request.bounces = value as u32;
+                            }
+                            if let Some(value) = arguments
+                                .get("path_trace")
+                                .and_then(|value| value.as_bool())
+                            {
+                                request.path_trace = value;
+                            }
+                            if let Some(value) =
+                                arguments.get("overwrite").and_then(|value| value.as_bool())
+                            {
+                                request.overwrite = value;
+                            }
+                            let detail = crate::farm::client_submit(&server, &request)?;
+                            serde_json::to_string_pretty(&detail).map_err(|error| error.to_string())
+                        })();
+                        match result {
+                            Ok(text) => (text, false),
+                            Err(error) => (error, true),
+                        }
+                    }
+                    "stream_farm_list" => {
+                        let server = arguments
+                            .get("server")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or(crate::farm::DEFAULT_SERVER);
+                        match crate::farm::client_snapshot(server).and_then(|snapshot| {
+                            serde_json::to_string_pretty(&snapshot)
+                                .map_err(|error| error.to_string())
+                        }) {
+                            Ok(text) => (text, false),
+                            Err(error) => (error, true),
+                        }
+                    }
+                    "stream_farm_status" | "stream_farm_pause" | "stream_farm_resume"
+                    | "stream_farm_cancel" | "stream_farm_retry" => {
+                        let server = arguments
+                            .get("server")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or(crate::farm::DEFAULT_SERVER);
+                        let id = arguments.get("id").and_then(|value| {
+                            value.as_u64().or_else(|| {
+                                value
+                                    .as_str()
+                                    .and_then(|text| text.trim().parse::<u64>().ok())
+                            })
+                        });
+                        let result = match (tool_name, id) {
+                            (_, None) => Err("id is required".to_string()),
+                            ("stream_farm_status", Some(id)) => crate::farm::client_job(server, id),
+                            (_, Some(id)) => crate::farm::client_action(
+                                server,
+                                id,
+                                tool_name.trim_start_matches("stream_farm_"),
+                            ),
+                        };
+                        match result.and_then(|detail| {
+                            serde_json::to_string_pretty(&detail).map_err(|error| error.to_string())
+                        }) {
+                            Ok(text) => (text, false),
+                            Err(error) => (error, true),
                         }
                     }
                     "stream_list_node_types" => (

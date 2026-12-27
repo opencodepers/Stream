@@ -62,6 +62,8 @@ mod envmap;
 mod expr;
 #[path = "../src/exr.rs"]
 mod exr;
+#[path = "../src/farm.rs"]
+mod farm;
 #[path = "../src/fem.rs"]
 mod fem;
 #[cfg(test)]

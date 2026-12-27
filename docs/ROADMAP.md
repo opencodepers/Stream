@@ -5,9 +5,9 @@ something once it is measured against a defined feature matrix rather than a
 line count. This file is that matrix: what exists, what each milestone adds, and
 the cumulative percentage each milestone is expected to reach.
 
-[PARITY.md](PARITY.md) is now an item-by-item audit against Houdini 20.5: 277
-capabilities, 80 done and 197 missing, each with a file name or the missing
-system. There is no percentage score. The coverage values and milestone targets
+[PARITY.md](PARITY.md) is now an item-by-item audit against Houdini 20.5: 319
+capabilities, 182 done, 127 missing and 10 partial, each with a file name or the
+missing system. There is no percentage score. The coverage values and milestone targets
 below are planning estimates from 2026-12-08 and are kept only to show the
 original order.
 
@@ -28,7 +28,7 @@ percentage is re-measured when it lands, not promised in advance.
 | COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
 | VEX/VOPs/Python/hscript | a VEX interpreter (types, structs, control flow, functions, strings, dictionaries, 72 built-ins, geometry queries and creation, four run modes), a Python SOP, Python parameter expressions, hython with HOM, startup scripts and Python parameter expressions; no VOP networks or hscript | 17 of 23 audit rows are Done |
 | Shading, materials, textures | a 17 node shading graph, VEX Surface and bounded VEX Displacement, VEX Light and VEX Shadow on scene lights, per-vertex `Cd` and `pscale`, one image texture in the still renderer; no texture files in a shader, MaterialX or VOP shader network | ~30% |
-| Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG output, HDR `.hdr`/`.exr` environment lights with luminance importance sampling and MIS in the path tracer, and 16 bounces; no shader graph or render farm | ~48% |
+| Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG/EXR/JPG output, HDR `.hdr`/`.exr` environment lights with luminance importance sampling and MIS in the path tracer, and 16 bounces; local render farm queue (`stream farm serve`, `stream worker`, Queue pane); no shader graph, HQueue/Deadline/Tractor or PDG farm integration | ~48% |
 | File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD and `.bgeo`/gzip `.bgeo.sc` polygon meshes in; OBJ, ASCII USD and `.bgeo`/gzip `.bgeo.sc` out; scene JSON | ~8% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |

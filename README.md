@@ -154,15 +154,21 @@ Thin-lens depth of field uses **Focus distance**, **F-stop**, focal length and s
 
 A PDG-style work-item graph. Geometry builds SOP nodes and writes OBJ files, Render renders SOP nodes to PNG with the CPU renderer, File makes one work item per file on disk, and Wedge, Merge and Partition move attributes downstream. A local scheduler runs dependency-ready items on a worker count, reports waiting/cooking/done/failed/cached states, skips items by cook key and writes a log. Cook it headless with `stream top cook scene.json --workers 4 --cache <dir>`, or from MCP.
 
-Cannot do: PDG Python, a farm scheduler, feedback loops, retries or distributed workers.
+Cannot do: PDG Python, feedback loops, per-item priorities, retries or cascade limits. Render jobs use the local render farm below.
 
 ![TOP network: items, attributes, states and run controls](docs/shots/tops/1440x900.png)
 
+### Local render farm and Queue pane
+
+A local render farm queue with jobs, frame chunks, priorities, dependencies, pause, resume, cancel and retry. `stream farm serve --port 8765` runs an in-memory HTTP/1.1 JSON server over TCP; `stream worker --server host:port` claims chunks, renders their frames with the headless CPU renderer (PNG, EXR or JPG) and reports files or errors back. `stream farm submit`, `list`, `status`, `pause`, `resume`, `cancel` and `retry` drive the queue from the CLI, and MCP adds `stream_farm_submit`, `stream_farm_list`, `stream_farm_status`, `stream_farm_pause`, `stream_farm_resume`, `stream_farm_cancel` and `stream_farm_retry`. The **Queue** pane shows jobs and chunks with state, priority, dependencies, attempts, workers and errors, submits the current scene and sends the job actions. The browser build has a local in-browser queue with the same job and action controls, but no TCP server or workers. Jobs embed their scene JSON; the queue is in memory, has no authentication or TLS, and has no heartbeats or automatic reclaim of chunks from dead workers. See [docs/FARM.md](docs/FARM.md).
+
+![Queue pane: farm jobs with state badges, chunks, workers and queue actions](docs/shots/farm/farm-1440x900.png)
+
 ## What it does today
 
-- 319 parity audit rows, 181 Done, 128 Missing and 10 Partial.
-- 1,229 tests passing, 1 ignored.
-- 21 panes.
+- 319 parity audit rows, 182 Done, 127 Missing and 10 Partial.
+- 1,243 tests passing, 1 ignored.
+- 24 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
 - VOP canvas finish: light VOPs (colour, intensity, position, direction, shadow) and shading VOPs (Lambert, specular, Fresnel, bump, displace on surface, illum loop) compile to VEX; Texture reads a real image file and Volume Sample reads a real dense volume from a Volume SOP; undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.

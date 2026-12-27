@@ -498,7 +498,537 @@ impl PaneViewer<'_> {
             Pane::Console => self.console_pane(ui),
             Pane::Bundles => self.bundles_pane(ui),
             Pane::Render => self.render_pane(ui),
+            Pane::Queue => self.queue_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
+        }
+    }
+
+    /// Farm Queue pane: server connection, submit form, job list with state,
+    /// priority, chunks and dependencies, queue actions and the selected
+    /// job's chunk table. Desktop talks to the HTTP JSON server; the browser
+    /// build edits its in-browser local queue and says so.
+    fn queue_pane(&mut self, ui: &mut egui::Ui) {
+        let now = ui.input(|input| input.time);
+        if !crate::uishot::docs_mode() {
+            self.farm.poll_if_due(now);
+        }
+        let mut refresh = false;
+        let mut submit = false;
+        let mut action: Option<(u64, &'static str)> = None;
+        {
+            let farm = &mut *self.farm;
+            let snapshot = farm.snapshot.clone();
+            let summary = match &snapshot {
+                Some(snapshot) => {
+                    let count = |state: crate::farm::JobState| {
+                        snapshot
+                            .jobs
+                            .iter()
+                            .filter(|job| job.state == state)
+                            .count()
+                    };
+                    format!(
+                        "{} job(s) · {} running · {} done · {} failed · {} worker(s)",
+                        snapshot.jobs.len(),
+                        count(crate::farm::JobState::Running),
+                        count(crate::farm::JobState::Done),
+                        count(crate::farm::JobState::Failed),
+                        snapshot.workers.len()
+                    )
+                }
+                None => "not connected".to_string(),
+            };
+            pane_toolbar(ui, |ui| {
+                ui.label(
+                    RichText::new("Render Queue")
+                        .font(theme::medium(12.0))
+                        .color(theme::text_primary()),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Server")
+                        .font(theme::body_small())
+                        .color(theme::text_muted()),
+                );
+                ui.add(
+                    TextInput::new(&mut farm.server)
+                        .hint("127.0.0.1:8765")
+                        .width(150.0),
+                );
+                if ui.add(Button::subtle("Refresh")).clicked() {
+                    refresh = true;
+                }
+                ui.checkbox(&mut farm.auto_refresh, "Auto");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(summary)
+                            .font(theme::body_small())
+                            .color(theme::text_muted()),
+                    );
+                });
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("queue-pane-scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            theme::overline(ui, "Submit Current Scene");
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Output")
+                                        .font(theme::body_small())
+                                        .color(theme::text_secondary()),
+                                );
+                                ui.add(
+                                    TextInput::new(&mut farm.output)
+                                        .hint("renders/farm.$F4.png")
+                                        .width(220.0),
+                                );
+                                ui.label("Frames");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.start)
+                                        .speed(1.0)
+                                        .range(-100000..=100000)
+                                        .prefix("start "),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.end)
+                                        .speed(1.0)
+                                        .range(-100000..=100000)
+                                        .prefix("end "),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.step)
+                                        .speed(1.0)
+                                        .range(1..=1000)
+                                        .prefix("step "),
+                                );
+                                ui.label("Chunk");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.chunk_size)
+                                        .speed(1.0)
+                                        .range(1..=1000),
+                                );
+                                ui.label("Priority");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.priority)
+                                        .speed(1.0)
+                                        .range(-100..=100),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Depends");
+                                ui.add(
+                                    TextInput::new(&mut farm.depends)
+                                        .hint("job ids, e.g. 1, 2")
+                                        .width(130.0),
+                                );
+                                ui.label("Size");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.width)
+                                        .speed(8.0)
+                                        .range(16..=4096),
+                                );
+                                ui.label("×");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.height)
+                                        .speed(8.0)
+                                        .range(16..=4096),
+                                );
+                                ui.label("Samples");
+                                ui.add(
+                                    egui::DragValue::new(&mut farm.samples)
+                                        .speed(1.0)
+                                        .range(1..=64),
+                                );
+                                ui.add_space(8.0);
+                                if ui.add(Button::primary("Submit Scene")).clicked() {
+                                    submit = true;
+                                }
+                            });
+                            if !farm.message.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(&farm.message)
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            }
+                        });
+                    theme::divider(ui);
+                    if let Some(snapshot) = snapshot.as_ref() {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [38.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("JOB")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        [78.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("STATE")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        [62.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("PRIORITY")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        [94.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("CHUNKS")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        ),
+                                    );
+                                    ui.label(
+                                        RichText::new("NAME / DEPENDENCIES")
+                                            .font(theme::label_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                });
+                            });
+                        for job in &snapshot.jobs {
+                            let selected = farm.selected == Some(job.id);
+                            let (state_color, state_bg) = farm_state_color(job.state);
+                            let row = egui::Frame::new()
+                                .fill(if selected {
+                                    theme::accent_faint()
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .inner_margin(Margin::symmetric(12, 7))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_height(20.0);
+                                        ui.add_sized(
+                                            [38.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(format!("#{}", job.id))
+                                                    .font(theme::mono(11.5))
+                                                    .color(theme::text_primary()),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [78.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(job.state.label())
+                                                    .font(theme::label_small())
+                                                    .color(state_color)
+                                                    .background_color(state_bg),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [62.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(format!("prio {}", job.priority))
+                                                    .font(theme::body_small())
+                                                    .color(theme::text_secondary()),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [94.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{}/{} done",
+                                                    job.chunks_done, job.chunks_total
+                                                ))
+                                                .font(theme::body_small())
+                                                .color(theme::text_secondary()),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [180.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(&job.name)
+                                                    .font(theme::medium(12.0))
+                                                    .color(theme::text_primary()),
+                                            ),
+                                        );
+                                        if !job.depends_on.is_empty() {
+                                            let deps: Vec<String> = job
+                                                .depends_on
+                                                .iter()
+                                                .map(|id| format!("#{id}"))
+                                                .collect();
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "after {}",
+                                                    deps.join(", ")
+                                                ))
+                                                .font(theme::body_small())
+                                                .color(theme::text_muted()),
+                                            );
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}×{} · {} spp · {}",
+                                                    job.width,
+                                                    job.height,
+                                                    job.samples,
+                                                    job.format
+                                                ))
+                                                .font(theme::body_small())
+                                                .color(theme::text_muted()),
+                                            );
+                                        });
+                                    });
+                                });
+                            if row.response.interact(Sense::click()).clicked() {
+                                farm.selected = Some(job.id);
+                            }
+                            ui.separator();
+                        }
+                        if let Some(job) = snapshot
+                            .jobs
+                            .iter()
+                            .find(|job| Some(job.id) == farm.selected)
+                            .or_else(|| snapshot.jobs.first())
+                        {
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        theme::overline(
+                                            ui,
+                                            &format!("Job #{} · {}", job.id, job.name),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui.add(Button::subtle("Retry")).clicked() {
+                                                    action = Some((job.id, "retry"));
+                                                }
+                                                if ui.add(Button::subtle("Cancel")).clicked() {
+                                                    action = Some((job.id, "cancel"));
+                                                }
+                                                if ui.add(Button::subtle("Resume")).clicked() {
+                                                    action = Some((job.id, "resume"));
+                                                }
+                                                if ui.add(Button::subtle("Pause")).clicked() {
+                                                    action = Some((job.id, "pause"));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "frames {}-{} step {} · chunk size {} · priority {}",
+                                                job.start, job.end, job.step, job.chunk_size, job.priority
+                                            ))
+                                            .font(theme::body_small())
+                                            .color(theme::text_secondary()),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("output {}", job.output))
+                                                .font(theme::mono(11.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        if !job.depends_on.is_empty() {
+                                            let deps: Vec<String> = job
+                                                .depends_on
+                                                .iter()
+                                                .map(|id| format!("#{id}"))
+                                                .collect();
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "depends on {}",
+                                                    deps.join(", ")
+                                                ))
+                                                .font(theme::body_small())
+                                                .color(theme::text_muted()),
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        for (label, width) in [
+                                            ("CHUNK", 52.0),
+                                            ("FRAMES", 66.0),
+                                            ("STATE", 74.0),
+                                            ("WORKER", 92.0),
+                                            ("TRIES", 44.0),
+                                        ] {
+                                            ui.add_sized(
+                                                [width, 16.0],
+                                                egui::Label::new(
+                                                    RichText::new(label)
+                                                        .font(theme::label_small())
+                                                        .color(theme::text_muted()),
+                                                ),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new("FILES / ERROR")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        );
+                                    });
+                                    for chunk in snapshot
+                                        .chunks
+                                        .iter()
+                                        .filter(|chunk| chunk.job == job.id)
+                                    {
+                                        let (chunk_color, _) = farm_chunk_color(chunk.state);
+                                        let frames = if chunk.frame_start == chunk.frame_end {
+                                            format!("{}", chunk.frame_start)
+                                        } else {
+                                            format!("{}-{}", chunk.frame_start, chunk.frame_end)
+                                        };
+                                        let detail = if let Some(error) = &chunk.error {
+                                            error.clone()
+                                        } else if !chunk.files.is_empty() {
+                                            chunk.files.join(", ")
+                                        } else {
+                                            String::new()
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [52.0, 18.0],
+                                                egui::Label::new(
+                                                    RichText::new(format!("#{}", chunk.index))
+                                                        .font(theme::mono(11.0))
+                                                        .color(theme::text_secondary()),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [66.0, 18.0],
+                                                egui::Label::new(
+                                                    RichText::new(frames.clone())
+                                                        .font(theme::body_small())
+                                                        .color(theme::text_secondary()),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [74.0, 18.0],
+                                                egui::Label::new(
+                                                    RichText::new(chunk.state.label())
+                                                        .font(theme::label_small())
+                                                        .color(chunk_color),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [92.0, 18.0],
+                                                egui::Label::new(
+                                                    RichText::new(
+                                                        chunk.worker.as_deref().unwrap_or("-"),
+                                                    )
+                                                    .font(theme::body_small())
+                                                    .color(theme::text_secondary()),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [44.0, 18.0],
+                                                egui::Label::new(
+                                                    RichText::new(format!("{}", chunk.attempts))
+                                                        .font(theme::body_small())
+                                                        .color(theme::text_secondary()),
+                                                ),
+                                            );
+                                            if !detail.is_empty() {
+                                                ui.label(
+                                                    RichText::new(detail)
+                                                        .font(theme::mono(11.0))
+                                                        .color(if chunk.error.is_some() {
+                                                            theme::down()
+                                                        } else {
+                                                            theme::text_muted()
+                                                        }),
+                                                );
+                                            }
+                                        });
+                                    }
+                                });
+                        }
+                        if !snapshot.workers.is_empty() {
+                            theme::divider(ui);
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(12, 7))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        theme::overline(ui, "Workers");
+                                        for worker in &snapshot.workers {
+                                            let busy = worker.current_job.map(|job| {
+                                                format!(
+                                                    "job #{} chunk {}",
+                                                    job,
+                                                    worker.current_chunk.unwrap_or(0)
+                                                )
+                                            });
+                                            let text = match busy {
+                                                Some(busy) => format!(
+                                                    "{} · {} · {} done · {} failed",
+                                                    worker.name, busy, worker.chunks_done, worker.chunks_failed
+                                                ),
+                                                None => format!(
+                                                    "{} · idle · {} done · {} failed",
+                                                    worker.name, worker.chunks_done, worker.chunks_failed
+                                                ),
+                                            };
+                                            ui.label(
+                                                RichText::new(text)
+                                                    .font(theme::body_small())
+                                                    .color(theme::text_secondary()),
+                                            );
+                                        }
+                                    });
+                                });
+                        }
+                    } else {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(12, 16))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("No queue snapshot yet")
+                                        .font(theme::medium(12.0))
+                                        .color(theme::text_primary()),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new("Start the local server with `stream farm serve --port 8765`, then Refresh or Submit Scene. Workers join with `stream worker --server 127.0.0.1:8765`.")
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            });
+                    }
+                });
+        }
+        if refresh {
+            self.farm.last_poll = 0.0;
+            self.farm.refresh();
+        }
+        if submit {
+            let scene = self
+                .graph
+                .to_scene_json(self.timeline)
+                .unwrap_or_else(|_| "{}".to_string());
+            let name = std::path::Path::new(self.scene_path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("scene")
+                .to_string();
+            self.farm.submit_current(&scene, &name);
+        }
+        if let Some((id, act)) = action {
+            self.farm.action(id, act);
         }
     }
 
@@ -10455,6 +10985,29 @@ fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
 }
 
 // ---- pane helpers ----------------------------------------------------------
+
+fn farm_state_color(state: crate::farm::JobState) -> (Color32, Color32) {
+    use crate::farm::JobState;
+    match state {
+        JobState::Done => (theme::up(), theme::up_faint()),
+        JobState::Failed => (theme::down(), theme::down_faint()),
+        JobState::Running => (theme::info(), theme::info_faint()),
+        JobState::Paused | JobState::Blocked => (theme::warning(), theme::warning_faint()),
+        JobState::Cancelled => (theme::text_muted(), theme::bg_pressed()),
+        JobState::Queued => (theme::text_secondary(), theme::bg_raised()),
+    }
+}
+
+fn farm_chunk_color(state: crate::farm::ChunkState) -> (Color32, Color32) {
+    use crate::farm::ChunkState;
+    match state {
+        ChunkState::Done => (theme::up(), theme::up_faint()),
+        ChunkState::Failed => (theme::down(), theme::down_faint()),
+        ChunkState::Running => (theme::info(), theme::info_faint()),
+        ChunkState::Pending => (theme::text_secondary(), theme::bg_raised()),
+        ChunkState::Cancelled => (theme::text_muted(), theme::bg_pressed()),
+    }
+}
 
 fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let width = ui.available_width();

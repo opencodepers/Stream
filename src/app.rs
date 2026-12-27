@@ -54,6 +54,8 @@ pub enum Pane {
     Bundles,
     /// Render sequence, EXR format and AOV controls.
     Render,
+    /// Local render farm queue: jobs, chunks, workers and queue actions.
+    Queue,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
@@ -163,7 +165,7 @@ impl RenderPaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 23] = [
+    pub const ALL: [Pane; 24] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -187,6 +189,7 @@ impl Pane {
         Pane::Console,
         Pane::Bundles,
         Pane::Render,
+        Pane::Queue,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -219,6 +222,7 @@ impl Pane {
             Pane::Console => "Console".to_string(),
             Pane::Bundles => "Bundles".to_string(),
             Pane::Render => "Render".to_string(),
+            Pane::Queue => "Queue".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -249,6 +253,7 @@ impl Pane {
             "Console" => Pane::Console,
             "Bundles" => Pane::Bundles,
             "Render" => Pane::Render,
+            "Queue" => Pane::Queue,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -284,6 +289,7 @@ impl Pane {
             Pane::Console => "Console".to_string(),
             Pane::Bundles => "Bundles".to_string(),
             Pane::Render => "Render".to_string(),
+            Pane::Queue => "Queue".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -647,6 +653,8 @@ pub struct App {
     network: NetworkEditor,
     prompt: Prompt,
     render_pane: RenderPaneState,
+    /// Local render farm queue pane: server address, form, snapshot and browser queue.
+    farm: crate::farm::FarmPaneState,
     hint: String,
     snackbar: Option<(String, f64)>,
     timeline: Playback,
@@ -926,6 +934,7 @@ impl App {
             network: NetworkEditor::new(),
             prompt: Prompt::default(),
             render_pane: RenderPaneState::default(),
+            farm: crate::farm::FarmPaneState::default(),
             hint: "Shift+RMB to toggle full range".to_string(),
             snackbar: None,
             timeline: Playback::default(),
@@ -4568,6 +4577,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::UvView,
             Pane::Console,
             Pane::Bundles,
+            Pane::Queue,
         ],
     );
     let _ = surface.set_active_tab(lower, 0);
@@ -4591,6 +4601,7 @@ fn build_main_dock() -> DockState<Pane> {
             Pane::UvView,
             Pane::Console,
             Pane::Bundles,
+            Pane::Queue,
         ],
     );
     let _ = surface.set_active_tab(lower, 0);
@@ -4807,6 +4818,7 @@ impl App {
             top_message: String::new(),
             top_workers: 4,
             render_pane: &mut self.render_pane,
+            farm: &mut self.farm,
             console: &mut self.console,
             open_env_map_prompt: false,
         }
@@ -4990,6 +5002,7 @@ impl App {
                 | "lights"
                 | "env-light"
                 | "bgeo"
+                | "queue"
         ) {
             return None;
         }
@@ -7063,6 +7076,16 @@ impl App {
                 app.selected = Some(light);
                 None
             }
+            "queue" => {
+                // The local render farm queue with done, running, paused,
+                // failed and blocked jobs from the same queue engine the
+                // server runs.
+                app.farm.snapshot = Some(crate::farm::preview_snapshot());
+                app.farm.selected = Some(2);
+                app.farm.message =
+                    "connected to 127.0.0.1:8765 · 5 job(s) · 2 worker(s)".to_string();
+                None
+            }
             "bgeo" => {
                 // A mixed quad and triangle mesh imported from a .bgeo file by
                 // the File SOP. The selected node shows the file path and the
@@ -7179,6 +7202,9 @@ impl App {
         // The COP preview is a 220 px square in the detail pane, so that shot
         // gives the detail pane the height it needs to show the whole picture.
         app.main_dock = build_docs_dock(detail);
+        if what == "queue" {
+            app.main_dock = DockState::new(vec![Pane::Queue]);
+        }
         app.graph.set_frame(24.0);
         if what == "hscript" {
             app.console.prepare_docs(&mut app.graph, &mut app.timeline);
@@ -7446,6 +7472,7 @@ impl App {
             Pane::Console => "console",
             Pane::Bundles => "bundles",
             Pane::Render => "render-output",
+            Pane::Queue => "queue",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -7482,6 +7509,7 @@ impl App {
             "console" | "hscript" => Some(Pane::Console),
             "bundles" => Some(Pane::Bundles),
             "render-output" | "render" => Some(Pane::Render),
+            "queue" => Some(Pane::Queue),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -7503,6 +7531,7 @@ impl App {
             || name == "lights"
             || name == "env-light"
             || name == "bgeo"
+            || name == "queue"
             || Self::pane_from_shot(name).is_some()
     }
 }
@@ -7819,6 +7848,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) top_workers: u32,
     /// The Render pane's sequence, format and AOV settings.
     pub(crate) render_pane: &'a mut crate::app::RenderPaneState,
+    /// The farm Queue pane's server address, form, snapshot and browser queue.
+    pub(crate) farm: &'a mut crate::farm::FarmPaneState,
     /// The in-app HScript console state and transcript.
     pub(crate) console: &'a mut crate::hscript::ConsoleState,
     /// Set by the Parameters pane's Load map button on desktop.
