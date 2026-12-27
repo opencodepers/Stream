@@ -152,10 +152,21 @@ pub enum VopKind {
     Subnetwork,
     SubInput,
     SubOutput,
+    LightColour,
+    LightIntensity,
+    LightPosition,
+    LightDirection,
+    LightShadow,
+    Lambert,
+    Specular,
+    Fresnel,
+    Bump,
+    Displace,
+    IllumLoop,
 }
 
 impl VopKind {
-    pub const ALL: [VopKind; 33] = [
+    pub const ALL: [VopKind; 44] = [
         VopKind::FloatParameter,
         VopKind::VectorParameter,
         VopKind::IntParameter,
@@ -189,6 +200,17 @@ impl VopKind {
         VopKind::Output,
         VopKind::Constant,
         VopKind::Parameter,
+        VopKind::LightColour,
+        VopKind::LightIntensity,
+        VopKind::LightPosition,
+        VopKind::LightDirection,
+        VopKind::LightShadow,
+        VopKind::Lambert,
+        VopKind::Specular,
+        VopKind::Fresnel,
+        VopKind::Bump,
+        VopKind::Displace,
+        VopKind::IllumLoop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -226,6 +248,17 @@ impl VopKind {
             VopKind::Subnetwork => "Subnetwork",
             VopKind::SubInput => "Sub Input",
             VopKind::SubOutput => "Sub Output",
+            VopKind::LightColour => "Light Colour",
+            VopKind::LightIntensity => "Light Intensity",
+            VopKind::LightPosition => "Light Position",
+            VopKind::LightDirection => "Light Direction",
+            VopKind::LightShadow => "Light Shadow",
+            VopKind::Lambert => "Lambert",
+            VopKind::Specular => "Specular",
+            VopKind::Fresnel => "Fresnel",
+            VopKind::Bump => "Bump",
+            VopKind::Displace => "Displace on Surface",
+            VopKind::IllumLoop => "Illum Loop",
         }
     }
 
@@ -251,6 +284,9 @@ impl VopKind {
             "geometryquery" | "geometry" => "geometryquery",
             "volumesample" | "volumesampler" => "volumesample",
             "filetexture" | "texture" => "texture",
+            "lightcolor" => "lightcolour",
+            "displace" | "displacesurface" => "displaceonsurface",
+            "illum" => "illumloop",
             _ => cleaned.as_str(),
         };
         VopKind::ALL.iter().copied().find(|kind| {
@@ -294,6 +330,17 @@ impl VopKind {
             VopKind::Switch => &["a", "b", "index"],
             VopKind::Choose => &["condition", "a", "b"],
             VopKind::BindExport | VopKind::Output => &["value"],
+            VopKind::Lambert => &["normal", "light"],
+            VopKind::Specular => &["normal", "light", "view"],
+            VopKind::Fresnel => &["normal", "view"],
+            VopKind::Bump => &["normal", "height"],
+            VopKind::Displace => &["position", "normal", "amount"],
+            VopKind::IllumLoop => &["base colour", "normal", "light colour", "light direction"],
+            VopKind::LightShadow => &["position", "direction"],
+            VopKind::LightColour
+            | VopKind::LightIntensity
+            | VopKind::LightPosition
+            | VopKind::LightDirection => &[],
             VopKind::Texture => &["uv"],
             VopKind::GeometryQuery => &["position", "index"],
             VopKind::VolumeSample => &["position"],
@@ -329,6 +376,22 @@ impl VopKind {
             VopKind::Normalize | VopKind::Length => &[SocketKind::Vector],
             VopKind::Noise => &[SocketKind::Vector],
             VopKind::BindExport | VopKind::Output => &[SocketKind::Float],
+            VopKind::Lambert => &[SocketKind::Vector, SocketKind::Vector],
+            VopKind::Specular => &[SocketKind::Vector, SocketKind::Vector, SocketKind::Vector],
+            VopKind::Fresnel => &[SocketKind::Vector, SocketKind::Vector],
+            VopKind::Bump => &[SocketKind::Vector, SocketKind::Float],
+            VopKind::Displace => &[SocketKind::Vector, SocketKind::Vector, SocketKind::Float],
+            VopKind::IllumLoop => &[
+                SocketKind::Colour,
+                SocketKind::Vector,
+                SocketKind::Colour,
+                SocketKind::Vector,
+            ],
+            VopKind::LightShadow => &[SocketKind::Vector, SocketKind::Vector],
+            VopKind::LightColour
+            | VopKind::LightIntensity
+            | VopKind::LightPosition
+            | VopKind::LightDirection => &[],
             VopKind::Texture => &[SocketKind::Vector],
             VopKind::GeometryQuery => &[SocketKind::Vector, SocketKind::Float],
             VopKind::VolumeSample => &[SocketKind::Vector],
@@ -388,6 +451,13 @@ impl VopKind {
                 }
             }
             VopKind::VolumeSample => SocketKind::Float,
+            VopKind::LightColour | VopKind::IllumLoop => SocketKind::Colour,
+            VopKind::LightIntensity | VopKind::LightShadow => SocketKind::Float,
+            VopKind::LightPosition
+            | VopKind::LightDirection
+            | VopKind::Bump
+            | VopKind::Displace => SocketKind::Vector,
+            VopKind::Lambert | VopKind::Specular | VopKind::Fresnel => SocketKind::Float,
             VopKind::Subnetwork | VopKind::SubInput => SocketKind::Vector,
             VopKind::SubOutput => SocketKind::Float,
         }
@@ -415,6 +485,14 @@ impl VopKind {
             ],
             VopKind::Compare => vec![0.0],
             VopKind::GeometryQuery => vec![0.0],
+            VopKind::LightColour => vec![1.0, 1.0, 1.0],
+            VopKind::LightIntensity => vec![1.0],
+            VopKind::LightPosition => vec![2.0, 3.0, 2.0],
+            VopKind::LightDirection => vec![0.0, -1.0, 0.0],
+            VopKind::Specular => vec![0.25],
+            VopKind::Fresnel => vec![1.5],
+            VopKind::Bump => vec![1.0],
+            VopKind::IllumLoop => vec![1.0],
             VopKind::SubInput => vec![0.0],
             _ => Vec::new(),
         }
@@ -469,6 +547,13 @@ impl VopKind {
             ],
             VopKind::Compare => &["Test"],
             VopKind::GeometryQuery => &["Query"],
+            VopKind::LightColour => &["R", "G", "B"],
+            VopKind::LightIntensity => &["Intensity"],
+            VopKind::LightPosition | VopKind::LightDirection => &["X", "Y", "Z"],
+            VopKind::Specular => &["Roughness"],
+            VopKind::Fresnel => &["IOR"],
+            VopKind::Bump => &["Scale"],
+            VopKind::IllumLoop => &["Intensity"],
             VopKind::SubInput => &["Port"],
             _ => &[],
         }
@@ -1815,6 +1900,165 @@ fn compile_node(
             expr = format!("volumesample(\"{}\", {position})", vex_string(volume));
             result_kind = SocketKind::Float;
         }
+        VopKind::LightColour => {
+            expr = format!(
+                "light_color({}, {}, {})",
+                num(node.values.first().copied().unwrap_or(1.0)),
+                num(node.values.get(1).copied().unwrap_or(1.0)),
+                num(node.values.get(2).copied().unwrap_or(1.0))
+            );
+            result_kind = SocketKind::Colour;
+        }
+        VopKind::LightIntensity => {
+            expr = format!(
+                "light_intensity({})",
+                num(node.values.first().copied().unwrap_or(1.0))
+            );
+            result_kind = SocketKind::Float;
+        }
+        VopKind::LightPosition => {
+            expr = format!(
+                "light_position({}, {}, {})",
+                num(node.values.first().copied().unwrap_or(2.0)),
+                num(node.values.get(1).copied().unwrap_or(3.0)),
+                num(node.values.get(2).copied().unwrap_or(2.0))
+            );
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::LightDirection => {
+            expr = format!(
+                "light_direction({}, {}, {})",
+                num(node.values.first().copied().unwrap_or(0.0)),
+                num(node.values.get(1).copied().unwrap_or(-1.0)),
+                num(node.values.get(2).copied().unwrap_or(0.0))
+            );
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::LightShadow => {
+            let position = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@P".to_string()
+            };
+            let direction = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@L".to_string()
+            };
+            expr = format!("light_shadow({position}, {direction})");
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Lambert => {
+            let normal = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@N".to_string()
+            };
+            let light = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@L".to_string()
+            };
+            expr = format!("lambert({normal}, {light})");
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Specular => {
+            let normal = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@N".to_string()
+            };
+            let light = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@L".to_string()
+            };
+            let view = if node.input(2).is_some() {
+                coerce_vec(&input(2))
+            } else {
+                "@I".to_string()
+            };
+            let roughness = node.values.first().copied().unwrap_or(0.25);
+            expr = format!("specular({normal}, {light}, {view}, {})", num(roughness));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Fresnel => {
+            let normal = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@N".to_string()
+            };
+            let view = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@I".to_string()
+            };
+            let ior = node.values.first().copied().unwrap_or(1.5);
+            expr = format!("fresnel({normal}, {view}, {})", num(ior));
+            result_kind = SocketKind::Float;
+        }
+        VopKind::Bump => {
+            let normal = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@N".to_string()
+            };
+            let height = if node.input(1).is_some() {
+                coerce_float(&input(1))
+            } else {
+                "0.0".to_string()
+            };
+            let scale = node.values.first().copied().unwrap_or(1.0);
+            expr = format!("bump({normal}, {height}, {})", num(scale));
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::Displace => {
+            let position = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@P".to_string()
+            };
+            let normal = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@N".to_string()
+            };
+            let amount = if node.input(2).is_some() {
+                coerce_float(&input(2))
+            } else {
+                "0.0".to_string()
+            };
+            expr = format!("displace_surface({position}, {normal}, {amount})");
+            result_kind = SocketKind::Vector;
+        }
+        VopKind::IllumLoop => {
+            let base = if node.input(0).is_some() {
+                coerce_vec(&input(0))
+            } else {
+                "@Cd".to_string()
+            };
+            let normal = if node.input(1).is_some() {
+                coerce_vec(&input(1))
+            } else {
+                "@N".to_string()
+            };
+            let light_colour = if node.input(2).is_some() {
+                coerce_vec(&input(2))
+            } else {
+                vec_literal(1.0, 1.0, 1.0)
+            };
+            let light_dir = if node.input(3).is_some() {
+                coerce_vec(&input(3))
+            } else {
+                "@L".to_string()
+            };
+            let intensity = node.values.first().copied().unwrap_or(1.0);
+            expr = format!(
+                "illum_loop({base}, {normal}, {light_colour}, {light_dir}, {})",
+                num(intensity)
+            );
+            result_kind = SocketKind::Colour;
+        }
         VopKind::Output
         | VopKind::BindExport
         | VopKind::Subnetwork
@@ -2979,5 +3223,216 @@ mod tests {
         let add = copied.node(2).expect("add kept");
         assert_eq!(add.input(0), None);
         assert_eq!(add.input(1), Some(1));
+    }
+    #[test]
+    fn light_and_shading_vops_compile_to_vex_and_run() {
+        let mut light_colour = node(1, "Light Colour", vec![], vec![]);
+        light_colour.values = vec![1.0, 0.8, 0.6];
+        let intensity = node(2, "Light Intensity", vec![], vec![2.0]);
+        let position = node(3, "Light Position", vec![], vec![]);
+        let direction = node(4, "Light Direction", vec![], vec![]);
+        let normal = node(5, "Vector Parameter", vec![], vec![0.0, 1.0, 0.0]);
+        let light_dir = node(6, "Vector Parameter", vec![], vec![0.0, 1.0, 0.0]);
+        let point = node(7, "Vector Parameter", vec![], vec![1.0, 2.0, 3.0]);
+        let lambert = node(8, "Lambert", vec![Some(5), Some(6)], vec![]);
+        let specular = node(9, "Specular", vec![Some(5), Some(6), Some(6)], vec![0.25]);
+        let fresnel = node(10, "Fresnel", vec![Some(5), Some(6)], vec![1.5]);
+        let bump = node(11, "Bump", vec![Some(5), Some(2)], vec![1.0]);
+        let displace = node(
+            12,
+            "Displace on Surface",
+            vec![Some(7), Some(5), Some(2)],
+            vec![],
+        );
+        let illum = node(
+            13,
+            "Illum Loop",
+            vec![Some(1), Some(5), Some(1), Some(6)],
+            vec![2.0],
+        );
+        let shadow = node(14, "Light Shadow", vec![Some(7), Some(5)], vec![]);
+        let graph = Graph {
+            nodes: vec![
+                light_colour,
+                intensity,
+                position,
+                direction,
+                normal,
+                light_dir,
+                point,
+                lambert,
+                specular,
+                fresnel,
+                bump,
+                displace,
+                illum,
+                shadow,
+            ],
+            outputs: vec![
+                output("f@lambert", 8),
+                output("f@specular", 9),
+                output("f@fresnel", 10),
+                output("v@bump", 11),
+                output("v@displaced", 12),
+                output("f@shadow", 14),
+                output("Cd", 13),
+                output("f@intensity", 2),
+                output("v@lightpos", 3),
+                output("v@lightdir", 4),
+                output("c@lightcolour", 1),
+            ],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("light and shading graph compiles");
+        for call in [
+            "light_color(",
+            "light_intensity(",
+            "light_position(",
+            "light_direction(",
+            "light_shadow(",
+            "lambert(",
+            "specular(",
+            "fresnel(",
+            "bump(",
+            "displace_surface(",
+            "illum_loop(",
+        ] {
+            assert!(program.source().contains(call), "missing {call} in VEX");
+        }
+        assert!(
+            graph.compile_vex(Target::Surface, "look").is_ok(),
+            "the same light graph compiles for a surface VOP network"
+        );
+        let settings = Settings {
+            name: "lighting".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (out, _) = run(&graph, &grid(2), &settings).expect("light graph runs");
+        let probe = |name: &str| out.attributes.floats.get(name).expect(name)[0];
+        assert!((probe("lambert") - 1.0).abs() < 1e-4);
+        assert!((probe("specular") - 1.0).abs() < 1e-4);
+        assert!((probe("fresnel") - 0.04).abs() < 1e-4);
+        assert!((probe("intensity") - 2.0).abs() < 1e-4);
+        assert!(probe("shadow").is_finite());
+        let bump_vec = out.attributes.vectors["bump"][0];
+        assert!((bump_vec.length() - 1.0).abs() < 1e-4);
+        let displaced = out.attributes.vectors["displaced"][0];
+        assert!((displaced - glam::Vec3::new(1.0, 4.0, 3.0)).length() < 1e-4);
+        let light_pos = out.attributes.vectors["lightpos"][0];
+        assert!((light_pos - glam::Vec3::new(2.0, 3.0, 2.0)).length() < 1e-5);
+        let light_dir = out.attributes.vectors["lightdir"][0];
+        assert!((light_dir - glam::Vec3::new(0.0, -1.0, 0.0)).length() < 1e-5);
+        let lit = out.colors[0];
+        assert!((lit.x - 2.08).abs() < 1e-3, "red {lit:?}");
+        assert!((lit.y - 1.344).abs() < 1e-3, "green {lit:?}");
+        assert!((lit.z - 0.768).abs() < 1e-3, "blue {lit:?}");
+    }
+
+    #[test]
+    fn volume_sample_reads_a_real_volume_and_texture_reads_image_pixels() {
+        let volume = crate::geometry_types::volume_primitive(
+            "Sphere",
+            glam::Vec3::ONE,
+            0.65,
+            8,
+            0.0,
+            "heat",
+            "Slice",
+        );
+        let centre = node(1, "Vector Parameter", vec![], vec![0.0, 0.0, 0.0]);
+        let mut sample = node(2, "Volume Sample", vec![Some(1)], vec![]);
+        sample.text = vec!["heat".to_string()];
+        let graph = Graph {
+            nodes: vec![centre, sample],
+            outputs: vec![output("f@probe", 2)],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("volume sample compiles");
+        assert!(program.source().contains("volumesample(\"heat\""));
+        let settings = Settings {
+            name: "volume".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (out, _) = run(&graph, &volume, &settings).expect("volume sample runs");
+        let values = out.attributes.floats.get("probe").expect("probe");
+        assert!(!values.is_empty());
+        assert!(
+            values.iter().all(|value| *value > 0.9),
+            "centre of the sphere volume should be dense, got {values:?}"
+        );
+
+        // A missing field reads as zero, and no procedural fallback invents a field.
+        let mut missing = node(3, "Vector Parameter", vec![], vec![0.0, 0.0, 0.0]);
+        missing.name = "centre".to_string();
+        let mut sample_missing = node(4, "Volume Sample", vec![Some(3)], vec![]);
+        sample_missing.text = vec!["missing".to_string()];
+        let graph_missing = Graph {
+            nodes: vec![missing, sample_missing],
+            outputs: vec![output("f@probe", 4)],
+        };
+        let (missing_out, _) = run(&graph_missing, &volume, &settings).expect("missing field");
+        assert!(
+            missing_out
+                .attributes
+                .floats
+                .get("probe")
+                .unwrap()
+                .iter()
+                .all(|value| *value == 0.0)
+        );
+        let centre2 = node(5, "Vector Parameter", vec![], vec![0.0, 0.0, 0.0]);
+        let mut sample_plain = node(6, "Volume Sample", vec![Some(5)], vec![]);
+        sample_plain.text = vec!["density".to_string()];
+        let graph_plain = Graph {
+            nodes: vec![centre2, sample_plain],
+            outputs: vec![output("f@probe", 6)],
+        };
+        let (plain_out, _) = run(&graph_plain, &grid(2), &settings).expect("no volume");
+        assert!(
+            plain_out
+                .attributes
+                .floats
+                .get("probe")
+                .unwrap()
+                .iter()
+                .all(|value| *value == 0.0),
+            "a geometry without volumes must not use a procedural stand-in"
+        );
+
+        // Texture reads real pixels from an image file.
+        let dir = std::env::temp_dir().join(format!("stream-vop-texture-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let image_path = dir.join("colours.png");
+        let mut rgba = Vec::new();
+        for (r, g, b) in [(255, 0, 0), (255, 0, 0), (0, 0, 255), (0, 0, 255)] {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+        std::fs::write(&image_path, crate::png::encode(4, 1, &rgba)).unwrap();
+        let texture_uv = |x: f32| {
+            let uv = node(1, "Vector Parameter", vec![], vec![x, 0.5, 0.0]);
+            let mut texture = node(2, "Texture", vec![Some(1)], vec![]);
+            texture.text = vec![image_path.to_string_lossy().to_string()];
+            Graph {
+                nodes: vec![uv, texture],
+                outputs: vec![output("Cd", 2)],
+            }
+        };
+        let (red_out, _) = run(&texture_uv(0.25), &grid(2), &settings).expect("red sample");
+        let red = red_out.colors[0];
+        assert!(
+            red.x > 0.8 && red.y < 0.2 && red.z < 0.2,
+            "red pixel {red:?}"
+        );
+        let (blue_out, _) = run(&texture_uv(0.75), &grid(2), &settings).expect("blue sample");
+        let blue = blue_out.colors[0];
+        assert!(
+            blue.z > 0.8 && blue.x < 0.2 && blue.y < 0.2,
+            "blue pixel {blue:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

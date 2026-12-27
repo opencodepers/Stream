@@ -4614,6 +4614,7 @@ impl App {
                 | "fem"
                 | "vop"
                 | "vop-canvas"
+                | "vop-finish"
                 | "vcc"
                 | "vex-chops"
                 | "vex-cops"
@@ -5652,6 +5653,234 @@ impl App {
                 app.vop_selected_many = vec![4, 5, 6];
                 Some(Pane::VopNetwork)
             }
+            "vop-finish" => {
+                // A Grid and a real Volume SOP are merged into one VOP network:
+                // the light and shading nodes drive colour, the Volume Sample
+                // reads the density field and a Texture reads a real image file.
+                use crate::vop::{Graph as VopGraph, VopNode};
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(4.0, 0.0, 4.0)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(8));
+                let volume = docs_add(&mut app.graph, "volume", NodeKind::Volume, [0.0, 110.0]);
+                docs_set(&mut app.graph, volume, 0, Value::Int(18));
+                docs_set(&mut app.graph, volume, 1, Value::Float(0.85));
+                docs_set(&mut app.graph, volume, 2, Value::Float(0.35));
+                docs_set(&mut app.graph, volume, 3, Value::Enum(1));
+                docs_set(
+                    &mut app.graph,
+                    volume,
+                    4,
+                    Value::Vec3(glam::Vec3::new(1.8, 1.8, 1.8)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    volume,
+                    5,
+                    Value::Text("density".to_string()),
+                );
+                docs_set(&mut app.graph, volume, 7, Value::Enum(0));
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [250.0, 40.0]);
+                app.graph.connect(grid, merge, 0);
+                app.graph.connect(volume, merge, 1);
+                let kernel = docs_add(&mut app.graph, "look", NodeKind::VopNetwork, [500.0, 40.0]);
+                let make = |id: u32,
+                            kind: &str,
+                            inputs: Vec<Option<u32>>,
+                            values: Vec<f32>,
+                            text: Vec<&str>,
+                            pos: [f32; 2],
+                            name: &str| {
+                    VopNode {
+                        id,
+                        kind: kind.to_string(),
+                        inputs,
+                        values,
+                        text: text.into_iter().map(str::to_string).collect(),
+                        pos,
+                        name: name.to_string(),
+                        subnet: None,
+                    }
+                };
+                let graph = VopGraph {
+                    nodes: vec![
+                        make(
+                            1,
+                            "Global",
+                            vec![],
+                            vec![0.0],
+                            vec!["P"],
+                            [0.0, 0.0],
+                            "Position",
+                        ),
+                        make(
+                            2,
+                            "Global",
+                            vec![],
+                            vec![0.0],
+                            vec!["P"],
+                            [0.0, 84.0],
+                            "Texture Map",
+                        ),
+                        make(
+                            3,
+                            "Global",
+                            vec![],
+                            vec![1.0],
+                            vec!["N"],
+                            [0.0, 168.0],
+                            "Normal",
+                        ),
+                        make(
+                            4,
+                            "Volume Sample",
+                            vec![Some(1)],
+                            vec![],
+                            vec!["density"],
+                            [175.0, 0.0],
+                            "Volume Density",
+                        ),
+                        make(
+                            5,
+                            "Texture",
+                            vec![Some(2)],
+                            vec![],
+                            vec!["docs/shots/vop-canvas/checker.png"],
+                            [175.0, 84.0],
+                            "Checker File",
+                        ),
+                        make(
+                            6,
+                            "Light Colour",
+                            vec![],
+                            vec![1.0, 0.85, 0.65],
+                            vec![],
+                            [0.0, 260.0],
+                            "Key Colour",
+                        ),
+                        make(
+                            7,
+                            "Light Direction",
+                            vec![],
+                            vec![0.3, -1.0, 0.45],
+                            vec![],
+                            [175.0, 168.0],
+                            "Key Direction",
+                        ),
+                        make(
+                            8,
+                            "Light Intensity",
+                            vec![],
+                            vec![1.6],
+                            vec![],
+                            [175.0, 252.0],
+                            "Key Intensity",
+                        ),
+                        make(
+                            9,
+                            "Lambert",
+                            vec![Some(3), Some(7)],
+                            vec![],
+                            vec![],
+                            [350.0, 168.0],
+                            "Lambert",
+                        ),
+                        make(
+                            10,
+                            "Fresnel",
+                            vec![Some(3), Some(3)],
+                            vec![1.5],
+                            vec![],
+                            [350.0, 84.0],
+                            "Fresnel",
+                        ),
+                        make(
+                            11,
+                            "Illum Loop",
+                            vec![Some(5), Some(3), Some(6), Some(7)],
+                            vec![1.2],
+                            vec![],
+                            [350.0, 0.0],
+                            "Illum Loop",
+                        ),
+                        make(
+                            12,
+                            "Output",
+                            vec![Some(11)],
+                            vec![],
+                            vec!["Cd"],
+                            [525.0, 0.0],
+                            "Colour Out",
+                        ),
+                        make(
+                            13,
+                            "Displace on Surface",
+                            vec![Some(1), Some(3), Some(4)],
+                            vec![],
+                            vec![],
+                            [350.0, 260.0],
+                            "Density Displace",
+                        ),
+                        make(
+                            14,
+                            "Output",
+                            vec![Some(13)],
+                            vec![],
+                            vec!["P"],
+                            [525.0, 260.0],
+                            "Position Out",
+                        ),
+                        make(
+                            15,
+                            "Light Shadow",
+                            vec![Some(1), Some(7)],
+                            vec![],
+                            vec![],
+                            [175.0, 344.0],
+                            "Shadow Ray",
+                        ),
+                        make(
+                            16,
+                            "Output",
+                            vec![Some(15)],
+                            vec![],
+                            vec!["f@shadow"],
+                            [350.0, 344.0],
+                            "Shadow Out",
+                        ),
+                        make(
+                            17,
+                            "Bump",
+                            vec![Some(3), Some(4)],
+                            vec![1.0],
+                            vec![],
+                            [525.0, 132.0],
+                            "Bump",
+                        ),
+                        make(
+                            18,
+                            "Specular",
+                            vec![Some(3), Some(7), Some(7)],
+                            vec![0.3],
+                            vec![],
+                            [525.0, 196.0],
+                            "Specular",
+                        ),
+                    ],
+                    outputs: vec![],
+                };
+                docs_set(&mut app.graph, kernel, 3, Value::Text(graph.to_text()));
+                docs_connect(&mut app.graph, merge, kernel);
+                app.graph.set_display(Some(kernel));
+                app.selected = Some(kernel);
+                app.vop_selected = 11;
+                app.vop_selected_many = vec![11];
+                Some(Pane::VopNetwork)
+            }
             "vex-chops" => {
                 // One VEX node modifies an input wave and declares two new channels.
                 // The VEX node is first in the list so the pane selects it.
@@ -6367,7 +6596,7 @@ impl App {
 
     #[allow(dead_code)]
     pub fn pane_from_shot(name: &str) -> Option<Pane> {
-        if name == "vop-canvas" {
+        if name == "vop-canvas" || name == "vop-finish" {
             return Some(Pane::VopNetwork);
         }
         if name == "vcc" {

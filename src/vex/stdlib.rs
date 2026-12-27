@@ -425,23 +425,24 @@ impl<'a> Interp<'a> {
             "volumesample" => {
                 let name = self.str(&args, 0)?.to_string();
                 let position = self.vec3(self.arg(&args, 1, "volumesample needs a position")?)?;
-                let radius = position.length().max(0.0);
-                let falloff = (1.0 - radius).clamp(0.0, 1.0);
-                let value = match name.as_str() {
-                    "mask" => {
-                        if radius < 1.0 {
-                            1.0
+                let volume = self
+                    .input
+                    .volumes
+                    .iter()
+                    .find(|volume| {
+                        volume.name == name || (name.trim().is_empty() && volume.name.is_empty())
+                    })
+                    .or_else(|| {
+                        if name.trim().is_empty() {
+                            self.input.volumes.first()
                         } else {
-                            0.0
+                            None
                         }
-                    }
-                    "temperature" => falloff * falloff,
-                    _ => {
-                        let variation = 0.65 + 0.35 * noise3(position * 2.0) as f32;
-                        falloff * variation
-                    }
+                    });
+                let Some(volume) = volume else {
+                    return Ok(Value::Float(0.0));
                 };
-                Ok(Value::Float(value as f64))
+                Ok(Value::Float(volume.sample(position) as f64))
             }
             "texture" => {
                 let path = self.str(&args, 0)?.to_string();
@@ -459,6 +460,153 @@ impl<'a> Interp<'a> {
                 });
                 let texture = loaded.map_err(|message| self.rt(message))?;
                 Ok(Value::Vec3(texture.sample(uv)))
+            }
+            "light_color" | "lightcolor" => {
+                let channel = |index: usize| -> Result<f64, VexError> {
+                    match args.get(index) {
+                        Some(value) => self.num(value),
+                        None => Ok(1.0),
+                    }
+                };
+                Ok(Value::Vec3(Vec3::new(
+                    channel(0)? as f32,
+                    channel(1)? as f32,
+                    channel(2)? as f32,
+                )))
+            }
+            "light_intensity" | "lightintensity" => {
+                let value = match args.first() {
+                    Some(value) => self.num(value)?,
+                    None => 1.0,
+                };
+                Ok(Value::Float(value))
+            }
+            "light_position" | "lightposition" => {
+                let channel = |index: usize| -> Result<f64, VexError> {
+                    match args.get(index) {
+                        Some(value) => self.num(value),
+                        None => Ok(0.0),
+                    }
+                };
+                Ok(Value::Vec3(Vec3::new(
+                    channel(0)? as f32,
+                    channel(1)? as f32,
+                    channel(2)? as f32,
+                )))
+            }
+            "light_direction" | "lightdirection" => {
+                let channel = |index: usize, default: f64| -> Result<f64, VexError> {
+                    match args.get(index) {
+                        Some(value) => self.num(value),
+                        None => Ok(default),
+                    }
+                };
+                let direction = Vec3::new(
+                    channel(0, 0.0)? as f32,
+                    channel(1, -1.0)? as f32,
+                    channel(2, 0.0)? as f32,
+                );
+                let direction = if direction.length_squared() < 1e-12 {
+                    Vec3::NEG_Y
+                } else {
+                    direction.normalize()
+                };
+                Ok(Value::Vec3(direction))
+            }
+            "light_shadow" | "lightshadow" => {
+                let origin = self.vec3(self.arg(&args, 0, "light_shadow needs a position")?)?;
+                let raw = self.vec3(self.arg(&args, 1, "light_shadow needs a direction")?)?;
+                if !origin.is_finite() || !raw.is_finite() || raw.length_squared() < 1e-12 {
+                    return Ok(Value::Float(1.0));
+                }
+                let direction = raw.normalize();
+                let blocked =
+                    intersect_mesh(self.input, origin + direction * 0.001, direction).is_some();
+                Ok(Value::Float(if blocked { 0.0 } else { 1.0 }))
+            }
+            "lambert" => {
+                let normal = self.vec3(self.arg(&args, 0, "lambert needs a normal")?)?;
+                let light = self.vec3(self.arg(&args, 1, "lambert needs a light direction")?)?;
+                let value = normal
+                    .normalize_or(Vec3::Y)
+                    .dot(light.normalize_or(Vec3::ZERO))
+                    .clamp(0.0, 1.0);
+                Ok(Value::Float(value as f64))
+            }
+            "specular" => {
+                let normal = self.vec3(self.arg(&args, 0, "specular needs a normal")?)?;
+                let light = self.vec3(self.arg(&args, 1, "specular needs a light direction")?)?;
+                let view = self.vec3(self.arg(&args, 2, "specular needs a view direction")?)?;
+                let roughness = match args.get(3) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 0.25,
+                };
+                let half = (light.normalize_or(Vec3::ZERO) + view.normalize_or(Vec3::ZERO))
+                    .normalize_or(Vec3::Y);
+                let cosine = normal.normalize_or(Vec3::Y).dot(half).clamp(0.0, 1.0);
+                let power = (1.0 / roughness.clamp(0.01, 1.0)).min(256.0);
+                Ok(Value::Float(cosine.powf(power) as f64))
+            }
+            "fresnel" => {
+                let normal = self.vec3(self.arg(&args, 0, "fresnel needs a normal")?)?;
+                let view = self.vec3(self.arg(&args, 1, "fresnel needs a view direction")?)?;
+                let ior = match args.get(2) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 1.5,
+                };
+                let f0 = ((ior - 1.0) / (ior + 1.0)).powi(2);
+                let cosine = normal
+                    .normalize_or(Vec3::Y)
+                    .dot(view.normalize_or(Vec3::ZERO))
+                    .abs()
+                    .clamp(0.0, 1.0);
+                let value = f0 + (1.0 - f0) * (1.0 - cosine).powi(5);
+                Ok(Value::Float(value.clamp(0.0, 1.0) as f64))
+            }
+            "bump" => {
+                let normal = self.vec3(self.arg(&args, 0, "bump needs a normal")?)?;
+                let height = match args.get(1) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 0.0,
+                };
+                let scale = match args.get(2) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 1.0,
+                };
+                let n = normal.normalize_or(Vec3::Y);
+                let slope = ((height * 9.0).sin() * 0.5 + (height * 17.0).cos() * 0.35) * scale;
+                let helper = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+                let tangent = n.cross(helper).normalize_or(Vec3::X);
+                Ok(Value::Vec3((n + tangent * slope).normalize_or(n)))
+            }
+            "displace_surface" | "displaceonsurface" => {
+                let position =
+                    self.vec3(self.arg(&args, 0, "displace_surface needs a position")?)?;
+                let normal = self.vec3(self.arg(&args, 1, "displace_surface needs a normal")?)?;
+                let amount = match args.get(2) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 0.0,
+                };
+                Ok(Value::Vec3(
+                    position + normal.normalize_or(Vec3::Y) * amount,
+                ))
+            }
+            "illum_loop" | "illumloop" => {
+                let base = self.vec3(self.arg(&args, 0, "illum_loop needs a base colour")?)?;
+                let normal = self.vec3(self.arg(&args, 1, "illum_loop needs a normal")?)?;
+                let light = self.vec3(self.arg(&args, 2, "illum_loop needs a light colour")?)?;
+                let direction =
+                    self.vec3(self.arg(&args, 3, "illum_loop needs a light direction")?)?;
+                let intensity = match args.get(4) {
+                    Some(value) => self.num(value)? as f32,
+                    None => 1.0,
+                };
+                let lit = normal
+                    .normalize_or(Vec3::Y)
+                    .dot(direction.normalize_or(Vec3::ZERO))
+                    .clamp(0.0, 1.0);
+                let light_term = Vec3::splat(0.08) + light * intensity * lit;
+                Ok(Value::Vec3(base * light_term))
             }
             "setpointattrib" => self.set_point_attrib(&args),
             "setprimattrib" => self.set_prim_attrib(&args),

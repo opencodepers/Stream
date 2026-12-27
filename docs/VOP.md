@@ -38,7 +38,18 @@ wired type, and `Mix` and `Ramp` output a colour.
 | Ramp | v | colour | Four colour stops with positions. |
 | Texture | uv | colour | Sample an image file (PNG or PPM, repeat-wrapped, bilinear) by UV. The file is in the File field; an empty path is an error on the node and a missing file is a runtime error. Unwired `uv` uses `@uv`. |
 | Geometry Query | position, index | float or vector | Point count, primitive count, nearest point, neighbour count, or point position (`point(0, attr, index)`). Position defaults to `@P`, index to 0, attribute to `P`. |
-| Volume Sample | position | float | Sample a named procedural volume by position. `density` is a soft sphere of radius 1 with noise, `temperature` is its squared falloff and `mask` is a hard sphere; position defaults to `@P`. |
+| Volume Sample | position | float | Sample a named dense scalar field by position from a volume on the input geometry (for example a Volume SOP, alone or merged with a Grid). The field is looked up by name in the geometry's volume payloads; a missing field or an input without volumes returns 0. Position defaults to `@P`. |
+| Light Colour | — | colour | Red, green and blue light colour values; defaults to white. Compiles to `light_color(r, g, b)`. |
+| Light Intensity | — | float | Light intensity; defaults to 1. Compiles to `light_intensity(value)`. |
+| Light Position | — | vector | Light position, default `(2, 3, 2)`. Compiles to `light_position(x, y, z)`. |
+| Light Direction | — | vector | Light direction, normalised, default `(0, -1, 0)`. Compiles to `light_direction(x, y, z)`. |
+| Light Shadow | position, direction | float | Shadow ray test from position along direction against the input mesh: 0 blocked, 1 lit. Defaults to `@P` and `@L`. Compiles to `light_shadow(position, direction)`. |
+| Lambert | normal, light | float | Clamped Lambert term `max(0, dot(normalize(normal), normalize(light)))`. Defaults to `@N` and `@L`. Compiles to `lambert(normal, light)`. |
+| Specular | normal, light, view | float | Blinn-style specular highlight with a Roughness value (default 0.25). Defaults to `@N`, `@L` and `@I`. Compiles to `specular(normal, light, view, roughness)`. |
+| Fresnel | normal, view | float | Schlick Fresnel term with an IOR value (default 1.5). Defaults to `@N` and `@I`. Compiles to `fresnel(normal, view, ior)`. |
+| Bump | normal, height | vector | Perturbs and normalises the normal from a height value and a Scale value (default 1). Height defaults to 0. Compiles to `bump(normal, height, scale)`. |
+| Displace on Surface | position, normal, amount | vector | Moves position along the normal by amount. Defaults to `@P`, `@N` and 0. Compiles to `displace_surface(position, normal, amount)`. |
+| Illum Loop | base colour, normal, light colour, light direction | colour | One-light illumination pass: base colour times ambient plus light colour times intensity times the clamped dot product. Base, light colour and light direction default to `@Cd`, `(1, 1, 1)` and `@L`; Intensity defaults to 1. Compiles to `illum_loop(base, normal, light_color, light_direction, intensity)`. |
 | Subnetwork | in A, in B | same as its Sub Output | Hold its own inner VOP graph and expose two input ports and one output port. |
 | Sub Input | — | vector | Inside a Subnetwork: read `in A` (port 0) or `in B` (port 1). |
 | Sub Output | value | — | Inside a Subnetwork: set the value the Subnetwork passes on. |
@@ -76,8 +87,18 @@ canvas menus (they are only shown in the inner-network menu).
 
 The Texture node lowers to `texture("file", uv)` and the Volume Sample node
 to `volumesample("name", position)`; both are VEX builtins in the shared
-standard library. Geometry Query lowers to `npoints(0)`, `nprims(0)`,
-`nearpoint(0, position)`, `neighbours(0, index)` or `point(0, attr, index)`.
+standard library. Texture samples the real image file at the path in its File
+field (PNG or PPM, repeat-wrapped, bilinear; an empty path is a compile error
+and a missing file is a runtime error). Volume Sample looks up the field name in
+the volumes carried by the input geometry (such as a Volume SOP, alone or merged
+with a Grid), returns 0 when the field or volume is absent, and has no
+procedural fallback. Light and shading nodes lower to `light_color`,
+`light_intensity`, `light_position`, `light_direction`, `light_shadow`,
+`lambert`, `specular`, `fresnel`, `bump`, `displace_surface` and `illum_loop`,
+which run through the same interpreter and bytecode VM as the other builtins.
+Light Shadow casts a shadow ray against the input mesh. Geometry Query lowers to
+`npoints(0)`, `nprims(0)`, `nearpoint(0, position)`, `neighbours(0, index)` or
+`point(0, attr, index)`.
 
 ### Copy and duplicate
 
@@ -177,19 +198,30 @@ The shots `docs/shots/vop-canvas/1440x900.png` and `1280x800.png` show the
 canvas with nodes 4, 5 and 6 selected and the Graph header showing the
 selection count and snap step.
 
+The shots `docs/shots/vop-finish/1440x900.png` and `1280x800.png` show the
+finished canvas: a Grid merged with a real Volume SOP runs an 18-node VOP
+network with Light Colour, Light Direction, Light Intensity, Light Shadow,
+Lambert, Specular, Fresnel, Bump, Displace on Surface and Illum Loop. The
+Volume Sample reads the Volume SOP's `density` field, the Texture reads
+`docs/shots/vop-canvas/checker.png`, and the selected Illum Loop node shows its
+light inputs in the Properties pane. The canvas header shows `snap 10`,
+selection count and the shortcut reminder bar.
+
 On a Material Network, choose Material Type **VOP Network** and give it the
 same kind of graph. Output targets `Cd` and `rough` set the surface colour and
 roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 
 ## Known gaps
 
-- The node set is a useful subset (33 kinds including Output). There are no
-  light or shading VOPs, node groups or notes. Canvas edits have their own
-  undo history; changes made outside the VOP pane (for example HScript or a
-  Python panel editing the node parameters) still undo through the scene
-  history, not the canvas history.
-- Volume Sample has no volume payload to read: it samples a built-in procedural
-  sphere field by name (radius 1), not a VDB or SOP volume.
+- The node set is a useful subset (44 kinds including Output), with Light,
+  shading, Texture and Volume Sample nodes now included. There are no node
+  groups, notes, light loops over multiple lights or a node search box. Canvas
+  edits have their own undo history; changes made outside the VOP pane (for
+  example HScript or a Python panel editing the node parameters) still undo
+  through the scene history, not the canvas history.
+- Volume Sample reads dense scalar volumes made by the Volume SOP (or merged
+  into the input geometry) by field name; sparse VDB volumes and multi-field
+  grids other than the payload's named field are not supported yet.
 - Texture reads PNG/PPM files with repeat wrapping; no EXR, HDR, atlas or
   colour-space conversion yet.
 - Subnetwork editing shows one inner level. Nested subnetworks compile, but

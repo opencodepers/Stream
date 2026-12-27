@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### VOP canvas finish
+
+- **Light and shading VOPs:** Light Colour, Light Intensity, Light Position, Light Direction, Light Shadow, Lambert, Specular, Fresnel, Bump, Displace on Surface and Illum Loop are in the VOP node library. They compile to VEX builtins (`light_color`, `light_intensity`, `light_position`, `light_direction`, `light_shadow`, `lambert`, `specular`, `fresnel`, `bump`, `displace_surface`, `illum_loop`) and run through both the interpreter and the bytecode VM. Light Shadow traces a shadow ray against the input mesh.
+- **Real volume and image sampling:** Volume Sample now reads a named field from real dense scalar volumes on the input geometry (such as a Volume SOP, alone or merged with a Grid) and returns 0 for a missing field or missing volume, with no procedural stand-in. Texture samples real pixels from an image file.
+- **Canvas editing and live browser test:** The VOP pane has 10-unit grid snap with alignment guides, per-canvas undo/redo (64 steps) and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts. `tests/browser_vop_canvas.mjs` drives the web build with Playwright and presses those real keys, checks undo/redo, copy/paste/duplicate, snap-drag guides and Shift+drag marquee.
+- **Docs and screenshots:** `docs/VOP.md`, `docs/PARITY.md` and README cover the new nodes and sampling; `docs/shots/vop-finish/1440x900.png` and `1280x800.png` show an 18-node light/shading network reading a real Volume SOP and checker image.
+
 ### New geometry types
 
 - **NURBS and Bezier curves:** The Curve SOP now builds real curve geometry with Type (`NURBS`, `Bezier`, `Polyline`), control points, order, closed and divisions. Curves carry a curve primitive with point and primitive attributes, draw in the viewport and headless renderer as sampled lines with point handles, and convert to polygons or polylines through the Convert Curves SOP; Carve slices a curve span. The Convert Curves, Volume IsoSurface, Pack Geometry, Unpack Geometry and Packed Transform SOPs are in the library, CLI, MCP and web build.

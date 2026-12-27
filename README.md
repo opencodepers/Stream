@@ -78,11 +78,11 @@ Cannot do: fracture, plasticity, or tet mesh import from an external mesher.
 
 ### VOP (VEX Operators)
 
-A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes. The compiled kernel runs over points, primitives or vertices. The VOP pane is a node canvas with typed ports, curved wires, click-to-wire, undo/redo, 10-unit grid snap, alignment guides, Shift+drag marquee add, copy/paste/duplicate and keyboard shortcuts.
+A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes, light nodes (colour, intensity, position, direction, shadow) and shading nodes (Lambert, specular, Fresnel, bump, displace on surface, illum loop). Texture reads a real image file, and Volume Sample reads a named field from a real dense Volume SOP. The compiled kernel runs over points, primitives or vertices. The VOP pane is a node canvas with typed ports, curved wires, click-to-wire, undo/redo, 10-unit grid snap, alignment guides, Shift+drag marquee add, copy/paste/duplicate and keyboard shortcuts, covered by a live browser test that presses the real keys.
 
-Cannot do: arbitrary VEX snippets beyond the node set, or VEX in every context.
+Cannot do: arbitrary VEX snippets beyond the node set, sparse VDB volumes, multi-light loops, or VEX in every context.
 
-![The VOP network canvas with three nodes selected, the selection count and the snap step](docs/shots/vop-canvas/1440x900.png)
+![The finished VOP canvas with light and shading nodes, a real Volume Sample and a file Texture](docs/shots/vop-finish/1440x900.png)
 
 ### CHOP (Channel Operators)
 
@@ -131,7 +131,7 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 - 21 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
-- VOP canvas editing: undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
+- VOP canvas finish: light VOPs (colour, intensity, position, direction, shadow) and shading VOPs (Lambert, specular, Fresnel, bump, displace on surface, illum loop) compile to VEX; Texture reads a real image file and Volume Sample reads a real dense volume from a Volume SOP; undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
 - 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
@@ -332,9 +332,9 @@ nodes, Home or the Fit button fits all nodes, and Escape cancels a wire and
 releases focus. Each canvas keeps up to 64 undo steps; a new or loaded scene
 clears the history. The same rules are in `docs/VOP.md`.
 
-![The VOP network canvas with three selected nodes, the selection count and the snap step](docs/shots/vop-canvas/1440x900.png)
+![The finished VOP canvas with light and shading nodes, a real Volume Sample and a file Texture](docs/shots/vop-finish/1440x900.png)
 
-![The VOP network canvas at 1280x800](docs/shots/vop-canvas/1280x800.png)
+![The finished VOP canvas at 1280x800](docs/shots/vop-finish/1280x800.png)
 
 Render a still:
 
