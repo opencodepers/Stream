@@ -38,6 +38,15 @@ SIL Open Font License, Version 1.1.
 The OFL permits bundling and redistribution of the font with this software. The font is
 provided as-is, without warranty.
 
+## CPython
+
+The Windows release archives include the Python 3.12.10 embeddable distribution
+from python.org so the embedded Python SOP and `hou` module work without a
+system Python installation. CPython is licensed under the PSF License
+Agreement; the distribution's `LICENSE.txt` travels beside `Stream.exe`, along
+with `python3.dll`, `python312.dll`, `python312.zip`, `python312._pth` and its
+supporting extension modules and DLLs.
+
 ## Rust dependencies
 
 Stream links the Rust crates listed in `Cargo.lock`, including eframe, egui, egui_dock,

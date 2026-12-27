@@ -82,7 +82,9 @@ The tag push runs the release workflow, which:
 1. builds `Stream` for Windows x64, Linux x64 and macOS arm64;
 2. packages each binary with `README.md`, `LICENSE`, `THIRD_PARTY.md`,
    `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASING.md`, the
-   README images, the Pretendard OFL text and a `SHA256SUMS.txt`;
+   README images, the Pretendard OFL text and a `SHA256SUMS.txt`; the Windows
+   package also carries the Python 3.12 embeddable runtime beside `Stream.exe`
+   and is smoke-tested with its Python runtime isolated from the runner;
 3. adds the standalone Windows executable `Stream-<version>-windows-x64.exe`;
 4. adds source archives from `git archive`;
 5. writes a combined `SHA256SUMS.txt`; and
@@ -108,17 +110,24 @@ tools/package-release.sh target/release/stream 0.1.0 linux-x64 release
 tools/release-notes.sh 0.1.0 release > release/RELEASE_NOTES.md
 ```
 
-On Windows, run the same commands from Git Bash and pass the `.exe`:
+On Windows, run the same commands from Git Bash, fetch the Python 3.12
+embeddable runtime, and pass its folder as the last argument:
 
 ```sh
 cargo build --locked --release
-tools/package-release.sh target/release/stream.exe 0.1.0 windows-x64 release
+tools/fetch-windows-python.sh target/windows-python-embed
+tools/package-release.sh target/release/stream.exe 0.1.0 windows-x64 release target/windows-python-embed
 ```
 
 `tools/package-release.sh` renames the Cargo binary to `Stream` (or `Stream.exe`),
 copies in the README, license, notices, images and font license, writes a
 `SHA256SUMS.txt`, and produces both a `.zip` and a `.tar.gz` when `zip` or `7z`
 is available. It uses `sha256sum` or `shasum`, whichever the host provides.
+For `windows-x64` it also requires the Python 3.12 runtime folder and copies
+`python3.dll`, `python312.dll`, `python312.zip`, `python312._pth`, the support
+DLLs and the PSF `LICENSE.txt` beside `Stream.exe`. The workflow checks the
+archives and runs `Stream.exe --python-script tools/windows-python-smoke.py`
+with no Python on `PATH` and no `PYTHONHOME` or `PYTHONPATH`.
 `tools/release-notes.sh` reads the archives that actually exist, so a
 Windows-only local bundle does not advertise Linux or macOS files.
 

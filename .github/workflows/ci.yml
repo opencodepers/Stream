@@ -92,13 +92,22 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-build-
 
+      - name: Fetch Python 3.12 runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: tools/fetch-windows-python.sh target/windows-python-embed
+
       - name: Build release
         run: cargo build --locked --release
 
       - name: Package smoke test (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: tools/package-release.sh target/release/stream.exe 0.0.0-test windows-x64 dist-test
+        run: |
+          tools/package-release.sh target/release/stream.exe 0.0.0-test windows-x64 dist-test target/windows-python-embed
+          tools/verify-windows-package.sh \
+            dist-test/Stream-0.0.0-test-windows-x64.zip \
+            dist-test/Stream-0.0.0-test-windows-x64.tar.gz
 
   wasm:
     name: Build browser (wasm32)

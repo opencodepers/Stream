@@ -78,6 +78,10 @@ jobs:
         if: matrix.name == 'linux-x64'
         run: cargo test --locked
 
+      - name: Fetch Python 3.12 runtime (Windows)
+        if: matrix.name == 'windows-x64'
+        run: tools/fetch-windows-python.sh target/windows-python-embed
+
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
 
@@ -87,10 +91,23 @@ jobs:
           if [ -f "$binary.exe" ]; then
             binary="$binary.exe"
           fi
-          tools/package-release.sh "$binary" "$VERSION" "${{ matrix.name }}" dist
+          runtime=""
+          if [ "${{ matrix.name }}" = "windows-x64" ]; then
+            runtime="target/windows-python-embed"
+          fi
+          tools/package-release.sh "$binary" "$VERSION" "${{ matrix.name }}" dist "$runtime"
           if [ "${{ matrix.name }}" = "windows-x64" ]; then
             cp "$binary" "dist/Stream-$VERSION-windows-x64.exe"
           fi
+
+      - name: Verify Windows package (Windows)
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        run: |
+          tools/verify-windows-package.sh \
+            "dist/Stream-$VERSION-windows-x64.zip" \
+            "dist/Stream-$VERSION-windows-x64.tar.gz" \
+            "dist/Stream-$VERSION-windows-x64.exe"
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

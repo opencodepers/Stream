@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Windows release bundles Python 3.12
+
+- **Windows runtime:** the `windows-x64` zip and tar.gz now include the official Python 3.12.10 embeddable runtime (`python3.dll`, `python312.dll`, `python312.zip`, `python312._pth`, extension modules and support DLLs) beside `Stream.exe`, so the embedded Python SOP and `hou` module start on a PC with no Python installed. `src/python.rs` sets `PYTHONHOME` to the executable's folder when the runtime is present, and `python312._pth` keeps the interpreter isolated from system installs.
+- **Packaging and checks:** `tools/fetch-windows-python.sh` downloads and checksum-verifies the runtime, `tools/package-release.sh` requires it for `windows-x64`, and `tools/verify-windows-package.sh` checks both archives and runs the packaged executable's Python SOP smoke test with no Python on `PATH`. CI and the release workflow run this check; the standalone `Stream-<version>-windows-x64.exe` is still produced.
+
 ### Light types and light linking
 
 - **Real light types:** Light and Light Object nodes add **Area shape** (`Rect`/`Disk`) and use **Area width** and **Area height** for both shapes. Rect keeps the legacy samples; disk uses a uniform concentric disk and both cast soft area shadows. **Spot** lights add **Penumbra** (0 keeps the legacy edge; above 0 softens from outer to inner angle) and **Falloff** (exponent on the spot factor).

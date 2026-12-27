@@ -283,6 +283,43 @@ thread_local! {
     static GRAPH_BRIDGE: RefCell<Option<crate::graph::Graph>> = const { RefCell::new(None) };
 }
 
+/// The Python home for a packaged Windows build: the folder that holds the
+/// embedded runtime next to the executable. `python312._pth` is the marker the
+/// release package ships; `python312.zip` covers a runtime copied without it.
+#[cfg(any(windows, test))]
+fn bundled_python_home(exe_dir: &Path) -> Option<PathBuf> {
+    if exe_dir.join("python312._pth").is_file() || exe_dir.join("python312.zip").is_file() {
+        Some(exe_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Point CPython at the runtime beside a packaged Stream.exe before PyO3 starts
+/// it. System Python installs on Windows must not be picked up instead.
+#[cfg(windows)]
+fn prepare_bundled_python_home() {
+    if std::env::var_os("PYTHONHOME").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let Some(home) = bundled_python_home(dir) else {
+        return;
+    };
+    // SAFETY: init runs on the main thread before any Python or worker threads.
+    unsafe {
+        std::env::set_var("PYTHONHOME", home);
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_bundled_python_home() {}
+
 /// Initialise CPython once and print the version it found.
 pub fn init() {
     let status = STATUS.get_or_init(|| {
@@ -293,6 +330,7 @@ pub fn init() {
                 error: Some("disabled by STREAM_NO_PYTHON".to_string()),
             };
         }
+        prepare_bundled_python_home();
         Python::initialize();
         Python::attach(|py| match load_hou(py) {
             Ok(module) => {
@@ -2046,6 +2084,20 @@ mod tests {
     use crate::attributes::Attributes;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn bundled_python_home_needs_the_runtime_marker() {
+        let dir = std::env::temp_dir().join(format!("stream-python-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(bundled_python_home(&dir), None);
+        fs::write(dir.join("python312._pth"), "python312.zip\n.\n").unwrap();
+        assert_eq!(bundled_python_home(&dir), Some(dir.clone()));
+        fs::remove_file(dir.join("python312._pth")).unwrap();
+        fs::write(dir.join("python312.zip"), b"zip").unwrap();
+        assert_eq!(bundled_python_home(&dir), Some(dir.clone()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn fixture() -> Geometry {
         let mut geometry = Geometry::new();
