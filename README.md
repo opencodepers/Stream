@@ -124,9 +124,10 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## What it does today
 
-- 316 parity audit rows, 159 Done and 157 Missing.
-- 955 tests passing, 1 ignored.
+- 316 parity audit rows, 165 Done and 151 Missing.
+- 1038 tests passing, 1 ignored.
 - 20 panes.
+- Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
@@ -234,6 +235,39 @@ frame; an error shows as a status-bar warning and startup continues. Add
 are in `docs/shots/python-runner/`.
 
 ![The app after ready.py moved the tilt Transform and raised a warning](docs/shots/python-runner/1440x900.png)
+
+### Python panels
+
+A Python file can become its own UI panel. It calls
+`stream.panels.register(name, title, build_fn)`, builds widgets with `row`,
+`column`, `label`, `button`, `slider`, `float_field`, `int_field`,
+`text_field`, `dropdown`, `toggle`, `separator`, `tree` and `log`, and reads
+widget values back through handles that persist in the panel's state. The
+panel context gives the current node, selected nodes and scene path, and can
+set a node parameter, select nodes and write a status bar message. A failing
+script shows an error pane with the Python traceback and the app carries on.
+
+Stream scans `panels/`, `python_panels/` and `.stream/panels/` next to the app
+or in the working folder, `~/.stream/panels/`, and each `--python-panel-dir`.
+Loaded panels appear in the pane **+** menu under **Python panels**. The saved
+layout stores the panel type as `python:<name>`, so an open panel returns with
+the scene. Two examples ship in `examples/python_panels/`: **Resolution** sets
+the resolution parameter on the selected operator, and **Scene Tree** lists the
+scene nodes in a tree and selects a node on click.
+
+```sh
+stream --python-panel-dir examples/python_panels
+stream panels list --python-panel-dir examples/python_panels
+stream panels check examples/python_panels/resolution.py
+```
+
+The API, load rules and examples are in `docs/PANELS.md`. Python panels need
+the desktop build's embedded CPython; the browser build compiles the panel
+module and shows a fallback error pane if a saved layout names a Python panel.
+
+![The Resolution example panel open beside the Grid parameters and Scene View](docs/shots/python-panels/1440x900.png)
+
+![The Resolution example panel at 1280x800](docs/shots/python-panels/1280x800.png)
 
 Render a still:
 
