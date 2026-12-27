@@ -1870,6 +1870,70 @@ impl Graph {
         Ok(remove.len())
     }
 
+    /// The id of a TOP Network node, by title or Name parameter (or the first
+    /// one when no name is given).
+    pub fn top_network(&self, name: Option<&str>) -> Option<NodeId> {
+        let wanted = name.map(|name| name.trim().to_ascii_lowercase());
+        self.g.node_indices().find(|id| {
+            self.g.node_weight(*id).is_some_and(|node| {
+                node.kind == NodeKind::TopNetwork
+                    && wanted.as_deref().is_none_or(|wanted| {
+                        node.title.to_ascii_lowercase() == wanted
+                            || node
+                                .params
+                                .string(crate::top::P_NAME)
+                                .eq_ignore_ascii_case(wanted)
+                    })
+            })
+        })
+    }
+
+    /// Every TOP Network node in graph order.
+    pub fn top_networks(&self) -> Vec<NodeId> {
+        self.g
+            .node_indices()
+            .filter(|id| {
+                self.g
+                    .node_weight(*id)
+                    .is_some_and(|node| node.kind == NodeKind::TopNetwork)
+            })
+            .collect()
+    }
+
+    /// The cache directory stored on a TOP Network node.
+    pub fn top_cache_of(&self, id: NodeId) -> Option<String> {
+        let node = self.g.node_weight(id)?;
+        (node.kind == NodeKind::TopNetwork)
+            .then(|| node.params.string(crate::top::P_CACHE).trim().to_string())
+    }
+
+    /// Cook one TOP Network headless at the current frame with the given
+    /// scheduler options. When `options.cache` is empty the node's Cache
+    /// directory parameter is used.
+    pub fn top_cook_at(
+        &self,
+        id: NodeId,
+        options: &crate::top::Options,
+    ) -> Result<crate::top::Cook, String> {
+        let node = self
+            .g
+            .node_weight(id)
+            .filter(|node| node.kind == NodeKind::TopNetwork)
+            .ok_or_else(|| "TOP Network node not found".to_string())?;
+        let values = node.resolved(self.frame);
+        let graph = crate::top::graph_from_values(&values);
+        let mut options = options.clone();
+        if options.cache.as_os_str().is_empty() {
+            let cache = values.string(crate::top::P_CACHE).trim();
+            options.cache = if cache.is_empty() {
+                std::path::PathBuf::from("cache/top")
+            } else {
+                std::path::PathBuf::from(cache)
+            };
+        }
+        crate::top::cook(&graph, &options)
+    }
+
     /// The keyframes an Animation CHOP names, written `node.parameter`. This is
     /// the app's own animation, so a channel graph and the playbar share one set
     /// of keys.

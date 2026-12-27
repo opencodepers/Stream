@@ -48,7 +48,7 @@ impl State {
     pub fn name(self) -> &'static str {
         match self {
             State::Waiting => "waiting",
-            State::Running => "running",
+            State::Running => "cooking",
             State::Done => "done",
             State::Failed => "failed",
             State::Cached => "cached",
@@ -95,8 +95,20 @@ pub enum Task {
     None,
     /// One shell command, with the node's output pattern.
     Command { command: String, output: String },
-    /// A material render of a small scene into a PNG.
-    Render { output: String },
+    /// Render a SOP node to a PNG with the CPU renderer.
+    Render {
+        soppath: String,
+        output: String,
+        width: u32,
+        height: u32,
+        wedge: f32,
+    },
+    /// Build a SOP node and write its geometry to a file.
+    Geometry {
+        soppath: String,
+        output: String,
+        wedge: f32,
+    },
     /// A Stream SOP cook, written as a text file of its point count.
     SopCook { output: String },
 }
@@ -124,6 +136,9 @@ pub struct WorkItem {
     /// The name of the node that made the item.
     pub node: String,
     pub task: Task,
+    /// The cook key: a hash of the task, frame, attributes and input keys.
+    /// A matching key file in the item's cache folder means the work is cached.
+    pub cook_key: String,
 }
 
 impl WorkItem {
@@ -145,6 +160,7 @@ impl WorkItem {
             log: String::new(),
             node: node.to_string(),
             task: Task::None,
+            cook_key: String::new(),
         }
     }
 
@@ -229,6 +245,9 @@ pub fn substitute(text: &str, item: &WorkItem) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopKind {
     File,
+    FileOnDisk,
+    Geometry,
+    Render,
     Range,
     Wedge,
     WaitForAll,
@@ -243,8 +262,11 @@ pub enum TopKind {
 }
 
 impl TopKind {
-    pub const ALL: [TopKind; 12] = [
+    pub const ALL: [TopKind; 15] = [
         TopKind::File,
+        TopKind::FileOnDisk,
+        TopKind::Geometry,
+        TopKind::Render,
         TopKind::Range,
         TopKind::Wedge,
         TopKind::WaitForAll,
@@ -261,6 +283,9 @@ impl TopKind {
     pub fn name(self) -> &'static str {
         match self {
             TopKind::File => "File Pattern",
+            TopKind::FileOnDisk => "File",
+            TopKind::Geometry => "Geometry",
+            TopKind::Render => "Render",
             TopKind::Range => "Range",
             TopKind::Wedge => "Wedge",
             TopKind::WaitForAll => "Wait for All",
@@ -288,7 +313,7 @@ impl TopKind {
 
     pub fn input_names(self) -> &'static [&'static str] {
         match self {
-            TopKind::File | TopKind::Range => &[],
+            TopKind::File | TopKind::FileOnDisk | TopKind::Range => &[],
             TopKind::WaitForAll => &["a", "b"],
             TopKind::Merge => &["a", "b", "c", "d"],
             _ => &["items"],
@@ -302,6 +327,7 @@ impl TopKind {
             TopKind::Split => &["Count"],
             TopKind::Sort => &["Order"],
             TopKind::RopFetch => &["ROP"],
+            TopKind::Render => &["Width", "Height"],
             _ => &[],
         }
     }
@@ -322,6 +348,7 @@ impl TopKind {
             TopKind::Split => vec![2.0],
             TopKind::Sort => vec![0.0],
             TopKind::RopFetch => vec![0.0],
+            TopKind::Render => vec![256.0, 192.0],
             _ => Vec::new(),
         }
     }
@@ -337,6 +364,11 @@ impl TopKind {
             (TopKind::Wedge, TextRole::Variable) => "Variable",
             (TopKind::Subnet, TextRole::Pattern) => "Inner graph",
             (TopKind::File, TextRole::Pattern) => "Pattern",
+            (TopKind::FileOnDisk, TextRole::Pattern) => "Directory or pattern",
+            (TopKind::Geometry, TextRole::Pattern) => "SOP node",
+            (TopKind::Geometry, TextRole::Attribute) => "Output file",
+            (TopKind::Render, TextRole::Pattern) => "SOP node",
+            (TopKind::Render, TextRole::Attribute) => "Output file",
             _ => "",
         }
     }
@@ -673,6 +705,227 @@ fn cook_program(program: &Program, cooker: &mut Cooker) -> Result<Vec<u32>, Stri
         .ok_or_else(|| "TOP Network cooked no work items".to_string())
 }
 
+/// Match a file name against a `*` and `?` pattern.
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(star_index) = star {
+            pi = star_index + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Files on disk matching a path, a directory or a `*`/`?` file pattern.
+fn scan_files(pattern: &str) -> Result<Vec<PathBuf>, String> {
+    let pattern = pattern.trim();
+    let path = Path::new(pattern);
+    if pattern.contains('*') || pattern.contains('?') {
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_pattern = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "*".to_string());
+        let entries = std::fs::read_dir(directory).map_err(|error| {
+            format!("TOP File node cannot read {}: {error}", directory.display())
+        })?;
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.file_name()
+                    .map(|name| wildcard_match(&file_pattern, &name.to_string_lossy()))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        return Ok(files);
+    }
+    if path.is_file() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    if path.is_dir() {
+        let entries = std::fs::read_dir(path)
+            .map_err(|error| format!("TOP File node cannot read {}: {error}", path.display()))?;
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect();
+        files.sort();
+        return Ok(files);
+    }
+    Err(format!("TOP File node found no files at {pattern}"))
+}
+
+/// Resolve a SOP node type name (`Box`, `Torus`, `Grid`, ...) for a TOP task.
+fn sop_node_kind(name: &str) -> crate::nodes::NodeKind {
+    use crate::nodes::NodeKind;
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return NodeKind::Box;
+    }
+    NodeKind::PRIMARY
+        .iter()
+        .copied()
+        .find(|kind| {
+            crate::nodes::def(*kind).label.eq_ignore_ascii_case(wanted)
+                || format!("{kind:?}").eq_ignore_ascii_case(wanted)
+        })
+        .unwrap_or(NodeKind::Box)
+}
+
+/// Build a SOP node, apply the wedge value to its main shape parameter, and
+/// evaluate it at the item frame.
+fn build_sop_geometry(
+    soppath: &str,
+    wedge: f32,
+    frame: u32,
+) -> Result<crate::geometry::Geometry, String> {
+    use crate::nodes::{NodeKind, Value};
+    let kind = sop_node_kind(soppath);
+    let mut scene = crate::graph::Graph::new();
+    let id = scene.add_node(kind, [0.0, 0.0]);
+    if let Some(node) = scene.node_mut(id) {
+        match kind {
+            NodeKind::Box => {
+                if let Some(Value::Vec3(size)) = node.params.0.get_mut(0) {
+                    let extent = 1.2 + wedge * 0.25;
+                    *size = glam::Vec3::new(extent, extent, extent);
+                }
+            }
+            NodeKind::Sphere | NodeKind::Torus | NodeKind::Circle | NodeKind::Tube => {
+                if let Some(Value::Float(radius)) = node.params.0.get_mut(0) {
+                    *radius = (*radius + wedge * 0.08).max(0.02);
+                }
+            }
+            NodeKind::Grid => {
+                if let Some(Value::Vec3(size)) = node.params.0.get_mut(0) {
+                    *size = glam::Vec3::new(size.x + wedge * 0.2, size.y, size.z + wedge * 0.2);
+                }
+            }
+            _ => {}
+        }
+    }
+    scene.set_frame(frame as f32);
+    scene
+        .evaluate_node(id)
+        .map(|geometry| (*geometry).clone())
+        .ok_or_else(|| format!("TOP could not build SOP node {soppath}"))
+}
+
+/// Write real OBJ geometry for a Geometry TOP item.
+fn write_sop_geometry(
+    soppath: &str,
+    wedge: f32,
+    frame: u32,
+    path: &Path,
+) -> Result<(usize, usize), String> {
+    let geometry = build_sop_geometry(soppath, wedge, frame)?;
+    let mut text = format!(
+        "# Stream TOP Geometry\n# soppath {soppath}\n# frame {frame}\n# wedge {wedge}\no {soppath}_{frame}\n"
+    );
+    for position in &geometry.positions {
+        text.push_str(&format!(
+            "v {:.6} {:.6} {:.6}\n",
+            position.x, position.y, position.z
+        ));
+    }
+    let mut triangles = 0;
+    for face in geometry.indices.chunks(3) {
+        if face.len() == 3 {
+            text.push_str(&format!(
+                "f {} {} {}\n",
+                face[0] + 1,
+                face[1] + 1,
+                face[2] + 1
+            ));
+            triangles += 1;
+        }
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("TOP cannot make {}: {error}", parent.display()))?;
+    }
+    std::fs::write(path, text)
+        .map_err(|error| format!("TOP cannot write {}: {error}", path.display()))?;
+    Ok((geometry.positions.len(), triangles))
+}
+
+/// Render a SOP node to a PNG with the CPU material renderer.
+fn render_sop_png(
+    soppath: &str,
+    wedge: f32,
+    frame: u32,
+    width: u32,
+    height: u32,
+    path: &Path,
+) -> Result<(), String> {
+    use crate::matrender::{self, Camera};
+    let geometry = build_sop_geometry(soppath, wedge, frame)?;
+    let material = SurfaceShader::compile(&crate::shader::principled_graph(
+        glam::Vec3::new(0.82, (0.42 + wedge * 0.08).clamp(0.1, 0.9), 0.22),
+        0.3,
+        0.2,
+        1.0,
+    ))?;
+    let mesh = matrender::mesh_from_geometry(&geometry, material);
+    let mut min = glam::Vec3::splat(f32::MAX);
+    let mut max = glam::Vec3::splat(f32::MIN);
+    for position in &geometry.positions {
+        min = min.min(*position);
+        max = max.max(*position);
+    }
+    if geometry.positions.is_empty() {
+        min = glam::Vec3::splat(-1.0);
+        max = glam::Vec3::splat(1.0);
+    }
+    let center = (min + max) * 0.5;
+    let radius = ((max - min).length() * 0.5).max(0.5);
+    let camera = Camera {
+        eye: center + glam::Vec3::new(radius * 1.5, radius * 0.9, radius * 2.6),
+        target: center,
+        up: glam::Vec3::Y,
+        fov_y: 40f32.to_radians(),
+    };
+    let lights = [
+        crate::shader::Light::white(glam::Vec3::new(0.45, 0.75, 0.55).normalize(), 1.1),
+        crate::shader::Light::white(glam::Vec3::new(-0.6, 0.2, 0.2).normalize(), 0.35),
+    ];
+    let (rendered, _) = matrender::render(
+        &[mesh],
+        &camera,
+        &lights,
+        glam::Vec3::splat(0.04),
+        width.clamp(16, 2048),
+        height.clamp(16, 2048),
+    );
+    rendered.write_png(path)
+}
+
 fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<Vec<u32>, String> {
     let slot = |index: usize| -> Vec<u32> {
         step.inputs
@@ -703,6 +956,30 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                 made.push(cooker.push(item));
             }
         }
+        TopKind::FileOnDisk => {
+            let pattern = if step.pattern.trim().is_empty() {
+                "*".to_string()
+            } else {
+                step.pattern.trim().to_string()
+            };
+            for (index, path) in scan_files(&pattern)?.into_iter().enumerate() {
+                let mut item = WorkItem::new(0, &step.name, (index + 1) as u32);
+                item.index = index as u32;
+                item.attributes
+                    .insert("index".to_string(), Attr::Int(index as i32));
+                let text = path.to_string_lossy().to_string();
+                item.attributes
+                    .insert("file".to_string(), Attr::text(text.clone()));
+                if let Some(name) = path.file_name() {
+                    item.attributes.insert(
+                        "filename".to_string(),
+                        Attr::text(name.to_string_lossy().to_string()),
+                    );
+                }
+                item.files = vec![text];
+                made.push(cooker.push(item));
+            }
+        }
         TopKind::Range => {
             for (index, frame) in frames(&step.values).into_iter().enumerate() {
                 let mut item = WorkItem::new(0, &step.name, frame);
@@ -719,6 +996,7 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                     item.partition = source.partition;
                     item.index = split;
                     item.inputs = vec![source.id];
+                    item.attributes = source.attributes.clone();
                     item.attributes
                         .insert("split".to_string(), Attr::Int(split as i32));
                     made.push(cooker.push(item));
@@ -743,6 +1021,9 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                     item.partition = partition as u32;
                     item.index = source.index;
                     item.inputs = vec![source.id];
+                    for (name, value) in &source.attributes {
+                        item.attributes.insert(name.clone(), value.clone());
+                    }
                     item.attributes
                         .insert(variable.to_string(), Attr::Float(*wedge));
                     made.push(cooker.push(item));
@@ -810,6 +1091,9 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                 item.index = partition as u32;
                 item.partition = partition as u32;
                 item.inputs = ids.clone();
+                if let Some(source) = &first {
+                    item.attributes = source.attributes.clone();
+                }
                 item.attributes
                     .insert(attribute.to_string(), Attr::text(key.clone()));
                 made.push(cooker.push(item));
@@ -905,6 +1189,134 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                 made.push(id);
             }
         }
+        TopKind::Geometry => {
+            let soppath = if step.pattern.trim().is_empty() {
+                "Box".to_string()
+            } else {
+                step.pattern.trim().to_string()
+            };
+            let output = if step.attribute.trim().is_empty() {
+                "geo_$F4_@wedge.obj".to_string()
+            } else {
+                step.attribute.trim().to_string()
+            };
+            let sources = if inputs.is_empty() {
+                vec![None]
+            } else {
+                cooker.copy(&inputs).into_iter().map(Some).collect()
+            };
+            for source in sources {
+                let mut item = match &source {
+                    Some(source) => WorkItem::new(0, &step.name, source.frame),
+                    None => WorkItem::new(0, &step.name, 1),
+                };
+                if let Some(source) = &source {
+                    item.frame_end = source.frame_end;
+                    item.partition = source.partition;
+                    item.index = source.index;
+                    item.inputs = vec![source.id];
+                    for (name, value) in &source.attributes {
+                        item.attributes.insert(name.clone(), value.clone());
+                    }
+                }
+                let wedge = item
+                    .attributes
+                    .get("wedge")
+                    .map(Attr::as_float)
+                    .unwrap_or(0.0);
+                let id = cooker.push(item);
+                let cache = cooker.cache.clone();
+                let stored = cooker
+                    .items
+                    .iter_mut()
+                    .find(|stored| stored.id == id)
+                    .expect("the item just pushed");
+                let name = substitute(&output, stored);
+                let path = cache
+                    .join(format!("{}_{:04}", slug(&step.name), id))
+                    .join(&name);
+                let text = path.to_string_lossy().to_string();
+                stored.files = vec![text.clone()];
+                stored
+                    .attributes
+                    .insert("file".to_string(), Attr::text(text.clone()));
+                stored
+                    .attributes
+                    .insert("soppath".to_string(), Attr::text(soppath.clone()));
+                stored.task = Task::Geometry {
+                    soppath: soppath.clone(),
+                    output: text,
+                    wedge,
+                };
+                made.push(id);
+            }
+        }
+        TopKind::Render => {
+            let soppath = if step.pattern.trim().is_empty() {
+                "Torus".to_string()
+            } else {
+                step.pattern.trim().to_string()
+            };
+            let output = if step.attribute.trim().is_empty() {
+                "render_$F4_@wedge.png".to_string()
+            } else {
+                step.attribute.trim().to_string()
+            };
+            let width = value(&step.values, 0, 256.0).round().clamp(16.0, 2048.0) as u32;
+            let height = value(&step.values, 1, 192.0).round().clamp(16.0, 2048.0) as u32;
+            let sources = if inputs.is_empty() {
+                vec![None]
+            } else {
+                cooker.copy(&inputs).into_iter().map(Some).collect()
+            };
+            for source in sources {
+                let mut item = match &source {
+                    Some(source) => WorkItem::new(0, &step.name, source.frame),
+                    None => WorkItem::new(0, &step.name, 1),
+                };
+                if let Some(source) = &source {
+                    item.frame_end = source.frame_end;
+                    item.partition = source.partition;
+                    item.index = source.index;
+                    item.inputs = vec![source.id];
+                    for (name, value) in &source.attributes {
+                        item.attributes.insert(name.clone(), value.clone());
+                    }
+                }
+                let wedge = item
+                    .attributes
+                    .get("wedge")
+                    .map(Attr::as_float)
+                    .unwrap_or(0.0);
+                let id = cooker.push(item);
+                let cache = cooker.cache.clone();
+                let stored = cooker
+                    .items
+                    .iter_mut()
+                    .find(|stored| stored.id == id)
+                    .expect("the item just pushed");
+                let name = substitute(&output, stored);
+                let path = cache
+                    .join(format!("{}_{:04}", slug(&step.name), id))
+                    .join(&name);
+                let text = path.to_string_lossy().to_string();
+                stored.files = vec![text.clone()];
+                stored
+                    .attributes
+                    .insert("file".to_string(), Attr::text(text.clone()));
+                stored
+                    .attributes
+                    .insert("soppath".to_string(), Attr::text(soppath.clone()));
+                stored.task = Task::Render {
+                    soppath: soppath.clone(),
+                    output: text,
+                    width,
+                    height,
+                    wedge,
+                };
+                made.push(id);
+            }
+        }
         TopKind::RopFetch => {
             let render = value(&step.values, 0, 0.0) < 0.5;
             let name = if render {
@@ -945,7 +1357,13 @@ fn cook_step(step: &Step, results: &[Vec<u32>], cooker: &mut Cooker) -> Result<V
                 let text = path.to_string_lossy().to_string();
                 stored.files = vec![text.clone()];
                 stored.task = if render {
-                    Task::Render { output: text }
+                    Task::Render {
+                        soppath: "Sphere".to_string(),
+                        output: text,
+                        width: 160,
+                        height: 120,
+                        wedge: 0.0,
+                    }
                 } else {
                     Task::SopCook { output: text }
                 };
@@ -1077,10 +1495,14 @@ pub fn order_items(items: &BTreeMap<u32, WorkItem>, wanted: &[u32]) -> Result<Ve
 /// What a cook may do.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The folder every item writes its files into.
+    /// The folder every item writes its files and cook keys into.
     pub cache: PathBuf,
     /// False makes a plan: items are made and ordered but nothing runs.
     pub run: bool,
+    /// How many work items may cook at once (at least one).
+    pub workers: usize,
+    /// The scheduler's log file; defaults to `<cache>/top.log` when running.
+    pub log: Option<PathBuf>,
 }
 
 impl Options {
@@ -1088,6 +1510,8 @@ impl Options {
         Options {
             cache: cache.into(),
             run: false,
+            workers: 1,
+            log: None,
         }
     }
 
@@ -1095,7 +1519,21 @@ impl Options {
         Options {
             cache: cache.into(),
             run: true,
+            workers: 1,
+            log: None,
         }
+    }
+
+    /// Set the number of local worker threads (clamped to 1..=64).
+    pub fn workers(mut self, workers: usize) -> Options {
+        self.workers = workers.clamp(1, 64);
+        self
+    }
+
+    /// Set the scheduler log path.
+    pub fn log(mut self, path: impl Into<PathBuf>) -> Options {
+        self.log = Some(path.into());
+        self
     }
 }
 
@@ -1112,6 +1550,10 @@ pub struct Cook {
     pub cook_ms: f32,
     pub order_ms: f32,
     pub nodes: usize,
+    /// The worker count used for the cook.
+    pub workers: usize,
+    /// The log file written by a run cook.
+    pub log_path: Option<PathBuf>,
 }
 
 impl Cook {
@@ -1148,7 +1590,8 @@ impl Cook {
     }
 }
 
-/// Cook a graph: make the items, order them by dependency, then run them.
+/// Cook a graph: make the items, order them by dependency, then run them
+/// with the local scheduler. A run writes a log and a cook key per item.
 pub fn cook(graph: &Graph, options: &Options) -> Result<Cook, String> {
     let started = Instant::now();
     let program = graph.compile()?;
@@ -1170,12 +1613,173 @@ pub fn cook(graph: &Graph, options: &Options) -> Result<Cook, String> {
             kept.insert(*id, item.clone());
         }
     }
-    let mut ran = 0;
+    // Compute cook keys in dependency order, so an item's key includes the
+    // keys of every input item.
+    let mut keys: BTreeMap<u32, String> = BTreeMap::new();
     for id in &order {
-        if run_item(&mut kept, *id, options, &mut ran) {
-            // The item ran real work.
+        let input_keys: Vec<String> = kept
+            .get(id)
+            .map(|item| {
+                item.inputs
+                    .iter()
+                    .map(|dep| keys.get(dep).cloned().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(item) = kept.get_mut(id) {
+            item.cook_key = compute_cook_key(item, &input_keys);
+            keys.insert(*id, item.cook_key.clone());
         }
     }
+    let workers = options.workers.max(1);
+    let mut ran = 0;
+    let mut log_lines: Vec<String> = Vec::new();
+    if !options.run {
+        for id in &order {
+            let _ = run_item(&mut kept, *id, options, &mut ran);
+        }
+    } else {
+        log_lines.push(format!(
+            "# TOP cook: {} items, {} workers, cache {}",
+            order.len(),
+            workers,
+            options.cache.display()
+        ));
+        let mut remaining: BTreeSet<u32> = order
+            .iter()
+            .copied()
+            .filter(|id| kept.contains_key(id))
+            .collect();
+        while !remaining.is_empty() {
+            let mut progressed = false;
+            let mut ready_to_run: Vec<u32> = Vec::new();
+            let ready_ids: Vec<u32> = remaining.iter().copied().collect();
+            for id in ready_ids {
+                let Some(snapshot) = kept.get(&id).cloned() else {
+                    remaining.remove(&id);
+                    continue;
+                };
+                let deps_ready = snapshot
+                    .inputs
+                    .iter()
+                    .all(|dep| !remaining.contains(dep) || !kept.contains_key(dep));
+                if !deps_ready {
+                    continue;
+                }
+                let blocked = snapshot.inputs.iter().any(|dep| {
+                    kept.get(dep)
+                        .map(|item| matches!(item.state, State::Failed | State::Skipped))
+                        .unwrap_or(false)
+                });
+                if blocked {
+                    if let Some(item) = kept.get_mut(&id) {
+                        item.state = State::Skipped;
+                        item.log = "not run: an input did not finish".to_string();
+                    }
+                    log_lines.push(format!("skipped item {id}: an input did not finish"));
+                    remaining.remove(&id);
+                    progressed = true;
+                    continue;
+                }
+                if snapshot.task == Task::None {
+                    if let Some(item) = kept.get_mut(&id) {
+                        item.state = State::Done;
+                    }
+                    log_lines.push(format!("done item {id} (no work)"));
+                    remaining.remove(&id);
+                    progressed = true;
+                    continue;
+                }
+                if cached(&snapshot, &kept, options) {
+                    if let Some(item) = kept.get_mut(&id) {
+                        item.state = State::Cached;
+                        item.log = "cook key matched; output is newer than every input".to_string();
+                    }
+                    log_lines.push(format!("cached item {id}: key matched"));
+                    remaining.remove(&id);
+                    progressed = true;
+                    continue;
+                }
+                ready_to_run.push(id);
+            }
+            if ready_to_run.is_empty() {
+                if progressed {
+                    continue;
+                }
+                return Err("TOP item dependencies form a loop".to_string());
+            }
+            for chunk in ready_to_run.chunks(workers) {
+                let mut snapshots: Vec<WorkItem> = Vec::new();
+                for id in chunk {
+                    if let Some(item) = kept.get_mut(id) {
+                        item.state = State::Running;
+                    }
+                    if let Some(item) = kept.get(id).cloned() {
+                        log_lines.push(format!(
+                            "cooking item {} {} frame {}",
+                            item.id, item.node, item.frame
+                        ));
+                        snapshots.push(item);
+                    }
+                }
+                let results: Vec<(u32, State, Option<i32>, String)> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = snapshots
+                        .iter()
+                        .map(|snapshot| {
+                            let snapshot = snapshot.clone();
+                            let options = options.clone();
+                            scope.spawn(move || {
+                                let (state, exit, log) = run_task(&snapshot, &options);
+                                (snapshot.id, state, exit, log)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                (0, State::Failed, None, "worker panicked".to_string())
+                            })
+                        })
+                        .collect()
+                });
+                for (id, state, exit, log) in results {
+                    if let Some(item) = kept.get_mut(&id) {
+                        item.state = state;
+                        item.exit = exit;
+                        item.log = log.clone();
+                    }
+                    if state == State::Done
+                        && let Some(item) = kept.get(&id)
+                    {
+                        let directory = item.cache_dir(&options.cache);
+                        let _ = std::fs::create_dir_all(&directory);
+                        let _ = std::fs::write(directory.join("cook.key"), &item.cook_key);
+                    }
+                    log_lines.push(format!("{} item {}: {}", state.name(), id, log));
+                    ran += 1;
+                    remaining.remove(&id);
+                }
+            }
+        }
+    }
+    let log_path = if options.run {
+        let path = options
+            .log
+            .clone()
+            .unwrap_or_else(|| options.cache.join("top.log"));
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("TOP could not make {}: {error}", parent.display()))?;
+        }
+        std::fs::write(&path, format!("{}\n", log_lines.join("\n")))
+            .map_err(|error| format!("TOP could not write {}: {error}", path.display()))?;
+        Some(path)
+    } else {
+        None
+    };
     let items: Vec<WorkItem> = kept.into_values().collect();
     Ok(Cook {
         items,
@@ -1185,7 +1789,67 @@ pub fn cook(graph: &Graph, options: &Options) -> Result<Cook, String> {
         cook_ms: started.elapsed().as_secs_f32() * 1000.0,
         order_ms,
         nodes,
+        workers,
+        log_path,
     })
+}
+
+/// A stable hash of an item's work, frame, attributes and input keys.
+fn compute_cook_key(item: &WorkItem, input_keys: &[String]) -> String {
+    let mut text = String::new();
+    text.push_str(&item.node);
+    text.push('|');
+    text.push_str(&format!(
+        "{}|{}|{}|{}|",
+        item.frame, item.frame_end, item.partition, item.index
+    ));
+    for (name, value) in &item.attributes {
+        text.push_str(name);
+        text.push('=');
+        text.push_str(&value.as_text());
+        text.push(';');
+    }
+    match &item.task {
+        Task::None => text.push_str("none"),
+        Task::Command { command, output } => {
+            text.push_str("command:");
+            text.push_str(command);
+            text.push('>');
+            text.push_str(output);
+        }
+        Task::Geometry {
+            soppath,
+            output,
+            wedge,
+        } => {
+            text.push_str(&format!("geometry:{soppath}>{output}@{wedge}"));
+        }
+        Task::Render {
+            soppath,
+            output,
+            width,
+            height,
+            wedge,
+        } => {
+            text.push_str(&format!(
+                "render:{soppath}>{output}@{width}x{height}@{wedge}"
+            ));
+        }
+        Task::SopCook { output } => {
+            text.push_str("sop:");
+            text.push_str(output);
+        }
+    }
+    for key in input_keys {
+        text.push('|');
+        text.push_str(key);
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// The items a graph makes and the order they would run in, without running
@@ -1261,8 +1925,16 @@ fn run_item(
 }
 
 /// Is every output file there, and newer than every input file?
-fn cached(item: &WorkItem, items: &BTreeMap<u32, WorkItem>, _options: &Options) -> bool {
+fn cached(item: &WorkItem, items: &BTreeMap<u32, WorkItem>, options: &Options) -> bool {
     if item.files.is_empty() {
+        return false;
+    }
+    // A cook key file pins the exact work that made the outputs. A different
+    // key always reruns, even when the old files are newer than the inputs.
+    let key_file = item.cache_dir(&options.cache).join("cook.key");
+    if let Ok(stored) = std::fs::read_to_string(&key_file)
+        && stored.trim() != item.cook_key
+    {
         return false;
     }
     let mut newest: Option<std::time::SystemTime> = None;
@@ -1346,8 +2018,33 @@ fn run_task(item: &WorkItem, options: &Options) -> (State, Option<i32>, String) 
                 Err(error) => (State::Failed, None, format!("cannot run: {error}")),
             }
         }
-        Task::Render { output } => match render_preview(Path::new(output)) {
+        Task::Render {
+            soppath,
+            output,
+            width,
+            height,
+            wedge,
+        } => match render_sop_png(
+            soppath,
+            *wedge,
+            item.frame,
+            *width,
+            *height,
+            Path::new(output),
+        ) {
             Ok(()) => (State::Done, None, format!("wrote {output}")),
+            Err(error) => (State::Failed, None, error),
+        },
+        Task::Geometry {
+            soppath,
+            output,
+            wedge,
+        } => match write_sop_geometry(soppath, *wedge, item.frame, Path::new(output)) {
+            Ok((points, triangles)) => (
+                State::Done,
+                None,
+                format!("{points} points, {triangles} triangles -> {output}"),
+            ),
             Err(error) => (State::Failed, None, error),
         },
         Task::SopCook { output } => match sop_cook(Path::new(output)) {
@@ -1370,33 +2067,10 @@ fn shell(command: &str) -> std::process::Command {
     }
 }
 
-/// The material render of the last pass, on a small sphere.
+/// The material render of a quick preview, on a small sphere.
+#[allow(dead_code)]
 fn render_preview(path: &Path) -> Result<(), String> {
-    use crate::matrender::{self, Camera};
-
-    let material = SurfaceShader::compile(&crate::shader::principled_graph(
-        glam::Vec3::new(0.8, 0.45, 0.2),
-        0.3,
-        0.2,
-        1.0,
-    ))?;
-    let mut layer = crate::lop::Layer::new("rop");
-    layer.set_prim(crate::lop::Prim::new("/root/geo/sphere", "Sphere"));
-    let stage = crate::lop::Stage::new(layer);
-    let (meshes, _) = matrender::scene_from_stage(&stage, &material);
-    let camera = Camera {
-        eye: glam::Vec3::new(0.0, 0.0, 3.4),
-        target: glam::Vec3::ZERO,
-        up: glam::Vec3::Y,
-        fov_y: 40f32.to_radians(),
-    };
-    let lights = [
-        crate::shader::Light::white(glam::Vec3::new(0.45, 0.75, 0.55).normalize(), 1.1),
-        crate::shader::Light::white(glam::Vec3::new(-0.6, 0.2, 0.2).normalize(), 0.35),
-    ];
-    let (frame, _) =
-        matrender::render(&meshes, &camera, &lights, glam::Vec3::splat(0.04), 160, 120);
-    frame.write_png(path)
+    render_sop_png("Sphere", 0.0, 1, 160, 120, path)
 }
 
 /// A Stream SOP cook, written as its point count.
@@ -1425,6 +2099,7 @@ fn sop_cook(path: &Path) -> Result<usize, String> {
 // ---- the report ---------------------------------------------------------------
 
 /// The parameter index of the graph, and of the cache folder.
+pub const P_NAME: usize = 0;
 pub const P_GRAPH: usize = 1;
 pub const P_CACHE: usize = 2;
 

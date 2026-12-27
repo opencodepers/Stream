@@ -323,18 +323,19 @@ viewer and parameter Export nodes (`docs/CHOPS.md`).
 ## 8. TOPs and the render farm (PDG)
 
 Houdini: PDG work items, schedulers (Local, HQueue, Deadline, Tractor, Python)
-and farm management. Stream: a work item model, a graph of twelve scheduling
-nodes and a local queue that runs one real command at a time (`src/top.rs`).
+and farm management. Stream: a work-item model, fifteen scheduling nodes, and a
+local worker-count scheduler with cook-key caching and a log (`src/top.rs`,
+`docs/TOPS.md`, `tests/tops.rs`).
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| TOP/PDG network | Work-item graph | A TOP context: a TOP Network SOP node holds a graph of twelve nodes that cooks to a list of work items, and a TOP Network pane shows them (`src/top.rs`, `src/panes.rs`) | Done | - |
-| Work items and attributes | Typed work items with attributes | An id, a frame range, a partition, an index, input ids, a text, float and int attribute dictionary, a state, a file list and an exit code (`src/top.rs`) | Done | - |
-| Dependencies and partitioning | Partitioners, processors, feedback | Wait for All adds dependencies, Split, Wedge, Merge and Partition By Attribute group items, and a topological sort orders them (`tests` in `src/top.rs`) | Done | - |
-| Wedging and caching | Parameter wedges and cached results | A wedge makes one branch per value; every item writes its own cache folder and is skipped when its files are newer than its inputs (`a_second_cook_runs_nothing_and_makes_the_same_items`, `touching_one_input_runs_exactly_that_item`) | Done | - |
-| Local scheduler | In-process and out-of-process local jobs | One item at a time in one process: a real shell command with a real exit code, or a material render, or a SOP cook (`ten_items_write_ten_real_files`) | Done | - |
-| Render scheduler pane | Queue and monitor renders | The TOP pane lists the work items with state, frame and partition, the counts of waiting, running, done, failed, cached and skipped, and the selected item's attributes and files | Done | - |
-| Parallel local jobs | Core and thread counts | None; one item at a time on one thread | Missing | M |
+| TOP/PDG network | Work-item graph | A TOP Network SOP node holds a graph of fifteen nodes (Range, File Pattern, File, Geometry, Render, Wedge, Wait for All, Merge, Split, Partition By Attribute, Filter, Sort, Command, ROP Fetch, Subnet) that cooks to work items, with a TOP Network pane (`src/top.rs`, `src/panes.rs`, `tests/tops.rs`) | Done | - |
+| Work items and attributes | Typed work items with attributes | An id, state, frame, partition, index, input ids, a text/float/int attribute dictionary, a file list and an exit code. File items carry `file`/`filename`/`index`, Wedge items carry the wedge variable, Geometry and Render add `soppath` and their output `file`; Merge, Wedge and Partition copy attributes downstream (`src/top.rs`, `tests/tops.rs`) | Done | - |
+| Dependencies and partitioning | Partitioners, processors, feedback | Wait for All adds dependencies, Split, Wedge, Merge and Partition By Attribute group items and copy upstream attributes, and a topological sort orders work (`src/top.rs`, `tests/tops.rs`) | Done | - |
+| Wedging and caching | Parameter wedges and cached results | A wedge makes one branch per value. Every real item stores a cook key (`<cache>/<node>_<id>/cook.key`) hashing node, pattern, output, frame, wedge and attributes; a second cook reports `cached` and runs zero items, and a changed wedge/parameter or missing output runs only the affected items (`tests/tops.rs`, `src/top.rs` unit tests) | Done | - |
+| Local scheduler | In-process and out-of-process local jobs | Thread-backed worker count (`--workers`, pane Workers 1-16, MCP `workers`): dependency-ready items run in parallel chunks, with states waiting, cooking, done, failed, cached and skipped. Real work: OBJ geometry writing, CPU PNG renders, file scans, shell commands and ROP fetches. Writes `<cache>/top.log` or `--log` (`src/top.rs`, `tests/tops.rs`) | Done | - |
+| Render scheduler pane | Queue and monitor renders | The TOP pane lists items with state, frame, partition, index and attributes, counts of every state, workers, Cook/Plan, log path, and the selected item's inputs, exit code, log and files (`src/panes.rs`, `docs/CONTROLS.md`) | Done | - |
+| Parallel local jobs | Core and thread counts | Worker count 1-16 runs dependency-ready items on `std::thread::scope` worker chunks; one process only (no out-of-process farm workers) (`src/top.rs`, `tests/tops.rs`) | Done | - |
 | Feedback loops | Feedback and upstream dependency | None | Missing | M |
 | Priorities, retries and item limits | Job priority, retries, cascade | None | Missing | M |
 | HQueue scheduler | Houdini's free farm | None | Missing | L |
@@ -476,18 +477,17 @@ Houdini: ten-plus node contexts and about forty panes. Stream: one context
 | DOP context | Simulation network | DOP Network pane lists objects with mass, speed, lifetime and position, each microsolver in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/dop.rs`) | Done | - |
 | POP context | Particle network | POP Network pane lists the particle count and a table of id, group, age, life, speed and position, each POP node in chain order with only its own parameters, and play, pause and step (`src/panes.rs`, `src/pop.rs`) | Done | - |
 | VOP context | Shader and VEX networks | A VOP Network pane: the printed result, the node list, the selected node's type, parameters and wires, the outputs and an add node menu (`src/panes.rs`, `src/vop.rs`) | Done | - |
-| TOP context | Work item network | A TOP Network pane: the work items with their state, frame, partition and index, the counts of every state, the selected item's attributes, inputs, exit code, log and files, the node list, the selected node's type, name, text and values, and Cook and Plan buttons (`src/panes.rs`, `src/top.rs`) | Done | - |
+| TOP context | Work item network | A TOP Network pane: the work items with their state, frame, partition, index and attributes, the counts of every state, the workers field, Cook and Plan buttons, log path, the selected item's attributes, inputs, exit code, log and files, the node list, the selected node's type, name, text and values (`src/panes.rs`, `src/top.rs`, `tests/tops.rs`) | Done | - |
 | MAT context | Shading network | A Material Network pane: a shaded sphere preview of the graph, the node list with each node's wires, the selected node's type, name, inputs and values, and the value that node gives at a point on the preview sphere (`src/panes.rs`, `src/shader.rs`, `src/matrender.rs`) | Done | - |
 | LOP context | USD stage network | A LOP Network pane: the flattened prim list with each prim's attributes, the layer count and cook times, the node list, the selected node's paths, values and wires, an add node menu and the flattened `.usda` text (`src/panes.rs`, `src/lop.rs`) | Done | - |
 | ROP context | Output network | None | Missing | L |
 | CHOP context | Channel network | A CHOP Network pane: the printed channels with their rate and samples, the node list, the selected node's type, channel name, values and wires, VEXpression and channel declaration fields with a `No error` or error line for a VEX node, the output node, an add node menu and the exported channel names (`src/panes.rs`, `src/chop.rs`) | Done | - |
 | COP context | Image network | A COP Network pane: the cooked picture as a preview with its resolution, depth and plane list, the value under the cursor, every plane's min, max and mean, the files a ROP wrote, the node list, the selected node's name, path, values and wires, an add node menu and the output node (`src/panes.rs`, `src/cop.rs`) | Done | - |
-| TOP context | PDG network | None | Missing | XL |
 | APEX context | Rig and animation graph | APEX joints, parenting, rest and local transforms, skinning, clips, pose and cook (`src/graph.rs`) | Done | - |
 | Node recipes | Quick node presets | None | Missing | M |
 | Bundle list | Named bundles | A **Bundles** pane and named `NodeBundle` sets matched by name/type patterns (`*`, `?`, `!`, `name:`, `type:`) plus explicit nodes, saved in scene JSON; selected nodes persist in scene `selection`; usable from CLI `stream bundle`/`stream parm --bundle`, MCP bundle tools and Python `hou.nodeBundle`/`nodeBundles`/`addNodeBundle` (`src/graph.rs`, `src/panes.rs`, `src/main.rs`, `src/hou.py`, `tests/bundles.rs`) | Done | - |
 | Take list | Takes | None | Missing | M |
-| Render scheduler pane | Queue monitor | None | Missing | M |
+| Render scheduler pane | Queue monitor | The **TOP Network** pane monitors the queue: every item's state, frame, partition and attributes, state counts, worker count, log path and run controls (`src/panes.rs`, `src/top.rs`, `tests/tops.rs`) | Done | - |
 | Performance monitor | Profile and timings | None | Missing | M |
 | Python panel | Custom panels | Python panel tabs in the pane **+** menu under **Python panels**; layout stored as `python:<name>` in scene `layout`; error pane for failing scripts (`src/app.rs`, `src/panes.rs`, `docs/PANELS.md`) | Done | - |
 | PDG path map and data layer panes | PDG panes | None | Missing | L |

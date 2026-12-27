@@ -152,6 +152,7 @@ fn main() -> eframe::Result<()> {
             "parm" => cli_parm(&args),
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
+            "top" => cli_top(&args),
             "info" => cli_info(&args),
             "pick" => cli_pick(&args),
             "shot" => cli_shot(&args),
@@ -159,7 +160,7 @@ fn main() -> eframe::Result<()> {
         };
         if matches!(
             command.as_str(),
-            "cook" | "export" | "parm" | "bundle" | "chop" | "info" | "pick" | "shot"
+            "cook" | "export" | "parm" | "bundle" | "chop" | "top" | "info" | "pick" | "shot"
         ) {
             match result {
                 Ok(()) => return Ok(()),
@@ -3156,6 +3157,165 @@ fn cli_bundle(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Format a TOP cook as lines shared by the CLI and MCP.
+#[cfg(not(target_arch = "wasm32"))]
+fn top_report_text(title: &str, cook: &crate::top::Cook) -> String {
+    let counts = cook.counts();
+    let mut lines = vec![
+        format!(
+            "TOP {title}: {} items, {} output items, {} nodes in {:.1} ms (order {:.1} ms), {} ran, {} workers",
+            cook.items.len(),
+            cook.output_items().len(),
+            cook.nodes,
+            cook.cook_ms,
+            cook.order_ms,
+            cook.ran,
+            cook.workers
+        ),
+        format!(
+            "TOP states: waiting {} cooking {} done {} failed {} cached {} skipped {}",
+            counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
+        ),
+    ];
+    if let Some(path) = &cook.log_path {
+        lines.push(format!("TOP log: {}", path.display()));
+    }
+    for item in &cook.items {
+        let attrs: Vec<String> = item
+            .attributes
+            .iter()
+            .filter(|(name, _)| name.as_str() != "os" && name.as_str() != "frame")
+            .map(|(name, value)| format!("{name}={}", value.as_text()))
+            .collect();
+        let files: Vec<String> = item
+            .files
+            .iter()
+            .map(|file| {
+                std::path::Path::new(file)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| file.clone())
+            })
+            .collect();
+        lines.push(format!(
+            "TOP item {:3} {:8} frame {:>4} partition {} index {} node {} attrs [{}] files [{}]",
+            item.id,
+            item.state.name(),
+            item.frame,
+            item.partition,
+            item.index,
+            item.node,
+            attrs.join(" "),
+            files.join(" ")
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_top(args: &[String]) -> Result<(), String> {
+    let mut file: Option<std::path::PathBuf> = None;
+    let mut net: Option<String> = None;
+    let mut workers: usize = 1;
+    let mut cache: Option<String> = None;
+    let mut log: Option<String> = None;
+    let mut plan = false;
+    let mut frame: Option<f32> = None;
+    let mut index = 1;
+    if args.get(1).map(String::as_str) == Some("cook") {
+        index = 2;
+    } else if args
+        .get(1)
+        .is_some_and(|arg| !arg.starts_with('-') && arg != "plan")
+    {
+        // `stream top cook scene.json` is the documented form; accept
+        // `stream top scene.json` as a plan-style shorthand too.
+        plan = true;
+    }
+    while index < args.len() {
+        match args[index].as_str() {
+            "--net" | "--network" => {
+                net = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--workers" | "-j" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "top: --workers needs a number".to_string())?;
+                workers = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("top: bad worker count {value:?}"))?
+                    .clamp(1, 64);
+                index += 2;
+            }
+            "--cache" | "--cache-dir" | "--cook-cache" => {
+                cache = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--log" => {
+                log = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--frame" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "top: --frame needs a frame".to_string())?;
+                frame = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("top: bad frame {value:?}"))?,
+                );
+                index += 2;
+            }
+            "--plan" => {
+                plan = true;
+                index += 1;
+            }
+            "plan" if index == 1 => {
+                plan = true;
+                index += 1;
+            }
+            other => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(other));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "top: missing scene file".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("top: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("top: {error}"))?;
+    graph.set_frame(frame.unwrap_or(playback.frame));
+    let id = graph
+        .top_network(net.as_deref())
+        .ok_or_else(|| match &net {
+            Some(name) => format!("top: no TOP Network named {name}"),
+            None => "top: the scene has no TOP Network".to_string(),
+        })?;
+    let title = graph
+        .node(id)
+        .map(|node| node.title.clone())
+        .unwrap_or_default();
+    let cache_path = cache.map(std::path::PathBuf::from).unwrap_or_default();
+    let mut options = if plan {
+        crate::top::Options::plan(cache_path)
+    } else {
+        crate::top::Options::run(cache_path)
+    }
+    .workers(workers);
+    if let Some(log) = log {
+        options = options.log(log);
+    }
+    let cook = graph
+        .top_cook_at(id, &options)
+        .map_err(|error| format!("top: {error}"))?;
+    println!("{}", top_report_text(&title, &cook));
+    Ok(())
+}
+
 /// Check that an export target `node.parameter[.x|.y|.z]` names a real node
 /// and parameter in the scene.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3645,6 +3805,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_chop_export","description":"Add an Export node that drives a node parameter from a channel.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"},"channel":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_unexport","description":"Remove Export nodes aimed at a target, or every Export node when no target is given.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"}}}},
         {"name":"stream_chop_cook","description":"Alias of stream_chop_list: cook a CHOP Network and report its channels.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_top_cook","description":"Cook a TOP Network headless with local workers and a cook-key cache folder, reporting every item state.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"workers":{"type":"integer"},"cache":{"type":"string"},"log":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_top_plan","description":"Plan a TOP Network without running work, reporting item states.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"cache":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_set_bundle","description":"Create or replace a named bundle of nodes from a name/type pattern and optional node names.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"pattern":{"type":"string"},"nodes":{"type":["array","string"],"items":{"type":"string"}}},"required":["name"]}},
         {"name":"stream_destroy_bundle","description":"Delete a named bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
         {"name":"stream_bundle_members","description":"List the member node names of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
@@ -4357,6 +4519,63 @@ fn run_mcp() -> Result<(), String> {
                                     match net {
                                         Some(name) => format!("no CHOP Network named {name}"),
                                         None => "no CHOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_top_cook" | "stream_top_plan" => {
+                        let run = tool_name == "stream_top_cook";
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let workers = arguments
+                            .get("workers")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(4) as usize;
+                        let cache = arguments
+                            .get("cache")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let log = arguments
+                            .get("log")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string);
+                        let frame = arguments.get("frame").and_then(|value| {
+                            value
+                                .as_f64()
+                                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                        });
+                        if let Some(graph) = &mut state_graph {
+                            if let Some(frame) = frame {
+                                graph.set_frame(frame as f32);
+                            }
+                            match graph.top_network(net) {
+                                Some(id) => {
+                                    let title = graph
+                                        .node(id)
+                                        .map(|node| node.title.clone())
+                                        .unwrap_or_default();
+                                    let mut options = if run {
+                                        crate::top::Options::run(cache)
+                                    } else {
+                                        crate::top::Options::plan(cache)
+                                    }
+                                    .workers(workers);
+                                    if let Some(log) = log {
+                                        options = options.log(log);
+                                    }
+                                    match graph.top_cook_at(id, &options) {
+                                        Ok(cook) => (top_report_text(&title, &cook), false),
+                                        Err(error) => (error, true),
+                                    }
+                                }
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no TOP Network named {name}"),
+                                        None => "no TOP Network in scene".to_string(),
                                     },
                                     true,
                                 ),

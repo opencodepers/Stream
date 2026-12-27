@@ -4475,6 +4475,7 @@ impl App {
             top_node: 0,
             top_cook: self.top_shot_cook.clone(),
             top_message: String::new(),
+            top_workers: 4,
             console: &mut self.console,
         }
     }
@@ -6303,6 +6304,15 @@ impl App {
                     crate::top::P_CACHE,
                     Value::Text("target/docs-top".to_string()),
                 );
+                docs_set(
+                    &mut app.graph,
+                    schedule,
+                    1,
+                    Value::Text(
+                        r#"{"nodes":[{"id":1,"kind":"Range","name":"frames","values":[1.0,2.0,1.0]},{"id":2,"kind":"Wedge","name":"wedge","variable":"wedge","values":[1.0,2.0],"inputs":[1]},{"id":3,"kind":"Geometry","name":"geo","pattern":"Box","attribute":"geo_$F4_@wedge.obj","inputs":[2]},{"id":4,"kind":"Render","name":"render","pattern":"Torus","attribute":"render_$F4_@wedge.png","values":[128.0,96.0],"inputs":[2]},{"id":5,"kind":"Merge","name":"all","inputs":[3,4]}],"output":5}"#
+                            .to_string(),
+                    ),
+                );
                 let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -6939,6 +6949,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) top_cook: Option<crate::top::Cook>,
     /// What the last TOP cook said.
     pub(crate) top_message: String,
+    /// The worker count the TOP pane's Cook button uses.
+    pub(crate) top_workers: u32,
     /// The in-app HScript console state and transcript.
     pub(crate) console: &'a mut crate::hscript::ConsoleState,
 }

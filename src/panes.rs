@@ -8089,8 +8089,19 @@ impl PaneViewer<'_> {
                             .font(theme::label_small())
                             .color(theme::text_muted()),
                     );
+                    ui.label(
+                        RichText::new("Workers")
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.top_workers)
+                            .range(1..=16)
+                            .speed(1.0),
+                    );
+                    let workers = self.top_workers.max(1) as usize;
                     if ui.button("Cook").clicked() && is_top {
-                        match top::cook(&graph, &top::Options::run(&cache)) {
+                        match top::cook(&graph, &top::Options::run(&cache).workers(workers)) {
                             Ok(cooked) => {
                                 self.top_message =
                                     format!("{} items, {} ran", cooked.items.len(), cooked.ran);
@@ -8105,7 +8116,7 @@ impl PaneViewer<'_> {
                         }
                     }
                     if ui.button("Plan").clicked() && is_top {
-                        match top::cook(&graph, &top::Options::plan(&cache)) {
+                        match top::cook(&graph, &top::Options::plan(&cache).workers(workers)) {
                             Ok(cooked) => {
                                 self.top_message = format!("{} items planned", cooked.items.len());
                                 self.top_cook = Some(cooked);
@@ -8123,19 +8134,47 @@ impl PaneViewer<'_> {
                                 .color(theme::text_muted()),
                         );
                     }
+                    if let Some(cook) = &cook
+                        && let Some(log) = &cook.log_path
+                    {
+                        ui.label(
+                            RichText::new(format!("log {}", log.display()))
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                    }
                 });
 
                 if let Some(cook) = &cook {
                     ui.add_space(6.0);
                     for item in &cook.items {
-                        let label = format!(
-                            "{:3}  {:9}  frame {:>4}  partition {}  index {}",
-                            item.id,
-                            item.state.name(),
-                            item.frame,
-                            item.partition,
-                            item.index
-                        );
+                        let attrs = item
+                            .attributes
+                            .iter()
+                            .filter(|(name, _)| name.as_str() != "os" && name.as_str() != "frame")
+                            .map(|(name, value)| format!("{name}={}", value.as_text()))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let label = if attrs.is_empty() {
+                            format!(
+                                "{:3}  {:9}  frame {:>4}  partition {}  index {}",
+                                item.id,
+                                item.state.name(),
+                                item.frame,
+                                item.partition,
+                                item.index
+                            )
+                        } else {
+                            format!(
+                                "{:3}  {:9}  frame {:>4}  partition {}  index {}  {}",
+                                item.id,
+                                item.state.name(),
+                                item.frame,
+                                item.partition,
+                                item.index,
+                                attrs
+                            )
+                        };
                         let color = match item.state {
                             top::State::Failed => theme::down(),
                             top::State::Cached => theme::text_muted(),

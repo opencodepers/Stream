@@ -118,11 +118,11 @@ Cannot do: node-based shader graphs beyond the fixed slots, or OSL.
 
 ### TOP (Task Operators)
 
-A small task graph. Each node makes work items that cook in order, with caching and dependency tracking. Outputs are written to disk.
+A PDG-style work-item graph. Geometry builds SOP nodes and writes OBJ files, Render renders SOP nodes to PNG with the CPU renderer, File makes one work item per file on disk, and Wedge, Merge and Partition move attributes downstream. A local scheduler runs dependency-ready items on a worker count, reports waiting/cooking/done/failed/cached states, skips items by cook key and writes a log. Cook it headless with `stream top cook scene.json --workers 4 --cache <dir>`, or from MCP.
 
-Cannot do: PDG Python, a farm, or scheduler integration.
+Cannot do: PDG Python, a farm scheduler, feedback loops, retries or distributed workers.
 
-![TOP network: the file and command graph cooked into work items](docs/shots/top.png)
+![TOP network: items, attributes, states and run controls](docs/shots/tops/1440x900.png)
 
 ## What it does today
 
@@ -149,7 +149,7 @@ Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepe
 
 ## What it cannot do yet
 
-No farm, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
+No farm scheduler, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
 
 ## Install and run
 

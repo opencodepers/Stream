@@ -53,3 +53,39 @@ Removing the Export node gives the parameter back its stored value.
 `export(target, channel=None, name=None)`, `clearExports()`, `cook()`.
 
 See `docs/CHOPS.md` for node behaviour, data format and limits.
+
+## TOPs
+
+### TOPs pane
+
+- **Cook** runs the graph with the selected **Workers** count (1-16) and the
+  node's Cache directory; **Plan** reports states without running work.
+- The item list shows every item's state (`waiting`, `cooking`, `done`,
+  `failed`, `cached`, `skipped`), frame, partition, index and attributes
+  (`file`, `filename`, `wedge`, `soppath`). Select an item for its inputs, exit
+  code, log and files.
+- The node editor changes the selected node's Name, SOP node/pattern, output
+  file, values and variable, with input wires shown below.
+- The header shows the item and output counts, cook time, cache folder, and
+  the scheduler log path after a cook.
+
+### CLI (`stream top`)
+
+| Option | Meaning |
+| --- | --- |
+| `--net <title>` | Select the TOP Network by node title or Name parameter. |
+| `--workers <n>` | Number of local worker threads (default 4, at least 1). |
+| `--cache <dir>` | Cook-key cache and output folder; overrides Cache directory. |
+| `--log <file>` | Scheduler log file; defaults to `<cache>/top.log`. |
+| `--frame <frame>` | Frame for the cook. |
+
+`stream top cook scene.json ...` runs the graph and prints the item table;
+`stream top plan scene.json ...` reports states without running work.
+
+### MCP
+
+`stream_top_cook` (`net`, `workers`, `cache`, `log`, `frame`) and
+`stream_top_plan` (`net`, `cache`, `frame`). Both report the `TOP states:`
+counts and `TOP item` lines.
+
+See `docs/TOPS.md` for nodes, attributes, cook keys and limits.
