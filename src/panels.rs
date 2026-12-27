@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::graph::{Graph, NodeId};
 use crate::python::ParamValue;
 use crate::theme;
+use opencodepers_ui::Button;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct PanelMeta {
@@ -378,7 +379,7 @@ fn draw_widgets(
             }
             "button" => {
                 let count = spec.value.as_i64().unwrap_or(0);
-                if theme::button(ui, &spec.text, theme::ButtonKind::Outlined).clicked() {
+                if ui.add(Button::new(&spec.text)).clicked() {
                     events.push((spec.key.clone(), serde_json::json!(count + 1)));
                 }
             }
@@ -553,7 +554,7 @@ pub fn error_panel(ui: &mut egui::Ui, name: &str, traceback: &str, can_retry: bo
                         .font(theme::body_small())
                         .color(theme::text_muted()),
                     );
-                    if can_retry && theme::button(ui, "Retry", theme::ButtonKind::Outlined).clicked()
+                    if can_retry && ui.add(Button::new("Retry")).clicked()
                     {
                         retry = true;
                     }

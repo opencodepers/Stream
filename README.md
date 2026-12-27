@@ -139,9 +139,11 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 
 ## Theme
 
-Stream uses the Ember design system in a dark and a light theme. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
+Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepers-ui) as its design system in a dark and a light theme. The kit is a dependency at tag `v0.2.0` (`opencodepers-ui = { git = "https://github.com/opencodepers/opencodepers-ui", tag = "v0.2.0" }`), built on egui 0.38. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
 
-The tokens live in `src/ember_tokens.rs` (`DARK`, `LIGHT`, `metrics`, `apply_ember_style`). `src/theme.rs` holds the theme switch and reads the active palette for every panel, control and label. Interface text uses Inter and numbers use JetBrains Mono; both SIL OFL fonts are bundled in `assets/fonts/` with their licence files. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it. Shots of both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
+`src/theme.rs` is a thin adapter over the kit. It installs the `STREAM` accent through the kit's theme setter (`opencodepers_ui::install`), then exposes Stream's palette, spacing, type helpers and widgets from it. The kit supplies the font families, the dense spacing metrics, buttons, menu items, text inputs, segmented controls, toggles, sliders and number fields. Stream keeps its own code only where the kit has no equivalent: chips, overlines, dividers, floating menu frames, transport icons, node-category colours and the status colour pairs. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it for reference. Shots of the kit-wired editor are in `docs/shots/ds-wiring/`, and both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
+
+![Stream workspace using the opencodepers-ui kit](docs/shots/ds-wiring/1440x900.png)
 
 ## What it cannot do yet
 

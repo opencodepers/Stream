@@ -12,6 +12,7 @@ use std::time::SystemTime;
 
 use glam::{Mat4, Vec2, Vec3};
 use noise::NoiseFn;
+use opencodepers_ui::{Segment, Segmented, TextInput, Toggle};
 use serde::{Deserialize, Serialize};
 
 use crate::anim::{self, Anim, Channel};
@@ -6626,24 +6627,33 @@ pub fn params_ui_subset(
                 anim_changed |= keyed;
             }
             Value::Bool(value) => {
-                value_changed = param_row(ui, schema.label, |ui| theme::switch(ui, value, ""));
+                value_changed = param_row(ui, schema.label, |ui| {
+                    ui.add(Toggle::new(value).label("")).changed()
+                });
             }
             Value::Enum(value) => {
-                let pairs: Vec<(usize, &'static str)> = schema
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(option, label)| (option, *label))
-                    .collect();
-                value_changed =
-                    param_row(ui, schema.label, |ui| theme::segmented(ui, &pairs, value));
+                value_changed = param_row(ui, schema.label, |ui| {
+                    let options = schema.options;
+                    if options.is_empty() {
+                        return false;
+                    }
+                    let mut selected = (*value).min(options.len() - 1);
+                    let segments: Vec<Segment> =
+                        options.iter().map(|label| Segment::new(label)).collect();
+                    let changed = ui.add(Segmented::new(&mut selected, &segments)).changed();
+                    if changed {
+                        *value = selected;
+                    }
+                    changed
+                });
             }
             Value::Color(value) => {
                 value_changed = param_row(ui, schema.label, |ui| color_editor(ui, value));
             }
             Value::Text(value) => {
                 value_changed = param_row(ui, schema.label, |ui| {
-                    theme::text_field(ui, value, crate::import::FORMAT_HINT).changed()
+                    ui.add(TextInput::new(value).hint(crate::import::FORMAT_HINT))
+                        .changed()
                 });
                 // Visible failure for the file asset: missing, unreadable and
                 // malformed files all render empty, so say which one happened.

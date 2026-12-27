@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath};
+use opencodepers_ui::{Button, Segment, Segmented, TextInput};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::anim::{Anim, Channel, Playback};
@@ -2008,7 +2009,9 @@ impl App {
         let mut reset = false;
 
         ui.spacing_mut().item_spacing.y = 8.0;
-        changed |= theme::name_field(ui, &mut title, "Operator name").changed();
+        changed |= ui
+            .add(TextInput::new(&mut title).hint("Operator name"))
+            .changed();
         ui.label(
             RichText::new(&path)
                 .font(theme::mono(theme::FONT_MONO))
@@ -2018,7 +2021,7 @@ impl App {
         ui.horizontal(|ui| {
             theme::overline(ui, "Parameters");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::text_button(ui, "Reset") {
+                if ui.add(Button::subtle("Reset")).clicked() {
                     reset = true;
                 }
                 if theme::chip(ui, "Display", displayed) {
@@ -2363,13 +2366,17 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                let mut workspace = self.workspace_tab;
-                if theme::segmented(
-                    ui,
-                    &[(WorkspaceTab::Build, "Build"), (WorkspaceTab::Main, "Main")],
-                    &mut workspace,
-                ) {
-                    self.workspace_tab = workspace;
+                let mut workspace = match self.workspace_tab {
+                    WorkspaceTab::Build => 0usize,
+                    WorkspaceTab::Main => 1usize,
+                };
+                let segments = [Segment::new("Build"), Segment::new("Main")];
+                if ui.add(Segmented::new(&mut workspace, &segments)).changed() {
+                    self.workspace_tab = if workspace == 0 {
+                        WorkspaceTab::Build
+                    } else {
+                        WorkspaceTab::Main
+                    };
                 }
             });
         });
@@ -2838,7 +2845,7 @@ impl App {
                 .color(theme::text_muted()),
             );
             ui.add_space(8.0);
-            theme::text_field(ui, &mut self.prompt.path, self.prompt.mode.hint());
+            ui.add(TextInput::new(&mut self.prompt.path).hint(self.prompt.mode.hint()));
             if self.prompt.mode == PromptMode::Render {
                 ui.add_space(10.0);
                 theme::overline(ui, "Render Settings");
@@ -2941,16 +2948,13 @@ impl App {
             }
             ui.add_space(18.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::button(
-                    ui,
-                    self.prompt.mode.confirm_label(),
-                    theme::ButtonKind::Filled,
-                )
-                .clicked()
+                if ui
+                    .add(Button::primary(self.prompt.mode.confirm_label()))
+                    .clicked()
                 {
                     confirm = true;
                 }
-                if theme::button(ui, "Cancel", theme::ButtonKind::Outlined).clicked() {
+                if ui.add(Button::new("Cancel")).clicked() {
                     cancel = true;
                 }
             });
@@ -3897,10 +3901,10 @@ fn timeline_ruler(
         Stroke::new(1.5, theme::accent()),
     );
     painter.circle_filled(egui::pos2(head_x, rail_y), 4.5, theme::accent());
-    painter.circle_filled(egui::pos2(head_x, rail_y), 2.0, theme::accent_text());
+    painter.circle_filled(egui::pos2(head_x, rail_y), 2.0, theme::on_accent());
 
     let label = format!("{:.0}", timeline.frame);
-    let galley = painter.layout_no_wrap(label, theme::readout(), theme::accent_text());
+    let galley = painter.layout_no_wrap(label, theme::readout(), theme::on_accent());
     let bubble = egui::Rect::from_center_size(
         egui::pos2(
             head_x.clamp(rect.left() + 24.0, rect.right() - 24.0),
@@ -3912,7 +3916,7 @@ fn timeline_ruler(
     painter.galley(
         bubble.center() - galley.size() * 0.5,
         galley,
-        theme::accent_text(),
+        theme::on_accent(),
     );
     result
 }
@@ -4005,7 +4009,7 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
             track.center().y,
         ),
         5.0,
-        theme::mix(theme::text_muted(), theme::accent_text(), t),
+        theme::mix(theme::text_muted(), theme::on_accent(), t),
     );
     ui.painter().text(
         egui::pos2(rect.left(), rect.center().y),

@@ -27,7 +27,6 @@ mod cvex;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;
-mod ember_tokens;
 mod expr;
 mod fem;
 #[cfg(test)]

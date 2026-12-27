@@ -8,6 +8,7 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_dock::{NodePath, TabViewer};
+use opencodepers_ui::{Button, TextInput, Toggle};
 
 use crate::anim::Channel;
 use crate::app::{Pane, PaneViewer, SpreadsheetMode, ViewportTool, create_sop};
@@ -49,13 +50,13 @@ pub(crate) fn hda_editor(
     ui.horizontal(|ui| {
         theme::overline(ui, "HDA Interface");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if hda.is_some() && theme::text_button(ui, "Remove") {
+            if hda.is_some() && ui.add(Button::subtle("Remove")).clicked() {
                 *hda = None;
                 values.0.clear();
                 changed = true;
             }
             if let Some(interface) = hda.as_mut()
-                && theme::text_button(ui, "Save defaults")
+                && ui.add(Button::subtle("Save defaults")).clicked()
             {
                 interface.set_defaults(values);
                 changed = true;
@@ -69,7 +70,7 @@ pub(crate) fn hda_editor(
                 .font(theme::body_small())
                 .color(theme::text_muted()),
         );
-        if theme::text_button(ui, "Create HDA Interface") {
+        if ui.add(Button::subtle("Create HDA Interface")).clicked() {
             *hda = Some(HdaInterface {
                 label: "Digital Asset".to_string(),
                 description: String::new(),
@@ -81,8 +82,12 @@ pub(crate) fn hda_editor(
     }
 
     let interface = hda.as_mut().expect("the interface exists");
-    changed |= theme::text_field(ui, &mut interface.label, "Asset label").changed();
-    changed |= theme::text_field(ui, &mut interface.description, "Description").changed();
+    changed |= ui
+        .add(TextInput::new(&mut interface.label).hint("Asset label"))
+        .changed();
+    changed |= ui
+        .add(TextInput::new(&mut interface.description).hint("Description"))
+        .changed();
 
     // Promote one parameter from any child node.
     let mut promote: Option<(String, usize)> = None;
@@ -338,7 +343,7 @@ fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> b
                     .range(parameter.min as i32..=parameter.max as i32),
             )
             .changed(),
-        Value::Bool(flag) => theme::switch(ui, flag, ""),
+        Value::Bool(flag) => ui.add(Toggle::new(flag).label("")).changed(),
         Value::Vec3(vector) => {
             let mut changed = false;
             for (axis, component) in
@@ -2119,7 +2124,7 @@ impl PaneViewer<'_> {
                         }
                         theme::divider(ui);
                         let mut ortho = self.viewport.camera.ortho;
-                        if theme::switch(ui, &mut ortho, "Orthographic") {
+                        if ui.add(Toggle::new(&mut ortho).label("Orthographic")).changed() {
                             self.free_camera();
                             self.viewport.camera.ortho = ortho;
                         }
@@ -2322,7 +2327,9 @@ impl PaneViewer<'_> {
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        changed |= theme::name_field(ui, &mut title, "Operator name").changed();
+                        changed |= ui
+                            .add(TextInput::new(&mut title).hint("Operator name"))
+                            .changed();
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&path)
@@ -2337,7 +2344,7 @@ impl PaneViewer<'_> {
                         ui.horizontal(|ui| {
                             theme::overline(ui, "Parameters");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::text_button(ui, "Reset") {
+                                if ui.add(Button::subtle("Reset")).clicked() {
                                     reset = true;
                                 }
                                 if theme::chip(ui, "Display", displayed) {
@@ -2416,7 +2423,7 @@ impl PaneViewer<'_> {
                         ui.horizontal(|ui| {
                             theme::overline(ui, "Spare Parameters");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::text_button(ui, "+ Add") {
+                                if ui.add(Button::subtle("+ Add")).clicked() {
                                     let number = spare.len() + 1;
                                     spare.push(crate::graph::SpareParam::new(
                                         format!("spare{number}"),
@@ -2444,7 +2451,7 @@ impl PaneViewer<'_> {
                                 {
                                     extra_changed = true;
                                 }
-                                if theme::text_button(ui, "x") {
+                                if ui.add(Button::subtle("x")).clicked() {
                                     remove_spare = Some(index);
                                 }
                             });
@@ -2480,7 +2487,7 @@ impl PaneViewer<'_> {
                                     }
                                 });
                             ui.data_mut(|data| data.insert_temp(id, chosen));
-                            if theme::text_button(ui, "+ Add") {
+                            if ui.add(Button::subtle("+ Add")).clicked() {
                                 if let Some(entry) =
                                     expr.iter_mut().find(|(index, _)| *index as usize == chosen)
                                 {
@@ -2509,7 +2516,7 @@ impl PaneViewer<'_> {
                                 {
                                     extra_changed = true;
                                 }
-                                if theme::text_button(ui, "x") {
+                                if ui.add(Button::subtle("x")).clicked() {
                                     remove_expr = Some(index);
                                 }
                             });
@@ -2946,7 +2953,7 @@ impl PaneViewer<'_> {
                             if theme::menu_item(ui, &bookmark.name) {
                                 recall = Some(index);
                             }
-                            if theme::text_button(ui, "x") {
+                            if ui.add(Button::subtle("x")).clicked() {
                                 remove = Some(index);
                             }
                         });

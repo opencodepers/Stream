@@ -11,6 +11,7 @@ use crate::graph::{Graph, NetworkBox, NetworkNote, Node, NodeId};
 use crate::nodes::{Category, NodeKind};
 use crate::shelf::ShelfTool;
 use crate::theme;
+use opencodepers_ui::TextInput;
 
 const NODE_W: f32 = 110.0;
 const NODE_H: f32 = 26.0;
@@ -1089,7 +1090,7 @@ impl NetworkEditor {
                     ui.set_width(288.0);
                     ui.spacing_mut().item_spacing.y = 5.0;
                     theme::overline(ui, "add sop");
-                    let search = theme::text_field(ui, &mut menu.search, "Search nodes");
+                    let search = ui.add(TextInput::search(&mut menu.search).hint("Search nodes"));
                     if menu.focus_search {
                         search.request_focus();
                         menu.focus_search = false;

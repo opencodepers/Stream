@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Design system
+
+- **OpenCodePers UI kit:** Stream now depends on `opencodepers-ui` at tag
+  `v0.2.0` (commit `f01f0e1`, egui 0.38) and installs its theme through the
+  kit's theme setter with the `STREAM` accent. The kit supplies the font
+  families, dense spacing, type helpers and shared widgets (buttons, menu
+  items, text inputs, segmented controls, toggles, sliders and number
+  fields), replacing Stream's duplicated widget code. Chips, overlines,
+  dividers, floating menu frames, transport icons and node/status colours stay
+  in `src/theme.rs` where the kit has no equivalent. `src/ember_tokens.rs` is
+  removed; `docs/ember/` remains for reference.
+
 ## [0.6.1] - 2026-12-26
 
 Stream 0.6.1 adds Python panels, a compiled VEX engine and a full VOP node canvas with Texture, Geometry Query, Volume and Subnetwork nodes.

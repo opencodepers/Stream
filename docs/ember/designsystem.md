@@ -6,6 +6,21 @@
 > - `ember-ds.css` — CSS Custom Properties (`oklch()` Dark & Light themes + metrics)
 > - `ember-tokens.rs` — 1:1 Rust / `egui` (`eframe`) palette constants, metrics, and `apply_ember_style(ctx, dark)`
 
+> **Stream implementation note (current):** Stream no longer carries its own
+> copy of the tokens or widgets. It depends on the
+> [OpenCodePers UI kit](https://github.com/opencodepers/opencodepers-ui) at tag
+> `v0.2.0` (commit `f01f0e1`, egui 0.38):
+> `opencodepers-ui = { git = "https://github.com/opencodepers/opencodepers-ui", tag = "v0.2.0" }`.
+> `src/theme.rs` is an adapter that installs kit theme `STREAM` through
+> `opencodepers_ui::install`, and maps Stream's palette, dense spacing, type
+> helpers and widgets onto the kit. The kit provides the font families, theme
+> setter, buttons, menu items, text inputs, segmented controls, toggles,
+> sliders and number fields. Only where the kit has no equivalent does
+> Stream keep its own code: chips, overlines, dividers, floating menu frames,
+> transport icons, node-category colours and status colour pairs.
+> `src/ember_tokens.rs` is removed; the Ember tables below, `tokens.json` and
+> `ember-ds.css` remain as the design reference for the palette and rules.
+
 ---
 
 ## 1. Non-Negotiable Rules for Implementing Agents
@@ -231,8 +246,8 @@ Always pair `text` on matching `faint` background; never place body copy directl
 
 ## 11. Rust / `egui` (`eframe`) Porting Reference
 
-1. Include `ember-tokens.rs` (`mod ember_tokens;`) and call `ember_tokens::apply_ember_style(ctx, dark)` during update/theme switch.
-2. Load `Inter-Regular.ttf` as `FontFamily::Proportional[0]` and `JetBrainsMono-Regular.ttf` as `FontFamily::Monospace[0]`.
+1. Depend on `opencodepers-ui` at tag `v0.2.0` and install the theme with `opencodepers_ui::install(ctx, &Theme::new(STREAM, mode, Density::Dense))` during update/theme switch. Stream's `src/theme.rs` does this and adds its editor-specific layout values.
+2. Use the kit's font families and type helpers (`opencodepers_ui::fonts`) instead of loading separate font files.
 3. Map `egui::Visuals`:
    - `panel_fill` -> `bg_surface`, `window_fill` -> `bg_overlay`, `faint_bg_color` -> `bg_raised`, `extreme_bg_color` -> `bg_sunken`
    - `selection.bg_fill` -> `selection`, `selection.stroke` -> `1.0` `accent_default`
