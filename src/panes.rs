@@ -797,7 +797,7 @@ impl PaneViewer<'_> {
         // An active VEX Surface material or VEX light paints the Scene View
         // with the same CPU renderer as the headless still, cached by material,
         // lights, geometry, camera and size.
-        let vex_material = self.graph.active_vex_material(frame);
+        let vex_material = self.graph.active_material(frame);
         let overlay_lights = self.graph.scene_lights(frame);
         let has_vex_lights = overlay_lights
             .iter()
@@ -5437,6 +5437,64 @@ fn vop_canvas(
             egui::FontId::proportional((8.5 * zoom).clamp(6.0, 9.0)),
             theme::text_muted(),
         );
+        if kind_name == "Texture"
+            && let Some(reference) = graph
+                .node(*id)
+                .map(|node| node.text_field(0).trim().to_string())
+                .filter(|reference| !reference.is_empty())
+        {
+            let ctx = ui.ctx().clone();
+            let key = egui::Id::new(("vop-tex-thumb", canvas, reference.clone()));
+            let texture_id =
+                if let Some(id) = ctx.data(|data| data.get_temp::<egui::TextureId>(key)) {
+                    id
+                } else {
+                    let texture = crate::texture::Texture::load_reference(&reference)
+                        .unwrap_or_else(|_| crate::texture::Texture::placeholder());
+                    let mut pixels = Vec::with_capacity(texture.rgb.len() * 4);
+                    for color in &texture.rgb {
+                        pixels.extend_from_slice(&[
+                            (color.x.clamp(0.0, 1.0) * 255.0) as u8,
+                            (color.y.clamp(0.0, 1.0) * 255.0) as u8,
+                            (color.z.clamp(0.0, 1.0) * 255.0) as u8,
+                            255,
+                        ]);
+                    }
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [texture.width as usize, texture.height as usize],
+                        &pixels,
+                    );
+                    let handle = ctx.load_texture(
+                        format!("vop-tex-{canvas}-{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let id = handle.id();
+                    ctx.data_mut(|data| {
+                        data.insert_temp(key, id);
+                        data.insert_temp(
+                            egui::Id::new(("vop-tex-handle", canvas, reference.clone())),
+                            handle,
+                        );
+                    });
+                    id
+                };
+            let thumb_min = min + Vec2::new(6.0 * zoom.max(0.6), 34.0 * zoom);
+            let thumb_size = Vec2::new(
+                (W - 12.0) * zoom.max(0.6),
+                (node_height(inputs.len()) - 40.0).max(10.0) * zoom,
+            );
+            let thumb_rect = egui::Rect::from_center_size(
+                egui::Rect::from_min_size(thumb_min, thumb_size).center(),
+                Vec2::splat(thumb_size.x.min(thumb_size.y)),
+            );
+            painter.image(
+                texture_id,
+                thumb_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         if errored {
             let marker = min + Vec2::new(size.x - 9.0, 9.0);
             painter.circle_filled(marker, 6.0, theme::down());
@@ -7380,7 +7438,8 @@ impl PaneViewer<'_> {
         }
         let original_values = material_values.clone();
         let mut graph = shader::graph_from_values(&material_values);
-        let mut vop_graph = vop::graph_from_values(&material_values);
+        let mut vop_graph = vop::Graph::parse(material_values.string(shader::P_GRAPH))
+            .unwrap_or_else(|_| vop::Graph::default_graph());
         if self.mat_selected == 0 {
             self.mat_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
         }
@@ -7404,7 +7463,7 @@ impl PaneViewer<'_> {
             self.mat_preview_key = key;
         }
         let (material_summary, compile_error) = match shader::compile_material(&material_values) {
-            (material, error) => (material, error),
+            (material, error) => (material, error.or_else(crate::vex::take_texture_error)),
         };
         let material_type = material_values.iv(shader::P_TYPE) as usize;
 

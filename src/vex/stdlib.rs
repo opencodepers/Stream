@@ -15,6 +15,37 @@ thread_local! {
     static PERLIN: Perlin = Perlin::new(1337);
     static TEXTURE_CACHE: RefCell<HashMap<String, Result<crate::render::Texture, String>>> =
         RefCell::new(HashMap::new());
+    static TEXTURE_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn cached_texture(reference: &str) -> crate::render::Texture {
+    let loaded = TEXTURE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(reference) {
+            let result = crate::render::Texture::load_reference(reference);
+            cache.insert(reference.to_string(), result);
+        }
+        cache
+            .get(reference)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("Texture '{reference}': cache entry missing")))
+    });
+    match loaded {
+        Ok(texture) => texture,
+        Err(message) => {
+            TEXTURE_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
+            crate::render::Texture::placeholder()
+        }
+    }
+}
+
+/// Take the latest missing or bad texture error recorded by VEX texture calls.
+pub fn take_texture_error() -> Option<String> {
+    TEXTURE_ERROR.with(|slot| slot.borrow_mut().take())
+}
+
+fn clear_texture_error() {
+    TEXTURE_ERROR.with(|slot| *slot.borrow_mut() = None);
 }
 
 fn noise3(point: Vec3) -> f64 {
@@ -447,19 +478,92 @@ impl<'a> Interp<'a> {
             "texture" => {
                 let path = self.str(&args, 0)?.to_string();
                 let uv = self.vec2(self.arg(&args, 1, "texture needs a uv vector")?)?;
-                let loaded = TEXTURE_CACHE.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    if !cache.contains_key(&path) {
-                        let loaded = crate::render::Texture::load(std::path::Path::new(&path));
-                        cache.insert(path.clone(), loaded);
-                    }
-                    cache
-                        .get(&path)
-                        .cloned()
-                        .unwrap_or_else(|| Err("texture cache entry missing".to_string()))
-                });
-                let texture = loaded.map_err(|message| self.rt(message))?;
+                clear_texture_error();
+                let texture = cached_texture(&path);
                 Ok(Value::Vec3(texture.sample(uv)))
+            }
+            "texture_wrap" => {
+                let path = self.str(&args, 0)?.to_string();
+                let uv = self.vec2(self.arg(&args, 1, "texture_wrap needs a uv vector")?)?;
+                let wrap = self.num(self.arg(&args, 2, "texture_wrap needs a wrap mode")?)? as i32;
+                let tiling_u = self.num(self.arg(&args, 3, "texture_wrap needs tiling u")?)? as f32;
+                let tiling_v = self.num(self.arg(&args, 4, "texture_wrap needs tiling v")?)? as f32;
+                let offset_u = self.num(self.arg(&args, 5, "texture_wrap needs offset u")?)? as f32;
+                let offset_v = self.num(self.arg(&args, 6, "texture_wrap needs offset v")?)? as f32;
+                clear_texture_error();
+                let texture = cached_texture(&path);
+                Ok(Value::Vec3(texture.sample_wrapped(
+                    uv,
+                    Vec2::new(tiling_u, tiling_v),
+                    Vec2::new(offset_u, offset_v),
+                    crate::texture::WrapMode::from_u8(wrap.clamp(0, 2) as u8),
+                )))
+            }
+            "texture_normal" => {
+                let path = self.str(&args, 0)?.to_string();
+                let uv = self.vec2(self.arg(&args, 1, "texture_normal needs a uv vector")?)?;
+                let wrap =
+                    self.num(self.arg(&args, 2, "texture_normal needs a wrap mode")?)? as i32;
+                let tiling_u =
+                    self.num(self.arg(&args, 3, "texture_normal needs tiling u")?)? as f32;
+                let tiling_v =
+                    self.num(self.arg(&args, 4, "texture_normal needs tiling v")?)? as f32;
+                let offset_u =
+                    self.num(self.arg(&args, 5, "texture_normal needs offset u")?)? as f32;
+                let offset_v =
+                    self.num(self.arg(&args, 6, "texture_normal needs offset v")?)? as f32;
+                let strength =
+                    self.num(self.arg(&args, 7, "texture_normal needs strength")?)? as f32;
+                clear_texture_error();
+                let texture = cached_texture(&path);
+                let tangent_space = texture.sample_wrapped(
+                    uv,
+                    Vec2::new(tiling_u, tiling_v),
+                    Vec2::new(offset_u, offset_v),
+                    crate::texture::WrapMode::from_u8(wrap.clamp(0, 2) as u8),
+                ) * 2.0
+                    - Vec3::ONE;
+                let normal = self
+                    .input
+                    .normals
+                    .get(self.elem)
+                    .copied()
+                    .filter(|value| value.length_squared() > 1e-8)
+                    .unwrap_or(Vec3::Y)
+                    .normalize_or(Vec3::Y);
+                let tangent = self
+                    .input
+                    .attributes
+                    .vectors
+                    .get("tangent")
+                    .and_then(|column| column.get(self.elem))
+                    .copied()
+                    .filter(|value| value.length_squared() > 1e-8)
+                    .unwrap_or_else(|| {
+                        if normal.x.abs() < 0.9 {
+                            normal.cross(Vec3::X)
+                        } else {
+                            normal.cross(Vec3::Z)
+                        }
+                        .normalize_or(Vec3::X)
+                    });
+                let bitangent = self
+                    .input
+                    .attributes
+                    .vectors
+                    .get("bitangent")
+                    .and_then(|column| column.get(self.elem))
+                    .copied()
+                    .filter(|value| value.length_squared() > 1e-8)
+                    .unwrap_or_else(|| normal.cross(tangent).normalize_or(Vec3::Z));
+                let decoded = Vec3::new(
+                    tangent_space.x * strength,
+                    tangent_space.y * strength,
+                    tangent_space.z.max(0.001),
+                );
+                let world = (tangent * decoded.x + bitangent * decoded.y + normal * decoded.z)
+                    .normalize_or(normal);
+                Ok(Value::Vec3(world))
             }
             "light_color" | "lightcolor" => {
                 let channel = |index: usize| -> Result<f64, VexError> {

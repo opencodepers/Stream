@@ -110,11 +110,15 @@ Cannot do: GPU COPs, EXR, deep images, or time-dependent compositing beyond fram
 
 ### MAT (Material Operators)
 
-Compiles a material description (principled BSDF, texture, emission, alpha) to a shader record the viewport and the renderer consume.
+Compiles a material description (principled BSDF, texture, emission, alpha) to a shader record the viewport and the renderer consume. A Material Network can hold a Graph, a VEX Surface or a VOP Network; the VOP Network adds a **Texture** VOP that reads real PNG/JPG files and data-URI/base64 images (browser-safe), with `uv`/`uv2` selection, repeat/clamp/mirror wrap, tiling, offset and tangent-space normal-map mode, and a **UV** VOP; the **UV Texture SOP** writes `uv`, `uv2`, `tangent` and `bitangent`. The renderer, Scene View overlay, material preview and VOP canvas thumbnail show the same image; a missing image gives a clear error and a magenta placeholder. `stream shader export scene.json --mtlx out.mtlx` exports the used nodes, image references and surface; glTF/GLB export embeds the texture images with UV sets and a normal map. See [docs/TEXTURES.md](docs/TEXTURES.md).
 
-Cannot do: node-based shader graphs beyond the fixed slots, or OSL.
+Cannot do: MaterialX import, IOR glass, subsurface, or OSL.
 
 ![Material Network: the default checker and principled material preview](docs/shots/mat.png)
+
+![Textured material network with a checker file texture, the VOP canvas thumbnail and the shaded sphere](docs/shots/textures/canvas-1440x900.png)
+
+![Rendered textured sphere](docs/shots/textures/surface-1440x900.png)
 
 ### TOP (Task Operators)
 
@@ -149,7 +153,7 @@ Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepe
 
 ## What it cannot do yet
 
-No farm scheduler, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus VEX Surface, Displacement, Light and Shadow snippets, not a full VOP shader network, MaterialX or a separate VEX light asset. The Scene View CPU overlay draws VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
+No farm scheduler, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus a VOP Network with file textures, UV sets and normal maps, a VEX Surface, Displacement, Light and Shadow snippets, and MaterialX export but no MaterialX import. The Scene View CPU overlay draws textured VOP/VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
 
 ## Install and run
 

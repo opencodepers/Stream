@@ -25,6 +25,11 @@ use glam::{Vec2, Vec3, Vec4};
 use ast::Stmt;
 pub use ast::compile;
 
+/// Take the latest missing or bad texture error recorded by a VEX texture call.
+pub fn take_texture_error() -> Option<String> {
+    stdlib::take_texture_error()
+}
+
 /// Which elements a snippet runs over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunMode {
@@ -558,6 +563,9 @@ pub struct SurfaceInput {
     pub position: Vec3,
     pub normal: Vec3,
     pub uv: Vec2,
+    pub uv2: Vec2,
+    pub tangent: Vec3,
+    pub bitangent: Vec3,
     pub view: Vec3,
     pub light: Vec3,
     pub color: Vec3,
@@ -569,6 +577,9 @@ impl Default for SurfaceInput {
             position: Vec3::ZERO,
             normal: Vec3::Y,
             uv: Vec2::ZERO,
+            uv2: Vec2::ZERO,
+            tangent: Vec3::X,
+            bitangent: Vec3::Z,
             view: Vec3::Z,
             light: Vec3::Y,
             color: Vec3::splat(0.8),
@@ -582,6 +593,7 @@ impl Default for SurfaceInput {
 #[derive(Clone, Debug)]
 pub struct SurfaceSample {
     pub position: Vec3,
+    pub normal: Vec3,
     pub color: Vec3,
     pub refl: f32,
     pub rough: f32,

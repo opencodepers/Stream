@@ -70,6 +70,7 @@ mod python;
 mod render;
 mod rigid;
 mod shader;
+mod shader_export;
 mod shelf;
 mod sim;
 #[cfg(test)]
@@ -86,6 +87,7 @@ mod stage;
 #[cfg(test)]
 mod test_harness;
 mod text;
+mod texture;
 mod theme;
 mod top;
 mod uishot;
@@ -149,6 +151,7 @@ fn main() -> eframe::Result<()> {
         let result = match command.as_str() {
             "cook" => cli_cook(&args),
             "export" => cli_export(&args),
+            "shader" => cli_shader(&args),
             "parm" => cli_parm(&args),
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
@@ -163,6 +166,7 @@ fn main() -> eframe::Result<()> {
             command.as_str(),
             "cook"
                 | "export"
+                | "shader"
                 | "parm"
                 | "bundle"
                 | "chop"
@@ -3009,11 +3013,149 @@ fn cli_export(args: &[String]) -> Result<(), String> {
         let geometry = graph
             .evaluate()
             .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
-        let json = crate::geometry_types::gltf_json(&geometry)
+        let material = graph
+            .active_material_values(frame)
+            .map(|values| crate::shader_export::material_from_values(&values))
+            .map(|material| crate::shader_export::gltf_material(&material))
+            .transpose()
+            .map_err(|error| format!("export: {error}"))?;
+        write_gltf_file(std::path::Path::new(path), &geometry, material.as_ref())?;
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_gltf_file(
+    path: &std::path::Path,
+    geometry: &crate::geometry::Geometry,
+    material: Option<&crate::geometry_types::GltfMaterial>,
+) -> Result<(), String> {
+    let binary = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"));
+    if binary {
+        let bytes = crate::geometry_types::gltf_glb_with(geometry, material)
+            .map_err(|error| format!("export: {error}"))?;
+        std::fs::write(path, bytes)
+            .map_err(|error| format!("export: could not write {}: {error}", path.display()))
+    } else {
+        let json = crate::geometry_types::gltf_json_with(geometry, material)
             .map_err(|error| format!("export: {error}"))?;
         std::fs::write(path, json)
-            .map_err(|error| format!("export: could not write {}: {error}", path))?;
-        println!("wrote {path}");
+            .map_err(|error| format!("export: could not write {}: {error}", path.display()))
+    }
+}
+
+/// `stream shader export [scene.json] --mtlx out.mtlx [--gltf out.glb]`.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_shader(args: &[String]) -> Result<(), String> {
+    let mut scene: Option<std::path::PathBuf> = None;
+    let mut mtlx: Option<std::path::PathBuf> = None;
+    let mut gltf: Option<std::path::PathBuf> = None;
+    let mut net: Option<String> = None;
+    let mut frame = 1.0f32;
+    let mut index = 1;
+    if args.get(1).map(String::as_str) == Some("export") {
+        index = 2;
+    }
+    while index < args.len() {
+        match args[index].as_str() {
+            "--mtlx" => {
+                mtlx = args.get(index + 1).map(std::path::PathBuf::from);
+                index += 2;
+            }
+            "--gltf" | "--glb" => {
+                gltf = args.get(index + 1).map(std::path::PathBuf::from);
+                index += 2;
+            }
+            "--net" => {
+                net = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--frame" => {
+                if let Some(value) = args.get(index + 1).and_then(|value| value.parse().ok()) {
+                    frame = value;
+                }
+                index += 2;
+            }
+            _ => {
+                if scene.is_none() {
+                    scene = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    if mtlx.is_none() && gltf.is_none() {
+        return Err(
+            "shader export: need --mtlx out.mtlx or --gltf out.gltf|out.glb (and optionally a scene.json)"
+                .to_string(),
+        );
+    }
+    let mut graph = None;
+    let values = if let Some(file) = &scene {
+        let text = std::fs::read_to_string(file)
+            .map_err(|error| format!("shader: could not read {}: {error}", file.display()))?;
+        let (mut loaded, playback) = crate::graph::Graph::from_scene_json(&text)
+            .map_err(|error| format!("shader: {error}"))?;
+        loaded.set_playback(playback);
+        loaded.set_frame(frame);
+        let explicit = net.as_ref().and_then(|title| {
+            loaded.nodes().into_iter().find(|id| {
+                loaded.node(*id).is_some_and(|node| {
+                    node.kind == crate::nodes::NodeKind::MatNetwork && node.title == *title
+                })
+            })
+        });
+        let chosen = explicit
+            .and_then(|id| loaded.node(id).map(|node| node.resolved(frame)))
+            .or_else(|| loaded.active_material_values(frame))
+            .or_else(|| {
+                loaded.nodes().into_iter().find_map(|id| {
+                    loaded.node(id).and_then(|node| {
+                        (node.kind == crate::nodes::NodeKind::MatNetwork)
+                            .then(|| node.resolved(frame))
+                    })
+                })
+            })
+            .ok_or_else(|| "shader: the scene has no Material Network node".to_string())?;
+        graph = Some(loaded);
+        chosen
+    } else {
+        crate::nodes::defaults(crate::nodes::NodeKind::MatNetwork)
+    };
+    if values.iv(crate::shader::P_TYPE) == 2
+        && let Ok(vop_graph) = crate::vop::Graph::parse(&values.string(crate::shader::P_GRAPH))
+    {
+        let problems = vop_graph.texture_problems();
+        if !problems.is_empty() {
+            return Err(format!("shader: {}", problems.join("; ")));
+        }
+    }
+    if let Some(path) = &mtlx {
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        let xml = crate::shader_export::export_mtlx(&values, base)
+            .map_err(|error| format!("shader: {error}"))?;
+        std::fs::write(path, xml)
+            .map_err(|error| format!("shader: could not write {}: {error}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
+    if let Some(path) = &gltf {
+        let loaded = graph
+            .as_mut()
+            .ok_or_else(|| "shader: --gltf needs a scene.json with a display node".to_string())?;
+        let geometry = loaded
+            .evaluate()
+            .ok_or_else(|| "shader: the display node produced no geometry".to_string())?;
+        let material = crate::shader_export::material_from_values(&values);
+        let material = crate::shader_export::gltf_material(&material)
+            .map_err(|error| format!("shader: {error}"))?;
+        write_gltf_file(path, &geometry, Some(&material))?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }
@@ -4381,14 +4523,49 @@ fn run_mcp() -> Result<(), String> {
                             } else if format == "gltf" || format == "glb" {
                                 match graph.evaluate() {
                                     Some(geometry) => {
-                                        match crate::geometry_types::gltf_json(&geometry) {
-                                            Ok(json) => match std::fs::write(path, json) {
-                                                Ok(()) => (format!("wrote {path}"), false),
-                                                Err(error) => {
-                                                    (format!("write failed: {error}"), true)
+                                        let material = graph
+                                            .active_material_values(1.0)
+                                            .map(|values| {
+                                                crate::shader_export::material_from_values(&values)
+                                            })
+                                            .map(|material| {
+                                                crate::shader_export::gltf_material(&material)
+                                            })
+                                            .transpose()
+                                            .map_err(|error| format!("export failed: {error}"));
+                                        let binary = format == "glb"
+                                            || std::path::Path::new(path)
+                                                .extension()
+                                                .and_then(|extension| extension.to_str())
+                                                .is_some_and(|extension| {
+                                                    extension.eq_ignore_ascii_case("glb")
+                                                });
+                                        let result = material.and_then(|material| {
+                                            if binary {
+                                                crate::geometry_types::gltf_glb_with(
+                                                    &geometry,
+                                                    material.as_ref(),
+                                                )
+                                                .map(|bytes| (path.to_string(), bytes))
+                                            } else {
+                                                crate::geometry_types::gltf_json_with(
+                                                    &geometry,
+                                                    material.as_ref(),
+                                                )
+                                                .map(|json| (path.to_string(), json.into_bytes()))
+                                            }
+                                            .map_err(|error| format!("export failed: {error}"))
+                                        });
+                                        match result {
+                                            Ok((target, bytes)) => {
+                                                match std::fs::write(&target, bytes) {
+                                                    Ok(()) => (format!("wrote {target}"), false),
+                                                    Err(error) => {
+                                                        (format!("write failed: {error}"), true)
+                                                    }
                                                 }
-                                            },
-                                            Err(error) => (format!("export failed: {error}"), true),
+                                            }
+                                            Err(error) => (error, true),
                                         }
                                     }
                                     None => ("cook failed".to_string(), true),

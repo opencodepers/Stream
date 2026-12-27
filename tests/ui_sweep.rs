@@ -156,6 +156,8 @@ mod stage;
 mod test_harness;
 #[path = "../src/text.rs"]
 mod text;
+#[path = "../src/texture.rs"]
+mod texture;
 #[path = "../src/theme.rs"]
 mod theme;
 #[path = "../src/top.rs"]

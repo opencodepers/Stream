@@ -552,6 +552,8 @@ pub struct App {
     vop_history: std::collections::HashMap<String, crate::panes::VopHistory>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
+    /// Draw the live CPU material overlay in documentation shots too.
+    pub(crate) force_vex_overlay: bool,
     /// Open the Help/About popup for its offscreen shot.
     about_shot: bool,
     /// Warnings from pythonrc, ready and uiready startup scripts.
@@ -808,6 +810,7 @@ impl App {
             vop_link: None,
             vop_history: std::collections::HashMap::new(),
             docs_shot: false,
+            force_vex_overlay: false,
             about_shot: false,
             startup_warnings: Vec::new(),
             ui_ready_done: false,
@@ -4473,7 +4476,7 @@ impl App {
             mat_preview_key: 0,
             vex_texture: None,
             vex_view_key: 0,
-            vex_overlay: !self.docs_shot,
+            vex_overlay: !self.docs_shot || self.force_vex_overlay,
             top_selected: 0,
             top_node: 0,
             top_cook: self.top_shot_cook.clone(),
@@ -4649,6 +4652,7 @@ impl App {
                 | "lop"
                 | "cop"
                 | "mat"
+                | "textures"
                 | "vex-surface"
                 | "vex-light"
                 | "top"
@@ -4662,6 +4666,7 @@ impl App {
         // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
         // its own, so the table and the node parameters are both in view.
         app.about_shot = what == "about";
+        app.force_vex_overlay = what == "textures";
         app.docs_shot = !matches!(
             what,
             "pop-wrangle"
@@ -6252,6 +6257,76 @@ impl App {
                 app.selected = Some(brass);
                 Some(Pane::MatNetwork)
             }
+            "textures" => {
+                // A textured material network: UV set -> Texture (PNG file)
+                // feeding the surface colour, with the checker thumbnail on
+                // the canvas and the same image on the shaded geometry.
+                use crate::vop::{Graph as VopGraph, VopNode};
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(1.0));
+                let material = docs_add(
+                    &mut app.graph,
+                    "textured",
+                    NodeKind::MatNetwork,
+                    [250.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_TYPE,
+                    Value::Enum(2),
+                );
+                let make = |id: u32,
+                            kind: &str,
+                            inputs: Vec<Option<u32>>,
+                            values: Vec<f32>,
+                            text: Vec<&str>,
+                            pos: [f32; 2],
+                            name: &str| VopNode {
+                    id,
+                    kind: kind.to_string(),
+                    inputs,
+                    values,
+                    text: text.into_iter().map(str::to_string).collect(),
+                    pos,
+                    name: name.to_string(),
+                    subnet: None,
+                };
+                let graph = VopGraph {
+                    nodes: vec![
+                        make(1, "UV", vec![], vec![], vec!["uv"], [20.0, 40.0], "UV Set"),
+                        make(
+                            2,
+                            "Texture",
+                            vec![Some(1)],
+                            vec![2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                            vec!["docs/shots/vop-canvas/checker.png"],
+                            [200.0, 20.0],
+                            "Checker File",
+                        ),
+                        make(
+                            3,
+                            "Output",
+                            vec![Some(2)],
+                            vec![],
+                            vec!["Cd"],
+                            [430.0, 20.0],
+                            "Surface Colour",
+                        ),
+                    ],
+                    outputs: vec![],
+                };
+                docs_set(
+                    &mut app.graph,
+                    material,
+                    crate::shader::P_GRAPH,
+                    Value::Text(serde_json::to_string(&graph).unwrap_or_default()),
+                );
+                docs_connect(&mut app.graph, ball, material);
+                app.graph.set_display(Some(material));
+                app.selected = Some(material);
+                Some(Pane::MatNetwork)
+            }
             "vex-surface" => {
                 // A torus shaded and displaced by the VEX Surface material.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
@@ -6551,7 +6626,7 @@ impl App {
                 ortho: camera.ortho,
             }
         };
-        if let Some(material) = self.graph.active_vex_material(self.timeline.frame) {
+        if let Some(material) = self.graph.active_material(self.timeline.frame) {
             let camera = crate::matrender::Camera {
                 eye: camera.eye,
                 target: camera.target,
@@ -6693,7 +6768,7 @@ impl App {
             "chop" => Some(Pane::ChopNetwork),
             "lop" => Some(Pane::LopNetwork),
             "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
-            "mat" | "vex-surface" => Some(Pane::MatNetwork),
+            "mat" | "vex-surface" | "textures" => Some(Pane::MatNetwork),
             "vex-light" => Some(Pane::Parameters),
             "top" => Some(Pane::TopNetwork),
             "python-runner" => Some(Pane::Parameters),

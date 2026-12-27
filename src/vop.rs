@@ -146,6 +146,7 @@ pub enum VopKind {
     Sin,
     Cos,
     Pow,
+    Uv,
     Texture,
     GeometryQuery,
     VolumeSample,
@@ -166,7 +167,7 @@ pub enum VopKind {
 }
 
 impl VopKind {
-    pub const ALL: [VopKind; 44] = [
+    pub const ALL: [VopKind; 45] = [
         VopKind::FloatParameter,
         VopKind::VectorParameter,
         VopKind::IntParameter,
@@ -191,6 +192,7 @@ impl VopKind {
         VopKind::Choose,
         VopKind::Noise,
         VopKind::Ramp,
+        VopKind::Uv,
         VopKind::Texture,
         VopKind::VolumeSample,
         VopKind::GeometryQuery,
@@ -242,6 +244,7 @@ impl VopKind {
             VopKind::Sin => "Sin",
             VopKind::Cos => "Cos",
             VopKind::Pow => "Power",
+            VopKind::Uv => "UV",
             VopKind::Texture => "Texture",
             VopKind::GeometryQuery => "Geometry Query",
             VopKind::VolumeSample => "Volume Sample",
@@ -312,7 +315,8 @@ impl VopKind {
             | VopKind::VectorParameter
             | VopKind::IntParameter
             | VopKind::Bind
-            | VopKind::Global => &[],
+            | VopKind::Global
+            | VopKind::Uv => &[],
             VopKind::Add
             | VopKind::Subtract
             | VopKind::Multiply
@@ -358,7 +362,8 @@ impl VopKind {
             | VopKind::VectorParameter
             | VopKind::IntParameter
             | VopKind::Bind
-            | VopKind::Global => &[],
+            | VopKind::Global
+            | VopKind::Uv => &[],
             VopKind::Add
             | VopKind::Subtract
             | VopKind::Multiply
@@ -442,7 +447,14 @@ impl VopKind {
             | VopKind::Divide
             | VopKind::Switch
             | VopKind::Choose => SocketKind::Float,
-            VopKind::Texture => SocketKind::Colour,
+            VopKind::Uv => SocketKind::Vector,
+            VopKind::Texture => {
+                if values.get(6).copied().unwrap_or(0.0) > 0.5 {
+                    SocketKind::Vector
+                } else {
+                    SocketKind::Colour
+                }
+            }
             VopKind::GeometryQuery => {
                 if values.first().copied().unwrap_or(0.0) as i32 == 4 {
                     SocketKind::Vector
@@ -484,6 +496,8 @@ impl VopKind {
                 1.0, 1.0, 1.0, // stop 3 colour
             ],
             VopKind::Compare => vec![0.0],
+            // Tiling U/V, Offset U/V, UV set, wrap mode, normal map mode, normal strength.
+            VopKind::Texture => vec![1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
             VopKind::GeometryQuery => vec![0.0],
             VopKind::LightColour => vec![1.0, 1.0, 1.0],
             VopKind::LightIntensity => vec![1.0],
@@ -507,6 +521,7 @@ impl VopKind {
             VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
                 vec![String::new()]
             }
+            VopKind::Uv => vec!["uv".to_string()],
             VopKind::Texture => vec![String::new()],
             VopKind::VolumeSample => vec!["density".to_string()],
             VopKind::GeometryQuery => vec!["P".to_string()],
@@ -582,6 +597,9 @@ impl VopKind {
                 "Point position",
             ]),
             (VopKind::SubInput, 0) => Some(&["in A", "in B"]),
+            (VopKind::Texture, 4) => Some(&["uv", "uv2"]),
+            (VopKind::Texture, 5) => Some(&["Repeat", "Clamp", "Mirror"]),
+            (VopKind::Texture, 6) => Some(&["Colour", "Normal Map"]),
             _ => None,
         }
     }
@@ -594,6 +612,7 @@ impl VopKind {
             VopKind::FloatParameter | VopKind::VectorParameter | VopKind::IntParameter => {
                 &["Label"]
             }
+            VopKind::Uv => &["UV Set"],
             VopKind::Texture => &["File"],
             VopKind::GeometryQuery => &["Attribute"],
             VopKind::VolumeSample => &["Volume"],
@@ -604,6 +623,7 @@ impl VopKind {
     pub fn text_choice(self, index: usize) -> Option<&'static [&'static str]> {
         match (self, index) {
             (VopKind::Global, 0) => Some(&["P", "N", "uv", "Time"]),
+            (VopKind::Uv, 0) => Some(&["uv", "uv2"]),
             _ => None,
         }
     }
@@ -731,6 +751,22 @@ impl Graph {
 
     pub fn to_text(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Every Texture node in the graph with a missing or bad image reference.
+    pub fn texture_problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for node in &self.nodes {
+            if node.kind_of() == Some(VopKind::Texture)
+                && let Err(error) = crate::texture::validate_reference(node.text_field(0))
+            {
+                problems.push(format!("Texture node {}: {error}", node.id));
+            }
+            if let Some(subnet) = node.subnet.as_deref() {
+                problems.extend(subnet.texture_problems());
+            }
+        }
+        problems
     }
 
     /// Spread nodes on a simple left-to-right grid when a graph arrives with no
@@ -1830,6 +1866,15 @@ fn compile_node(
             expr = format!("({tt} <= {} ? {first_col} : {expression})", num(first_pos));
             result_kind = SocketKind::Colour;
         }
+        VopKind::Uv => {
+            let set = node.text_field(0).trim();
+            expr = if set.eq_ignore_ascii_case("uv2") {
+                "@uv2".to_string()
+            } else {
+                "@uv".to_string()
+            };
+            result_kind = SocketKind::Vector;
+        }
         VopKind::Texture => {
             let file = node.text_field(0).trim();
             if file.is_empty() {
@@ -1838,13 +1883,53 @@ fn compile_node(
                     format!("Texture node {id} has no file path"),
                 ));
             }
+            let value =
+                |slot: usize, fallback: f32| node.values.get(slot).copied().unwrap_or(fallback);
+            let tiling_u = value(0, 1.0);
+            let tiling_v = value(1, 1.0);
+            let offset_u = value(2, 0.0);
+            let offset_v = value(3, 0.0);
+            let uv_set = value(4, 0.0) as i32;
+            let wrap = value(5, 0.0) as i32;
+            let normal_map = value(6, 0.0) > 0.5;
+            let strength = value(7, 1.0);
             let uv = if node.input(0).is_some() {
                 coerce_vec(&input(0))
+            } else if uv_set == 1 {
+                "@uv2".to_string()
             } else {
                 "@uv".to_string()
             };
-            expr = format!("texture(\"{}\", {uv})", vex_string(file));
-            result_kind = SocketKind::Colour;
+            let plain = wrap == 0
+                && (tiling_u - 1.0).abs() < 1e-6
+                && (tiling_v - 1.0).abs() < 1e-6
+                && offset_u.abs() < 1e-6
+                && offset_v.abs() < 1e-6;
+            if normal_map {
+                expr = format!(
+                    "texture_normal(\"{}\", {uv}, {wrap}, {}, {}, {}, {}, {})",
+                    vex_string(file),
+                    num(tiling_u),
+                    num(tiling_v),
+                    num(offset_u),
+                    num(offset_v),
+                    num(strength)
+                );
+                result_kind = SocketKind::Vector;
+            } else if plain {
+                expr = format!("texture(\"{}\", {uv})", vex_string(file));
+                result_kind = SocketKind::Colour;
+            } else {
+                expr = format!(
+                    "texture_wrap(\"{}\", {uv}, {wrap}, {}, {}, {}, {})",
+                    vex_string(file),
+                    num(tiling_u),
+                    num(tiling_v),
+                    num(offset_u),
+                    num(offset_v)
+                );
+                result_kind = SocketKind::Colour;
+            }
         }
         VopKind::GeometryQuery => {
             let mode = node.values.first().copied().unwrap_or(0.0) as i32;
@@ -2971,7 +3056,18 @@ mod tests {
                 bind: "amount".to_string(),
                 class: Class::Point,
             };
-            let (out, _) = run(&graph, &grid(2), &settings)
+            let mut geometry = grid(2);
+            let uv: Vec<glam::Vec3> = geometry
+                .positions
+                .iter()
+                .map(|p| glam::Vec3::new(p.x / 4.0 + 0.5, p.y / 4.0 + 0.5, 0.0))
+                .collect();
+            geometry
+                .attributes
+                .vectors
+                .insert("uv".to_string(), uv.clone());
+            geometry.attributes.vectors.insert("uv2".to_string(), uv);
+            let (out, _) = run(&graph, &geometry, &settings)
                 .unwrap_or_else(|error| panic!("{}: {error}", kind.name()));
             let value = out
                 .attributes

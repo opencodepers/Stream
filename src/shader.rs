@@ -62,6 +62,8 @@ pub struct Surface {
     pub normal: Vec3,
     pub view: Vec3,
     pub uv: Vec2,
+    /// Second UV set read by texture nodes that pick `uv2`.
+    pub uv2: Vec2,
     pub tangent: Vec3,
     pub bitangent: Vec3,
 }
@@ -82,9 +84,23 @@ impl Surface {
             normal,
             view: view.normalize_or(Vec3::Y),
             uv,
+            uv2: uv,
             tangent,
             bitangent,
         }
+    }
+
+    /// The same surface with a second UV set.
+    pub fn with_uv2(mut self, uv2: Vec2) -> Surface {
+        self.uv2 = uv2;
+        self
+    }
+
+    /// The same surface with a tangent frame built from real UV derivatives.
+    pub fn with_tangent(mut self, tangent: Vec3, bitangent: Vec3) -> Surface {
+        self.tangent = tangent.normalize_or(self.tangent);
+        self.bitangent = bitangent.normalize_or(self.bitangent);
+        self
     }
 
     /// The same surface with a new UV, used for the bump gradient.
@@ -969,6 +985,9 @@ impl SurfaceShader {
                     position: surface.position,
                     normal: surface.normal,
                     uv: surface.uv,
+                    uv2: surface.uv2,
+                    tangent: surface.tangent,
+                    bitangent: surface.bitangent,
                     view: surface.view.normalize_or(Vec3::Y),
                     light: light.normalize_or(Vec3::Y),
                     color: Vec3::splat(0.8),
@@ -999,7 +1018,7 @@ impl SurfaceShader {
                     1.0
                 };
                 Shaded {
-                    normal: surface.normal,
+                    normal: finite_vec(sample.normal).normalize_or(surface.normal),
                     base_color: finite_vec(sample.color),
                     roughness: rough,
                     metallic: 0.0,
@@ -1348,8 +1367,15 @@ pub fn compile_values(values: &Values) -> Result<SurfaceShader, String> {
 /// wrong. The error is returned once so the material pane can show it; a VEX
 /// compile error never runs.
 pub fn compile_material(values: &Values) -> (SurfaceShader, Option<String>) {
+    let texture_error = if values.iv(P_TYPE) == 2 {
+        crate::vop::Graph::parse(&values.string(P_GRAPH))
+            .ok()
+            .and_then(|graph| graph.texture_problems().into_iter().next())
+    } else {
+        None
+    };
     match compile_values(values) {
-        Ok(material) => (material, None),
+        Ok(material) => (material, texture_error),
         Err(error) => (
             SurfaceShader::fixed(Shaded::diffuse(Vec3::splat(0.8))),
             Some(error),

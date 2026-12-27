@@ -1004,9 +1004,35 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Export geometry to glTF 2.0 JSON. Packed primitives with the same source
-/// geometry become separate nodes that reference one shared mesh.
-pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
+/// A texture ready to embed in glTF: encoded PNG bytes plus sampler settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GltfTexture {
+    pub png: Vec<u8>,
+    pub tiling: glam::Vec2,
+    pub offset: glam::Vec2,
+    pub uv_set: u32,
+    /// 0 repeat, 1 clamp, 2 mirror.
+    pub wrap: u8,
+    pub strength: f32,
+}
+
+/// The glTF material summary: factors and optional base-colour/normal textures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GltfMaterial {
+    pub base_color: Vec3,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub base: Option<GltfTexture>,
+    pub normal: Option<GltfTexture>,
+}
+
+/// Build a glTF 2.0 document. `material` adds normals, UV sets, texture
+/// images, samplers and a PBR material; its image bytes live in the same
+/// buffer as the geometry so a GLB carries everything in one file.
+fn gltf_document(
+    geometry: &Geometry,
+    material: Option<&GltfMaterial>,
+) -> Result<(Vec<u8>, serde_json::Value), String> {
     let mut owned = Geometry::new();
     let sources: Vec<(String, Mat4, &Geometry)> = if geometry.packed.is_empty() {
         owned = geometry.clone();
@@ -1041,10 +1067,18 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
             node_mesh.push(meshes.len() - 1);
         }
     }
+    let needs_texcoord0 = material
+        .and_then(|m| m.base.as_ref().or(m.normal.as_ref()))
+        .is_some();
     let mut buffer: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
     let mut mesh_json = Vec::new();
+    let pad4 = |buffer: &mut Vec<u8>| {
+        while buffer.len() % 4 != 0 {
+            buffer.push(0);
+        }
+    };
     for source in &meshes {
         let positions = &source.positions;
         if positions.is_empty() {
@@ -1052,6 +1086,7 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
         }
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
+        pad4(&mut buffer);
         let position_offset = buffer.len();
         for point in positions {
             min = min.min(*point);
@@ -1075,11 +1110,140 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
             "min": [min.x, min.y, min.z],
             "max": [max.x, max.y, max.z]
         }));
+        let mut attributes = serde_json::Map::new();
+        attributes.insert("POSITION".to_string(), serde_json::json!(position_accessor));
+
+        // Normals: use the point normals when they match, otherwise compute
+        // area-weighted face normals so viewers light the mesh correctly.
+        let mut normals = if source.normals.len() == positions.len() {
+            source.normals.clone()
+        } else {
+            vec![Vec3::ZERO; positions.len()]
+        };
+        if source.normals.len() != positions.len() {
+            for triangle in source.indices.chunks(3) {
+                if triangle.len() < 3 {
+                    continue;
+                }
+                let (a, b, c) = (
+                    triangle[0] as usize,
+                    triangle[1] as usize,
+                    triangle[2] as usize,
+                );
+                if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+                    continue;
+                }
+                let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+                normals[a] += face;
+                normals[b] += face;
+                normals[c] += face;
+            }
+        }
+        for normal in &mut normals {
+            *normal = normal.normalize_or(Vec3::Y);
+        }
+        pad4(&mut buffer);
+        let normal_offset = buffer.len();
+        for normal in &normals {
+            for value in [normal.x, normal.y, normal.z] {
+                buffer.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        buffer_views.push(serde_json::json!({
+            "buffer": 0,
+            "byteOffset": normal_offset,
+            "byteLength": normals.len() * 12,
+            "target": 34962
+        }));
+        let normal_accessor = accessors.len();
+        accessors.push(serde_json::json!({
+            "bufferView": buffer_views.len() - 1,
+            "componentType": 5126,
+            "count": normals.len(),
+            "type": "VEC3"
+        }));
+        attributes.insert("NORMAL".to_string(), serde_json::json!(normal_accessor));
+
+        // UV sets. The texture pipeline stores uv/uv2 in point vectors.
+        let uv0 = source
+            .attributes
+            .vectors
+            .get("uv")
+            .or_else(|| source.attributes.vectors.get("uv0"));
+        let uv1 = source
+            .attributes
+            .vectors
+            .get("uv2")
+            .or_else(|| source.attributes.vectors.get("uv1"));
+        if let Some(column) = uv0.filter(|column| column.len() == positions.len()) {
+            pad4(&mut buffer);
+            let offset = buffer.len();
+            for uv in column {
+                buffer.extend_from_slice(&uv.x.to_le_bytes());
+                buffer.extend_from_slice(&uv.y.to_le_bytes());
+            }
+            buffer_views.push(serde_json::json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": column.len() * 8,
+                "target": 34962
+            }));
+            let accessor = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": buffer_views.len() - 1,
+                "componentType": 5126,
+                "count": column.len(),
+                "type": "VEC2"
+            }));
+            attributes.insert("TEXCOORD_0".to_string(), serde_json::json!(accessor));
+        } else if needs_texcoord0 {
+            pad4(&mut buffer);
+            let offset = buffer.len();
+            for point in positions {
+                buffer.extend_from_slice(&(point.x + 0.5).to_le_bytes());
+                buffer.extend_from_slice(&(point.z + 0.5).to_le_bytes());
+            }
+            buffer_views.push(serde_json::json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": positions.len() * 8,
+                "target": 34962
+            }));
+            let accessor = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": buffer_views.len() - 1,
+                "componentType": 5126,
+                "count": positions.len(),
+                "type": "VEC2"
+            }));
+            attributes.insert("TEXCOORD_0".to_string(), serde_json::json!(accessor));
+        }
+        if let Some(column) = uv1.filter(|column| column.len() == positions.len()) {
+            pad4(&mut buffer);
+            let offset = buffer.len();
+            for uv in column {
+                buffer.extend_from_slice(&uv.x.to_le_bytes());
+                buffer.extend_from_slice(&uv.y.to_le_bytes());
+            }
+            buffer_views.push(serde_json::json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": column.len() * 8,
+                "target": 34962
+            }));
+            let accessor = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": buffer_views.len() - 1,
+                "componentType": 5126,
+                "count": column.len(),
+                "type": "VEC2"
+            }));
+            attributes.insert("TEXCOORD_1".to_string(), serde_json::json!(accessor));
+        }
+
         let mut index_accessor = None;
         if !source.indices.is_empty() {
-            while buffer.len() % 4 != 0 {
-                buffer.push(0);
-            }
+            pad4(&mut buffer);
             let index_offset = buffer.len();
             let indices = &source.indices;
             for index in indices {
@@ -1100,22 +1264,165 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
             }));
             index_accessor = Some(accessor);
         }
-        let primitive = match index_accessor {
+        let attributes_value = serde_json::Value::Object(attributes);
+        let mut primitive = match index_accessor {
             Some(indices) => serde_json::json!({
-                "attributes": {"POSITION": position_accessor},
+                "attributes": attributes_value,
                 "indices": indices,
                 "mode": 4
             }),
             None => serde_json::json!({
-                "attributes": {"POSITION": position_accessor},
+                "attributes": attributes_value,
                 "mode": 0
             }),
         };
+        if material.is_some() {
+            primitive["material"] = serde_json::json!(0);
+        }
         mesh_json.push(serde_json::json!({
             "name": format!("mesh_{}", mesh_json.len()),
             "primitives": [primitive]
         }));
     }
+
+    let mut images_json: Vec<serde_json::Value> = Vec::new();
+    let mut textures_json: Vec<serde_json::Value> = Vec::new();
+    let mut samplers_json: Vec<serde_json::Value> = Vec::new();
+    let mut materials_json: Vec<serde_json::Value> = Vec::new();
+    let mut extensions_used: Vec<&str> = Vec::new();
+    if let Some(material) = material {
+        let mut add_texture = |choice: &GltfTexture,
+                               buffer: &mut Vec<u8>,
+                               buffer_views: &mut Vec<serde_json::Value>,
+                               images_json: &mut Vec<serde_json::Value>,
+                               textures_json: &mut Vec<serde_json::Value>,
+                               samplers_json: &mut Vec<serde_json::Value>|
+         -> Result<(usize, usize), String> {
+            let png = &choice.png;
+            pad4(buffer);
+            let offset = buffer.len();
+            buffer.extend_from_slice(png);
+            buffer_views.push(serde_json::json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": png.len()
+            }));
+            let image_index = images_json.len();
+            images_json.push(serde_json::json!({
+                "name": format!("texture_{image_index}"),
+                "bufferView": buffer_views.len() - 1,
+                "mimeType": "image/png"
+            }));
+            let wrap = match choice.wrap {
+                1 => 33071,
+                2 => 33648,
+                _ => 10497,
+            };
+            let sampler_index = if let Some(index) = samplers_json
+                .iter()
+                .position(|sampler| sampler["wrapS"] == wrap)
+            {
+                index
+            } else {
+                samplers_json.push(serde_json::json!({
+                    "magFilter": 9729,
+                    "minFilter": 9987,
+                    "wrapS": wrap,
+                    "wrapT": wrap
+                }));
+                samplers_json.len() - 1
+            };
+            let texture_index = textures_json.len();
+            textures_json.push(serde_json::json!({
+                "source": image_index,
+                "sampler": sampler_index
+            }));
+            Ok((texture_index, sampler_index))
+        };
+        let mut base_info = None;
+        if let Some(choice) = &material.base {
+            let (texture_index, _) = add_texture(
+                choice,
+                &mut buffer,
+                &mut buffer_views,
+                &mut images_json,
+                &mut textures_json,
+                &mut samplers_json,
+            )?;
+            let mut info = serde_json::json!({
+                "index": texture_index,
+                "texCoord": choice.uv_set
+            });
+            if choice.tiling != glam::Vec2::ONE || choice.offset != glam::Vec2::ZERO {
+                info["extensions"] = serde_json::json!({
+                    "KHR_texture_transform": {
+                        "offset": [choice.offset.x, choice.offset.y],
+                        "scale": [choice.tiling.x, choice.tiling.y]
+                    }
+                });
+                if !extensions_used.contains(&"KHR_texture_transform") {
+                    extensions_used.push("KHR_texture_transform");
+                }
+            }
+            base_info = Some(info);
+        }
+        let mut normal_info = None;
+        if let Some(choice) = &material.normal {
+            let (texture_index, _) = add_texture(
+                choice,
+                &mut buffer,
+                &mut buffer_views,
+                &mut images_json,
+                &mut textures_json,
+                &mut samplers_json,
+            )?;
+            let mut info = serde_json::json!({
+                "index": texture_index,
+                "texCoord": choice.uv_set,
+                "scale": choice.strength
+            });
+            if choice.tiling != glam::Vec2::ONE || choice.offset != glam::Vec2::ZERO {
+                info["extensions"] = serde_json::json!({
+                    "KHR_texture_transform": {
+                        "offset": [choice.offset.x, choice.offset.y],
+                        "scale": [choice.tiling.x, choice.tiling.y]
+                    }
+                });
+                if !extensions_used.contains(&"KHR_texture_transform") {
+                    extensions_used.push("KHR_texture_transform");
+                }
+            }
+            normal_info = Some(info);
+        }
+        let base_color = if material.base.is_some() {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [
+                material.base_color.x,
+                material.base_color.y,
+                material.base_color.z,
+                1.0,
+            ]
+        };
+        let mut pbr = serde_json::json!({
+            "baseColorFactor": base_color,
+            "metallicFactor": material.metallic,
+            "roughnessFactor": material.roughness
+        });
+        if let Some(info) = base_info {
+            pbr["baseColorTexture"] = info;
+        }
+        let mut mat = serde_json::json!({
+            "name": "StreamMaterial",
+            "pbrMetallicRoughness": pbr,
+            "doubleSided": true
+        });
+        if let Some(info) = normal_info {
+            mat["normalTexture"] = info;
+        }
+        materials_json.push(mat);
+    }
+
     let nodes: Vec<serde_json::Value> = sources
         .iter()
         .enumerate()
@@ -1130,7 +1437,7 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
             node
         })
         .collect();
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "asset": {"version": "2.0", "generator": "Stream"},
         "scene": 0,
         "scenes": [{"name": "Scene", "nodes": (0..nodes.len()).collect::<Vec<_>>()}],
@@ -1138,12 +1445,78 @@ pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
         "meshes": mesh_json,
         "accessors": accessors,
         "bufferViews": buffer_views,
-        "buffers": [{
-            "byteLength": buffer.len(),
-            "uri": format!("data:application/octet-stream;base64,{}", base64(&buffer))
-        }]
+        "buffers": [{"byteLength": buffer.len()}]
     });
+    if !images_json.is_empty() {
+        document["images"] = serde_json::json!(images_json);
+        document["textures"] = serde_json::json!(textures_json);
+        document["samplers"] = serde_json::json!(samplers_json);
+    }
+    if !materials_json.is_empty() {
+        document["materials"] = serde_json::json!(materials_json);
+    }
+    if !extensions_used.is_empty() {
+        document["extensionsUsed"] = serde_json::json!(extensions_used);
+    }
+    Ok((buffer, document))
+}
+
+fn gltf_json_document(
+    geometry: &Geometry,
+    material: Option<&GltfMaterial>,
+) -> Result<String, String> {
+    let (buffer, mut document) = gltf_document(geometry, material)?;
+    document["buffers"][0]["uri"] = serde_json::json!(format!(
+        "data:application/octet-stream;base64,{}",
+        base64(&buffer)
+    ));
     serde_json::to_string_pretty(&document).map_err(|error| error.to_string())
+}
+
+/// Export geometry to glTF 2.0 JSON. Packed primitives with the same source
+/// geometry become separate nodes that reference one shared mesh.
+pub fn gltf_json(geometry: &Geometry) -> Result<String, String> {
+    gltf_json_document(geometry, None)
+}
+
+/// Export geometry and its material to glTF 2.0 JSON, with texture images
+/// embedded in the buffer as PNG data.
+pub fn gltf_json_with(
+    geometry: &Geometry,
+    material: Option<&GltfMaterial>,
+) -> Result<String, String> {
+    gltf_json_document(geometry, material)
+}
+
+/// Export geometry and its material to a binary glTF (GLB) file: one JSON
+/// chunk and one BIN chunk that carries the geometry and the PNG textures.
+pub fn gltf_glb_with(
+    geometry: &Geometry,
+    material: Option<&GltfMaterial>,
+) -> Result<Vec<u8>, String> {
+    let (buffer, document) = gltf_document(geometry, material)?;
+    let mut json = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let mut bin = buffer;
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    if !bin.is_empty() {
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&bin);
+    }
+    Ok(out)
 }
 
 /// Transform a geometry and keep its curve, volume and packed payloads.

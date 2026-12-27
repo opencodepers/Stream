@@ -1172,6 +1172,53 @@ impl Graph {
         None
     }
 
+    /// The active material feeding the display node, whatever its type: a
+    /// shading graph, a VEX Surface or a VOP Network compiled to surface VEX.
+    pub fn active_material(&self, frame: f32) -> Option<crate::shader::SurfaceShader> {
+        let root = self.display?;
+        let mut stack = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if node.kind == NodeKind::MatNetwork {
+                let values = node.resolved(frame);
+                return Some(crate::shader::compile_material(&values).0);
+            }
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                stack.push(edge.source());
+            }
+        }
+        None
+    }
+
+    /// The MatNetwork parameter list feeding the display node, resolved at
+    /// `frame`; used by material export.
+    pub fn active_material_values(&self, frame: f32) -> Option<crate::nodes::Values> {
+        let root = self.display?;
+        let mut stack = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if node.kind == NodeKind::MatNetwork {
+                return Some(node.resolved(frame));
+            }
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                stack.push(edge.source());
+            }
+        }
+        None
+    }
+
     /// The Light and Light Object nodes of the scene, resolved for `frame`.
     /// No fallback rig is added; callers use this when they need to know
     /// whether the scene has real lights.

@@ -527,6 +527,18 @@ pub(super) fn run_surface_program(
         "uv".to_string(),
         vec![Vec3::new(input.uv.x, input.uv.y, 0.0)],
     );
+    geometry.attributes.vectors.insert(
+        "uv2".to_string(),
+        vec![Vec3::new(input.uv2.x, input.uv2.y, 0.0)],
+    );
+    geometry
+        .attributes
+        .vectors
+        .insert("tangent".to_string(), vec![input.tangent]);
+    geometry
+        .attributes
+        .vectors
+        .insert("bitangent".to_string(), vec![input.bitangent]);
     geometry
         .attributes
         .vectors
@@ -571,6 +583,12 @@ pub(super) fn run_surface_program(
     let out = &interp.out;
     Ok(super::SurfaceSample {
         position: out.positions.first().copied().unwrap_or(input.position),
+        normal: out
+            .normals
+            .first()
+            .copied()
+            .unwrap_or(input.normal)
+            .normalize_or(input.normal),
         color: out.colors.first().copied().unwrap_or(input.color),
         refl: out
             .attributes

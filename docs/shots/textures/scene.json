@@ -1,0 +1,61 @@
+{
+  "app": "stream",
+  "version": 2,
+  "nodes": [
+    {
+      "title": "ball",
+      "kind": "Sphere",
+      "params": [
+        {
+          "Float": 1.0
+        },
+        {
+          "Int": 48
+        }
+      ],
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "title": "textured",
+      "kind": "MatNetwork",
+      "params": [
+        {
+          "Text": "mat"
+        },
+        {
+          "Text": "{\"nodes\": [{\"id\": 1, \"kind\": \"UV\", \"name\": \"UV Set\", \"inputs\": [], \"values\": [], \"text\": [\"uv\"], \"pos\": [20, 40]}, {\"id\": 2, \"kind\": \"Texture\", \"name\": \"Checker\", \"inputs\": [1], \"values\": [3, 2, 0, 0, 0, 0, 0, 1], \"text\": [\"docs/shots/textures/checker.png\"], \"pos\": [200, 20]}, {\"id\": 3, \"kind\": \"Output\", \"name\": \"Colour\", \"inputs\": [2], \"values\": [], \"text\": [\"Cd\"], \"pos\": [430, 20]}], \"outputs\": []}"
+        },
+        {
+          "Enum": 2
+        },
+        {
+          "Text": ""
+        },
+        {
+          "Enum": 0
+        },
+        {
+          "Text": ""
+        },
+        {
+          "Float": 1.0
+        }
+      ],
+      "pos": [
+        250,
+        0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "slot": 0
+    }
+  ],
+  "display": 1
+}

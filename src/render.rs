@@ -34,16 +34,40 @@ pub struct Texture {
 }
 
 impl Texture {
-    /// Load an 8-bit PNG or a binary/ASCII PPM.
+    /// Load a PNG, JPEG or binary/ASCII PPM file.
     pub fn load(path: &std::path::Path) -> Result<Texture, String> {
-        let data = std::fs::read(path).map_err(|error| error.to_string())?;
-        if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-            return load_png(&data);
-        }
+        let data = std::fs::read(path).map_err(|error| {
+            format!("Texture '{}': could not read file: {error}", path.display())
+        })?;
         if data.starts_with(b"P6") || data.starts_with(b"P3") {
             return load_ppm(&data);
         }
-        Err("unsupported texture · use PNG or PPM".to_string())
+        let texture = crate::texture::Texture::from_bytes(&data, &path.display().to_string())?;
+        Ok(Texture {
+            width: texture.width,
+            height: texture.height,
+            rgb: texture.rgb,
+        })
+    }
+
+    /// Load any texture reference (path or inline base64).
+    pub fn load_reference(reference: &str) -> Result<Texture, String> {
+        let texture = crate::texture::Texture::load_reference(reference)?;
+        Ok(Texture {
+            width: texture.width,
+            height: texture.height,
+            rgb: texture.rgb,
+        })
+    }
+
+    /// A magenta placeholder used when a texture is missing or bad.
+    pub fn placeholder() -> Texture {
+        let texture = crate::texture::Texture::placeholder();
+        Texture {
+            width: texture.width,
+            height: texture.height,
+            rgb: texture.rgb,
+        }
     }
 
     /// A test pattern with `size` / 8 square cells.
@@ -67,20 +91,47 @@ impl Texture {
 
     /// Bilinear sample with repeat wrapping.
     pub(crate) fn sample(&self, uv: Vec2) -> Vec3 {
+        self.sample_wrapped(uv, Vec2::ONE, Vec2::ZERO, crate::texture::WrapMode::Repeat)
+    }
+
+    /// Bilinear sample with a wrap mode, tiling and offset.
+    pub(crate) fn sample_wrapped(
+        &self,
+        uv: Vec2,
+        tiling: Vec2,
+        offset: Vec2,
+        wrap: crate::texture::WrapMode,
+    ) -> Vec3 {
         if self.width == 0 || self.height == 0 || self.rgb.is_empty() {
             return Vec3::ONE;
         }
-        let w = self.width as f32;
-        let h = self.height as f32;
-        let u = uv.x.rem_euclid(1.0) * w - 0.5;
-        let v = uv.y.rem_euclid(1.0) * h - 0.5;
+        let coord = Vec2::new(uv.x * tiling.x + offset.x, uv.y * tiling.y + offset.y);
+        let wrap_coord = |value: f32| match wrap {
+            crate::texture::WrapMode::Repeat => value.rem_euclid(1.0),
+            crate::texture::WrapMode::Clamp => value.clamp(0.0, 1.0),
+            crate::texture::WrapMode::Mirror => {
+                let t = value.rem_euclid(2.0);
+                if t > 1.0 { 2.0 - t } else { t }
+            }
+        };
+        let u = wrap_coord(coord.x) * self.width as f32 - 0.5;
+        let v = wrap_coord(coord.y) * self.height as f32 - 0.5;
         let x0 = u.floor() as i32;
         let y0 = v.floor() as i32;
         let tx = u - u.floor();
         let ty = v - v.floor();
         let at = |x: i32, y: i32| {
-            let x = x.rem_euclid(self.width as i32) as usize;
-            let y = y.rem_euclid(self.height as i32) as usize;
+            let index = |value: i32, size: i32| match wrap {
+                crate::texture::WrapMode::Repeat => value.rem_euclid(size),
+                crate::texture::WrapMode::Clamp => value.clamp(0, size - 1),
+                crate::texture::WrapMode::Mirror => {
+                    let period = size * 2;
+                    let m = value.rem_euclid(period);
+                    if m >= size { period - 1 - m } else { m }
+                }
+            };
+            let x = index(x, self.width as i32) as usize;
+            let y = index(y, self.height as i32) as usize;
             self.rgb[y * self.width as usize + x]
         };
         let top = at(x0, y0).lerp(at(x0 + 1, y0), tx);

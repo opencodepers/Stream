@@ -166,7 +166,12 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
         camera.fov_y = fov.clamp(0.01, 3.0);
     }
     let output_path = frame_path(&request.path, request.frame);
-    if let Some(material) = graph.active_vex_material(request.frame) {
+    if let Some(values) = graph.active_material_values(request.frame)
+        && let Some(problem) = crate::shader::compile_material(&values).1
+    {
+        eprintln!("warning: {problem}");
+    }
+    if let Some(material) = graph.active_material(request.frame) {
         let mat_camera = crate::matrender::Camera {
             eye: camera.eye,
             target: camera.target,
@@ -194,6 +199,9 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
                 height,
             )
         };
+        if let Some(problem) = crate::vex::take_texture_error() {
+            eprintln!("warning: {problem}");
+        }
         frame.write_png(&output_path)?;
         println!("rendered {} ({}x{})", output_path.display(), width, height);
         return Ok(());

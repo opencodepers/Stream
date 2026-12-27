@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Textures and MaterialX
+
+- **Texture VOP and UV VOP:** Texture reads real PNG/JPG files on disk and data-URI/base64 references in the desktop and browser builds, with `uv`/`uv2` set pick, Repeat/Clamp/Mirror wrap, tiling, offset, and a tangent-space normal-map mode with strength. The new UV VOP outputs `uv` or `uv2`. The UV Texture SOP now writes `uv`, `uv2`, `tangent` and `bitangent`; the renderer and material mesh build a tangent frame from the UV derivatives.
+- **Same image everywhere:** the CPU material renderer, Scene View overlay, Material Network preview and VOP canvas Texture-card thumbnail sample the same image; a missing texture reports a clear error, shades with a magenta placeholder and never crashes or turns black.
+- **MaterialX export:** `stream shader export [scene.json] --mtlx out.mtlx [--gltf out.glb]` writes the nodes the vop graph uses, image references with wrap/tiling/offset, normal-map nodes, a Standard Surface under a surface material and the root output; base64 images are written beside the file. A validating MaterialX parser in `src/shader_export.rs` reads exported documents back.
+- **glTF/GLB export:** `stream export scene.json --gltf out.glb` and `stream shader export --gltf` write binary GLB with embedded PNG base-colour and normal textures, `NORMAL`, `TEXCOORD_0`/`TEXCOORD_1`, PBR factors, wrap samplers and `KHR_texture_transform` tiling/offset.
+- **Tests and docs:** `tests/shader_textures.rs` proves real PNG/JPG pixels, base64 parity, wrap repeat/clamp/mirror, normal-map shading changes, GLB image bytes and UV accessors, MaterialX parse round-trip and missing-texture placeholder/errors. `docs/TEXTURES.md`, `docs/PARITY.md`, README and `docs/shots/textures/` document it.
+
 ### CHOPs
 
 - **Channel context:** CHOP Networks gain Wave shapes (sine, square, triangle, saw with period, amplitude, offset and phase), LFO, Math add/multiply/clamp/fit range, Lag, Limit, Channel Merge, Channel Rename and Export nodes alongside the existing Constant, Noise, Slope, Trigger, Switch, Resample, Animation and VEX nodes. Channels are float curves sampled over frames and evaluate on the timeline.

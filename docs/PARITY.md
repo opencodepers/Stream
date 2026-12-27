@@ -262,7 +262,7 @@ with its own layer and prim model (`src/lop.rs`), a stage exporter
 | Camera authoring | Camera with aperture and clipping | USD Camera | Done | - |
 | Light authoring | All USD light types | Sphere, Distant and Dome only | Missing | M |
 | Material authoring | One UsdPreviewSurface material | `src/stage.rs` | Done | - |
-| Material networks | MaterialX and UsdShade graphs | None | Missing | XL |
+| Material networks | MaterialX and UsdShade graphs | Material Network with Graph, VEX Surface and VOP Network types, plus MaterialX export; USD stage material networks are not editable (`src/shader.rs`, `src/vop.rs`, `src/shader_export.rs`) | Partial | M |
 | Layer composition: sublayers and references | Sublayers and references, with a written rule for which layer wins | The root layer is strongest, then its sublayers in order; a reference maps the referenced default prim onto its target and is weaker than every layer beside it; an over carries no type (`src/lop.rs`, `tests/lop/reference.json`, `sublayer.json`, `merge.json`) | Done | - |
 | Flatten and `.usda` round trip | Flatten a stage and write USD text | Flatten composes the stage into one layer, `--lop-flatten <graph.json> <out.usda>` writes it, and the reader reads our own output back identical (`src/lop.rs`, `tests/lop/reference.json`, `sublayer.json`, `docs/LOP.md`) | Done | - |
 | Payloads, variants and inheritance arcs | Payloads, variants, inherits, specializes | None: only a sublayer and a reference compose | Missing | L |
@@ -366,15 +366,15 @@ per-vertex colour and one viewport image texture.
 | Material binding | `material:binding` and a renderer that walks the stage | Assign Material writes the relationship and the renderer shades each prim with its own material, or with the default when it has none (`tests/mat/stage_two_materials.json`) | Done | - |
 | Principled BRDF | Principled and Karma materials | Base colour, roughness, metallic, specular, emission and opacity: Lambert diffuse and a GGX specular lobe with Schlick Fresnel (`tests/mat/metallic_highlight.json`) | Done | - |
 | Normal maps and bump | Normal maps and bump | A Normal Map node from a tangent-space colour, and a Bump node that tilts the normal from the height gradient (`tests/mat/normal_map.json`, `tests/mat/bump_tilt.json`) | Done | - |
-| MaterialX | `.mtlx` and MtlX VOPs | None | Missing | XL |
-| Texture sampling in a shader | File and texture nodes in a shader | None; the only lookup is the 2x2 colour table of the UV Lookup node | Missing | L |
+| MaterialX | `.mtlx` and MtlX VOPs | `stream shader export --mtlx out.mtlx` exports Graph and VOP Network materials as MaterialX 1.38: used nodes, `<image>` references with wrap/tiling/offset, `<normalmap>`, `<texcoord>` for uv/uv2, `<standard_surface>`, `<surfacematerial>` and root `<output>`, validated by a parser; inline images are written beside the file; no MaterialX import (`src/shader_export.rs`, `tests/shader_textures.rs`, `docs/TEXTURES.md`) | Partial | M |
+| Texture sampling in a shader | File and texture nodes in a shader | Texture VOP reads real PNG/JPG files and data-URI/base64 images in the browser build, with uv/uv2 selection, repeat/clamp/mirror wrap, tiling, offset, optional tangent-space normal-map mode and strength; bilinear sampling; magenta placeholder and clear error on missing images; renderer, Scene View overlay, material preview and VOP canvas thumbnail show the same image (`src/texture.rs`, `src/vop.rs`, `src/vex/stdlib.rs`, `tests/shader_textures.rs`, `docs/TEXTURES.md`) | Done | - |
 | Displacement | Displacement and subdivision | VEX Displacement on the same Material Network node: a snippet writes `@P` along `@N`, runs before shading in `matrender`, and the delta is clamped to the bounded Displacement Scale (maximum 1.0); no subdivision (`src/vex/`, `src/shader.rs`, `src/matrender.rs`, `docs/MATERIALS.md`) | Done | - |
 | IOR glass and refraction | Glass, IOR and transmission | None | Missing | L |
 | Subsurface scattering | SSS | None | Missing | L |
 | Sheen, clearcoat and thin film | Extra reflection lobes | None | Missing | M |
 | Layered materials and masks | Layer and mask inputs | None | Missing | L |
-| Shading node set depth | Subnets, ramps, light path, AO, wireframe | 17 node kinds, with no subnet, ramp, texture sample, light path, AO or wireframe node | Missing | L |
-| Texture projections | UV, triplanar, cylindrical | UV and the tangent frame only | Missing | M |
+| Shading node set depth | Subnets, ramps, light path, AO, wireframe | 17 graph node kinds plus a VOP Network with 45 kinds including UV, Texture, Subnetwork and shading VOPs; no light path, AO or wireframe node | Partial | L |
+| Texture projections | UV, triplanar, cylindrical | UV and uv2 sets; UV Texture SOP writes uv/uv2 plus a tangent/bitangent frame from UV derivatives; no triplanar or cylindrical projection (`src/sop_deform2.rs`, `tests/shader_textures.rs`) | Partial | M |
 | Per-prim material overrides | Material variants and overrides | None | Missing | M |
 | Material library | Material palette and asset browser | Eight Color SOP swatches (`src/panes.rs`) | Missing | L |
 | Karma CPU | Production path tracer | A CPU ray tracer (`src/matrender.rs`): one ray per pixel, two directional lights, no global illumination | Missing | XL |
@@ -548,7 +548,7 @@ simulation caches. Stream: six import paths and two geometry export paths.
 | TIFF, RAT and PIC | TIFF, RAT, PIC | None | Missing | M |
 | DOP simulation cache | `.sim` | JSON `dop.NNNN.dop` state files, one per frame, written and read by the DOP Network node; not Houdini's binary format (`src/dop.rs`, `tests/dop/resume.json`) | Done | - |
 | FBX export | Yes | None | Missing | L |
-| glTF export | Yes | None | Missing | L |
+| glTF export | Yes | Geometry glTF/GLB export with packed instancing, normals, TEXCOORD_0/TEXCOORD_1, PBR material, embedded PNG base-colour and normal textures, wrap samplers and KHR_texture_transform for tiling/offset; static geometry only, no animation or skinning (`src/geometry_types.rs`, `src/shader_export.rs`, `tests/shader_textures.rs`) | Partial | M |
 | DXF and RIB export | Yes | None | Missing | M |
 | Image sequences | Yes | Single PNG per render | Missing | M |
 
@@ -623,7 +623,8 @@ The five largest gaps in plain terms:
    has no constraints, no gas fields, one solver per object kind and a VEX
    microsolver but no volume data for it to run over, and the POP network has
    eight nodes, a VEX Wrangle and a VOP network, but no particle collision.
-5. Materials are a graph of 17 nodes that run per pixel plus a VEX Surface
-   with bounded VEX Displacement, but there is no texture sampling inside a
-   shader, no MaterialX, no IOR glass, no subsurface, no layers and no
-   Karma-class renderer; output is still PNG only.
+5. Materials are a graph of 17 nodes plus a VOP Network with file textures,
+   UV sets and normal maps, a VEX Surface with bounded VEX Displacement, and
+   MaterialX export, but there is no MaterialX import, no IOR glass, no
+   subsurface, no layers and no Karma-class renderer; output is still PNG
+   only.

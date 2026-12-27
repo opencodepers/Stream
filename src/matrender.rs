@@ -134,6 +134,9 @@ struct Triangle {
     uv_a: Vec2,
     uv_b: Vec2,
     uv_c: Vec2,
+    uv2_a: Vec2,
+    uv2_b: Vec2,
+    uv2_c: Vec2,
     /// Which material the primitive is bound to.
     material: usize,
 }
@@ -338,6 +341,34 @@ fn hits_box(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3, t_min: f32, t_m
 
 // ---- the render ---------------------------------------------------------------
 
+/// Build the shading surface with a real tangent frame from the triangle's
+/// UV derivatives. A flat or degenerate UV layout falls back to the normal's
+/// own frame.
+fn surface_at(
+    triangle: &Triangle,
+    position: Vec3,
+    normal: Vec3,
+    view: Vec3,
+    uv: Vec2,
+    uv2: Vec2,
+) -> Surface {
+    let base = Surface::facing(position, normal, view, uv).with_uv2(uv2);
+    let edge1 = triangle.b - triangle.a;
+    let edge2 = triangle.c - triangle.a;
+    let duv1 = triangle.uv_b - triangle.uv_a;
+    let duv2 = triangle.uv_c - triangle.uv_a;
+    let det = duv1.x * duv2.y - duv2.x * duv1.y;
+    if det.abs() < 1e-8 {
+        return base;
+    }
+    let tangent = (edge1 * duv2.y - edge2 * duv1.y) / det;
+    let bitangent = (edge2 * duv1.x - edge1 * duv2.x) / det;
+    let n = normal.normalize_or(Vec3::Y);
+    let t = (tangent - n * n.dot(tangent)).normalize_or(base.tangent);
+    let b = (bitangent - n * n.dot(bitangent) - t * t.dot(bitangent)).normalize_or(n.cross(t));
+    base.with_tangent(t, b)
+}
+
 /// What a render did, for the log and the pane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats {
@@ -376,6 +407,9 @@ pub fn render(
                 position,
                 normal: normal.normalize_or(Vec3::Y),
                 uv,
+                uv2: uv,
+                tangent: Vec3::X,
+                bitangent: Vec3::Z,
                 view: (camera.eye - position).normalize_or(Vec3::Z),
                 light: light_dir,
                 color: Vec3::splat(0.8),
@@ -409,8 +443,9 @@ pub fn render(
                     let normal =
                         (triangle.na * w + triangle.nb * u + triangle.nc * v).normalize_or(Vec3::Y);
                     let uv = triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v;
+                    let uv2 = triangle.uv2_a * w + triangle.uv2_b * u + triangle.uv2_c * v;
                     let position = origin + direction * distance;
-                    let surface = Surface::facing(position, normal, -direction, uv);
+                    let surface = surface_at(triangle, position, normal, -direction, uv, uv2);
                     let shaded = materials[triangle.material].eval_with_light(&surface, light_dir);
                     shade(&shaded, &surface, lights, ambient)
                 }
@@ -463,6 +498,9 @@ pub fn render_lights(
                 position,
                 normal: normal.normalize_or(Vec3::Y),
                 uv,
+                uv2: uv,
+                tangent: Vec3::X,
+                bitangent: Vec3::Z,
                 view: (camera.eye - position).normalize_or(Vec3::Z),
                 light: first_dir(position),
                 color: Vec3::splat(0.8),
@@ -496,8 +534,9 @@ pub fn render_lights(
                     let normal =
                         (triangle.na * w + triangle.nb * u + triangle.nc * v).normalize_or(Vec3::Y);
                     let uv = triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v;
+                    let uv2 = triangle.uv2_a * w + triangle.uv2_b * u + triangle.uv2_c * v;
                     let position = origin + direction * distance;
-                    let surface = Surface::facing(position, normal, -direction, uv);
+                    let surface = surface_at(triangle, position, normal, -direction, uv, uv2);
                     let shaded =
                         materials[triangle.material].eval_with_light(&surface, first_dir(position));
                     shade_scene_lit(
@@ -695,11 +734,18 @@ fn shade_scene_lit(
 /// UV from the position where it does not.
 pub fn mesh_from_geometry(geometry: &Geometry, material: SurfaceShader) -> Mesh {
     let uv_column = geometry.attributes.vectors.get("uv");
+    let uv2_column = geometry.attributes.vectors.get("uv2");
     let uv_at = |index: u32, point: Vec3| {
         uv_column
             .and_then(|column| column.get(index as usize))
             .map(|uv| Vec2::new(uv.x, uv.y))
             .unwrap_or_else(|| Vec2::new(point.x * 0.5 + 0.5, point.z * 0.5 + 0.5))
+    };
+    let uv2_at = |index: u32, fallback: Vec2| {
+        uv2_column
+            .and_then(|column| column.get(index as usize))
+            .map(|uv| Vec2::new(uv.x, uv.y))
+            .unwrap_or(fallback)
     };
     let mut triangles = Vec::with_capacity(geometry.indices.len() / 3);
     for tri in geometry.indices.chunks_exact(3) {
@@ -729,6 +775,9 @@ pub fn mesh_from_geometry(geometry: &Geometry, material: SurfaceShader) -> Mesh 
             uv_a: uv_at(tri[0], a),
             uv_b: uv_at(tri[1], b),
             uv_c: uv_at(tri[2], c),
+            uv2_a: uv2_at(tri[0], uv_at(tri[0], a)),
+            uv2_b: uv2_at(tri[1], uv_at(tri[1], b)),
+            uv2_c: uv2_at(tri[2], uv_at(tri[2], c)),
             material: 0,
         });
     }
@@ -781,6 +830,9 @@ pub fn grid_mesh(
                     uv_a: corners[first].0,
                     uv_b: corners[second].0,
                     uv_c: corners[third].0,
+                    uv2_a: corners[first].0,
+                    uv2_b: corners[second].0,
+                    uv2_c: corners[third].0,
                     material: 0,
                 });
             }
@@ -967,6 +1019,9 @@ fn cube_triangles(size: f32, material: usize, world: Mat4) -> Vec<Triangle> {
                 uv_a: uvs[first],
                 uv_b: uvs[second],
                 uv_c: uvs[third],
+                uv2_a: uvs[first],
+                uv2_b: uvs[second],
+                uv2_c: uvs[third],
                 material,
             });
         }
@@ -1015,6 +1070,9 @@ fn sphere_triangles(radius: f32, material: usize, world: Mat4) -> Vec<Triangle> 
                     uv_a: uvs[first],
                     uv_b: uvs[second],
                     uv_c: uvs[third],
+                    uv2_a: uvs[first],
+                    uv2_b: uvs[second],
+                    uv2_c: uvs[third],
                     material,
                 });
             }
@@ -1125,6 +1183,9 @@ pub fn quad(half: f32, material: SurfaceShader) -> Mesh {
             uv_a: uvs[first],
             uv_b: uvs[second],
             uv_c: uvs[third],
+            uv2_a: uvs[first],
+            uv2_b: uvs[second],
+            uv2_c: uvs[third],
             material: 0,
         });
     }

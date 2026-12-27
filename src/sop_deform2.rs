@@ -492,7 +492,83 @@ fn uv_texture(source: &Geometry, axis: usize, scale: f32) -> Geometry {
             _ => Vec3::new(point.x * scale, point.y * scale, 0.0),
         })
         .collect();
-    out.attributes.vectors.insert("uv".to_string(), uvs);
+    out.attributes.vectors.insert("uv".to_string(), uvs.clone());
+    // A second UV set with swapped axes, so a material can pick uv or uv2.
+    let uv2s: Vec<Vec3> = uvs
+        .iter()
+        .map(|uv| Vec3::new(uv.y + 0.5, uv.x + 0.5, 0.0))
+        .collect();
+    out.attributes.vectors.insert("uv2".to_string(), uv2s);
+    // A real per-point tangent frame from the UV derivatives, so a texture
+    // and normal map sample the same surface the viewport previews.
+    let count = source.point_count();
+    let mut tangent_acc = vec![Vec3::ZERO; count];
+    let mut bitangent_acc = vec![Vec3::ZERO; count];
+    for tri in source.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= count || b >= count || c >= count {
+            continue;
+        }
+        let e1 = source.positions[b] - source.positions[a];
+        let e2 = source.positions[c] - source.positions[a];
+        let d1 = Vec3::new(uvs[b].x - uvs[a].x, uvs[b].y - uvs[a].y, 0.0);
+        let d2 = Vec3::new(uvs[c].x - uvs[a].x, uvs[c].y - uvs[a].y, 0.0);
+        let det = d1.x * d2.y - d2.x * d1.y;
+        if det.abs() < 1e-10 {
+            continue;
+        }
+        let tangent = (e1 * d2.y - e2 * d1.y) / det;
+        let bitangent = (e2 * d1.x - e1 * d2.x) / det;
+        for index in [a, b, c] {
+            tangent_acc[index] += tangent;
+            bitangent_acc[index] += bitangent;
+        }
+    }
+    let tangents: Vec<Vec3> = (0..count)
+        .map(|index| {
+            let n = source
+                .normals
+                .get(index)
+                .copied()
+                .filter(|value| value.length_squared() > 1e-8)
+                .unwrap_or(Vec3::Y)
+                .normalize_or(Vec3::Y);
+            let t = tangent_acc[index] - n * n.dot(tangent_acc[index]);
+            if t.length_squared() > 1e-12 {
+                t.normalize()
+            } else if n.x.abs() < 0.9 {
+                n.cross(Vec3::X).normalize_or(Vec3::X)
+            } else {
+                n.cross(Vec3::Z).normalize_or(Vec3::Z)
+            }
+        })
+        .collect();
+    let bitangents: Vec<Vec3> = (0..count)
+        .map(|index| {
+            let n = source
+                .normals
+                .get(index)
+                .copied()
+                .filter(|value| value.length_squared() > 1e-8)
+                .unwrap_or(Vec3::Y)
+                .normalize_or(Vec3::Y);
+            let t = tangents[index];
+            let b = bitangent_acc[index]
+                - n * n.dot(bitangent_acc[index])
+                - t * t.dot(bitangent_acc[index]);
+            if b.length_squared() > 1e-12 {
+                b.normalize()
+            } else {
+                n.cross(t).normalize_or(Vec3::Z)
+            }
+        })
+        .collect();
+    out.attributes
+        .vectors
+        .insert("tangent".to_string(), tangents);
+    out.attributes
+        .vectors
+        .insert("bitangent".to_string(), bitangents);
     out
 }
 
