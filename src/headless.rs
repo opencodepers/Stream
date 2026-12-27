@@ -26,6 +26,18 @@ pub struct StillRequest {
     pub format: String,
     pub depth: bool,
     pub fov: Option<f32>,
+    /// Start, end and step for a render sequence. None renders one frame.
+    pub frames: Option<(i32, i32, i32)>,
+    /// EXR files store 16-bit half when true, 32-bit float otherwise.
+    pub exr_half: bool,
+    /// Extra AOV names written with the beauty: normal, depth, position,
+    /// object_id, albedo or beauty.
+    pub aovs: Vec<String>,
+    /// EXR AOVs go into the beauty file as layers when true, or into one
+    /// file per AOV when false.
+    pub aov_layers: bool,
+    /// Re-render frames that already exist.
+    pub overwrite: bool,
 }
 
 impl Default for StillRequest {
@@ -41,6 +53,11 @@ impl Default for StillRequest {
             format: "png".to_string(),
             depth: false,
             fov: None,
+            frames: None,
+            exr_half: true,
+            aovs: Vec::new(),
+            aov_layers: true,
+            overwrite: false,
         }
     }
 }
@@ -141,37 +158,394 @@ fn scene_lights(graph: &Graph, frame: f32) -> Vec<LightData> {
     lights
 }
 
-/// Render one scene to a PNG. The parent folder is created when needed.
-fn frame_path(path: &std::path::Path, frame: f32) -> std::path::PathBuf {
-    let frame_number = frame.round().max(1.0) as u32;
-    let text = path.to_string_lossy();
-    if text.contains("####") {
-        std::path::PathBuf::from(text.replace("####", &format!("{frame_number:04}")))
+/// Names accepted by the AOV picker.
+pub const AOV_NAMES: [&str; 6] = [
+    "normal",
+    "depth",
+    "position",
+    "object_id",
+    "albedo",
+    "beauty",
+];
+
+/// Parse a comma separated AOV list. Clear error for an unknown name.
+pub fn parse_aov_list(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in text.split(',') {
+        let name = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+        if name.is_empty() {
+            continue;
+        }
+        let name = match name.as_str() {
+            "objectid" => "object_id",
+            "z" => "depth",
+            "rgb" | "color" | "colour" => "beauty",
+            other => other,
+        };
+        if !AOV_NAMES.contains(&name) {
+            return Err(format!(
+                "unknown AOV '{raw}' (expected normal, depth, position, object_id, albedo or beauty)"
+            ));
+        }
+        if !out.iter().any(|existing| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Expand frame patterns: `$F4`, `$F`, `$F2` and `####`.
+pub fn expand_pattern(pattern: &str, frame: i32) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '#'
+            && index + 3 < chars.len()
+            && chars[index..index + 4].iter().all(|c| *c == '#')
+        {
+            out.push_str(&format!("{frame:04}"));
+            index += 4;
+            continue;
+        }
+        if chars[index] == '$' && index + 1 < chars.len() && matches!(chars[index + 1], 'F' | 'f') {
+            let mut end = index + 2;
+            let mut digits = String::new();
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                digits.push(chars[end]);
+                end += 1;
+            }
+            let width: usize = digits.parse().unwrap_or(0).clamp(0, 10);
+            out.push_str(&format!("{:0width$}", frame, width = width));
+            index = end;
+            continue;
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+/// Render output path for one frame.
+pub fn frame_path(path: &std::path::Path, frame: f32) -> std::path::PathBuf {
+    let frame_number = frame.round() as i32;
+    std::path::PathBuf::from(expand_pattern(&path.to_string_lossy(), frame_number))
+}
+
+fn aov_own_path(output: &std::path::Path, aov: &str) -> std::path::PathBuf {
+    let stem = output
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("beauty");
+    output.with_file_name(format!("{stem}.{aov}.exr"))
+}
+
+fn aov_image_path(output: &std::path::Path, aov: &str, extension: &str) -> std::path::PathBuf {
+    let stem = output
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("beauty");
+    output.with_file_name(format!("{stem}_{aov}.{extension}"))
+}
+
+fn legacy_depth_path(output: &std::path::Path) -> std::path::PathBuf {
+    output.with_file_name(format!(
+        "{}_depth{}",
+        output
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("render"),
+        output
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .unwrap_or_else(|| ".exr".to_string())
+    ))
+}
+
+fn expected_outputs(
+    output: &std::path::Path,
+    format: &str,
+    request: &StillRequest,
+) -> Vec<std::path::PathBuf> {
+    let mut out = vec![output.to_path_buf()];
+    if format == "exr" {
+        if !request.aov_layers {
+            for aov in &request.aovs {
+                out.push(aov_own_path(output, aov));
+            }
+        }
     } else {
-        path.to_path_buf()
+        for aov in &request.aovs {
+            out.push(aov_image_path(output, aov, format));
+        }
+    }
+    if request.depth {
+        out.push(legacy_depth_path(output));
+    }
+    out
+}
+
+fn layer_channels(
+    name: &str,
+    suffixes: &[&str],
+    columns: &[Vec<f32>],
+) -> Vec<crate::exr::ExrChannel> {
+    suffixes
+        .iter()
+        .zip(columns)
+        .map(|(suffix, data)| crate::exr::ExrChannel {
+            name: format!("{name}.{suffix}"),
+            data: data.clone(),
+        })
+        .collect()
+}
+
+/// Channels for one extra AOV, named as EXR layers (`normal.X`, `depth.Z`,
+/// `position.X`, `object_id.id`, `albedo.R` and so on).
+fn aov_channels(aov: &str, outputs: &render::RenderOutput) -> Vec<crate::exr::ExrChannel> {
+    let component = |pick: fn(&glam::Vec3) -> f32, source: &[glam::Vec3]| -> Vec<f32> {
+        source.iter().map(pick).collect()
+    };
+    match aov {
+        "normal" => layer_channels(
+            "normal",
+            &["X", "Y", "Z"],
+            &[
+                component(|v| v.x, &outputs.normal_f32),
+                component(|v| v.y, &outputs.normal_f32),
+                component(|v| v.z, &outputs.normal_f32),
+            ],
+        ),
+        "depth" => vec![crate::exr::ExrChannel {
+            name: "depth.Z".to_string(),
+            data: outputs.depth_f32.clone(),
+        }],
+        "position" => layer_channels(
+            "position",
+            &["X", "Y", "Z"],
+            &[
+                component(|v| v.x, &outputs.position_f32),
+                component(|v| v.y, &outputs.position_f32),
+                component(|v| v.z, &outputs.position_f32),
+            ],
+        ),
+        "object_id" => vec![crate::exr::ExrChannel {
+            name: "object_id.id".to_string(),
+            data: outputs.object_id_f32.clone(),
+        }],
+        "albedo" => layer_channels(
+            "albedo",
+            &["R", "G", "B"],
+            &[
+                component(|v| v.x, &outputs.albedo_f32),
+                component(|v| v.y, &outputs.albedo_f32),
+                component(|v| v.z, &outputs.albedo_f32),
+            ],
+        ),
+        "beauty" => layer_channels(
+            "beauty",
+            &["R", "G", "B"],
+            &[
+                component(|v| v.x, &outputs.beauty_f32),
+                component(|v| v.y, &outputs.beauty_f32),
+                component(|v| v.z, &outputs.beauty_f32),
+            ],
+        ),
+        _ => Vec::new(),
     }
 }
 
-pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(), String> {
-    let (graph, geometry) = load_scene(scene, request.frame)?;
+fn aov_png_bytes(outputs: &render::RenderOutput, aov: &str, width: u32, height: u32) -> Vec<u8> {
+    let pixels = width as usize * height as usize;
+    match aov {
+        "normal" => outputs.normal.clone(),
+        "depth" => outputs.depth.clone(),
+        "albedo" => outputs.albedo.clone(),
+        "uv" => outputs.uv.clone(),
+        "beauty" => outputs.beauty.clone(),
+        "position" => {
+            let mut bytes = vec![0u8; pixels * 4];
+            for (pixel, value) in outputs.position_f32.iter().enumerate() {
+                let index = pixel * 4;
+                bytes[index] = ((value.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bytes[index + 1] = ((value.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bytes[index + 2] = ((value.z * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bytes[index + 3] = 255;
+            }
+            bytes
+        }
+        "object_id" => {
+            let mut bytes = vec![0u8; pixels * 4];
+            for (pixel, value) in outputs.object_id_f32.iter().enumerate() {
+                let index = pixel * 4;
+                let tone = (value.max(0.0) * 16.0).clamp(0.0, 255.0).round() as u8;
+                bytes[index] = tone;
+                bytes[index + 1] = tone;
+                bytes[index + 2] = tone;
+                bytes[index + 3] = 255;
+            }
+            bytes
+        }
+        _ => vec![0u8; pixels * 4],
+    }
+}
+
+fn write_jpeg_rgba(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for pixel in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    crate::imageio::write_jpeg(path, width, height, &rgb, 90)
+}
+
+fn write_material_frame(
+    frame: &crate::matrender::Frame,
+    format: &str,
+    output_path: &std::path::Path,
+    half: bool,
+) -> Result<(), String> {
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    match format {
+        "png" => frame.write_png(output_path),
+        "jpg" | "jpeg" => {
+            write_jpeg_rgba(output_path, frame.width, frame.height, &frame.to_rgba8())
+        }
+        "exr" => crate::imageio::write_exr_precision(
+            output_path,
+            frame.width,
+            frame.height,
+            &frame.values,
+            half,
+        )
+        .map_err(|error| format!("could not write {}: {error}", output_path.display())),
+        other => Err(format!("unsupported output format: {other}")),
+    }
+}
+
+/// Encode beauty and AOV passes for one frame without touching the disk.
+/// Returns each file path paired with its bytes.
+pub fn encode_outputs(
+    output_path: &std::path::Path,
+    format: &str,
+    width: u32,
+    height: u32,
+    outputs: &render::RenderOutput,
+    request: &StillRequest,
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+    let mut files: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+    match format {
+        "png" => {
+            files.push((
+                output_path.to_path_buf(),
+                crate::png::encode(width, height, &outputs.beauty),
+            ));
+            for aov in &request.aovs {
+                files.push((
+                    aov_image_path(output_path, aov, "png"),
+                    crate::png::encode(width, height, &aov_png_bytes(outputs, aov, width, height)),
+                ));
+            }
+        }
+        "jpg" | "jpeg" => {
+            let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+            for pixel in outputs.beauty.chunks_exact(4) {
+                rgb.extend_from_slice(&pixel[..3]);
+            }
+            files.push((
+                output_path.to_path_buf(),
+                crate::imageio::encode_jpeg(width, height, &rgb, 90)?,
+            ));
+            for aov in &request.aovs {
+                let rgba = aov_png_bytes(outputs, aov, width, height);
+                let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+                for pixel in rgba.chunks_exact(4) {
+                    rgb.extend_from_slice(&pixel[..3]);
+                }
+                files.push((
+                    aov_image_path(output_path, aov, "jpg"),
+                    crate::imageio::encode_jpeg(width, height, &rgb, 90)?,
+                ));
+            }
+        }
+        "exr" => {
+            let beauty = crate::imageio::rgb_channels(&outputs.beauty_f32);
+            if request.aov_layers {
+                let mut channels = beauty;
+                for aov in &request.aovs {
+                    channels.extend(aov_channels(aov, outputs));
+                }
+                files.push((
+                    output_path.to_path_buf(),
+                    crate::exr::encode_exr(width, height, &channels, request.exr_half)?,
+                ));
+            } else {
+                files.push((
+                    output_path.to_path_buf(),
+                    crate::exr::encode_exr(width, height, &beauty, request.exr_half)?,
+                ));
+                for aov in &request.aovs {
+                    files.push((
+                        aov_own_path(output_path, aov),
+                        crate::exr::encode_exr(
+                            width,
+                            height,
+                            &aov_channels(aov, outputs),
+                            request.exr_half,
+                        )?,
+                    ));
+                }
+            }
+        }
+        other => return Err(format!("unsupported output format: {other}")),
+    }
+    if request.depth {
+        let depth_path = legacy_depth_path(output_path);
+        let depth_rgb: Vec<Vec3> = outputs
+            .depth_f32
+            .iter()
+            .map(|value| Vec3::splat(*value))
+            .collect();
+        let channels = crate::imageio::rgb_channels(&depth_rgb);
+        files.push((
+            depth_path,
+            crate::exr::encode_exr(width, height, &channels, true)?,
+        ));
+    }
+    Ok(files)
+}
+
+fn render_one_frame(
+    scene: &std::path::Path,
+    request: &StillRequest,
+    frame: f32,
+    output_path: &std::path::Path,
+    format: &str,
+) -> Result<(u32, u32, u32, bool), String> {
+    let (graph, geometry) = load_scene(scene, frame)?;
     let width = request.width.clamp(64, 4096);
     let height = request.height.clamp(64, 4096);
-    let mut camera = scene_camera(
-        &graph,
-        &geometry,
-        request.frame,
-        width as f32 / height as f32,
-    );
+    let mut camera = scene_camera(&graph, &geometry, frame, width as f32 / height as f32);
     if let Some(fov) = request.fov {
         camera.fov_y = fov.clamp(0.01, 3.0);
     }
-    let output_path = frame_path(&request.path, request.frame);
-    if let Some(values) = graph.active_material_values(request.frame)
+    if let Some(values) = graph.active_material_values(frame)
         && let Some(problem) = crate::shader::compile_material(&values).1
     {
         eprintln!("warning: {problem}");
     }
-    if let Some(material) = graph.active_material(request.frame) {
+    if let Some(material) = graph.active_material(frame) {
+        if !request.aovs.is_empty() {
+            return Err("AOV output is not available for VEX material renders".to_string());
+        }
         let mat_camera = crate::matrender::Camera {
             eye: camera.eye,
             target: camera.target,
@@ -179,8 +553,8 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
             fov_y: camera.fov_y,
         };
         let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
-        let scene_lights = graph.scene_lights(request.frame);
-        let (frame, _) = if scene_lights.is_empty() {
+        let scene_lights = graph.scene_lights(frame);
+        let (rendered, _) = if scene_lights.is_empty() {
             crate::matrender::render(
                 &[mesh],
                 &mat_camera,
@@ -202,9 +576,8 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
         if let Some(problem) = crate::vex::take_texture_error() {
             eprintln!("warning: {problem}");
         }
-        frame.write_png(&output_path)?;
-        println!("rendered {} ({}x{})", output_path.display(), width, height);
-        return Ok(());
+        write_material_frame(&rendered, format, output_path, request.exr_half)?;
+        return Ok((width, height, 1, request.path_trace));
     }
     let settings = RenderSettings {
         width,
@@ -215,82 +588,133 @@ pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(
         path_trace: request.path_trace,
         bounces: request.bounces.clamp(1, 16),
     };
-    let outputs = render::render_outputs(
-        &geometry,
-        &camera,
-        &scene_lights(&graph, request.frame),
-        &settings,
-    );
-    if let Some(parent) = output_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let format = request.format.to_ascii_lowercase();
-    let format = if format.is_empty() {
-        output_path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("png")
-            .to_ascii_lowercase()
-    } else {
-        format
-    };
-    match format.as_str() {
-        "png" => {
-            crate::png::write(&output_path, width, height, &outputs.beauty)
-                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
+    let outputs =
+        render::render_outputs(&geometry, &camera, &scene_lights(&graph, frame), &settings);
+    let files = encode_outputs(output_path, format, width, height, &outputs, request)?;
+    for (target, bytes) in files {
+        if let Some(parent) = target.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        "jpg" | "jpeg" => {
-            let mut rgb = Vec::with_capacity((width * height * 3) as usize);
-            for pixel in outputs.beauty.chunks_exact(4) {
-                rgb.push(pixel[0]);
-                rgb.push(pixel[1]);
-                rgb.push(pixel[2]);
+        std::fs::write(&target, bytes)
+            .map_err(|error| format!("could not write {}: {error}", target.display()))?;
+    }
+    Ok((width, height, settings.samples, settings.path_trace))
+}
+
+/// Render one still or a frame sequence. Existing frames are skipped unless
+/// `overwrite` is on. Every frame prints one progress line.
+pub fn render_scene(scene: &std::path::Path, request: &StillRequest) -> Result<(), String> {
+    let frames: Vec<i32> = match request.frames {
+        Some((start, end, step)) => {
+            let step = step.abs().max(1);
+            if start <= end {
+                (start..=end).step_by(step as usize).collect()
+            } else {
+                let mut frames = Vec::new();
+                let mut frame = start;
+                while frame >= end {
+                    frames.push(frame);
+                    frame -= step;
+                }
+                frames
             }
-            crate::imageio::write_jpeg(&output_path, width, height, &rgb, 90)
-                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
         }
-        "exr" => {
-            crate::imageio::write_exr(&output_path, width, height, &outputs.beauty_f32)
-                .map_err(|error| format!("could not write {}: {error}", output_path.display()))?;
-        }
-        other => {
-            return Err(format!("unsupported output format: {other}"));
-        }
-    }
-    if request.depth {
-        let depth_path = output_path.with_file_name(format!(
-            "{}_depth{}",
-            output_path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("render"),
+        None => vec![request.frame.round() as i32],
+    };
+    let total = frames.len();
+    let requested_format = request.format.trim().to_ascii_lowercase();
+    for (index, frame) in frames.iter().enumerate() {
+        let output_path = frame_path(&request.path, *frame as f32);
+        let format = if requested_format.is_empty() {
             output_path
                 .extension()
-                .map(|ext| format!(".{}", ext.to_string_lossy()))
-                .unwrap_or_else(|| ".exr".to_string())
-        ));
-        // Depth is saved as EXR with normalised linear values.
-        let depth_rgb: Vec<Vec3> = outputs
-            .depth_f32
-            .iter()
-            .map(|value| Vec3::splat(*value))
-            .collect();
-        crate::imageio::write_exr(&depth_path, width, height, &depth_rgb)
-            .map_err(|error| format!("could not write {}: {error}", depth_path.display()))?;
-    }
-    println!(
-        "rendered {} ({width}x{height}, {} samples{})",
-        output_path.display(),
-        settings.samples,
-        if settings.path_trace {
-            ", path traced"
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase()
         } else {
-            ""
+            requested_format.clone()
+        };
+        let format = if format == "jpeg" {
+            "jpg".to_string()
+        } else {
+            format
+        };
+        if !request.overwrite
+            && expected_outputs(&output_path, &format, request)
+                .iter()
+                .all(|path| path.is_file())
+        {
+            println!(
+                "frame {}/{}: skipped {} (exists)",
+                index + 1,
+                total,
+                output_path.display()
+            );
+            continue;
         }
-    );
+        let (width, height, samples, path_trace) =
+            render_one_frame(scene, request, *frame as f32, &output_path, &format)?;
+        let prefix = if request.frames.is_some() {
+            format!("frame {}/{}: ", index + 1, total)
+        } else {
+            String::new()
+        };
+        println!(
+            "{prefix}rendered {} ({width}x{height}, {samples} samples{})",
+            output_path.display(),
+            if path_trace { ", path traced" } else { "" }
+        );
+    }
     Ok(())
+}
+
+/// Build render request defaults from the scene's Render ROP node, if any.
+pub fn render_rop_request(scene: &std::path::Path) -> Result<Option<StillRequest>, String> {
+    let text = std::fs::read_to_string(scene)
+        .map_err(|error| format!("could not read {}: {error}", scene.display()))?;
+    let (graph, _) = Graph::from_scene_json(&text)
+        .map_err(|error| format!("could not open {}: {error}", scene.display()))?;
+    let Some(node) = graph
+        .nodes()
+        .into_iter()
+        .filter_map(|id| graph.node(id))
+        .find(|node| node.kind == NodeKind::RenderRop)
+    else {
+        return Ok(None);
+    };
+    let text_values = node.resolved(1.0);
+    let formats = ["png", "exr", "jpg"];
+    let format = formats[text_values.ev(4).min(formats.len() - 1)].to_string();
+    let mut request = StillRequest::default();
+    let pattern = node.params.string(0).trim();
+    if !pattern.is_empty() {
+        let mut path = std::path::PathBuf::from(pattern);
+        // Relative ROP outputs land beside the scene file.
+        if path.is_relative()
+            && let Some(parent) = scene.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            path = parent.join(path);
+        }
+        request.path = path;
+    }
+    let start = text_values.iv(1).max(1);
+    let end = text_values.iv(2).max(start);
+    let step = text_values.iv(3).max(1);
+    request.frames = Some((start, end, step));
+    request.format = format;
+    request.exr_half = text_values.ev(5) == 0;
+    request.aovs = parse_aov_list(text_values.string(6))?;
+    request.aov_layers = text_values.ev(7) == 0;
+    request.overwrite = text_values.bv(8);
+    request.width = text_values.iv(9).max(64) as u32;
+    request.height = text_values.iv(10).max(64) as u32;
+    request.samples = text_values.iv(11).max(1) as u32;
+    request.path_trace = text_values.bv(12);
+    request.bounces = text_values.iv(13).max(1) as u32;
+    Ok(Some(request))
 }
 
 /// Export the display detail, scene camera and lights as an ASCII USD stage.

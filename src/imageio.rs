@@ -14,13 +14,7 @@ pub fn write_png(
 }
 
 /// Write an 8-bit JPEG with the given quality (1..=100).
-pub fn write_jpeg(
-    path: &std::path::Path,
-    width: u32,
-    height: u32,
-    rgb: &[u8],
-    quality: u8,
-) -> Result<(), String> {
+pub fn encode_jpeg(width: u32, height: u32, rgb: &[u8], quality: u8) -> Result<Vec<u8>, String> {
     let quality = quality.clamp(1, 100);
     let mut buffer = Vec::new();
     let image = image::RgbImage::from_raw(width, height, rgb.to_vec())
@@ -29,29 +23,68 @@ pub fn write_jpeg(
     encoder
         .encode_image(&image)
         .map_err(|error| error.to_string())?;
+    Ok(buffer)
+}
+
+/// Write an 8-bit JPEG with the given quality (1..=100).
+pub fn write_jpeg(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    quality: u8,
+) -> Result<(), String> {
+    let buffer = encode_jpeg(width, height, rgb, quality)?;
     std::fs::write(path, buffer).map_err(|error| error.to_string())
 }
 
+/// Split linear RGB samples into R, G and B channels.
+pub fn rgb_channels(rgb: &[Vec3]) -> Vec<crate::exr::ExrChannel> {
+    use crate::exr::ExrChannel;
+    let mut out = [
+        ExrChannel {
+            name: "R".to_string(),
+            data: Vec::with_capacity(rgb.len()),
+        },
+        ExrChannel {
+            name: "G".to_string(),
+            data: Vec::with_capacity(rgb.len()),
+        },
+        ExrChannel {
+            name: "B".to_string(),
+            data: Vec::with_capacity(rgb.len()),
+        },
+    ];
+    for pixel in rgb {
+        out[0].data.push(pixel.x);
+        out[1].data.push(pixel.y);
+        out[2].data.push(pixel.z);
+    }
+    out.into_iter().collect()
+}
+
+/// Write an RGB EXR from linear float colour. `half` selects 16-bit half,
+/// otherwise 32-bit float. This writer is pure Rust and works in the browser.
+pub fn write_exr_precision(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgb: &[Vec3],
+    half: bool,
+) -> Result<(), String> {
+    let channels = rgb_channels(rgb);
+    crate::exr::write_exr(path, width, height, &channels, half)
+}
+
 /// Write a half-float RGB EXR from linear float colour.
-#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 pub fn write_exr(
     path: &std::path::Path,
     width: u32,
     height: u32,
     rgb: &[Vec3],
 ) -> Result<(), String> {
-    use exr::prelude::*;
-    let width = width as usize;
-    let height = height as usize;
-    write_rgb_file(path, width, height, |x, y| {
-        let pixel = rgb[y * width + x];
-        (
-            exr::prelude::f16::from_f32(pixel.x),
-            exr::prelude::f16::from_f32(pixel.y),
-            exr::prelude::f16::from_f32(pixel.z),
-        )
-    })
-    .map_err(|error| format!("{error:?}"))
+    write_exr_precision(path, width, height, rgb, true)
 }
 
 /// Read a PNG into RGBA8.
@@ -68,18 +101,6 @@ pub fn read_jpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> 
     let image = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
     let rgb = image.to_rgb8();
     Ok((rgb.width(), rgb.height(), rgb.into_raw()))
-}
-
-/// EXR output needs the native EXR crate.
-#[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
-pub fn write_exr(
-    _path: &std::path::Path,
-    _width: u32,
-    _height: u32,
-    _rgb: &[Vec3],
-) -> Result<(), String> {
-    Err("EXR is not available in the browser build".to_string())
 }
 
 /// Read an EXR into RGB f32.

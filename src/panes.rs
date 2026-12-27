@@ -497,8 +497,287 @@ impl PaneViewer<'_> {
             Pane::UvView => self.uv_view(ui),
             Pane::Console => self.console_pane(ui),
             Pane::Bundles => self.bundles_pane(ui),
+            Pane::Render => self.render_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }
+    }
+
+    /// Render pane: output pattern, frame range, format, precision, AOVs and
+    /// the Render button. The same settings feed the Render ROP, CLI and MCP.
+    fn render_pane(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("Render")
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+            );
+        });
+        let mut clicked = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(10.0);
+            theme::overline(ui, "Output");
+            ui.horizontal(|ui| {
+                ui.label("Output pattern");
+                ui.add(TextInput::new(&mut self.render_pane.pattern).hint("beauty.$F4.exr"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Format");
+                let formats = ["PNG", "EXR", "JPG"];
+                egui::ComboBox::from_id_salt("render_pane_format")
+                    .selected_text(formats[self.render_pane.format.min(2)])
+                    .show_ui(ui, |ui| {
+                        for (index, label) in formats.iter().enumerate() {
+                            ui.selectable_value(&mut self.render_pane.format, index, *label);
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.label("EXR precision");
+                let precisions = ["16-bit half", "32-bit float"];
+                egui::ComboBox::from_id_salt("render_pane_precision")
+                    .selected_text(precisions[self.render_pane.precision.min(1)])
+                    .show_ui(ui, |ui| {
+                        for (index, label) in precisions.iter().enumerate() {
+                            ui.selectable_value(&mut self.render_pane.precision, index, *label);
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Start");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.start)
+                        .speed(1.0)
+                        .range(1..=100000),
+                );
+                ui.label("End");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.end)
+                        .speed(1.0)
+                        .range(1..=100000),
+                );
+                ui.label("Step");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.step)
+                        .speed(1.0)
+                        .range(1..=1000),
+                );
+                ui.checkbox(&mut self.render_pane.overwrite, "Overwrite existing frames");
+            });
+            ui.add_space(8.0);
+            theme::overline(ui, "AOVs");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.render_pane.aov_normal, "Normal");
+                ui.checkbox(&mut self.render_pane.aov_depth, "Depth (Z)");
+                ui.checkbox(&mut self.render_pane.aov_position, "Position");
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.render_pane.aov_object_id, "Object ID");
+                ui.checkbox(&mut self.render_pane.aov_albedo, "Albedo");
+            });
+            ui.horizontal(|ui| {
+                ui.label("AOV output");
+                let modes = ["Same EXR layers", "Own files"];
+                let selected = if self.render_pane.aov_layers { 0 } else { 1 };
+                egui::ComboBox::from_id_salt("render_pane_aov_output")
+                    .selected_text(modes[selected])
+                    .show_ui(ui, |ui| {
+                        let mut layers = self.render_pane.aov_layers;
+                        ui.selectable_value(&mut layers, true, modes[0]);
+                        ui.selectable_value(&mut layers, false, modes[1]);
+                        self.render_pane.aov_layers = layers;
+                    });
+                let selected = self.render_pane.aovs();
+                ui.label(if selected.is_empty() {
+                    "no extra AOVs".to_string()
+                } else {
+                    format!("layers: {}", selected.join(", "))
+                });
+            });
+            ui.add_space(8.0);
+            theme::overline(ui, "Image");
+            ui.horizontal(|ui| {
+                ui.label("Width");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.width)
+                        .speed(8.0)
+                        .range(64..=4096),
+                );
+                ui.label("Height");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.height)
+                        .speed(8.0)
+                        .range(64..=4096),
+                );
+                ui.label("Samples");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.samples)
+                        .speed(1.0)
+                        .range(1..=64),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.render_pane.path_trace, "Path trace");
+                ui.add_enabled_ui(self.render_pane.path_trace, |ui| {
+                    ui.label("Bounces");
+                    ui.add(
+                        egui::DragValue::new(&mut self.render_pane.bounces)
+                            .speed(1.0)
+                            .range(1..=16),
+                    );
+                });
+            });
+            ui.add_space(12.0);
+            if ui.add(egui::Button::new("Render Sequence")).clicked() {
+                clicked = true;
+            }
+            if !self.render_pane.message.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(&self.render_pane.message)
+                        .font(theme::body_small())
+                        .color(theme::text_muted()),
+                );
+            }
+        });
+        if clicked {
+            self.run_render_pane();
+        }
+    }
+
+    fn run_render_pane(&mut self) {
+        let request = self.render_pane.request();
+        let format = if request.format.is_empty() {
+            "exr".to_string()
+        } else {
+            request.format.clone()
+        };
+        let frames: Vec<i32> = match request.frames {
+            Some((start, end, step)) => {
+                let step = step.abs().max(1);
+                if start <= end {
+                    (start..=end).step_by(step as usize).collect()
+                } else {
+                    let mut frames = Vec::new();
+                    let mut frame = start;
+                    while frame >= end {
+                        frames.push(frame);
+                        frame -= step;
+                    }
+                    frames
+                }
+            }
+            None => vec![request.frame.round() as i32],
+        };
+        let total = frames.len();
+        let mut lines = Vec::new();
+        let mut written = 0usize;
+        for (index, frame) in frames.iter().enumerate() {
+            let output_path = crate::headless::frame_path(&request.path, *frame as f32);
+            if !request.overwrite && output_path.is_file() {
+                lines.push(format!(
+                    "frame {}/{}: skipped {} (exists)",
+                    index + 1,
+                    total,
+                    output_path.display()
+                ));
+                continue;
+            }
+            self.graph.set_frame(*frame as f32);
+            let Some(geometry) = self.graph.evaluate() else {
+                self.render_pane.message = format!("Render failed at frame {frame}: no geometry");
+                return;
+            };
+            let width = request.width.clamp(64, 4096);
+            let height = request.height.clamp(64, 4096);
+            let camera = &self.viewport.camera;
+            let render_camera = crate::render::RenderCamera {
+                eye: camera.eye(),
+                target: camera.target,
+                up: glam::Vec3::Y,
+                fov_y: camera.fov_y,
+                ortho: camera.ortho,
+            };
+            let settings = crate::render::RenderSettings {
+                width,
+                height,
+                samples: request.samples.clamp(1, 64),
+                denoise: true,
+                texture: None,
+                path_trace: request.path_trace,
+                bounces: request.bounces.clamp(1, 16),
+            };
+            let outputs = crate::render::render_outputs(
+                &geometry,
+                &render_camera,
+                &self.viewport.lights,
+                &settings,
+            );
+            let files = match crate::headless::encode_outputs(
+                &output_path,
+                &format,
+                width,
+                height,
+                &outputs,
+                &request,
+            ) {
+                Ok(files) => files,
+                Err(error) => {
+                    self.render_pane.message = format!("Render failed: {error}");
+                    return;
+                }
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            for (target, bytes) in &files {
+                if let Some(parent) = target.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(error) = std::fs::write(target, bytes) {
+                    self.render_pane.message = format!(
+                        "Render failed: could not write {}: {error}",
+                        target.display()
+                    );
+                    return;
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            for (target, bytes) in &files {
+                let name = target
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("render")
+                    .to_string();
+                let mime = match format.as_str() {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    _ => "image/x-exr",
+                };
+                crate::web::download(&name, mime, bytes);
+            }
+            written += 1;
+            lines.push(format!(
+                "frame {}/{}: rendered {} ({width}x{height}, {} samples{})",
+                index + 1,
+                total,
+                output_path.display(),
+                settings.samples,
+                if settings.path_trace {
+                    ", path traced"
+                } else {
+                    ""
+                }
+            ));
+        }
+        self.render_pane.message = format!(
+            "Rendered {written} frame(s) to {}{}\n{}",
+            request.path.display(),
+            if request.aovs.is_empty() {
+                String::new()
+            } else {
+                format!(" · AOVs: {}", request.aovs.join(", "))
+            },
+            lines.join("\n")
+        );
     }
 
     /// HScript Console: a transcript over a one-line input. Commands run in

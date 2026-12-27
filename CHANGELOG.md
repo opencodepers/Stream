@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Render output, sequences, EXR and AOVs
+
+- **Pure-Rust EXR writer:** `src/exr.rs` writes real uncompressed scanline OpenEXR files with standard header attributes, channel list, line offset table and pixel blocks. Precision is 16-bit half or 32-bit float; arbitrary named channels support AOV layers. It compiles for wasm32, so desktop and browser both write EXR.
+- **Sequences and resume:** the Render pane, Render ROP node, CLI and MCP hold a frame range and step and an output pattern with `$F4`, `$F` or `####` substitution. Existing frames are skipped unless overwrite is on, and every frame prints one progress line.
+- **AOVs:** normal, depth (Z), position, object id and motion-free albedo are first-hit float AOVs. Each can be added to the beauty EXR as `layer.channel` planes or written to its own file. Source nodes stamp an object id that survives transform, merge and copy nodes.
+- **Render ROP and Render pane:** a new pass-through **Render ROP** node stores output pattern, range, step, format, precision, AOV pick and destination, overwrite, resolution, samples, path tracing and bounces. `stream render scene.json` uses its settings when no CLI flags override them. The new **Render** pane shows the same controls and renders sequences (writing files on desktop, downloading encoded files in the browser).
+- **CLI and MCP:** `stream render scene.json --frames 1-10 --format exr --aov normal,depth` (plus `--out`, `--precision`, `--aov-output`, `--overwrite`, `--step`); MCP `stream_shot` and new `stream_render` accept `frames`, `format`, `aov`, `aov_output`, `precision` and `overwrite`.
+- **Tests and docs:** `tests/render_output.rs` opens EXR bytes and checks the header, channel list and pixel values, tests sequence names/step/resume, AOV layers and own files, and Render ROP defaults. `docs/RENDER.md`, `docs/PARITY.md`, README and `docs/shots/render-output/` document it.
+
 ### Textures and MaterialX
 
 - **Texture VOP and UV VOP:** Texture reads real PNG/JPG files on disk and data-URI/base64 references in the desktop and browser builds, with `uv`/`uv2` set pick, Repeat/Clamp/Mirror wrap, tiling, offset, and a tangent-space normal-map mode with strength. The new UV VOP outputs `uv` or `uv2`. The UV Texture SOP now writes `uv`, `uv2`, `tangent` and `bitangent`; the renderer and material mesh build a tangent frame from the UV derivatives.

@@ -133,6 +133,8 @@ pub enum NodeKind {
     Scatter,
     Switch,
     Null,
+    /// Render ROP: holds sequence, format and AOV settings and passes geometry.
+    RenderRop,
     Blast,
     Sweep,
     Extrude,
@@ -411,7 +413,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 265] = [
+    pub const PRIMARY: [NodeKind; 266] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -486,6 +488,7 @@ impl NodeKind {
         NodeKind::Scatter,
         NodeKind::Switch,
         NodeKind::Null,
+        NodeKind::RenderRop,
         NodeKind::Blast,
         NodeKind::Sweep,
         NodeKind::Extrude,
@@ -790,6 +793,7 @@ impl NodeKind {
             NodeKind::Scatter => "Scatter",
             NodeKind::Switch => "Switch",
             NodeKind::Null => "Null",
+            NodeKind::RenderRop => "Render ROP",
             NodeKind::Blast => "Blast",
             NodeKind::Sweep => "Sweep",
             NodeKind::Extrude => "Extrude",
@@ -1082,6 +1086,7 @@ impl NodeKind {
             "copnetwork" | "cop_network" => Some(NodeKind::CopNetwork),
             "matnetwork" | "mat_network" | "material_network" => Some(NodeKind::MatNetwork),
             "topnetwork" | "top_network" => Some(NodeKind::TopNetwork),
+            "renderrop" | "render_rop" | "renderop" | "render rop" => Some(NodeKind::RenderRop),
             "foreach" | "for_each" => Some(NodeKind::ForEach),
             "subnet_input" | "subnetinput" => Some(NodeKind::SubnetInput),
             "objectnull" | "nullobject" => Some(NodeKind::ObjNull),
@@ -1173,6 +1178,7 @@ impl NodeKind {
             | NodeKind::Scatter
             | NodeKind::Switch
             | NodeKind::Null
+            | NodeKind::RenderRop
             | NodeKind::Blast
             | NodeKind::Sweep
             | NodeKind::Extrude
@@ -4957,6 +4963,28 @@ for point in geo.points():
             eval: eval_null,
         },
         NodeDef {
+            kind: NodeKind::RenderRop,
+            label: "Render ROP",
+            category: Category::Combiner,
+            params: vec![
+                text("Output", "beauty.$F4.png"),
+                int("Start Frame", 1, 1, 100000),
+                int("End Frame", 1, 1, 100000),
+                int("Frame Step", 1, 1, 1000),
+                choice("Format", 0, &["png", "exr", "jpg"]),
+                choice("EXR Precision", 0, &["16-bit half", "32-bit float"]),
+                text("AOVs", ""),
+                choice("AOV Output", 0, &["EXR layers", "Own files"]),
+                boolean("Overwrite", false),
+                int("Width", 960, 64, 4096),
+                int("Height", 540, 64, 4096),
+                int("Samples", 8, 1, 64),
+                boolean("Path Trace", false),
+                int("Bounces", 4, 1, 16),
+            ],
+            eval: eval_null,
+        },
+        NodeDef {
             kind: NodeKind::Blast,
             label: "Blast",
             category: Category::Combiner,
@@ -7663,17 +7691,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_565_kinds_and_561_geometry_sops() {
+    fn the_library_has_566_kinds_and_562_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 565);
-        assert_eq!(NodeKind::PRIMARY.len(), 265);
+        assert_eq!(all.len(), 566);
+        assert_eq!(NodeKind::PRIMARY.len(), 266);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            561
+            562
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 565, "node labels must be unique");
+        assert_eq!(labels.len(), 566, "node labels must be unique");
     }
 
     #[test]

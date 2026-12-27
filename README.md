@@ -120,6 +120,12 @@ Cannot do: MaterialX import, IOR glass, subsurface, or OSL.
 
 ![Rendered textured sphere](docs/shots/textures/surface-1440x900.png)
 
+### Render output, sequences, EXR and AOVs
+
+`stream render scene.json --frames 1-10 --format exr --aov normal,depth` renders stills and frame sequences. The pure-Rust EXR writer (`src/exr.rs`) emits uncompressed scanline 16-bit half and 32-bit float files with no native dependency, so the browser build writes EXR too. Output patterns accept `$F4`, `$F` and `####`; a start/end/step range resumes by skipping existing frames unless overwrite is on and prints one progress line per frame. AOVs (`normal`, `depth`, `position`, `object_id`, `albedo`) go into the beauty EXR as layer channels or into one file per AOV. The **Render ROP** pass-through node stores those settings in the scene, the **Render** pane shows and runs them, and MCP `stream_shot` / `stream_render` take the same fields. See [docs/RENDER.md](docs/RENDER.md).
+
+![Render pane: output pattern, frame range, EXR precision and AOV picks](docs/shots/render-output/render-pane-1440x900.png)
+
 ### TOP (Task Operators)
 
 A PDG-style work-item graph. Geometry builds SOP nodes and writes OBJ files, Render renders SOP nodes to PNG with the CPU renderer, File makes one work item per file on disk, and Wedge, Merge and Partition move attributes downstream. A local scheduler runs dependency-ready items on a worker count, reports waiting/cooking/done/failed/cached states, skips items by cook key and writes a log. Cook it headless with `stream top cook scene.json --workers 4 --cache <dir>`, or from MCP.

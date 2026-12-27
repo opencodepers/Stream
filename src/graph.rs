@@ -1736,9 +1736,26 @@ impl Graph {
                 ) => self.evaluate_obj(id, &inputs),
                 _ => self.compute(id, &inputs),
             };
-            let Some(geometry) = geometry else {
+            let Some(mut geometry) = geometry else {
                 continue;
             };
+            // Stamp each source piece with a stable object id for the render
+            // AOV. Downstream nodes that transform, merge or copy carry the
+            // column along, so merged objects keep separate ids.
+            if !geometry.attributes.floats.contains_key("object_id") {
+                let object_id = self
+                    .g
+                    .node_indices()
+                    .position(|node| node == id)
+                    .unwrap_or(0) as f32
+                    + 1.0;
+                let geometry_mut = Arc::make_mut(&mut geometry);
+                let points = geometry_mut.positions.len();
+                geometry_mut
+                    .attributes
+                    .floats
+                    .insert("object_id".to_string(), vec![object_id; points]);
+            }
             if external.is_none() {
                 self.cache.insert(
                     id,
@@ -2799,7 +2816,7 @@ impl Graph {
 
         // Pass-through nodes keep sharing the upstream geometry buffer.
         match node.kind {
-            NodeKind::Null => inputs.first().and_then(|input| input.clone()),
+            NodeKind::Null | NodeKind::RenderRop => inputs.first().and_then(|input| input.clone()),
             NodeKind::Switch => {
                 let count = nodes::max_inputs(node.kind, &node.params).max(1);
                 let index = values.iv(1).clamp(0, count as i32 - 1) as usize;

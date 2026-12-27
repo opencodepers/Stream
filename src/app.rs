@@ -52,13 +52,106 @@ pub enum Pane {
     Console,
     /// Named node bundles with patterns and members.
     Bundles,
+    /// Render sequence, EXR format and AOV controls.
+    Render,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
 }
 
+/// Settings shown in the Render pane. The same fields feed the Render ROP
+/// node, the CLI and MCP render options.
+#[derive(Clone, Debug)]
+pub struct RenderPaneState {
+    pub pattern: String,
+    pub start: i32,
+    pub end: i32,
+    pub step: i32,
+    pub format: usize,
+    pub precision: usize,
+    pub aov_normal: bool,
+    pub aov_depth: bool,
+    pub aov_position: bool,
+    pub aov_object_id: bool,
+    pub aov_albedo: bool,
+    pub aov_layers: bool,
+    pub overwrite: bool,
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    pub path_trace: bool,
+    pub bounces: u32,
+    pub message: String,
+}
+
+impl Default for RenderPaneState {
+    fn default() -> Self {
+        Self {
+            pattern: "beauty.$F4.exr".to_string(),
+            start: 1,
+            end: 4,
+            step: 1,
+            format: 1,
+            precision: 0,
+            aov_normal: true,
+            aov_depth: true,
+            aov_position: false,
+            aov_object_id: false,
+            aov_albedo: false,
+            aov_layers: true,
+            overwrite: false,
+            width: 640,
+            height: 360,
+            samples: 2,
+            path_trace: false,
+            bounces: 3,
+            message: String::new(),
+        }
+    }
+}
+
+impl RenderPaneState {
+    pub fn aovs(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.aov_normal {
+            out.push("normal".to_string());
+        }
+        if self.aov_depth {
+            out.push("depth".to_string());
+        }
+        if self.aov_position {
+            out.push("position".to_string());
+        }
+        if self.aov_object_id {
+            out.push("object_id".to_string());
+        }
+        if self.aov_albedo {
+            out.push("albedo".to_string());
+        }
+        out
+    }
+
+    pub fn request(&self) -> crate::headless::StillRequest {
+        let format = ["png", "exr", "jpg"][self.format.min(2)].to_string();
+        let mut request = crate::headless::StillRequest::default();
+        request.path = std::path::PathBuf::from(self.pattern.trim());
+        request.frames = Some((self.start, self.end.max(self.start), self.step.max(1)));
+        request.format = format;
+        request.exr_half = self.precision == 0;
+        request.aovs = self.aovs();
+        request.aov_layers = self.aov_layers;
+        request.overwrite = self.overwrite;
+        request.width = self.width;
+        request.height = self.height;
+        request.samples = self.samples;
+        request.path_trace = self.path_trace;
+        request.bounces = self.bounces;
+        request
+    }
+}
+
 impl Pane {
-    pub const ALL: [Pane; 22] = [
+    pub const ALL: [Pane; 23] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -81,6 +174,7 @@ impl Pane {
         Pane::UvView,
         Pane::Console,
         Pane::Bundles,
+        Pane::Render,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -112,6 +206,7 @@ impl Pane {
             Pane::UvView => "UvView".to_string(),
             Pane::Console => "Console".to_string(),
             Pane::Bundles => "Bundles".to_string(),
+            Pane::Render => "Render".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -141,6 +236,7 @@ impl Pane {
             "UvView" => Pane::UvView,
             "Console" => Pane::Console,
             "Bundles" => Pane::Bundles,
+            "Render" => Pane::Render,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -175,6 +271,7 @@ impl Pane {
             Pane::UvView => "UV View".to_string(),
             Pane::Console => "Console".to_string(),
             Pane::Bundles => "Bundles".to_string(),
+            Pane::Render => "Render".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -501,6 +598,7 @@ pub struct App {
     viewport: Viewport,
     network: NetworkEditor,
     prompt: Prompt,
+    render_pane: RenderPaneState,
     hint: String,
     snackbar: Option<(String, f64)>,
     timeline: Playback,
@@ -775,6 +873,7 @@ impl App {
             viewport: Viewport::default(),
             network: NetworkEditor::new(),
             prompt: Prompt::default(),
+            render_pane: RenderPaneState::default(),
             hint: "Shift+RMB to toggle full range".to_string(),
             snackbar: None,
             timeline: Playback::default(),
@@ -4482,6 +4581,7 @@ impl App {
             top_cook: self.top_shot_cook.clone(),
             top_message: String::new(),
             top_workers: 4,
+            render_pane: &mut self.render_pane,
             console: &mut self.console,
         }
     }
@@ -4659,6 +4759,7 @@ impl App {
                 | "python-runner"
                 | "python-panels"
                 | "hscript"
+                | "render-output"
         ) {
             return None;
         }
@@ -4675,6 +4776,7 @@ impl App {
                 | "vex-chops"
                 | "vex-cops"
                 | "vex-cops-generator"
+                | "render-output"
         );
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
@@ -6468,6 +6570,40 @@ impl App {
                 app.selected = Some(grid);
                 Some(Pane::Console)
             }
+            "render-output" => {
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
+                let rop = docs_add(
+                    &mut app.graph,
+                    "render_rop",
+                    NodeKind::RenderRop,
+                    [240.0, 0.0],
+                );
+                docs_connect(&mut app.graph, ball, rop);
+                app.graph.set_display(Some(rop));
+                app.selected = Some(rop);
+                app.render_pane = RenderPaneState {
+                    pattern: "docs/shots/render-output/beauty.$F4.exr".to_string(),
+                    start: 1,
+                    end: 4,
+                    step: 1,
+                    format: 1,
+                    precision: 0,
+                    aov_normal: true,
+                    aov_depth: true,
+                    aov_position: false,
+                    aov_object_id: true,
+                    aov_albedo: false,
+                    aov_layers: true,
+                    overwrite: false,
+                    width: 960,
+                    height: 540,
+                    samples: 8,
+                    path_trace: false,
+                    bounces: 4,
+                    message: "Ready · frames 1-4 · EXR half · 2 AOV layers".to_string(),
+                };
+                Some(Pane::Render)
+            }
             "about" => None,
             _ => unreachable!(),
         };
@@ -6740,6 +6876,7 @@ impl App {
             Pane::UvView => "uv",
             Pane::Console => "console",
             Pane::Bundles => "bundles",
+            Pane::Render => "render-output",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -6775,6 +6912,7 @@ impl App {
             "python-panels" => Some(Pane::PythonPanel("resolution".to_string())),
             "console" | "hscript" => Some(Pane::Console),
             "bundles" => Some(Pane::Bundles),
+            "render-output" | "render" => Some(Pane::Render),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -7065,6 +7203,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) top_message: String,
     /// The worker count the TOP pane's Cook button uses.
     pub(crate) top_workers: u32,
+    /// The Render pane's sequence, format and AOV settings.
+    pub(crate) render_pane: &'a mut crate::app::RenderPaneState,
     /// The in-app HScript console state and transcript.
     pub(crate) console: &'a mut crate::hscript::ConsoleState,
 }

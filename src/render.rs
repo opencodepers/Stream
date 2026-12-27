@@ -179,6 +179,12 @@ pub struct RenderOutput {
     pub depth_f32: Vec<f32>,
     pub albedo: Vec<u8>,
     pub uv: Vec<u8>,
+    /// Raw float utility passes for EXR layers.
+    pub normal_f32: Vec<Vec3>,
+    pub albedo_f32: Vec<Vec3>,
+    pub uv_f32: Vec<Vec2>,
+    pub position_f32: Vec<Vec3>,
+    pub object_id_f32: Vec<f32>,
 }
 
 struct Triangle {
@@ -193,6 +199,7 @@ struct Triangle {
     uv_b: Vec2,
     uv_c: Vec2,
     has_uv: bool,
+    object_id: f32,
 }
 
 enum Bvh {
@@ -215,6 +222,7 @@ struct Hit {
     color: Vec3,
     uv: Vec2,
     has_uv: bool,
+    object_id: f32,
 }
 
 struct Shaded {
@@ -224,6 +232,8 @@ struct Shaded {
     uv: Vec2,
     depth: f32,
     hit: bool,
+    position: Vec3,
+    object_id: f32,
 }
 
 /// Render the geometry and return the beauty pass as row-major RGBA bytes.
@@ -265,6 +275,8 @@ pub fn render_outputs(
     let mut albedo = vec![Vec3::ZERO; pixels];
     let mut uvs = vec![Vec2::ZERO; pixels];
     let mut depth_sum = vec![0.0f32; pixels];
+    let mut positions = vec![Vec3::ZERO; pixels];
+    let mut object_ids = vec![0.0f32; pixels];
     let mut hits = vec![0u32; pixels];
 
     for y in 0..height {
@@ -314,6 +326,8 @@ pub fn render_outputs(
                 uvs[pixel] += shaded.uv;
                 if shaded.hit {
                     depth_sum[pixel] += shaded.depth;
+                    positions[pixel] += shaded.position;
+                    object_ids[pixel] += shaded.object_id;
                     hits[pixel] += 1;
                 }
             }
@@ -327,7 +341,10 @@ pub fn render_outputs(
         albedo[pixel] *= inv;
         uvs[pixel] *= inv;
         if hits[pixel] > 0 {
-            depth_sum[pixel] /= hits[pixel] as f32;
+            let count = hits[pixel] as f32;
+            depth_sum[pixel] /= count;
+            positions[pixel] /= count;
+            object_ids[pixel] /= count;
         }
     }
     let hit_flags: Vec<bool> = hits.iter().map(|count| *count > 0).collect();
@@ -387,6 +404,21 @@ pub fn render_outputs(
     }
 
     let beauty_f32 = color.clone();
+    let normal_f32: Vec<Vec3> = normals
+        .iter()
+        .zip(hit_flags.iter())
+        .map(|(normal, hit)| {
+            if *hit {
+                normal.normalize_or(Vec3::Y)
+            } else {
+                Vec3::ZERO
+            }
+        })
+        .collect();
+    let albedo_f32 = albedo.clone();
+    let uv_f32 = uvs.clone();
+    let position_f32 = positions;
+    let object_id_f32 = object_ids;
     let depth_f32 = (0..pixels)
         .map(|pixel| {
             if hit_flags[pixel] {
@@ -404,6 +436,11 @@ pub fn render_outputs(
         depth_f32,
         albedo: albedo_bytes,
         uv: uv_bytes,
+        normal_f32,
+        albedo_f32,
+        uv_f32,
+        position_f32,
+        object_id_f32,
     }
 }
 
@@ -448,6 +485,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 uv_b: Vec2::ZERO,
                 uv_c: Vec2::ZERO,
                 has_uv: false,
+                object_id: 0.0,
             };
             out.push(tri(a, b, c));
         };
@@ -521,6 +559,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                     uv_b: Vec2::ZERO,
                     uv_c: Vec2::ZERO,
                     has_uv: false,
+                    object_id: 0.0,
                 });
             }
         }
@@ -532,6 +571,13 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
             .and_then(|column| column.get(index as usize))
             .map(|uv| Vec2::new(uv.x, uv.y))
             .unwrap_or(Vec2::ZERO)
+    };
+    let id_column = geometry.attributes.floats.get("object_id");
+    let id_at = |index: u32| {
+        id_column
+            .and_then(|column| column.get(index as usize))
+            .copied()
+            .unwrap_or(0.0)
     };
     geometry
         .indices
@@ -582,6 +628,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 uv_b: uv_at(tri[1]),
                 uv_c: uv_at(tri[2]),
                 has_uv: uv_column.is_some_and(|column| column.len() > tri[2] as usize),
+                object_id: id_at(tri[0]),
             })
         })
         .collect()
@@ -663,6 +710,8 @@ fn shade(
             uv: Vec2::ZERO,
             depth: 0.0,
             hit: false,
+            position: Vec3::ZERO,
+            object_id: 0.0,
         };
     };
     let normal = if hit.normal.dot(direction) > 0.0 {
@@ -859,6 +908,8 @@ fn shade(
         uv,
         depth: hit.t,
         hit: true,
+        position: point,
+        object_id: hit.object_id,
     }
 }
 
@@ -911,6 +962,8 @@ fn trace_path(
                 uv,
                 depth: hit.t,
                 hit: true,
+                position: point,
+                object_id: hit.object_id,
             });
         }
         radiance += direct_light(
@@ -972,6 +1025,8 @@ fn trace_path(
             uv: Vec2::ZERO,
             depth: 0.0,
             hit: false,
+            position: Vec3::ZERO,
+            object_id: 0.0,
         },
     }
 }
@@ -1196,6 +1251,7 @@ fn trace(
                         color: triangle.color,
                         uv: triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v,
                         has_uv: triangle.has_uv,
+                        object_id: triangle.object_id,
                     });
                 }
             }

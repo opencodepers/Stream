@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! Stream — a native procedural 3D node graph application.
 //!
 //! A SOP network (generators, modifiers, combiners) feeds a wgpu viewport that
@@ -28,6 +29,7 @@ mod dop;
 #[cfg(test)]
 mod dop_scenarios;
 mod expr;
+mod exr;
 mod fem;
 #[cfg(test)]
 mod fem_scenarios;
@@ -37,7 +39,6 @@ mod geometry;
 mod geometry_types;
 mod graph;
 mod hda;
-#[cfg(not(target_arch = "wasm32"))]
 mod headless;
 mod heightfield;
 mod hscript;
@@ -152,6 +153,7 @@ fn main() -> eframe::Result<()> {
             "cook" => cli_cook(&args),
             "export" => cli_export(&args),
             "shader" => cli_shader(&args),
+            "render" => cli_render(&args),
             "parm" => cli_parm(&args),
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
@@ -167,6 +169,7 @@ fn main() -> eframe::Result<()> {
             "cook"
                 | "export"
                 | "shader"
+                | "render"
                 | "parm"
                 | "bundle"
                 | "chop"
@@ -3991,6 +3994,293 @@ fn cli_info(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_frame_range(text: &str) -> Result<(i32, i32, i32), String> {
+    let text = text.trim();
+    let (range, step) = if let Some((left, right)) = text.split_once(':') {
+        let step = right
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| format!("render: bad frame step in '{text}'"))?;
+        (left, step.max(1))
+    } else {
+        (text, 1)
+    };
+    if let Some((start, end)) = range.split_once('-') {
+        let start = start
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| format!("render: bad frame range '{text}'"))?;
+        let end = end
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| format!("render: bad frame range '{text}'"))?;
+        Ok((start, end, step))
+    } else {
+        let frame = range
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| format!("render: bad frame '{text}'"))?;
+        Ok((frame, frame, step))
+    }
+}
+
+/// `stream render [scene.json] [--frames 1-10[:step]] [--format exr] [--aov normal,depth]`.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_render(args: &[String]) -> Result<(), String> {
+    let mut scene: Option<std::path::PathBuf> = None;
+    let mut out: Option<std::path::PathBuf> = None;
+    let mut frames: Option<(i32, i32, i32)> = None;
+    let mut frame: Option<f32> = None;
+    let mut format: Option<String> = None;
+    let mut aovs: Option<Vec<String>> = None;
+    let mut aov_layers: Option<bool> = None;
+    let mut exr_half: Option<bool> = None;
+    let mut overwrite: Option<bool> = None;
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut samples: Option<u32> = None;
+    let mut bounces: Option<u32> = None;
+    let mut path_trace: Option<bool> = None;
+    let mut depth: Option<bool> = None;
+    let mut step_override: Option<i32> = None;
+    let value = |index: usize, name: &str| -> Result<String, String> {
+        args.get(index + 1)
+            .cloned()
+            .ok_or_else(|| format!("render: {name} needs a value"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--scene" | "-s" => {
+                scene = Some(std::path::PathBuf::from(value(index, "--scene")?));
+                index += 2;
+            }
+            "--frames" => {
+                frames = Some(parse_frame_range(&value(index, "--frames")?)?);
+                index += 2;
+            }
+            "--frame" => {
+                frame = Some(
+                    value(index, "--frame")?
+                        .parse::<f32>()
+                        .map_err(|_| "render: bad --frame value".to_string())?,
+                );
+                index += 2;
+            }
+            "--step" => {
+                step_override = Some(
+                    value(index, "--step")?
+                        .parse::<i32>()
+                        .map_err(|_| "render: bad --step value".to_string())?
+                        .max(1),
+                );
+                index += 2;
+            }
+            "--format" => {
+                format = Some(value(index, "--format")?.to_ascii_lowercase());
+                index += 2;
+            }
+            "--aov" => {
+                let list = value(index, "--aov")?;
+                aovs = Some(crate::headless::parse_aov_list(&list)?);
+                index += 2;
+            }
+            "--aov-output" | "--aov-mode" => {
+                let mode = value(index, "--aov-output")?.to_ascii_lowercase();
+                aov_layers = Some(match mode.as_str() {
+                    "layers" | "layer" | "same" => true,
+                    "files" | "own" | "separate" => false,
+                    other => {
+                        return Err(format!(
+                            "render: unknown --aov-output '{other}' (use layers or files)"
+                        ));
+                    }
+                });
+                index += 2;
+            }
+            "--precision" => {
+                let precision = value(index, "--precision")?.to_ascii_lowercase();
+                exr_half = Some(match precision.as_str() {
+                    "half" | "16" | "16-bit" | "16bit" => true,
+                    "float" | "32" | "32-bit" | "32bit" => false,
+                    other => {
+                        return Err(format!(
+                            "render: unknown --precision '{other}' (use half or float)"
+                        ));
+                    }
+                });
+                index += 2;
+            }
+            "--half" => {
+                exr_half = Some(true);
+                index += 1;
+            }
+            "--float" => {
+                exr_half = Some(false);
+                index += 1;
+            }
+            "--aov-layers" => {
+                aov_layers = Some(true);
+                index += 1;
+            }
+            "--aov-files" => {
+                aov_layers = Some(false);
+                index += 1;
+            }
+            "--overwrite" => {
+                overwrite = Some(true);
+                index += 1;
+            }
+            "--out" | "--output" | "--path" => {
+                out = Some(std::path::PathBuf::from(value(index, "--out")?));
+                index += 2;
+            }
+            "--width" => {
+                width = Some(
+                    value(index, "--width")?
+                        .parse::<u32>()
+                        .map_err(|_| "render: bad --width value".to_string())?,
+                );
+                index += 2;
+            }
+            "--height" => {
+                height = Some(
+                    value(index, "--height")?
+                        .parse::<u32>()
+                        .map_err(|_| "render: bad --height value".to_string())?,
+                );
+                index += 2;
+            }
+            "--samples" => {
+                samples = Some(
+                    value(index, "--samples")?
+                        .parse::<u32>()
+                        .map_err(|_| "render: bad --samples value".to_string())?,
+                );
+                index += 2;
+            }
+            "--bounces" => {
+                bounces = Some(
+                    value(index, "--bounces")?
+                        .parse::<u32>()
+                        .map_err(|_| "render: bad --bounces value".to_string())?,
+                );
+                index += 2;
+            }
+            "--path-trace" => {
+                path_trace = Some(true);
+                index += 1;
+            }
+            "--depth" => {
+                depth = Some(true);
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "stream render [scene.json] --frames 1-10 --format exr --aov normal,depth"
+                );
+                println!("  --frames A-B[:step]   frame range (resume skips existing frames)");
+                println!("  --format png|exr|jpg  output format");
+                println!("  --out PATTERN         output pattern, e.g. beauty.$F4.exr");
+                println!("  --aov LIST            normal,depth,position,object_id,albedo");
+                println!("  --aov-output layers|files  AOVs in the beauty EXR or own files");
+                println!("  --precision half|float     EXR precision (default half)");
+                println!("  --overwrite           re-render existing frames");
+                return Ok(());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("render: unknown option '{other}'"));
+            }
+            other => {
+                if scene.is_none() {
+                    scene = Some(std::path::PathBuf::from(other));
+                } else {
+                    return Err(format!("render: unexpected argument '{other}'"));
+                }
+                index += 1;
+            }
+        }
+    }
+    let scene = scene.ok_or_else(|| "render: need a scene file".to_string())?;
+    let mut request = crate::headless::render_rop_request(&scene)?.unwrap_or_else(|| {
+        let mut request = crate::headless::StillRequest::default();
+        request.path = std::path::PathBuf::new();
+        request.format = String::new();
+        request
+    });
+    if let Some(frames) = frames {
+        request.frames = Some(frames);
+    }
+    if let Some(frame) = frame {
+        request.frame = frame;
+        request.frames = None;
+    }
+    if let Some(step) = step_override
+        && let Some((start, end, _)) = request.frames
+    {
+        request.frames = Some((start, end, step));
+    }
+    if let Some(out) = out {
+        request.path = out;
+    }
+    if let Some(format) = format {
+        request.format = format;
+    }
+    if let Some(aovs) = aovs {
+        request.aovs = aovs;
+    }
+    if let Some(layers) = aov_layers {
+        request.aov_layers = layers;
+    }
+    if let Some(half) = exr_half {
+        request.exr_half = half;
+    }
+    if let Some(overwrite) = overwrite {
+        request.overwrite = overwrite;
+    }
+    if let Some(width) = width {
+        request.width = width;
+    }
+    if let Some(height) = height {
+        request.height = height;
+    }
+    if let Some(samples) = samples {
+        request.samples = samples;
+    }
+    if let Some(bounces) = bounces {
+        request.bounces = bounces;
+    }
+    if let Some(path_trace) = path_trace {
+        request.path_trace = path_trace;
+    }
+    if let Some(depth) = depth {
+        request.depth = depth;
+    }
+    if request.format.is_empty() {
+        request.format = request
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or(if request.frames.is_some() {
+                "exr"
+            } else {
+                "png"
+            })
+            .to_ascii_lowercase();
+        if request.format == "jpeg" {
+            request.format = "jpg".to_string();
+        }
+    }
+    if request.path.as_os_str().is_empty() {
+        request.path = std::path::PathBuf::from(if request.frames.is_some() {
+            format!("beauty.$F4.{}", request.format)
+        } else {
+            format!("render.{}", request.format)
+        });
+    }
+    crate::headless::render_scene(&scene, &request)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_shot(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -4056,7 +4346,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_set_parm","description":"Set a parameter on a node.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
-        {"name":"stream_shot","description":"Render a PNG of the display geometry.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"}},"required":["path"]}},
+        {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"}},"required":["path"]}},
+        {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_chop_list","description":"List the channels of a CHOP Network with sample count, range and current value.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_eval","description":"Evaluate CHOP Network channels at a frame.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]},"channel":{"type":"string"}}}},
@@ -4577,7 +4868,7 @@ fn run_mcp() -> Result<(), String> {
                             ("no scene open".to_string(), true)
                         }
                     }
-                    "stream_shot" => {
+                    "stream_shot" | "stream_render" => {
                         let path = arguments
                             .get("path")
                             .and_then(|value| value.as_str())
@@ -4595,13 +4886,79 @@ fn run_mcp() -> Result<(), String> {
                             .and_then(|value| value.as_f64())
                             .unwrap_or(1.0) as f32;
                         if let Some(file) = &state_file {
-                            let mut request = crate::headless::StillRequest::default();
-                            request.path = std::path::PathBuf::from(path);
-                            request.width = width;
-                            request.height = height;
-                            request.frame = frame;
-                            match crate::headless::render_scene(file, &request) {
-                                Ok(()) => (format!("wrote {path}"), false),
+                            let prepared = (|| -> Result<crate::headless::StillRequest, String> {
+                                let mut request = crate::headless::StillRequest::default();
+                                request.path = std::path::PathBuf::from(path);
+                                request.width = width;
+                                request.height = height;
+                                request.frame = frame;
+                                if let Some(frames) =
+                                    arguments.get("frames").and_then(|value| value.as_str())
+                                {
+                                    match parse_frame_range(frames) {
+                                        Ok(range) => request.frames = Some(range),
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                                if let Some(format) =
+                                    arguments.get("format").and_then(|value| value.as_str())
+                                {
+                                    request.format = format.to_ascii_lowercase();
+                                }
+                                if let Some(aov) =
+                                    arguments.get("aov").and_then(|value| value.as_str())
+                                {
+                                    match crate::headless::parse_aov_list(aov) {
+                                        Ok(list) => request.aovs = list,
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                                if let Some(mode) =
+                                    arguments.get("aov_output").and_then(|value| value.as_str())
+                                {
+                                    request.aov_layers = !matches!(
+                                        mode.to_ascii_lowercase().as_str(),
+                                        "files" | "own" | "separate"
+                                    );
+                                }
+                                if let Some(precision) =
+                                    arguments.get("precision").and_then(|value| value.as_str())
+                                {
+                                    request.exr_half = !matches!(
+                                        precision.to_ascii_lowercase().as_str(),
+                                        "float" | "32" | "32-bit" | "32bit"
+                                    );
+                                }
+                                if let Some(overwrite) =
+                                    arguments.get("overwrite").and_then(|value| value.as_bool())
+                                {
+                                    request.overwrite = overwrite;
+                                }
+                                if let Some(samples) =
+                                    arguments.get("samples").and_then(|value| value.as_u64())
+                                {
+                                    request.samples = samples as u32;
+                                }
+                                if let Some(path_trace) = arguments
+                                    .get("path_trace")
+                                    .and_then(|value| value.as_bool())
+                                {
+                                    request.path_trace = path_trace;
+                                }
+                                if let Some(bounces) =
+                                    arguments.get("bounces").and_then(|value| value.as_u64())
+                                {
+                                    request.bounces = bounces as u32;
+                                }
+                                Ok(request)
+                            })();
+                            match prepared {
+                                Ok(request) => {
+                                    match crate::headless::render_scene(file, &request) {
+                                        Ok(()) => (format!("wrote {path}"), false),
+                                        Err(error) => (format!("shot failed: {error}"), true),
+                                    }
+                                }
                                 Err(error) => (format!("shot failed: {error}"), true),
                             }
                         } else {

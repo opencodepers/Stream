@@ -56,6 +56,8 @@ mod dop;
 mod dop_scenarios;
 #[path = "../src/expr.rs"]
 mod expr;
+#[path = "../src/exr.rs"]
+mod exr;
 #[path = "../src/fem.rs"]
 mod fem;
 #[cfg(test)]

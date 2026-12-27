@@ -592,7 +592,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 265] = [
+const NEW: [ShelfTool; 266] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -962,6 +962,7 @@ const NEW: [ShelfTool; 265] = [
     tool("Null Object", Icon::Group, NodeKind::ObjNull),
     tool("Cam", Icon::Camera, NodeKind::ObjCam),
     tool("Light Object", Icon::PointLight, NodeKind::ObjLight),
+    tool("Render ROP", Icon::Frame, NodeKind::RenderRop),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1083,6 +1084,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Scatter => Icon::Spray,
         NodeKind::Switch => Icon::Snap,
         NodeKind::Null => Icon::Null,
+        NodeKind::RenderRop => Icon::Frame,
         NodeKind::Blast => Icon::Close,
         NodeKind::Sweep => Icon::Curve,
         NodeKind::Extrude => Icon::Box,
