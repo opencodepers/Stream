@@ -76,11 +76,11 @@ Cannot do: fracture, plasticity, or tet mesh import from an external mesher.
 
 ### VOP (VEX Operators)
 
-A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes. The compiled kernel runs over points, primitives or vertices.
+A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes. The compiled kernel runs over points, primitives or vertices. The VOP pane is a node canvas with typed ports, curved wires, click-to-wire, undo/redo, 10-unit grid snap, alignment guides, Shift+drag marquee add, copy/paste/duplicate and keyboard shortcuts.
 
 Cannot do: arbitrary VEX snippets beyond the node set, or VEX in every context.
 
-![VOP network: the default noise and ramp kernel writing Cd on a torus](docs/shots/vop.png)
+![The VOP network canvas with three nodes selected, the selection count and the snap step](docs/shots/vop-canvas/1440x900.png)
 
 ### CHOP (Channel Operators)
 
@@ -125,10 +125,11 @@ Cannot do: PDG Python, a farm, or scheduler integration.
 ## What it does today
 
 - 316 parity audit rows, 167 Done and 149 Missing.
-- 1,092 tests passing, 1 ignored.
+- 1,102 tests passing, 1 ignored.
 - 21 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
+- VOP canvas editing: undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
 - 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).
 - COP image cook: about 405-561 ms for a 4K image.
@@ -308,6 +309,28 @@ desktop CLI features.
 ![The HScript Console pane with commands and output beside the Scene View](docs/shots/hscript/1440x900.png)
 
 ![The HScript Console pane at 1280x800](docs/shots/hscript/1280x800.png)
+
+### VOP canvas editing
+
+The VOP Network pane and a Material Network's VOP Network canvas share the
+same editor. Click a node to select it, Ctrl+click to toggle nodes, and drag a
+node to move the whole selection. The dragged node snaps to a 10-unit grid;
+when one of its edges or its centre comes near another node's edge or centre,
+it pulls onto that line and an accent alignment guide spans the canvas while
+you drag. Shift+drag on empty canvas draws a marquee and adds every node it
+touches to the current selection.
+
+Click the canvas to give it keyboard focus. The canvas then handles its
+shortcuts live, even when the pointer leaves it: Ctrl+Z undoes, Ctrl+Shift+Z or
+Ctrl+Y redoes, Ctrl+A selects all, Ctrl+C / Ctrl+V copy and paste, Ctrl+D
+duplicates, Delete or Backspace removes the selection, F frames the selected
+nodes, Home or the Fit button fits all nodes, and Escape cancels a wire and
+releases focus. Each canvas keeps up to 64 undo steps; a new or loaded scene
+clears the history. The same rules are in `docs/VOP.md`.
+
+![The VOP network canvas with three selected nodes, the selection count and the snap step](docs/shots/vop-canvas/1440x900.png)
+
+![The VOP network canvas at 1280x800](docs/shots/vop-canvas/1280x800.png)
 
 Render a still:
 
