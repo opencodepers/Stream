@@ -65,6 +65,125 @@ pub fn status(source: &str, label: &str) -> Option<String> {
         .map(|error| error.to_string())
 }
 
+/// Internal intensity per unit: legacy intensity, watts (683 lm/W style
+/// visible-light efficacy) and lumens.
+pub fn intensity_scale(units: u32) -> f32 {
+    match units {
+        1 => 12.0,
+        2 => 12.0 / 683.0,
+        _ => 1.0,
+    }
+}
+
+/// Sample point on an area light. `u` and `v` are in 0..1. Rectangle samples
+/// keep the legacy corners; a disk uses a uniform concentric mapping with
+/// width and height as the two diameters.
+pub fn area_sample_point(light: &LightData, u: f32, v: f32, right: Vec3, up: Vec3) -> Vec3 {
+    if light.shape == 1 {
+        let radius = u.clamp(0.0, 1.0).sqrt();
+        let angle = std::f32::consts::TAU * v;
+        light.position
+            + right * (radius * angle.cos() * light.width * 0.5)
+            + up * (radius * angle.sin() * light.height * 0.5)
+    } else {
+        let sx = u.clamp(0.0, 1.0) * 2.0 - 1.0;
+        let sy = v.clamp(0.0, 1.0) * 2.0 - 1.0;
+        light.position + right * (sx * light.width * 0.5) + up * (sy * light.height * 0.5)
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let span = edge1 - edge0;
+    let t = if span.abs() < 1e-6 {
+        if value >= edge0 { 1.0 } else { 0.0 }
+    } else {
+        ((value - edge0) / span).clamp(0.0, 1.0)
+    };
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Spot cone factor from the cosine of the angle between the light axis and
+/// the direction to the shading point. Zero penumbra keeps the legacy edge;
+/// positive penumbra softens from the outer angle inward. Falloff is the
+/// exponent on the resulting factor, so 1 keeps the legacy linear result.
+pub fn spot_cone(light: &LightData, alignment: f32) -> f32 {
+    let mut cone = if light.penumbra > 0.0 {
+        let outer_angle = light.cone.clamp(-1.0, 1.0).acos();
+        let inner_angle = (outer_angle * (1.0 - light.penumbra.clamp(0.0, 1.0))).max(0.0);
+        let inner = inner_angle.cos().max(light.cone + 0.0001);
+        smoothstep(light.cone, inner, alignment)
+    } else {
+        smoothstep(light.cone, light.cone + 0.12, alignment)
+    };
+    let falloff = if light.falloff > 0.0 {
+        light.falloff
+    } else {
+        1.0
+    };
+    if falloff != 1.0 {
+        cone = cone.max(0.0).powf(falloff);
+    }
+    cone
+}
+
+/// Match one glob pattern with `*` and `?` wildcards, ignoring ASCII case.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let text: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            mark = t;
+            p += 1;
+        } else if let Some(star_index) = star {
+            p = star_index + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn any_pattern(patterns: &str, title: &str, kind_label: &str) -> bool {
+    let candidates = [
+        title.to_string(),
+        format!("/obj/{title}"),
+        format!("/{title}"),
+        kind_label.to_string(),
+    ];
+    patterns
+        .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+        .filter(|pattern| !pattern.is_empty())
+        .any(|pattern| {
+            candidates
+                .iter()
+                .any(|candidate| glob_match(pattern, candidate))
+        })
+}
+
+/// True when a light with these include and exclude patterns affects a source
+/// node. An empty include list means every object; exclude always wins.
+pub fn light_links_to(include: &str, exclude: &str, title: &str, kind_label: &str) -> bool {
+    if any_pattern(exclude, title, kind_label) {
+        return false;
+    }
+    if include.trim().is_empty() {
+        return true;
+    }
+    any_pattern(include, title, kind_label)
+}
+
 /// The values a renderer uses for one light sample.
 #[derive(Clone, Copy, Debug)]
 pub struct LightTerms {
@@ -93,7 +212,7 @@ pub fn evaluate(
 ) -> LightTerms {
     let data = &light.data;
     let base_color = clean_color(data.color);
-    let base_intensity = clean_float(data.intensity).max(0.0);
+    let base_intensity = clean_float(data.intensity).max(0.0) * intensity_scale(data.units);
     let default_shadow = clean_float(default_shadow).clamp(0.0, 1.0);
     let default_cone = clean_float(default_cone).clamp(0.0, 1.0);
     let to_light = to_light.try_normalize().unwrap_or(Vec3::Y);
@@ -475,5 +594,65 @@ mod tests {
         no_shadow[0].light_source = None;
         no_shadow[0].shadow_source = Some("@shadow = 0.0;".to_string());
         assert_ne!(render(&no_shadow), plain_pixels);
+    }
+}
+
+#[cfg(test)]
+mod lighting_tests {
+    use super::*;
+
+    #[test]
+    fn area_rect_and_disk_samples_differ() {
+        let mut light = LightData::default();
+        light.kind = 3;
+        light.width = 4.0;
+        light.height = 2.0;
+        light.position = Vec3::ZERO;
+        let (right, up) = (Vec3::X, Vec3::Z);
+        light.shape = 0;
+        let rect = area_sample_point(&light, 0.25, 0.75, right, up);
+        assert!((rect - Vec3::new(-1.0, 0.0, 0.5)).length() < 1e-5);
+        light.shape = 1;
+        let disk = area_sample_point(&light, 0.25, 0.0, right, up);
+        assert!((disk - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((rect - disk).length() > 0.1);
+        let corner = area_sample_point(&light, 1.0, 0.25, right, up);
+        assert!((corner - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn units_scale_intensity_and_link_patterns() {
+        assert_eq!(intensity_scale(0), 1.0);
+        assert_eq!(intensity_scale(1), 12.0);
+        assert!((intensity_scale(2) * 683.0 - 12.0).abs() < 1e-4);
+        assert!(light_links_to("ball_*", "", "ball_left", "Sphere"));
+        assert!(!light_links_to(
+            "ball_*",
+            "ball_right",
+            "ball_right",
+            "Sphere"
+        ));
+        assert!(light_links_to("", "", "anything", "Sphere"));
+        assert!(light_links_to("/obj/ball_left", "", "ball_left", "Sphere"));
+        assert!(!light_links_to("light_?", "", "light_", "Sphere"));
+    }
+
+    #[test]
+    fn spot_penumbra_and_falloff_soften_and_darken_the_edge() {
+        let mut light = LightData::default();
+        light.kind = 1;
+        light.cone = 40.0f32.to_radians().cos();
+        light.falloff = 1.0;
+        let midway = (light.cone + 1.0) * 0.5;
+        light.penumbra = 0.0;
+        let hard = spot_cone(&light, midway);
+        light.penumbra = 0.8;
+        let soft = spot_cone(&light, midway);
+        assert!(soft < hard, "penumbra must soften the spot edge");
+        assert!((spot_cone(&light, 1.0) - 1.0).abs() < 1e-5);
+        light.penumbra = 0.0;
+        light.falloff = 3.0;
+        let dim = spot_cone(&light, midway);
+        assert!(dim < hard, "higher falloff must darken the spot edge");
     }
 }

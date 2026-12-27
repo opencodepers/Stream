@@ -6,7 +6,8 @@ struct Light {
     position: vec4<f32>,   // xyz position, w = area width
     direction: vec4<f32>,  // xyz travel direction, w = area height
     color: vec4<f32>,
-    params: vec4<f32>,     // x = kind, y = intensity, z = spot cone cosine
+    params: vec4<f32>,     // x = kind, y = intensity, z = spot cone cosine, w = area shape
+    extra: vec4<f32>,      // x = spot penumbra, y = spot falloff
 };
 
 struct Camera {
@@ -25,6 +26,7 @@ struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) mask: f32,
 };
 
 struct VertexOut {
@@ -32,6 +34,7 @@ struct VertexOut {
     @location(0) world_position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) mask: f32,
 };
 
 @vertex
@@ -41,6 +44,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     out.world_position = input.position;
     out.normal = input.normal;
     out.color = input.color;
+    out.mask = input.mask;
     return out;
 }
 
@@ -54,6 +58,7 @@ fn vs_wire(input: VertexIn) -> VertexOut {
     out.world_position = input.position;
     out.normal = input.normal;
     out.color = input.color;
+    out.mask = input.mask;
     return out;
 }
 
@@ -94,6 +99,9 @@ fn fs_mesh(input: VertexOut) -> @location(0) vec4<f32> {
         if f32(i) >= camera.light_count.x {
             break;
         }
+        if ((u32(input.mask) >> u32(i)) & 1u) == 0u {
+            continue;
+        }
         let light = camera.lights[i];
         let kind = i32(light.params.x);
         let intensity = light.params.y;
@@ -106,7 +114,18 @@ fn fs_mesh(input: VertexOut) -> @location(0) vec4<f32> {
             var spot = 1.0;
             if kind == 1 {
                 let cone = dot(-l, normalize(light.direction.xyz));
-                spot = smoothstep(light.params.z, light.params.z + 0.12, cone);
+                let outer = light.params.z;
+                let penumbra = clamp(light.extra.x, 0.0, 0.99);
+                if penumbra > 0.0 {
+                    let inner = cos(acos(clamp(outer, -1.0, 1.0)) * (1.0 - penumbra));
+                    spot = smoothstep(inner, outer, cone);
+                } else {
+                    spot = smoothstep(outer, outer + 0.12, cone);
+                }
+                let falloff = max(light.extra.y, 0.0);
+                if falloff > 0.0 {
+                    spot = pow(spot, falloff);
+                }
             }
             let diff = max(dot(normal, l), 0.0);
             let half_vector = normalize(l + to_eye);
@@ -129,15 +148,31 @@ fn fs_mesh(input: VertexOut) -> @location(0) vec4<f32> {
             let half_w = light.position.w * 0.5;
             let half_h = light.direction.w * 0.5;
             var area = vec3<f32>(0.0);
-            for (var sample_index: i32 = 0; sample_index < 4; sample_index = sample_index + 1) {
-                let sx = select(-1.0, 1.0, (sample_index & 1) == 1);
-                let sy = select(-1.0, 1.0, (sample_index & 2) == 2);
-                let source = light.position.xyz + right * sx * half_w + up * sy * half_h;
-                let to_light = source - input.world_position;
-                let distance = max(length(to_light), 0.001);
-                let l = to_light / distance;
-                let diff = max(dot(normal, l), 0.0);
-                area += light.color.rgb * diff * attenuation(distance) * 0.25;
+            if light.params.w > 0.5 {
+                for (var sample_index: i32 = 0; sample_index < 8; sample_index = sample_index + 1) {
+                    let fi = f32(sample_index);
+                    let u = (fi + 0.5) / 8.0;
+                    let angle = fi * 2.39996323;
+                    let radius = sqrt(u);
+                    let local = vec2<f32>(radius * cos(angle), radius * sin(angle));
+                    let source = light.position.xyz + right * local.x * half_w + up * local.y * half_h;
+                    let to_light = source - input.world_position;
+                    let distance = max(length(to_light), 0.001);
+                    let l = to_light / distance;
+                    let diff = max(dot(normal, l), 0.0);
+                    area += light.color.rgb * diff * attenuation(distance) * 0.125;
+                }
+            } else {
+                for (var sample_index: i32 = 0; sample_index < 4; sample_index = sample_index + 1) {
+                    let sx = select(-1.0, 1.0, (sample_index & 1) == 1);
+                    let sy = select(-1.0, 1.0, (sample_index & 2) == 2);
+                    let source = light.position.xyz + right * sx * half_w + up * sy * half_h;
+                    let to_light = source - input.world_position;
+                    let distance = max(length(to_light), 0.001);
+                    let l = to_light / distance;
+                    let diff = max(dot(normal, l), 0.0);
+                    area += light.color.rgb * diff * attenuation(distance) * 0.25;
+                }
             }
             direct += area * intensity;
         } else if kind == 4 {

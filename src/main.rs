@@ -155,6 +155,7 @@ fn main() -> eframe::Result<()> {
             "shader" => cli_shader(&args),
             "render" => cli_render(&args),
             "parm" => cli_parm(&args),
+            "lights" => cli_lights(&args),
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
             "top" => cli_top(&args),
@@ -171,6 +172,7 @@ fn main() -> eframe::Result<()> {
                 | "shader"
                 | "render"
                 | "parm"
+                | "lights"
                 | "bundle"
                 | "chop"
                 | "top"
@@ -3877,7 +3879,7 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
             .iter()
             .position(|param| param.label == name)
             .ok_or_else(|| format!("parm: {kind:?} has no parameter named {name}"))?;
-        let new_value = crate::nodes::parse_param_value(&def.params[param_index].default, value);
+        let new_value = crate::nodes::parse_param(&def, param_index, value);
         {
             let node = graph.node_mut(id).ok_or("parm: node vanished")?;
             node.params.0[param_index] = new_value;
@@ -3897,6 +3899,179 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
         for title in &changed {
             println!("set {title} ({name} = {value}) (not saved)");
         }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_lights(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut node_path: Option<String> = None;
+    let mut changes: Vec<(&'static str, String)> = Vec::new();
+    let mut save = false;
+    let mut index = 1;
+    while index < args.len() {
+        let key = args[index].as_str();
+        let value = args.get(index + 1).cloned();
+        let field = match key {
+            "--intensity" => Some("Intensity"),
+            "--units" => Some("Intensity units"),
+            "--shape" => Some("Area shape"),
+            "--width" => Some("Area width"),
+            "--height" => Some("Area height"),
+            "--cone" => Some("Cone angle"),
+            "--penumbra" => Some("Penumbra"),
+            "--falloff" => Some("Falloff"),
+            "--include" => Some("Include"),
+            "--exclude" => Some("Exclude"),
+            _ => None,
+        };
+        if let Some(field) = field {
+            let value = value.ok_or_else(|| format!("lights: {key} needs a value"))?;
+            changes.push((field, value));
+            index += 2;
+            continue;
+        }
+        match key {
+            "--node" => {
+                node_path = value;
+                index += 2;
+            }
+            "--save" => {
+                save = true;
+                index += 1;
+            }
+            _ => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(&args[index]));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "lights: missing scene file".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("lights: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("lights: {error}"))?;
+    if let Some(node_path) = node_path.as_deref() {
+        let id = find_node_by_path(&graph, node_path)
+            .ok_or_else(|| format!("lights: no node named {node_path}"))?;
+        let kind = graph.node(id).unwrap().kind;
+        if !matches!(
+            kind,
+            crate::nodes::NodeKind::Light | crate::nodes::NodeKind::ObjLight
+        ) {
+            return Err(format!("lights: {node_path} is not a Light or ObjLight"));
+        }
+        let def = crate::nodes::def(kind);
+        for (field, value) in &changes {
+            let param_index = def
+                .params
+                .iter()
+                .position(|param| param.label == *field)
+                .ok_or_else(|| format!("lights: {kind:?} has no parameter named {field}"))?;
+            let parsed = crate::nodes::parse_param(def, param_index, value);
+            let node = graph.node_mut(id).ok_or("lights: node vanished")?;
+            node.params.0[param_index] = parsed;
+        }
+        graph.touch(id);
+        let describe = |graph: &crate::graph::Graph| -> String {
+            let node = graph.node(id).unwrap();
+            let values = node.resolved(1.0);
+            let get = |label: &str| -> String {
+                let Some(param) = def.params.iter().position(|param| param.label == label) else {
+                    return String::new();
+                };
+                match &values.0[param] {
+                    crate::nodes::Value::Text(text) => text.clone(),
+                    crate::nodes::Value::Enum(choice) => def.params[param]
+                        .options
+                        .get(*choice)
+                        .copied()
+                        .unwrap_or("")
+                        .to_string(),
+                    crate::nodes::Value::Float(number) => format!("{number:.3}"),
+                    crate::nodes::Value::Int(number) => format!("{number}"),
+                    _ => String::new(),
+                }
+            };
+            format!(
+                "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}'",
+                node.title,
+                kind.label(),
+                get("Type"),
+                get("Intensity"),
+                get("Intensity units"),
+                get("Area shape"),
+                get("Area width"),
+                get("Area height"),
+                get("Cone angle"),
+                get("Penumbra"),
+                get("Falloff"),
+                get("Include"),
+                get("Exclude"),
+            )
+        };
+        if save {
+            let serialized = graph
+                .to_scene_json(&playback)
+                .map_err(|error| format!("lights: {error}"))?;
+            std::fs::write(&file, serialized)
+                .map_err(|error| format!("lights: could not write {}: {error}", file.display()))?;
+            println!("saved {}", describe(&graph));
+        } else {
+            println!("{} (not saved)", describe(&graph));
+        }
+        return Ok(());
+    }
+    if !changes.is_empty() || save {
+        return Err("lights: --include/--exclude and other changes need --node".to_string());
+    }
+    for id in graph.nodes() {
+        let kind = graph.node(id).unwrap().kind;
+        if !matches!(
+            kind,
+            crate::nodes::NodeKind::Light | crate::nodes::NodeKind::ObjLight
+        ) {
+            continue;
+        }
+        let def = crate::nodes::def(kind);
+        let node = graph.node(id).unwrap();
+        let values = node.resolved(1.0);
+        let get = |label: &str| -> String {
+            let Some(param) = def.params.iter().position(|param| param.label == label) else {
+                return String::new();
+            };
+            match &values.0[param] {
+                crate::nodes::Value::Text(text) => text.clone(),
+                crate::nodes::Value::Enum(choice) => def.params[param]
+                    .options
+                    .get(*choice)
+                    .copied()
+                    .unwrap_or("")
+                    .to_string(),
+                crate::nodes::Value::Float(number) => format!("{number:.3}"),
+                crate::nodes::Value::Int(number) => format!("{number}"),
+                _ => String::new(),
+            }
+        };
+        println!(
+            "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}'",
+            node.title,
+            kind.label(),
+            get("Type"),
+            get("Intensity"),
+            get("Intensity units"),
+            get("Area shape"),
+            get("Area width"),
+            get("Area height"),
+            get("Cone angle"),
+            get("Penumbra"),
+            get("Falloff"),
+            get("Include"),
+            get("Exclude"),
+        );
     }
     Ok(())
 }
@@ -4400,7 +4575,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_info","description":"Describe the open scene.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_add_node","description":"Add a node to the open scene.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"title":{"type":"string"}},"required":["kind"]}},
         {"name":"stream_connect","description":"Connect one node to another.","inputSchema":{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"slot":{"type":"integer"}},"required":["from","to"]}},
-        {"name":"stream_set_parm","description":"Set a parameter on a node.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
+        {"name":"stream_set_parm","description":"Set a parameter on a node. Choice parameters accept a label or index.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
+        {"name":"stream_light_link","description":"Set the node-pattern light linker on a Light or ObjLight: Include and Exclude are comma-separated name patterns (* and ? wildcards), exclude wins, empty include means every object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"include":{"type":"string"},"exclude":{"type":"string"}},"required":["node"]}},
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
@@ -4616,10 +4792,8 @@ fn run_mcp() -> Result<(), String> {
                                         result = Err(format!("no parameter named {name}"));
                                         break;
                                     };
-                                    let new_value = crate::nodes::parse_param_value(
-                                        &def.params[param_index].default,
-                                        value,
-                                    );
+                                    let new_value =
+                                        crate::nodes::parse_param(&def, param_index, value);
                                     node.params.0[param_index] = new_value;
                                     let title = node.title.clone();
                                     graph.touch(id);
@@ -4632,6 +4806,83 @@ fn run_mcp() -> Result<(), String> {
                                     Ok(titles) => (
                                         format!(
                                             "set {} nodes: {}",
+                                            titles.len(),
+                                            titles.join(", ")
+                                        ),
+                                        false,
+                                    ),
+                                    Err(error) => (error, true),
+                                }
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_light_link" => {
+                        if let Some(graph) = &mut state_graph {
+                            let node_name = arguments
+                                .get("node")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            let targets: Vec<crate::graph::NodeId> =
+                                match find_node_by_path(graph, node_name) {
+                                    Some(id) => vec![id],
+                                    None if graph.bundle(node_name).is_some() => {
+                                        graph.bundle_members(node_name)
+                                    }
+                                    None => Vec::new(),
+                                };
+                            if targets.is_empty() {
+                                ("node not found".to_string(), true)
+                            } else {
+                                let mut result: Result<Vec<String>, String> = Ok(Vec::new());
+                                for id in targets {
+                                    let Some(node) = graph.node_mut(id) else {
+                                        continue;
+                                    };
+                                    let kind = node.kind;
+                                    if !matches!(
+                                        kind,
+                                        crate::nodes::NodeKind::Light
+                                            | crate::nodes::NodeKind::ObjLight
+                                    ) {
+                                        result = Err(format!("{} is not a light", node.title));
+                                        break;
+                                    }
+                                    let def = crate::nodes::def(kind);
+                                    for (argument, label) in
+                                        [("include", "Include"), ("exclude", "Exclude")]
+                                    {
+                                        let Some(value) = arguments
+                                            .get(argument)
+                                            .and_then(|value| value.as_str())
+                                        else {
+                                            continue;
+                                        };
+                                        let Some(param_index) = def
+                                            .params
+                                            .iter()
+                                            .position(|param| param.label == label)
+                                        else {
+                                            result = Err(format!("no parameter named {label}"));
+                                            break;
+                                        };
+                                        node.params.0[param_index] =
+                                            crate::nodes::Value::Text(value.to_string());
+                                    }
+                                    let title = node.title.clone();
+                                    graph.touch(id);
+                                    if let Ok(titles) = &mut result {
+                                        titles.push(title);
+                                    }
+                                }
+                                match result {
+                                    Ok(titles) if titles.len() == 1 => {
+                                        (format!("linked {}", titles[0]), false)
+                                    }
+                                    Ok(titles) => (
+                                        format!(
+                                            "linked {} lights: {}",
                                             titles.len(),
                                             titles.join(", ")
                                         ),

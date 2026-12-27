@@ -139,6 +139,8 @@ struct Triangle {
     uv2_c: Vec2,
     /// Which material the primitive is bound to.
     material: usize,
+    /// Bit per scene light that reaches this primitive.
+    light_mask: u32,
 }
 
 /// Geometry with one material bound to it.
@@ -547,6 +549,7 @@ pub fn render_lights(
                         &triangles,
                         ambient,
                         0.0,
+                        triangle.light_mask,
                     )
                 }
                 None => Vec3::ZERO,
@@ -597,6 +600,15 @@ fn scene_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn hash01(x: u32, y: u32, z: u32) -> f32 {
+    let mut value = x ^ y.wrapping_mul(0x9e37_79b9) ^ z.wrapping_mul(0x85eb_ca6b);
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7feb_352d);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x846c_a68b);
+    ((value & 0x00ff_ffff) as f32) / 0x0100_0000 as f32
+}
+
 fn shade_scene_lit(
     shaded: &Shaded,
     surface: &Surface,
@@ -605,25 +617,25 @@ fn shade_scene_lit(
     triangles: &[Triangle],
     ambient: Vec3,
     ray_depth: f32,
+    light_mask: u32,
 ) -> Vec3 {
     let point = surface.position;
     let normal = surface.normal;
     let shadow_origin = point + normal * 0.002;
     let mut shade_lights: Vec<crate::shader::ShadeLight> = Vec::new();
     let mut scene_ambient = ambient;
-    for compiled in lights.iter().take(4) {
+    for (light_index, compiled) in lights.iter().take(4).enumerate() {
         let light = &compiled.data;
+        if light_mask & (1 << light_index) == 0 {
+            continue;
+        }
         match light.kind {
             0 | 1 => {
                 let offset = light.position - point;
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
                 let default_cone = if light.kind == 1 {
-                    scene_smoothstep(
-                        light.cone,
-                        light.cone + 0.12,
-                        (-to_light).dot(light.direction),
-                    )
+                    crate::light::spot_cone(light, (-to_light).dot(light.direction))
                 } else {
                     1.0
                 };
@@ -671,27 +683,39 @@ fn shade_scene_lit(
                 }
             }
             3 => {
-                let offset = light.position - point;
-                let distance = offset.length().max(0.001);
-                let to_light = offset / distance;
-                let blocked = occluded(bvh, triangles, shadow_origin, to_light, distance);
-                let terms = crate::light::evaluate(
-                    compiled,
-                    point,
-                    normal,
-                    to_light,
-                    distance,
-                    if blocked { 1.0 } else { 0.0 },
-                    1.0,
-                    ray_depth,
-                );
-                if terms.intensity > 0.0 {
-                    shade_lights.push(crate::shader::ShadeLight {
-                        direction: to_light,
-                        color: terms.color,
-                        intensity: terms.intensity * scene_attenuation(distance),
-                        shadow: terms.shadow,
-                    });
+                let travel = light.direction.try_normalize().unwrap_or(Vec3::NEG_Y);
+                let mut right = travel.cross(Vec3::Y);
+                if right.length() < 0.001 {
+                    right = Vec3::X;
+                }
+                let right = right.normalize();
+                let up = right.cross(travel).normalize_or(Vec3::Y);
+                for sample in 0..4u32 {
+                    let u = hash01(light_index as u32 + 1, sample, 11);
+                    let v = hash01(light_index as u32 + 1, sample, 29);
+                    let source = crate::light::area_sample_point(light, u, v, right, up);
+                    let offset = source - point;
+                    let distance = offset.length().max(0.001);
+                    let to_light = offset / distance;
+                    let blocked = occluded(bvh, triangles, shadow_origin, to_light, distance);
+                    let terms = crate::light::evaluate(
+                        compiled,
+                        point,
+                        normal,
+                        to_light,
+                        distance,
+                        if blocked { 1.0 } else { 0.0 },
+                        1.0,
+                        ray_depth,
+                    );
+                    if terms.intensity > 0.0 {
+                        shade_lights.push(crate::shader::ShadeLight {
+                            direction: to_light,
+                            color: terms.color,
+                            intensity: terms.intensity * scene_attenuation(distance) * 0.25,
+                            shadow: terms.shadow,
+                        });
+                    }
                 }
             }
             4 => {
@@ -741,6 +765,14 @@ pub fn mesh_from_geometry(geometry: &Geometry, material: SurfaceShader) -> Mesh 
             .map(|uv| Vec2::new(uv.x, uv.y))
             .unwrap_or_else(|| Vec2::new(point.x * 0.5 + 0.5, point.z * 0.5 + 0.5))
     };
+    let mask_column = geometry.attributes.floats.get("light_link_mask");
+    let mask_at = |index: u32| {
+        mask_column
+            .and_then(|column| column.get(index as usize))
+            .copied()
+            .map(|value| value.round() as u32)
+            .unwrap_or(0b1111)
+    };
     let uv2_at = |index: u32, fallback: Vec2| {
         uv2_column
             .and_then(|column| column.get(index as usize))
@@ -779,6 +811,7 @@ pub fn mesh_from_geometry(geometry: &Geometry, material: SurfaceShader) -> Mesh 
             uv2_b: uv2_at(tri[1], uv_at(tri[1], b)),
             uv2_c: uv2_at(tri[2], uv_at(tri[2], c)),
             material: 0,
+            light_mask: mask_at(tri[0]),
         });
     }
     Mesh {
@@ -834,6 +867,7 @@ pub fn grid_mesh(
                     uv2_b: corners[second].0,
                     uv2_c: corners[third].0,
                     material: 0,
+                    light_mask: 0b1111,
                 });
             }
         }
@@ -1023,6 +1057,7 @@ fn cube_triangles(size: f32, material: usize, world: Mat4) -> Vec<Triangle> {
                 uv2_b: uvs[second],
                 uv2_c: uvs[third],
                 material,
+                light_mask: 0b1111,
             });
         }
     }
@@ -1074,6 +1109,7 @@ fn sphere_triangles(radius: f32, material: usize, world: Mat4) -> Vec<Triangle> 
                     uv2_b: uvs[second],
                     uv2_c: uvs[third],
                     material,
+                    light_mask: 0b1111,
                 });
             }
         }
@@ -1187,6 +1223,7 @@ pub fn quad(half: f32, material: SurfaceShader) -> Mesh {
             uv2_b: uvs[second],
             uv2_c: uvs[third],
             material: 0,
+            light_mask: 0b1111,
         });
     }
     Mesh {

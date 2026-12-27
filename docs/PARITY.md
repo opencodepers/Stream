@@ -413,6 +413,8 @@ PNG, with five AOV buffers in memory (`src/render.rs`, `src/headless.rs`).
 | Background renders | Render gallery | None | Missing | M |
 | HDR environment light | Dome light with HDR | Constant sky only | Missing | M |
 | Physical camera | Exposure, ISO, shutter | FOV and look-at only | Missing | M |
+| Light types and intensity units | Point, spot, distant, area and ambient lights with physical units | Point, Spot (cone angle, penumbra, falloff), Distant, Area (Rect/Disk with width/height), Ambient and constant Environment; intensity units Intensity, Watts and Lumens (`683 lm = 1 W`); CPU renderer, path tracer, material preview and wgpu viewport agree (`tests/lights.rs`, `docs/LIGHTS.md`) | Done | - |
+| Light linking | Per-light light linker collections | Include/Exclude node patterns (`*`, `?`, title or `/obj/title` path; exclude wins) baked as `light_link_mask` per source object and respected by direct renderer, path tracer, VEX material preview and viewport (`tests/lights.rs`, `src/graph.rs`, `docs/LIGHTS.md`) | Done | - |
 | Light sampling | Importance sampling | Per-light sampling | Missing | M |
 | Volumetrics | Volumes in render | None | Missing | XL |
 | Displacement | Render-time displacement | None | Missing | L |

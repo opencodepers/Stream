@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Light types and light linking
+
+- **Real light types:** Light and Light Object nodes add **Area shape** (`Rect`/`Disk`) and use **Area width** and **Area height** for both shapes. Rect keeps the legacy samples; disk uses a uniform concentric disk and both cast soft area shadows. **Spot** lights add **Penumbra** (0 keeps the legacy edge; above 0 softens from outer to inner angle) and **Falloff** (exponent on the spot factor).
+- **Intensity units:** **Intensity units** chooses `Intensity` (legacy), `Watts` (×12) or `Lumens` (×12/683, so 683 lm equals 1 W). The scale runs before VEX light snippets in the CPU renderer, path tracer, material preview and viewport.
+- **Light linking:** each light has **Include** and **Exclude** node patterns (`*`, `?`, comma/semicolon/space lists, case-insensitive; title, `/obj/title`, `/title` or kind label). Exclude wins; empty include lights all. Graph evaluation bakes `light_link_mask` (one bit per light) onto source geometry; the direct renderer, path tracer, VEX material renderer and wgpu viewport shader all skip unlinked lights. Old scenes keep legacy defaults.
+- **CLI, MCP and JSON:** Light parameters save in scene JSON; `stream lights scene.json [--node L --include P --exclude P --shape rect|disk --units intensity|watts|lumens ... --save]` lists or edits lights; `stream parm`/MCP `stream_set_parm` accept choice labels; MCP adds `stream_light_link`.
+- **Tests and docs:** `tests/lights.rs` covers area size/shape, spot cone/penumbra/falloff, units parity, linking in both renderers, legacy defaults, CLI lights and MCP linking; `docs/LIGHTS.md`, `docs/PARITY.md`, README and `docs/shots/lights/` document it.
+
 ### Depth of field and motion blur
 
 - **Thin-lens depth of field:** the CPU renderer and path tracer jitter the camera ray over a lens disk. **Focus distance** (0 = target), **F-stop** (0 = pinhole), focal length and sensor width set the aperture radius; more samples converge the blur and two f-stops give measurably different edge sharpness.

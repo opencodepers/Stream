@@ -1604,6 +1604,29 @@ pub fn parse_param_value(default: &Value, value: &str) -> Value {
     }
 }
 
+/// Parse a text value for a specific parameter. Choice parameters accept
+/// either the numeric index or the option label (for example `Watts` or
+/// `Disk`); other types follow `parse_param_value`.
+pub fn parse_param(def: &NodeDef, index: usize, value: &str) -> Value {
+    let Some(param) = def.params.get(index) else {
+        return Value::Float(0.0);
+    };
+    if matches!(param.default, Value::Enum(_)) {
+        let trimmed = value.trim();
+        if let Ok(number) = trimmed.parse::<usize>() {
+            return Value::Enum(number.min(param.options.len().saturating_sub(1)));
+        }
+        if let Some(choice) = param
+            .options
+            .iter()
+            .position(|option| option.eq_ignore_ascii_case(trimmed))
+        {
+            return Value::Enum(choice);
+        }
+    }
+    parse_param_value(&param.default, value)
+}
+
 pub fn defaults(kind: NodeKind) -> Values {
     Values(def(kind).params.iter().map(|p| p.default.clone()).collect())
 }
@@ -2390,8 +2413,14 @@ pub fn obj_light_data(p: &Values) -> LightData {
         color: p.v(7),
         intensity: p.f(8).max(0.0),
         cone: p.f(9).clamp(1.0, 89.0).to_radians().cos(),
-        width: 1.0,
-        height: 1.0,
+        width: p.f(OBJ_LIGHT_P_AREA_WIDTH).max(0.01),
+        height: p.f(OBJ_LIGHT_P_AREA_HEIGHT).max(0.01),
+        units: p.ev(OBJ_LIGHT_P_UNITS) as u32,
+        shape: p.ev(OBJ_LIGHT_P_SHAPE) as u32,
+        penumbra: p.f(OBJ_LIGHT_P_PENUMBRA).clamp(0.0, 1.0),
+        falloff: p.f(OBJ_LIGHT_P_FALLOFF).max(0.0),
+        include: p.string(OBJ_LIGHT_P_INCLUDE).trim().to_string(),
+        exclude: p.string(OBJ_LIGHT_P_EXCLUDE).trim().to_string(),
         light_source: if p.iv(OBJ_LIGHT_P_SHADER) == 1 {
             Some(p.string(OBJ_LIGHT_P_VEX).to_string())
         } else {
@@ -2549,9 +2578,24 @@ pub struct LightData {
     pub direction: Vec3,
     pub color: Vec3,
     pub intensity: f32,
+    /// Spot outer cone cosine (cos of the half angle).
     pub cone: f32,
+    /// Area light width and height (diameter for a disk).
     pub width: f32,
     pub height: f32,
+    /// Intensity unit: 0 legacy intensity, 1 watts, 2 lumens.
+    pub units: u32,
+    /// Area shape: 0 rectangle, 1 disk.
+    pub shape: u32,
+    /// Spot penumbra as a fraction of the cone half angle, 0..1. Zero keeps
+    /// the legacy soft edge.
+    pub penumbra: f32,
+    /// Spot beam falloff exponent. One keeps the legacy linear falloff.
+    pub falloff: f32,
+    /// Node patterns that receive this light. Empty includes every object.
+    pub include: String,
+    /// Node patterns that do not receive this light.
+    pub exclude: String,
     pub light_source: Option<String>,
     pub shadow_source: Option<String>,
 }
@@ -2568,6 +2612,22 @@ pub const OBJ_LIGHT_P_SHADER: usize = 11;
 pub const OBJ_LIGHT_P_VEX: usize = 12;
 pub const OBJ_LIGHT_P_SHADOW: usize = 13;
 pub const OBJ_LIGHT_P_SHADOW_VEX: usize = 14;
+pub const LIGHT_INTENSITY_UNITS: [&str; 3] = ["Intensity", "Watts", "Lumens"];
+pub const LIGHT_AREA_SHAPES: [&str; 2] = ["Rect", "Disk"];
+pub const LIGHT_P_UNITS: usize = 12;
+pub const LIGHT_P_SHAPE: usize = 13;
+pub const LIGHT_P_PENUMBRA: usize = 14;
+pub const LIGHT_P_FALLOFF: usize = 15;
+pub const LIGHT_P_INCLUDE: usize = 16;
+pub const LIGHT_P_EXCLUDE: usize = 17;
+pub const OBJ_LIGHT_P_AREA_WIDTH: usize = 15;
+pub const OBJ_LIGHT_P_AREA_HEIGHT: usize = 16;
+pub const OBJ_LIGHT_P_UNITS: usize = 17;
+pub const OBJ_LIGHT_P_SHAPE: usize = 18;
+pub const OBJ_LIGHT_P_PENUMBRA: usize = 19;
+pub const OBJ_LIGHT_P_FALLOFF: usize = 10;
+pub const OBJ_LIGHT_P_INCLUDE: usize = 20;
+pub const OBJ_LIGHT_P_EXCLUDE: usize = 21;
 
 pub fn light_data(p: &Values) -> LightData {
     let position = p.v(3);
@@ -2581,6 +2641,12 @@ pub fn light_data(p: &Values) -> LightData {
         cone: p.f(5).clamp(1.0, 89.0).to_radians().cos(),
         width: p.f(6).max(0.01),
         height: p.f(7).max(0.01),
+        units: p.ev(LIGHT_P_UNITS) as u32,
+        shape: p.ev(LIGHT_P_SHAPE) as u32,
+        penumbra: p.f(LIGHT_P_PENUMBRA).clamp(0.0, 1.0),
+        falloff: p.f(LIGHT_P_FALLOFF).max(0.0),
+        include: p.string(LIGHT_P_INCLUDE).trim().to_string(),
+        exclude: p.string(LIGHT_P_EXCLUDE).trim().to_string(),
         light_source: if p.iv(LIGHT_P_SHADER) == 1 {
             Some(p.string(LIGHT_P_VEX).to_string())
         } else {
@@ -4678,6 +4744,12 @@ for point in geo.points():
                 text("VEXpression", crate::light::DEFAULT_VEX_LIGHT),
                 choice("Shadow Shader", 0, &LIGHT_SHADOW_CHOICES),
                 text("Shadow VEXpression", crate::light::DEFAULT_VEX_SHADOW),
+                choice("Intensity units", 0, &LIGHT_INTENSITY_UNITS),
+                choice("Area shape", 0, &LIGHT_AREA_SHAPES),
+                float("Penumbra", 0.0, 0.0, 1.0),
+                float("Falloff", 1.0, 0.0, 8.0),
+                text("Include", ""),
+                text("Exclude", ""),
             ],
             eval: eval_light,
         },
@@ -4794,6 +4866,13 @@ for point in geo.points():
                 text("VEXpression", crate::light::DEFAULT_VEX_LIGHT),
                 choice("Shadow Shader", 0, &LIGHT_SHADOW_CHOICES),
                 text("Shadow VEXpression", crate::light::DEFAULT_VEX_SHADOW),
+                float("Area width", 1.5, 0.01, 20.0),
+                float("Area height", 1.0, 0.01, 20.0),
+                choice("Intensity units", 0, &LIGHT_INTENSITY_UNITS),
+                choice("Area shape", 0, &LIGHT_AREA_SHAPES),
+                float("Penumbra", 0.0, 0.0, 1.0),
+                text("Include", ""),
+                text("Exclude", ""),
             ],
             eval: eval_obj_null,
         },

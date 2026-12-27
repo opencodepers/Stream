@@ -1841,7 +1841,88 @@ impl Graph {
             signatures.insert(id, signature);
         }
 
-        evaluated.get(&root).cloned()
+        let mut result = evaluated.get(&root).cloned()?;
+        self.stamp_light_links(&mut result);
+        // Keep the stamped Arc in the memo so repeated evaluations reuse the
+        // same pointer (the viewport uses pointer identity as its dirty flag).
+        if let Some(slot) = evaluated.get_mut(&root) {
+            *slot = Arc::clone(&result);
+        }
+        Some(result)
+    }
+
+    /// Bake one bit per scene light into the `light_link_mask` point column,
+    /// so the CPU renderer, material renderer and viewport agree on which
+    /// lights reach each source object. A light's Include and Exclude are node
+    /// patterns matched against the source node title, `/obj/title` path and
+    /// kind label.
+    fn stamp_light_links(&self, geometry: &mut Arc<Geometry>) {
+        let nodes = self.nodes();
+        let links: Vec<(String, String)> = nodes
+            .iter()
+            .filter_map(|id| {
+                let node = self.node(*id)?;
+                if !matches!(node.kind, NodeKind::Light | NodeKind::ObjLight) {
+                    return None;
+                }
+                let values = node.resolved(self.frame);
+                let include = if node.kind == NodeKind::Light {
+                    values.string(crate::nodes::LIGHT_P_INCLUDE)
+                } else {
+                    values.string(crate::nodes::OBJ_LIGHT_P_INCLUDE)
+                };
+                let exclude = if node.kind == NodeKind::Light {
+                    values.string(crate::nodes::LIGHT_P_EXCLUDE)
+                } else {
+                    values.string(crate::nodes::OBJ_LIGHT_P_EXCLUDE)
+                };
+                Some((include.trim().to_string(), exclude.trim().to_string()))
+            })
+            .take(4)
+            .collect();
+        if links.is_empty() {
+            return;
+        }
+        let points = geometry.positions.len();
+        let mut masks = vec![15.0f32; points];
+        if let Some(ids) = geometry.attributes.floats.get("object_id").cloned() {
+            for (index, id) in ids.iter().enumerate().take(points) {
+                if *id < 1.0 {
+                    continue;
+                }
+                let Some(node_id) = nodes.get(id.round() as usize - 1) else {
+                    continue;
+                };
+                let Some(node) = self.node(*node_id) else {
+                    continue;
+                };
+                let mut mask = 0u32;
+                for (light_index, (include, exclude)) in links.iter().enumerate() {
+                    if crate::light::light_links_to(
+                        include,
+                        exclude,
+                        &node.title,
+                        node.kind.label(),
+                    ) {
+                        mask |= 1 << light_index;
+                    }
+                }
+                masks[index] = mask as f32;
+            }
+        }
+        if geometry
+            .attributes
+            .floats
+            .get("light_link_mask")
+            .is_some_and(|existing| existing == &masks)
+        {
+            return;
+        }
+        let geometry_mut = Arc::make_mut(geometry);
+        geometry_mut
+            .attributes
+            .floats
+            .insert("light_link_mask".to_string(), masks);
     }
 
     /// Cook every CHOP Network node in this network once, so its channels are
@@ -4209,5 +4290,72 @@ for index, point in enumerate(geo.points()):
             })
             .expect("grid");
         assert_eq!(loaded.node(loaded_id).unwrap().anim, anim);
+    }
+
+    #[test]
+    fn light_link_mask_bakes_one_bit_per_light_per_source() {
+        let mut graph = Graph::new();
+        let left = graph.add_node(NodeKind::Sphere, [0.0, 0.0]);
+        graph.node_mut(left).unwrap().title = "ball_left".to_string();
+        let right = graph.add_node(NodeKind::Sphere, [0.0, 80.0]);
+        graph.node_mut(right).unwrap().title = "ball_right".to_string();
+        let merge = graph.add_node(NodeKind::Merge, [200.0, 0.0]);
+        assert!(graph.connect(left, merge, 0));
+        assert!(graph.connect(right, merge, 1));
+        graph.set_display(Some(merge));
+        let key = graph.add_node(NodeKind::Light, [0.0, 160.0]);
+        {
+            let node = graph.node_mut(key).unwrap();
+            node.title = "key".to_string();
+            node.params.0[crate::nodes::LIGHT_P_INCLUDE] =
+                crate::nodes::Value::Text("ball_*".to_string());
+            node.params.0[crate::nodes::LIGHT_P_EXCLUDE] =
+                crate::nodes::Value::Text("ball_right".to_string());
+        }
+        let geometry = graph.evaluate().expect("geometry");
+        let ids = geometry
+            .attributes
+            .floats
+            .get("object_id")
+            .expect("object ids");
+        let masks = geometry
+            .attributes
+            .floats
+            .get("light_link_mask")
+            .expect("light link masks");
+        assert_eq!(masks.len(), geometry.positions.len());
+        for (id, mask) in ids.iter().zip(masks.iter()) {
+            if *id < 1.5 {
+                assert_eq!(*mask, 1.0, "ball_left receives key light");
+            } else {
+                assert_eq!(*mask, 0.0, "ball_right is excluded from key light");
+            }
+        }
+
+        // Editing the light pattern updates the masks without a graph rebuild.
+        {
+            let node = graph.node_mut(key).unwrap();
+            node.params.0[crate::nodes::LIGHT_P_INCLUDE] =
+                crate::nodes::Value::Text("ball_right".to_string());
+            node.params.0[crate::nodes::LIGHT_P_EXCLUDE] = crate::nodes::Value::Text(String::new());
+        }
+        let geometry = graph.evaluate().expect("geometry");
+        let ids = geometry
+            .attributes
+            .floats
+            .get("object_id")
+            .expect("object ids");
+        let masks = geometry
+            .attributes
+            .floats
+            .get("light_link_mask")
+            .expect("light link masks");
+        for (id, mask) in ids.iter().zip(masks.iter()) {
+            if *id < 1.5 {
+                assert_eq!(*mask, 0.0, "ball_left is no longer included");
+            } else {
+                assert_eq!(*mask, 1.0, "ball_right is now included");
+            }
+        }
     }
 }

@@ -120,6 +120,12 @@ Cannot do: MaterialX import, IOR glass, subsurface, or OSL.
 
 ![Rendered textured sphere](docs/shots/textures/surface-1440x900.png)
 
+### Light types and light linking
+
+Light and Light Object nodes now cover real **Area** lights (**Rect** or **Disk** with editable width and height), **Spot** lights with cone angle, **Penumbra** and **Falloff**, and **Intensity units** of Intensity, Watts or Lumens (`683 lm = 1 W`). Each light also has **Include** and **Exclude** node-pattern fields: comma-separated names with `*` and `?` wildcards (exclude wins; empty include lights everything). The graph bakes one mask bit per light into a `light_link_mask` point attribute, so the CPU renderer, path tracer, VEX material preview and wgpu Scene View all skip unlinked lights. Scene JSON keeps old defaults; `stream lights`, `stream parm`, MCP `stream_light_link` and `stream_set_parm` edit the fields and choice labels. See [docs/LIGHTS.md](docs/LIGHTS.md).
+
+![Area and spot lights with a pattern light linker](docs/shots/lights/lights-1440x900.png)
+
 ### Depth of field and motion blur
 
 Thin-lens depth of field uses **Focus distance**, **F-stop**, focal length and sensor width; the camera samples a jittered lens disk and converges as samples rise. **Shutter** and **Motion samples** evaluate the graph at sub-frame times, so keyed Transform and other node motion smears inside the shutter while a static scene costs no extra renders. Controls live on the Camera node, in the Render pane's Camera Effects group and on the Render ROP, with scene JSON `render` defaults, `stream render --focus-distance --f-stop --shutter --motion-samples`, and MCP fields of the same names. See [docs/RENDER.md](docs/RENDER.md).

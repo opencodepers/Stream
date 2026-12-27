@@ -4774,6 +4774,7 @@ impl App {
                 | "hscript"
                 | "render-output"
                 | "camera-effects"
+                | "lights"
         ) {
             return None;
         }
@@ -6584,6 +6585,184 @@ impl App {
                 app.selected = Some(grid);
                 Some(Pane::Console)
             }
+            "lights" => {
+                // A disk area light linked to the left ball and the floor, plus
+                // a cool spot linked to the right ball. The selected ObjLight
+                // shows units, shape, penumbra, falloff and the linker.
+                let floor = docs_add(&mut app.graph, "floor", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    floor,
+                    0,
+                    Value::Vec3(glam::Vec3::new(18.0, 0.0, 18.0)),
+                );
+                docs_set(&mut app.graph, floor, 1, Value::Int(40));
+                let floor_color =
+                    docs_add(&mut app.graph, "floor_color", NodeKind::Color, [210.0, 0.0]);
+                for index in [0, 1] {
+                    docs_set(
+                        &mut app.graph,
+                        floor_color,
+                        index,
+                        Value::Color(glam::Vec3::new(0.12, 0.14, 0.18)),
+                    );
+                }
+                docs_set(&mut app.graph, floor_color, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, floor, floor_color);
+                let left = docs_add(&mut app.graph, "ball_left", NodeKind::Sphere, [0.0, 120.0]);
+                docs_set(&mut app.graph, left, 0, Value::Float(0.62));
+                let left_move = docs_add(
+                    &mut app.graph,
+                    "shift_left",
+                    NodeKind::Transform,
+                    [190.0, 120.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    left_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-1.25, 0.7, 0.0)),
+                );
+                docs_connect(&mut app.graph, left, left_move);
+                let right = docs_add(&mut app.graph, "ball_right", NodeKind::Sphere, [0.0, 240.0]);
+                docs_set(&mut app.graph, right, 0, Value::Float(0.62));
+                let right_move = docs_add(
+                    &mut app.graph,
+                    "shift_right",
+                    NodeKind::Transform,
+                    [190.0, 240.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    right_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.35, 0.7, -0.1)),
+                );
+                docs_connect(&mut app.graph, right, right_move);
+                let left_color = docs_add(
+                    &mut app.graph,
+                    "left_color",
+                    NodeKind::Color,
+                    [330.0, 120.0],
+                );
+                for index in [0, 1] {
+                    docs_set(
+                        &mut app.graph,
+                        left_color,
+                        index,
+                        Value::Color(glam::Vec3::new(0.24, 0.27, 0.34)),
+                    );
+                }
+                docs_set(&mut app.graph, left_color, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, left_move, left_color);
+                let right_color = docs_add(
+                    &mut app.graph,
+                    "right_color",
+                    NodeKind::Color,
+                    [330.0, 240.0],
+                );
+                for index in [0, 1] {
+                    docs_set(
+                        &mut app.graph,
+                        right_color,
+                        index,
+                        Value::Color(glam::Vec3::new(0.24, 0.27, 0.34)),
+                    );
+                }
+                docs_set(&mut app.graph, right_color, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, right_move, right_color);
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [480.0, 120.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(3));
+                app.graph.connect(floor_color, merge, 0);
+                app.graph.connect(left_color, merge, 1);
+                app.graph.connect(right_color, merge, 2);
+                app.graph.set_display(Some(merge));
+                let area = docs_add(&mut app.graph, "area_key", NodeKind::ObjLight, [0.0, 380.0]);
+                docs_set(
+                    &mut app.graph,
+                    area,
+                    1,
+                    Value::Vec3(glam::Vec3::new(1.2, 3.2, 2.4)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    area,
+                    2,
+                    Value::Vec3(glam::Vec3::new(-55.0, 20.0, 0.0)),
+                );
+                docs_set(&mut app.graph, area, 6, Value::Enum(3));
+                docs_set(
+                    &mut app.graph,
+                    area,
+                    7,
+                    Value::Color(glam::Vec3::new(1.0, 0.9, 0.76)),
+                );
+                docs_set(&mut app.graph, area, 8, Value::Float(0.12));
+                docs_set(&mut app.graph, area, 10, Value::Float(1.6));
+                docs_set(&mut app.graph, area, 15, Value::Float(3.0));
+                docs_set(&mut app.graph, area, 16, Value::Float(2.0));
+                docs_set(&mut app.graph, area, 17, Value::Enum(1));
+                docs_set(&mut app.graph, area, 18, Value::Enum(1));
+                docs_set(&mut app.graph, area, 19, Value::Float(0.45));
+                docs_set(
+                    &mut app.graph,
+                    area,
+                    20,
+                    Value::Text("ball_*,floor".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    area,
+                    21,
+                    Value::Text("ball_right".to_string()),
+                );
+                let spot = docs_add(&mut app.graph, "spot_fill", NodeKind::Light, [220.0, 380.0]);
+                docs_set(&mut app.graph, spot, 0, Value::Enum(1));
+                docs_set(
+                    &mut app.graph,
+                    spot,
+                    1,
+                    Value::Color(glam::Vec3::new(0.42, 0.62, 1.0)),
+                );
+                docs_set(&mut app.graph, spot, 2, Value::Float(1.1));
+                docs_set(
+                    &mut app.graph,
+                    spot,
+                    3,
+                    Value::Vec3(glam::Vec3::new(-2.6, 3.0, 2.2)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spot,
+                    4,
+                    Value::Vec3(glam::Vec3::new(0.8, 0.4, 0.0)),
+                );
+                docs_set(&mut app.graph, spot, 5, Value::Float(30.0));
+                docs_set(&mut app.graph, spot, 14, Value::Float(0.65));
+                docs_set(&mut app.graph, spot, 15, Value::Float(2.0));
+                docs_set(
+                    &mut app.graph,
+                    spot,
+                    16,
+                    Value::Text("ball_right".to_string()),
+                );
+                let camera = docs_add(&mut app.graph, "camera", NodeKind::Camera, [440.0, 380.0]);
+                docs_set(
+                    &mut app.graph,
+                    camera,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 2.6, 6.4)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    camera,
+                    1,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.65, 0.0)),
+                );
+                app.graph.active_camera = Some(camera);
+                app.selected = Some(area);
+                None
+            }
             "camera-effects" => {
                 // Two balls at different depths with the Camera node selected,
                 // so the Parameters pane shows Focus distance and F-stop.
@@ -7004,6 +7183,7 @@ impl App {
         name == "main"
             || name == "about"
             || name == "camera-effects"
+            || name == "lights"
             || Self::pane_from_shot(name).is_some()
     }
 }

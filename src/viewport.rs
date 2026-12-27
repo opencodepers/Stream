@@ -17,7 +17,7 @@ use crate::nodes::{CameraPose, LightData};
 use crate::theme;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const VERTEX_STRIDE: u64 = 36;
+const VERTEX_STRIDE: u64 = 40;
 /// Each slot owns a render target and camera uniform, so the four panes of
 /// the quad view can share one paint callback type.
 const VIEW_SLOTS: usize = 4;
@@ -31,6 +31,7 @@ struct LightUniform {
     direction: [f32; 4],
     color: [f32; 4],
     params: [f32; 4],
+    extra: [f32; 4],
 }
 
 #[repr(C)]
@@ -51,6 +52,7 @@ struct MeshVertex {
     position: [f32; 3],
     normal: [f32; 3],
     color: [f32; 3],
+    mask: f32,
 }
 
 /// The canonical viewport views, like Houdini's P/T/F/R shortcuts.
@@ -997,6 +999,7 @@ impl MeshPrep {
         let proxy = geometry.display_proxy();
         let shown = proxy.as_ref().unwrap_or(geometry);
         let count = shown.point_count();
+        let masks = shown.attributes.floats.get("light_link_mask");
         self.vertices = (0..count)
             .map(|i| {
                 let p = shown.positions[i];
@@ -1006,6 +1009,10 @@ impl MeshPrep {
                     position: [p.x, p.y, p.z],
                     normal: [n.x, n.y, n.z],
                     color: [c.x, c.y, c.z],
+                    mask: masks
+                        .and_then(|column| column.get(i))
+                        .copied()
+                        .unwrap_or(15.0),
                 }
             })
             .collect();
@@ -1025,6 +1032,7 @@ impl MeshPrep {
                     position: [p.x, p.y, p.z],
                     normal: [n.x, n.y, n.z],
                     color: [c.x, c.y, c.z],
+                    mask: 15.0,
                 }
             })
             .collect();
@@ -1155,6 +1163,11 @@ impl ViewportResources {
                     format: wgpu::VertexFormat::Float32x3,
                     offset: 24,
                     shader_location: 2,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 36,
+                    shader_location: 3,
                 },
             ],
         };
@@ -1589,7 +1602,13 @@ impl ViewportResources {
                     light.height,
                 ],
                 color: [light.color.x, light.color.y, light.color.z, 1.0],
-                params: [light.kind as f32, light.intensity, light.cone, 0.0],
+                params: [
+                    light.kind as f32,
+                    light.intensity * crate::light::intensity_scale(light.units),
+                    light.cone,
+                    light.shape as f32,
+                ],
+                extra: [light.penumbra, light.falloff, 0.0, 0.0],
             };
         }
         let uniform = CameraUniform {
@@ -1940,7 +1959,7 @@ mod tests {
 
     #[test]
     fn camera_uniform_matches_the_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 448);
+        assert_eq!(std::mem::size_of::<LightUniform>(), 80);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 512);
     }
 }

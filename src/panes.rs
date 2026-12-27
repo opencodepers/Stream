@@ -1165,9 +1165,15 @@ impl PaneViewer<'_> {
                     light.cone,
                     light.width,
                     light.height,
+                    light.units as f32,
+                    light.shape as f32,
+                    light.penumbra,
+                    light.falloff,
                 ] {
                     value.to_bits().hash(&mut hasher);
                 }
+                light.include.hash(&mut hasher);
+                light.exclude.hash(&mut hasher);
                 light.light_source.hash(&mut hasher);
                 light.shadow_source.hash(&mut hasher);
             }
@@ -2563,7 +2569,7 @@ impl PaneViewer<'_> {
                 NodeKind::MatNetwork => Some(&[0]),
                 NodeKind::TopNetwork => Some(&[0, 2]),
                 NodeKind::Light => Some(&[0, 1, 2, 8, 9, 10, 11]),
-                NodeKind::ObjLight => Some(&[6, 7, 8, 11, 12, 13, 14]),
+                NodeKind::ObjLight => Some(&[1, 6, 8, 10, 15, 16, 17, 18, 19, 20, 21]),
                 _ => None,
             }
         }

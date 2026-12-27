@@ -231,6 +231,7 @@ struct Triangle {
     uv_c: Vec2,
     has_uv: bool,
     object_id: f32,
+    light_link_mask: u32,
 }
 
 enum Bvh {
@@ -254,6 +255,7 @@ struct Hit {
     uv: Vec2,
     has_uv: bool,
     object_id: f32,
+    light_link_mask: u32,
 }
 
 struct Shaded {
@@ -588,6 +590,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 uv_c: Vec2::ZERO,
                 has_uv: false,
                 object_id: 0.0,
+                light_link_mask: 0b1111,
             };
             out.push(tri(a, b, c));
         };
@@ -662,6 +665,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                     uv_c: Vec2::ZERO,
                     has_uv: false,
                     object_id: 0.0,
+                    light_link_mask: 0b1111,
                 });
             }
         }
@@ -680,6 +684,14 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
             .and_then(|column| column.get(index as usize))
             .copied()
             .unwrap_or(0.0)
+    };
+    let mask_column = geometry.attributes.floats.get("light_link_mask");
+    let mask_at = |index: u32| {
+        mask_column
+            .and_then(|column| column.get(index as usize))
+            .copied()
+            .map(|value| value.round() as u32)
+            .unwrap_or(0b1111)
     };
     geometry
         .indices
@@ -731,6 +743,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 uv_c: uv_at(tri[2]),
                 has_uv: uv_column.is_some_and(|column| column.len() > tri[2] as usize),
                 object_id: id_at(tri[0]),
+                light_link_mask: mask_at(tri[0]),
             })
         })
         .collect()
@@ -852,6 +865,9 @@ fn shade(
         // LIGHT_TYPES: 0 Point, 1 Spot, 2 Distant, 3 Area, 4 Ambient,
         // 5 Environment. Ambient and environment light every surface.
         let light = &compiled_light.data;
+        if hit.light_link_mask & (1 << light_index) == 0 {
+            continue;
+        }
         let light_seed = seed.wrapping_add((light_index as u32).wrapping_mul(0x9e37_79b9));
         match light.kind {
             0 | 1 => {
@@ -859,11 +875,7 @@ fn shade(
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
                 let default_cone = if light.kind == 1 {
-                    smoothstep(
-                        light.cone,
-                        light.cone + 0.12,
-                        (-to_light).dot(light.direction),
-                    )
+                    crate::light::spot_cone(light, (-to_light).dot(light.direction))
                 } else {
                     1.0
                 };
@@ -930,11 +942,13 @@ fn shade(
                 let right = right.normalize();
                 let up = right.cross(travel).normalize_or(Vec3::Y);
                 for sample in 0..4u32 {
-                    let sx = hash01(light_seed, sample, 11) * 2.0 - 1.0;
-                    let sy = hash01(light_seed, sample, 29) * 2.0 - 1.0;
-                    let source = light.position
-                        + right * sx * light.width * 0.5
-                        + up * sy * light.height * 0.5;
+                    let source = crate::light::area_sample_point(
+                        light,
+                        hash01(light_seed, sample, 11),
+                        hash01(light_seed, sample, 29),
+                        right,
+                        up,
+                    );
                     let offset = source - point;
                     let distance = offset.length().max(0.001);
                     let to_light = offset / distance;
@@ -1077,6 +1091,7 @@ fn trace_path(
             lights,
             seed.wrapping_add(bounce.wrapping_mul(0x9e37_79b9)),
             bounce as f32,
+            hit.light_link_mask,
         ) * throughput;
         // Russian roulette keeps long paths unbiased and bounded.
         if bounce >= 2 {
@@ -1145,10 +1160,14 @@ fn direct_light(
     lights: &[CompiledLight],
     seed: u32,
     ray_depth: f32,
+    light_link_mask: u32,
 ) -> Vec3 {
     let mut direct = Vec3::ZERO;
     for (index, compiled_light) in lights.iter().take(4).enumerate() {
         let light = &compiled_light.data;
+        if light_link_mask & (1 << index) == 0 {
+            continue;
+        }
         let light_seed = seed.wrapping_add((index as u32).wrapping_mul(0x85eb_ca6b));
         match light.kind {
             0 | 1 => {
@@ -1156,11 +1175,7 @@ fn direct_light(
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
                 let default_cone = if light.kind == 1 {
-                    smoothstep(
-                        light.cone,
-                        light.cone + 0.12,
-                        (-to_light).dot(light.direction),
-                    )
+                    crate::light::spot_cone(light, (-to_light).dot(light.direction))
                 } else {
                     1.0
                 };
@@ -1214,10 +1229,13 @@ fn direct_light(
                 }
                 let right = right.normalize();
                 let up = right.cross(travel).normalize_or(Vec3::Y);
-                let sx = hash01(light_seed, 1, 11) * 2.0 - 1.0;
-                let sy = hash01(light_seed, 2, 29) * 2.0 - 1.0;
-                let source =
-                    light.position + right * sx * light.width * 0.5 + up * sy * light.height * 0.5;
+                let source = crate::light::area_sample_point(
+                    light,
+                    hash01(light_seed, 1, 11),
+                    hash01(light_seed, 2, 29),
+                    right,
+                    up,
+                );
                 let offset = source - point;
                 let distance = offset.length().max(0.001);
                 let to_light = offset / distance;
@@ -1354,6 +1372,7 @@ fn trace(
                         uv: triangle.uv_a * w + triangle.uv_b * u + triangle.uv_c * v,
                         has_uv: triangle.has_uv,
                         object_id: triangle.object_id,
+                        light_link_mask: triangle.light_link_mask,
                     });
                 }
             }
