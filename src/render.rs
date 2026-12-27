@@ -375,6 +375,70 @@ pub fn write_png(
 }
 
 fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
+    if !geometry.volumes.is_empty() {
+        if let Some(proxy) = geometry.display_proxy() {
+            return triangles(&proxy, forward, right, up);
+        }
+    }
+    if !geometry.curves.is_empty() {
+        let mut out: Vec<Triangle> = Vec::new();
+        let normal = -forward;
+        let width = (geometry.bounds().radius() * 0.012).clamp(0.006, 0.05);
+        let push_quad = |out: &mut Vec<Triangle>, a: Vec3, b: Vec3, c: Vec3, color: Vec3| {
+            let tri = |a: Vec3, b: Vec3, c: Vec3| Triangle {
+                a,
+                b,
+                c,
+                na: normal,
+                nb: normal,
+                nc: normal,
+                color,
+                uv_a: Vec2::ZERO,
+                uv_b: Vec2::ZERO,
+                uv_c: Vec2::ZERO,
+                has_uv: false,
+            };
+            out.push(tri(a, b, c));
+        };
+        for curve in &geometry.curves {
+            let line = Vec3::new(0.95, 0.74, 0.30);
+            for pair in curve.points.windows(2) {
+                let (Some(&a), Some(&b)) = (
+                    geometry.positions.get(pair[0] as usize),
+                    geometry.positions.get(pair[1] as usize),
+                ) else {
+                    continue;
+                };
+                let dir = b - a;
+                if dir.length_squared() < 1e-10 {
+                    continue;
+                }
+                let side = dir.cross(normal).normalize_or(right) * width;
+                let a0 = a - side;
+                let a1 = a + side;
+                let b0 = b - side;
+                let b1 = b + side;
+                push_quad(&mut out, a0, b0, b1, line);
+                push_quad(&mut out, a0, b1, a1, line);
+            }
+            for handle in &curve.handles {
+                let Some(&p) = geometry.positions.get(*handle as usize) else {
+                    continue;
+                };
+                let s = width * 2.6;
+                let corners = [
+                    p - right * s - up * s,
+                    p + right * s - up * s,
+                    p + right * s + up * s,
+                    p - right * s + up * s,
+                ];
+                let color = Vec3::new(1.0, 0.56, 0.16);
+                push_quad(&mut out, corners[0], corners[1], corners[2], color);
+                push_quad(&mut out, corners[0], corners[2], corners[3], color);
+            }
+        }
+        return out;
+    }
     if geometry.indices.is_empty() && !geometry.positions.is_empty() {
         let normal = -forward;
         let mut out = Vec::with_capacity(geometry.point_count() * 2);

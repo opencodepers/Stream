@@ -58,14 +58,21 @@ pub struct TopologyPrim {
 
 impl TopologyPrim {
     pub fn is_polyline(&self) -> bool {
-        matches!(self.kind.as_str(), "polyline" | "line")
+        matches!(
+            self.kind.as_str(),
+            "polyline" | "line" | "nurbs" | "bezier" | "curve"
+        )
     }
 
     pub fn triangle_count(&self) -> usize {
         if !self.triangles.is_empty() {
             return self.triangles.len();
         }
-        if self.is_polyline() || self.kind == "point" || self.points.len() < 3 {
+        if self.is_polyline()
+            || self.kind == "point"
+            || self.kind == "volume"
+            || self.points.len() < 3
+        {
             return 0;
         }
         self.points.len() - 2
@@ -76,7 +83,11 @@ impl TopologyPrim {
         if !self.triangles.is_empty() {
             return self.triangles.clone();
         }
-        if self.is_polyline() || self.kind == "point" || self.points.len() < 3 {
+        if self.is_polyline()
+            || self.kind == "point"
+            || self.kind == "volume"
+            || self.points.len() < 3
+        {
             return Vec::new();
         }
         (1..self.points.len() - 1)
@@ -98,6 +109,10 @@ impl TopologyPrim {
                 add(tri[0], tri[1]);
                 add(tri[1], tri[2]);
                 add(tri[2], tri[0]);
+            }
+        } else if self.kind == "volume" && self.points.len() >= 8 {
+            for (a, b) in crate::geometry_types::VOLUME_BOX_EDGES {
+                add(self.points[a as usize], self.points[b as usize]);
             }
         } else if self.is_polyline() {
             for pair in self.points.windows(2) {
@@ -182,6 +197,15 @@ pub struct Geometry {
     /// Logical polygons or polylines made by a Python SOP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<Topology>,
+    /// NURBS and Bezier curve payloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<crate::geometry_types::CurvePrim>,
+    /// Dense scalar volume payloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<crate::geometry_types::VolumeData>,
+    /// Packed primitive payloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packed: Vec<crate::geometry_types::PackedPrim>,
 }
 
 impl Geometry {
@@ -212,6 +236,9 @@ impl Geometry {
             glue: None,
             ground: None,
             topology: None,
+            curves: Vec::new(),
+            volumes: Vec::new(),
+            packed: Vec::new(),
         }
     }
 
@@ -710,6 +737,14 @@ impl Geometry {
         });
     }
 
+    /// A renderable display proxy for volume primitives (slice or box).
+    pub fn display_proxy(&self) -> Option<Geometry> {
+        if self.volumes.is_empty() {
+            return None;
+        }
+        crate::geometry_types::volume_preview(self)
+    }
+
     /// Axis aligned bounds of all points.
     pub fn bounds(&self) -> Bounds {
         let mut min = Vec3::splat(f32::INFINITY);
@@ -795,6 +830,7 @@ impl Geometry {
                 tri.swap(1, 2);
             }
         }
+        crate::geometry_types::transform_payload(self, &mut out, matrix);
         out.attributes = self.attributes.clone();
         out.groups = self.groups.clone();
         out.vertex_attributes = self.vertex_attributes.clone();
@@ -865,6 +901,7 @@ impl Geometry {
     pub fn append(&mut self, other: &Geometry) {
         let point_offset = self.positions.len() as u32;
         let tri_offset = self.tri_count() as u32;
+        crate::geometry_types::append_payload(self, other, point_offset);
         self.ensure_topology();
         let mut own_topology = self.topology.take().unwrap_or_default();
         let mut other_topology = other.topology.clone().unwrap_or_default();
@@ -1051,8 +1088,26 @@ impl Geometry {
         }
         let scale = (self.bounds().radius().max(0.001) * 0.015).clamp(0.002, 0.06);
         let mut out = Geometry::with_capacity(self.point_count() * 6, 0);
-        for (i, point) in self.positions.iter().enumerate() {
-            let color = self.colors.get(i).copied().unwrap_or(Vec3::ONE);
+        let handles: Vec<usize> = if self.curves.is_empty() {
+            (0..self.positions.len()).collect()
+        } else {
+            let mut set = std::collections::BTreeSet::new();
+            for curve in &self.curves {
+                for handle in &curve.handles {
+                    set.insert(*handle as usize);
+                }
+            }
+            set.into_iter()
+                .filter(|i| *i < self.positions.len())
+                .collect()
+        };
+        for i in handles {
+            let point = &self.positions[i];
+            let color = if self.curves.is_empty() {
+                self.colors.get(i).copied().unwrap_or(Vec3::ONE)
+            } else {
+                Vec3::new(1.0, 0.72, 0.28)
+            };
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                 let base = out.positions.len() as u32;
                 out.add_point(*point - axis * scale, axis, color, 1.0);
@@ -1639,6 +1694,16 @@ pub fn resample(path: &Geometry, points: u32) -> Geometry {
 /// Keep the part of a point path between two arc-length fractions, the Carve
 /// SOP: `0..0.5` keeps the first half of the path.
 pub fn carve(path: &Geometry, first: f32, last: f32) -> Geometry {
+    if !path.curves.is_empty() {
+        if let Some(carved) = crate::geometry_types::carve_curve(path, first, last) {
+            return carved;
+        }
+    }
+    carve_points(path, first, last)
+}
+
+/// Carve an ordinary point path by arc-length fraction, without curve payloads.
+pub fn carve_points(path: &Geometry, first: f32, last: f32) -> Geometry {
     let positions = &path.positions;
     if positions.len() < 2 {
         return path.clone();

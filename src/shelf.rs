@@ -592,7 +592,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 260] = [
+const NEW: [ShelfTool; 265] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -946,6 +946,11 @@ const NEW: [ShelfTool; 260] = [
     tool("Bezier Surface", Icon::Grid, NodeKind::BezierSurface),
     tool("Attribute Convert", Icon::Tree, NodeKind::AttributeConvert),
     tool("Volume", Icon::Sphere, NodeKind::Volume),
+    tool("Convert Curves", Icon::Grid, NodeKind::Convert),
+    tool("Volume IsoSurface", Icon::Sphere, NodeKind::IsoSurface),
+    tool("Pack Geometry", Icon::Group, NodeKind::Pack),
+    tool("Unpack Geometry", Icon::Group, NodeKind::Unpack),
+    tool("Packed Transform", Icon::Magnet, NodeKind::PackedTransform),
     tool("MPM", Icon::Spray, NodeKind::Mpm),
     tool("FEM", Icon::Shaded, NodeKind::Fem),
     tool("Crowd", Icon::Group, NodeKind::Crowd),
@@ -1253,6 +1258,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::BezierSurface => Icon::Grid,
         NodeKind::AttributeConvert => Icon::Tree,
         NodeKind::Volume => Icon::Sphere,
+        NodeKind::Convert => Icon::Grid,
+        NodeKind::IsoSurface => Icon::Sphere,
+        NodeKind::Pack => Icon::Group,
+        NodeKind::Unpack => Icon::Group,
+        NodeKind::PackedTransform => Icon::Magnet,
         NodeKind::Mpm => Icon::Spray,
         NodeKind::Fem => Icon::Shaded,
         NodeKind::Crowd => Icon::Group,

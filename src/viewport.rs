@@ -994,12 +994,14 @@ impl MeshPrep {
             self.hits += 1;
             return false;
         }
-        let count = geometry.point_count();
+        let proxy = geometry.display_proxy();
+        let shown = proxy.as_ref().unwrap_or(geometry);
+        let count = shown.point_count();
         self.vertices = (0..count)
             .map(|i| {
-                let p = geometry.positions[i];
-                let n = geometry.normals[i];
-                let c = geometry.colors[i];
+                let p = shown.positions[i];
+                let n = shown.normals[i];
+                let c = shown.colors[i];
                 MeshVertex {
                     position: [p.x, p.y, p.z],
                     normal: [n.x, n.y, n.z],
@@ -1007,10 +1009,10 @@ impl MeshPrep {
                 }
             })
             .collect();
-        self.indices = geometry.indices.clone();
-        self.wire_indices = geometry.wireframe_indices();
-        let markers = if geometry.indices.is_empty() {
-            geometry.marker_geometry()
+        self.indices = shown.indices.clone();
+        self.wire_indices = shown.wireframe_indices();
+        let markers = if shown.indices.is_empty() {
+            shown.marker_geometry()
         } else {
             Geometry::new()
         };

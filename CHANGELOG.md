@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### New geometry types
+
+- **NURBS and Bezier curves:** The Curve SOP now builds real curve geometry with Type (`NURBS`, `Bezier`, `Polyline`), control points, order, closed and divisions. Curves carry a curve primitive with point and primitive attributes, draw in the viewport and headless renderer as sampled lines with point handles, and convert to polygons or polylines through the Convert Curves SOP; Carve slices a curve span. The Convert Curves, Volume IsoSurface, Pack Geometry, Unpack Geometry and Packed Transform SOPs are in the library, CLI, MCP and web build.
+- **Dense scalar volumes:** The Volume SOP builds a box or sphere volume with a named field, resolution, voxel size and source (box, sphere or input). Viewport and render use a density slice or box outline, and IsoSurface polygons the volume with marching tetrahedra.
+- **Packed primitives and glTF:** Pack Geometry stores geometry as one primitive carrying a source geometry and transform (with a Copies count sharing one source), Unpack Geometry expands it, and Packed Transform edits one packed primitive. `stream export <scene> --gltf <path>` and MCP `stream_export` format `gltf` write glTF 2.0 with shared meshes and one instanced node per packed primitive.
+- **Coverage:** Curve, volume and packed payloads round-trip through scene JSON; CLI and MCP can add, parameterize, cook, render and export them. `tests/geometry_types.rs` covers payload round trips, conversion, glTF instancing and real PNG renders of each type.
+
 ## [0.7.0] - 2026-12-27
 
 Stream 0.7.0 adds Python panels, a compiled VEX engine, a full VOP node canvas with editing finish, HScript and the OpenCodePers UI kit.

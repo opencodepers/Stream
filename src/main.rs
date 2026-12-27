@@ -34,6 +34,7 @@ mod fem_scenarios;
 mod fluid;
 mod fracture;
 mod geometry;
+mod geometry_types;
 mod graph;
 mod hda;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2927,6 +2928,7 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     let mut frame = 1.0f32;
     let mut obj = None;
     let mut usda = None;
+    let mut gltf = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -2944,6 +2946,10 @@ fn cli_export(args: &[String]) -> Result<(), String> {
                 usda = args.get(index + 1).cloned();
                 index += 2;
             }
+            "--gltf" => {
+                gltf = args.get(index + 1).cloned();
+                index += 2;
+            }
             _ => {
                 if file.is_none() {
                     file = Some(std::path::PathBuf::from(&args[index]));
@@ -2953,8 +2959,8 @@ fn cli_export(args: &[String]) -> Result<(), String> {
         }
     }
     let file = file.ok_or_else(|| "export: missing scene file".to_string())?;
-    if obj.is_none() && usda.is_none() {
-        return Err("export: need --obj or --usda".to_string());
+    if obj.is_none() && usda.is_none() && gltf.is_none() {
+        return Err("export: need --obj, --usda or --gltf".to_string());
     }
     let text = std::fs::read_to_string(&file)
         .map_err(|error| format!("export: could not read {}: {error}", file.display()))?;
@@ -2985,6 +2991,16 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     if let Some(path) = &usda {
         crate::headless::export_usd(&file, std::path::Path::new(path), frame)
             .map_err(|error| format!("export: {error}"))?;
+    }
+    if let Some(path) = &gltf {
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
+        let json = crate::geometry_types::gltf_json(&geometry)
+            .map_err(|error| format!("export: {error}"))?;
+        std::fs::write(path, json)
+            .map_err(|error| format!("export: could not write {}: {error}", path))?;
+        println!("wrote {path}");
     }
     Ok(())
 }
@@ -3048,12 +3064,7 @@ fn cli_parm(args: &[String]) -> Result<(), String> {
         .iter()
         .position(|param| param.label == name)
         .ok_or_else(|| format!("parm: {kind:?} has no parameter named {name}"))?;
-    let new_value = match &def.params[param_index].default {
-        crate::nodes::Value::Bool(_) => crate::nodes::Value::Bool(value == "true"),
-        crate::nodes::Value::Int(_) => crate::nodes::Value::Int(value.parse().unwrap_or(0)),
-        crate::nodes::Value::Float(_) => crate::nodes::Value::Float(value.parse().unwrap_or(0.0)),
-        _ => crate::nodes::Value::Text(value.to_string()),
-    };
+    let new_value = crate::nodes::parse_param_value(&def.params[param_index].default, value);
     {
         let node = graph.node_mut(id).ok_or("parm: node vanished")?;
         node.params.0[param_index] = new_value;
@@ -3397,20 +3408,10 @@ fn run_mcp() -> Result<(), String> {
                                     if let Some(param_index) =
                                         def.params.iter().position(|param| param.label == name)
                                     {
-                                        let new_value = match &def.params[param_index].default {
-                                            crate::nodes::Value::Bool(_) => {
-                                                crate::nodes::Value::Bool(value == "true")
-                                            }
-                                            crate::nodes::Value::Int(_) => {
-                                                crate::nodes::Value::Int(value.parse().unwrap_or(0))
-                                            }
-                                            crate::nodes::Value::Float(_) => {
-                                                crate::nodes::Value::Float(
-                                                    value.parse().unwrap_or(0.0),
-                                                )
-                                            }
-                                            _ => crate::nodes::Value::Text(value.to_string()),
-                                        };
+                                        let new_value = crate::nodes::parse_param_value(
+                                            &def.params[param_index].default,
+                                            &value,
+                                        );
                                         node.params.0[param_index] = new_value;
                                         ("set".to_string(), false)
                                     } else {
@@ -3489,6 +3490,21 @@ fn run_mcp() -> Result<(), String> {
                                     }
                                 } else {
                                     ("no file path".to_string(), true)
+                                }
+                            } else if format == "gltf" || format == "glb" {
+                                match graph.evaluate() {
+                                    Some(geometry) => {
+                                        match crate::geometry_types::gltf_json(&geometry) {
+                                            Ok(json) => match std::fs::write(path, json) {
+                                                Ok(()) => (format!("wrote {path}"), false),
+                                                Err(error) => {
+                                                    (format!("write failed: {error}"), true)
+                                                }
+                                            },
+                                            Err(error) => (format!("export failed: {error}"), true),
+                                        }
+                                    }
+                                    None => ("cook failed".to_string(), true),
                                 }
                             } else {
                                 ("unknown format".to_string(), true)

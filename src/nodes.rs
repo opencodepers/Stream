@@ -350,6 +350,16 @@ pub enum NodeKind {
     BezierSurface,
     AttributeConvert,
     Volume,
+    /// Convert curve primitives to polygon or polyline geometry.
+    Convert,
+    /// Polygonize a dense scalar volume with marching tetrahedra.
+    IsoSurface,
+    /// Pack the input geometry into one transformable primitive.
+    Pack,
+    /// Expand packed primitives into ordinary geometry.
+    Unpack,
+    /// Edit the transform of one packed primitive.
+    PackedTransform,
     /// A material point method snow and sand solver.
     Mpm,
     /// A tetrahedral finite element soft body.
@@ -401,7 +411,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 260] = [
+    pub const PRIMARY: [NodeKind; 265] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -651,6 +661,11 @@ impl NodeKind {
         NodeKind::BezierSurface,
         NodeKind::AttributeConvert,
         NodeKind::Volume,
+        NodeKind::Convert,
+        NodeKind::IsoSurface,
+        NodeKind::Pack,
+        NodeKind::Unpack,
+        NodeKind::PackedTransform,
         NodeKind::Mpm,
         NodeKind::Fem,
         NodeKind::Crowd,
@@ -951,6 +966,11 @@ impl NodeKind {
             NodeKind::BezierSurface => "Bezier Surface",
             NodeKind::AttributeConvert => "Attribute Convert",
             NodeKind::Volume => "Volume",
+            NodeKind::Convert => "Convert Curves",
+            NodeKind::IsoSurface => "Volume IsoSurface",
+            NodeKind::Pack => "Pack Geometry",
+            NodeKind::Unpack => "Unpack Geometry",
+            NodeKind::PackedTransform => "Packed Transform",
             NodeKind::Mpm => "MPM",
             NodeKind::Fem => "FEM",
             NodeKind::Crowd => "Crowd",
@@ -1195,6 +1215,11 @@ impl NodeKind {
             | NodeKind::Wire
             | NodeKind::AttributeConvert
             | NodeKind::Volume
+            | NodeKind::Convert
+            | NodeKind::IsoSurface
+            | NodeKind::Pack
+            | NodeKind::Unpack
+            | NodeKind::PackedTransform
             | NodeKind::Fem
             | NodeKind::Rig
             | NodeKind::Fracture
@@ -1538,6 +1563,41 @@ pub fn follows_frame(kind: NodeKind) -> bool {
 }
 
 /// The default parameter values for a node type.
+/// Parse a CLI or MCP parameter string according to the parameter default.
+pub fn parse_param_value(default: &Value, value: &str) -> Value {
+    match default {
+        Value::Bool(_) => Value::Bool(matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "on" | "yes"
+        )),
+        Value::Int(_) => Value::Int(value.trim().parse().unwrap_or(0)),
+        Value::Float(_) => Value::Float(value.trim().parse().unwrap_or(0.0)),
+        Value::Vec3(_) | Value::Color(_) => {
+            let numbers: Vec<f32> = value
+                .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            let vector = match numbers.len() {
+                0 => Vec3::ZERO,
+                1 => Vec3::splat(numbers[0]),
+                _ => Vec3::new(
+                    numbers[0],
+                    numbers.get(1).copied().unwrap_or(numbers[0]),
+                    numbers.get(2).copied().unwrap_or(numbers[0]),
+                ),
+            };
+            if matches!(default, Value::Color(_)) {
+                Value::Color(vector)
+            } else {
+                Value::Vec3(vector)
+            }
+        }
+        Value::Enum(_) => Value::Enum(value.trim().parse::<usize>().unwrap_or(0)),
+        Value::Text(_) => Value::Text(value.to_string()),
+    }
+}
+
 pub fn defaults(kind: NodeKind) -> Values {
     Values(def(kind).params.iter().map(|p| p.default.clone()).collect())
 }
@@ -2853,9 +2913,83 @@ fn eval_extrude(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     geometry::extrude(geometry, p.f(0))
 }
 
+fn parse_control_points(text: &str) -> Vec<glam::Vec3> {
+    let mut points = Vec::new();
+    for chunk in text.split(|c| c == ';' || c == '\n') {
+        let numbers: Vec<f32> = chunk
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| part.parse::<f32>().ok())
+            .collect();
+        for triple in numbers.chunks_exact(3) {
+            points.push(glam::Vec3::new(triple[0], triple[1], triple[2]));
+        }
+    }
+    points
+}
+
 fn eval_curve(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 points, 1 closed
-    sop_ops::curve(p.string(0), p.bv(1))
+    // 0 points, 1 closed, 2 type, 3 order, 4 divisions
+    let controls = parse_control_points(p.string(0));
+    match p.ev(2) {
+        0 => crate::geometry_types::curve_geometry(
+            "nurbs",
+            &controls,
+            p.iv(3).max(2) as usize,
+            p.bv(1),
+            p.iv(4).max(4) as usize,
+        ),
+        1 => crate::geometry_types::curve_geometry(
+            "bezier",
+            &controls,
+            p.iv(3).max(2) as usize,
+            p.bv(1),
+            p.iv(4).max(4) as usize,
+        ),
+        _ => sop_ops::curve(p.string(0), p.bv(1)),
+    }
+}
+
+fn eval_convert(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(input) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::geometry_types::convert_curves(input, p.ev(0) == 0)
+}
+
+fn eval_iso_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(input) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::geometry_types::iso_surface(input, p.string(0), p.f(1))
+}
+
+fn eval_pack(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(input) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::geometry_types::pack_geometry_instances(
+        input,
+        p.string(0),
+        p.v(1),
+        p.v(2),
+        p.v(3),
+        p.iv(4).max(1) as usize,
+    )
+}
+
+fn eval_unpack(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    let Some(input) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::geometry_types::unpack_geometry(input)
+}
+
+fn eval_packed_transform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(input) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::geometry_types::transform_packed(input, p.iv(0).max(0) as usize, p.v(1), p.v(2), p.v(3))
 }
 
 fn eval_revolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3568,10 +3702,25 @@ fn eval_attribute_convert(inputs: &[Option<&Geometry>], p: &Values) -> Geometry 
 }
 
 fn eval_volume(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    let Some(geometry) = primary(inputs) else {
-        return Geometry::new();
-    };
-    crate::sop_labs::volume(geometry, p.iv(0).max(4) as u32, p.f(1), p.f(2))
+    // 0 resolution, 1 blob radius, 2 threshold, 3 source, 4 size,
+    // 5 field, 6 voxel size, 7 display.
+    if p.ev(3) == 2 {
+        let Some(geometry) = primary(inputs) else {
+            return Geometry::new();
+        };
+        return crate::sop_labs::volume(geometry, p.iv(0).max(4) as u32, p.f(1), p.f(2));
+    }
+    let shape = if p.ev(3) == 1 { "Sphere" } else { "Box" };
+    let display = if p.ev(7) == 1 { "Box" } else { "Slice" };
+    crate::geometry_types::volume_primitive(
+        shape,
+        p.v(4),
+        p.f(1),
+        p.iv(0).max(2) as u32,
+        p.f(6),
+        p.string(5),
+        display,
+    )
 }
 
 fn eval_mpm(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -4871,8 +5020,57 @@ for point in geo.points():
             params: vec![
                 text("Points", "-2, 0, 0; -1, 0, 1.2; 1, 0, 1.2; 2, 0, 0"),
                 boolean("Closed", false),
+                choice("Type", 0, &["NURBS", "Bezier", "Polyline"]),
+                int("Order", 4, 2, 12),
+                int("Divisions", 24, 4, 128),
             ],
             eval: eval_curve,
+        },
+        NodeDef {
+            kind: NodeKind::Convert,
+            label: "Convert Curves",
+            category: Category::Modifier,
+            params: vec![choice("Output", 0, &["Polygons", "Polyline"])],
+            eval: eval_convert,
+        },
+        NodeDef {
+            kind: NodeKind::IsoSurface,
+            label: "Volume IsoSurface",
+            category: Category::Modifier,
+            params: vec![text("Field", ""), float("Iso Value", 0.5, -10.0, 10.0)],
+            eval: eval_iso_surface,
+        },
+        NodeDef {
+            kind: NodeKind::Pack,
+            label: "Pack Geometry",
+            category: Category::Modifier,
+            params: vec![
+                text("Name", "packed"),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+                int("Copies", 1, 1, 64),
+            ],
+            eval: eval_pack,
+        },
+        NodeDef {
+            kind: NodeKind::Unpack,
+            label: "Unpack Geometry",
+            category: Category::Modifier,
+            params: vec![],
+            eval: eval_unpack,
+        },
+        NodeDef {
+            kind: NodeKind::PackedTransform,
+            label: "Packed Transform",
+            category: Category::Modifier,
+            params: vec![
+                int("Primitive", 0, 0, 100),
+                vector("Translate", Vec3::ZERO),
+                vector("Rotate", Vec3::ZERO),
+                vector("Scale", Vec3::ONE),
+            ],
+            eval: eval_packed_transform,
         },
         NodeDef {
             kind: NodeKind::Revolve,
@@ -6267,6 +6465,11 @@ for point in geo.points():
                 int("Resolution", 16, 4, 48),
                 float("Blob radius", 0.6, 0.001, 100.0),
                 float("Threshold", 0.2, 0.001, 10.0),
+                choice("Source", 0, &["Box", "Sphere", "Input"]),
+                vector("Size", Vec3::ONE),
+                text("Field", "density"),
+                float("Voxel Size", 0.0, 0.0, 10.0),
+                choice("Display", 0, &["Slice", "Box"]),
             ],
             eval: eval_volume,
         },
@@ -7460,17 +7663,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_560_kinds_and_556_geometry_sops() {
+    fn the_library_has_565_kinds_and_561_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 560);
-        assert_eq!(NodeKind::PRIMARY.len(), 260);
+        assert_eq!(all.len(), 565);
+        assert_eq!(NodeKind::PRIMARY.len(), 265);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            556
+            561
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 560, "node labels must be unique");
+        assert_eq!(labels.len(), 565, "node labels must be unique");
     }
 
     #[test]

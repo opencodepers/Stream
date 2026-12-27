@@ -92,11 +92,11 @@ triangle meshes.
 | --- | --- | --- | --- | --- |
 | Triangle polygon mesh | Poly soups and triangle meshes with all attribute classes | `src/geometry.rs`, `src/attributes.rs` | Done | - |
 | Quad and n-gon polygons | Native quads and n-gons, not just triangles | Python-built quads and SOP-made polygons keep logical topology through HOM, scene JSON, VEX, the viewport and the headless renderer, triangulated only at draw time with picking mapped back to the polygon. Grid (100 quads, 121 points), Box (6 quads), Sphere (720 quads and 80 pole triangles), Font outlines (holes as separate polygons) and the other generators output logical polygons; Subdivide, Smooth, Bevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft, Skin, Refine, PolySplit, PolyCut, PolySoup, PolyReduce, PolyWire and Boolean keep or make polygons. Boolean clips whole polygons and emits triangles only from triangle inputs or three-corner cut pieces. Triangulate, Triangulate 2D and TriDivide deliberately make triangles and say so in their tooltips (`src/geometry.rs`, `src/sop_curves2.rs`, `src/sop_ops.rs`, `src/text.rs`, `src/viewport.rs`, `src/vex/`, `tests/poly_quads.rs`, `tests/sop_quads.rs`, `tests/sop_polys.rs`) | Done | - |
-| NURBS curves and surfaces | Native NURBS primitives and SOPs | None | Missing | XL |
+| NURBS curves and surfaces | Native NURBS primitives and SOPs | NURBS and Bezier curves in the Curve SOP, curve display and handles, Convert Curves to polygons/polylines, Carve span, prim/point attributes; NURBS surfaces not yet | Partial | L |
 | Bezier curve SOP | Editable Bezier curves with handles | Polyline Path SOP only (`src/nodes.rs`) | Missing | M |
 | Bezier surface generator | Tessellated Bezier patch | `sop_labs.rs` bicubic surface | Done | - |
-| Volumes and VDBs | Native volume and VDB primitives, many volume SOPs | Volume isosurface conversion only (`sop_labs.rs`) | Missing | XL |
-| Packed primitives | Packed geometry and packed fragments | Copy to Points expands into one mesh | Missing | L |
+| Volumes and VDBs | Native volume and VDB primitives, many volume SOPs | Dense scalar Volume SOP (box/sphere, named field, resolution, voxel size, slice/box preview) and Volume IsoSurface marching-tetrahedra conversion; no VDB sparse volumes or volume render | Partial | L |
+| Packed primitives | Packed geometry and packed fragments | Pack Geometry / Unpack Geometry / Packed Transform SOPs, one-primitive packed geometry with source and transform, Copies sharing one source, glTF instanced nodes | Partial | M |
 | Point cloud primitive | Native point cloud primitives and pcopen | Points exist as geometry rows | Missing | M |
 | Box, sphere, grid, torus, tube, cone, circle, line | Generators | `src/nodes.rs` | Done | - |
 | Path and polyline | Polygon curves | Path SOP | Done | - |
