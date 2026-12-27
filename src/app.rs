@@ -81,6 +81,10 @@ pub struct RenderPaneState {
     pub samples: u32,
     pub path_trace: bool,
     pub bounces: u32,
+    pub focus_distance: f32,
+    pub f_stop: f32,
+    pub shutter: f32,
+    pub motion_samples: u32,
     pub message: String,
 }
 
@@ -105,6 +109,10 @@ impl Default for RenderPaneState {
             samples: 2,
             path_trace: false,
             bounces: 3,
+            focus_distance: 0.0,
+            f_stop: 0.0,
+            shutter: 0.0,
+            motion_samples: 4,
             message: String::new(),
         }
     }
@@ -146,6 +154,10 @@ impl RenderPaneState {
         request.samples = self.samples;
         request.path_trace = self.path_trace;
         request.bounces = self.bounces;
+        request.focus_distance = Some(self.focus_distance.max(0.0));
+        request.f_stop = Some(self.f_stop.max(0.0));
+        request.shutter = Some(self.shutter.max(0.0));
+        request.motion_samples = Some(self.motion_samples.clamp(1, 32));
         request
     }
 }
@@ -3364,6 +3376,7 @@ impl App {
                     texture: None,
                     path_trace: self.prompt.render_path_trace,
                     bounces: self.prompt.render_bounces.clamp(1, 16),
+                    ..crate::render::RenderSettings::default()
                 };
                 let output_path = std::path::Path::new(&path);
                 if !self.prompt.texture.trim().is_empty() {
@@ -4760,6 +4773,7 @@ impl App {
                 | "python-panels"
                 | "hscript"
                 | "render-output"
+                | "camera-effects"
         ) {
             return None;
         }
@@ -6570,6 +6584,60 @@ impl App {
                 app.selected = Some(grid);
                 Some(Pane::Console)
             }
+            "camera-effects" => {
+                // Two balls at different depths with the Camera node selected,
+                // so the Parameters pane shows Focus distance and F-stop.
+                let near = docs_add(&mut app.graph, "near", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, near, 0, Value::Float(0.35));
+                let near_move = docs_add(
+                    &mut app.graph,
+                    "near_move",
+                    NodeKind::Transform,
+                    [190.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    near_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.0, 1.5)),
+                );
+                docs_connect(&mut app.graph, near, near_move);
+                let far = docs_add(&mut app.graph, "far", NodeKind::Sphere, [0.0, 130.0]);
+                docs_set(&mut app.graph, far, 0, Value::Float(0.6));
+                let far_move = docs_add(
+                    &mut app.graph,
+                    "far_move",
+                    NodeKind::Transform,
+                    [190.0, 130.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    far_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.6, 0.5, -1.0)),
+                );
+                docs_connect(&mut app.graph, far, far_move);
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [380.0, 40.0]);
+                app.graph.connect(near_move, merge, 0);
+                app.graph.connect(far_move, merge, 1);
+                app.graph.set_display(Some(merge));
+                let camera = docs_add(&mut app.graph, "camera", NodeKind::Camera, [0.0, 260.0]);
+                docs_set(
+                    &mut app.graph,
+                    camera,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.0, 6.0)),
+                );
+                docs_set(&mut app.graph, camera, 5, Value::Float(4.5));
+                docs_set(&mut app.graph, camera, 6, Value::Float(2.8));
+                app.graph.active_camera = Some(camera);
+                app.selected = Some(camera);
+                app.graph.render.focus_distance = 4.5;
+                app.graph.render.f_stop = 2.8;
+                app.graph.render.shutter = 0.5;
+                app.graph.render.motion_samples = 8;
+                None
+            }
             "render-output" => {
                 let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
                 let rop = docs_add(
@@ -6600,6 +6668,10 @@ impl App {
                     samples: 8,
                     path_trace: false,
                     bounces: 4,
+                    focus_distance: 6.0,
+                    f_stop: 2.8,
+                    shutter: 0.5,
+                    motion_samples: 8,
                     message: "Ready · frames 1-4 · EXR half · 2 AOV layers".to_string(),
                 };
                 Some(Pane::Render)
@@ -6801,6 +6873,7 @@ impl App {
             texture: None,
             path_trace: false,
             bounces: 4,
+            ..crate::render::RenderSettings::default()
         };
         Some(crate::render::render(
             &geometry, &camera, &lights, &settings,
@@ -6928,7 +7001,10 @@ impl App {
 
     #[allow(dead_code)]
     pub fn valid_shot(name: &str) -> bool {
-        name == "main" || name == "about" || Self::pane_from_shot(name).is_some()
+        name == "main"
+            || name == "about"
+            || name == "camera-effects"
+            || Self::pane_from_shot(name).is_some()
     }
 }
 

@@ -120,6 +120,14 @@ Cannot do: MaterialX import, IOR glass, subsurface, or OSL.
 
 ![Rendered textured sphere](docs/shots/textures/surface-1440x900.png)
 
+### Depth of field and motion blur
+
+Thin-lens depth of field uses **Focus distance**, **F-stop**, focal length and sensor width; the camera samples a jittered lens disk and converges as samples rise. **Shutter** and **Motion samples** evaluate the graph at sub-frame times, so keyed Transform and other node motion smears inside the shutter while a static scene costs no extra renders. Controls live on the Camera node, in the Render pane's Camera Effects group and on the Render ROP, with scene JSON `render` defaults, `stream render --focus-distance --f-stop --shutter --motion-samples`, and MCP fields of the same names. See [docs/RENDER.md](docs/RENDER.md).
+
+![Camera node: Focus distance and F-stop](docs/shots/camera-effects/camera-1440x900.png)
+
+![Render pane: Camera Effects controls](docs/shots/camera-effects/render-1440x900.png)
+
 ### Render output, sequences, EXR and AOVs
 
 `stream render scene.json --frames 1-10 --format exr --aov normal,depth` renders stills and frame sequences. The pure-Rust EXR writer (`src/exr.rs`) emits uncompressed scanline 16-bit half and 32-bit float files with no native dependency, so the browser build writes EXR too. Output patterns accept `$F4`, `$F` and `####`; a start/end/step range resumes by skipping existing frames unless overwrite is on and prints one progress line per frame. AOVs (`normal`, `depth`, `position`, `object_id`, `albedo`) go into the beauty EXR as layer channels or into one file per AOV. The **Render ROP** pass-through node stores those settings in the scene, the **Render** pane shows and runs them, and MCP `stream_shot` / `stream_render` take the same fields. See [docs/RENDER.md](docs/RENDER.md).

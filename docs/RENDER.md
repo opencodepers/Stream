@@ -95,12 +95,26 @@ MCP `stream_shot` and the alias `stream_render` take `path` (output pattern),
 `frames`, `format`, `aov`, `aov_output`, `precision`, `overwrite`, `width`,
 `height`, `frame`, `samples`, `path_trace` and `bounces`.
 
+## Depth of field and motion blur
+
+Camera effects run in the CPU renderer and the path tracer, on desktop and in the browser.
+
+- **Depth of field:** thin-lens sampling with a jittered disk per sample. Set **Focus distance** (world units, `0` focuses on the camera target), **F-stop** (`0` keeps the pinhole camera), **Focal length** and **Sensor width**. The aperture radius comes from focal length, f-stop and sensor width; more samples converge the lens noise.
+- **Motion blur:** set **Shutter** (frames, centred on the rendered frame) and **Motion samples**. The graph is evaluated at that many times inside the shutter; keyed Transform and other node parameters move geometry between samples, and the beauty pass averages them. A static scene or zero shutter costs no extra renders and stays byte-identical. AOVs come from the centre frame.
+- **Camera node:** the Camera and Light Object camera nodes have **Focus distance** and **F-stop** parameters (0 = target / pinhole). The active camera node supplies the lens values when the request does not override them.
+- **Render pane:** the **Camera Effects** group holds Focus distance, F-stop, Shutter and Motion samples. The Render ROP node has the same four fields. Scene JSON stores defaults under `"render": {"focus_distance", "f_stop", "focal_mm", "sensor_mm", "shutter", "motion_samples"}`.
+- **CLI and MCP:** `stream render scene.json --focus-distance 4.5 --f-stop 2.8 --shutter 0.5 --motion-samples 8`. MCP `stream_shot` and `stream_render` accept `focus_distance`, `f_stop`, `shutter` and `motion_samples`.
+
+![Camera node selected: Focus distance and F-stop in the Parameters pane](docs/shots/camera-effects/camera-1440x900.png)
+
+![Render pane: Camera Effects focus distance, f-stop, shutter and motion samples](docs/shots/camera-effects/render-1440x900.png)
+
 ## Render pane
 
 Open the **Render** pane from the pane menu. It shows the output pattern, Start /
 End / Step, Format (PNG, EXR, JPG), EXR precision, the Normal / Depth (Z) /
 Position / Object ID / Albedo AOV checkboxes, the AOV output mode, width, height,
-samples, path trace and bounces, and a **Render Sequence** button. The button
+samples, path trace and bounces, the Camera Effects controls, and a **Render Sequence** button. The button
 runs the same sequence, resume and format code as the CLI: on desktop it writes
 files, and in the browser it downloads each encoded file.
 

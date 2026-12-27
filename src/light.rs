@@ -403,6 +403,7 @@ mod tests {
             texture: None,
             path_trace: false,
             bounces: 1,
+            ..crate::render::RenderSettings::default()
         };
         crate::render::render_outputs(&geometry, &camera, lights, &settings).beauty
     }

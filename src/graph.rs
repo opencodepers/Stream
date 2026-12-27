@@ -398,6 +398,48 @@ pub struct SceneLayout {
     pub main: Option<serde_json::Value>,
 }
 
+/// Scene-level camera and render defaults saved with the scene.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SceneRenderSettings {
+    #[serde(default)]
+    pub focus_distance: f32,
+    #[serde(default)]
+    pub f_stop: f32,
+    #[serde(default = "default_focal_mm")]
+    pub focal_mm: f32,
+    #[serde(default = "default_sensor_mm")]
+    pub sensor_mm: f32,
+    #[serde(default)]
+    pub shutter: f32,
+    #[serde(default = "default_motion_samples")]
+    pub motion_samples: u32,
+}
+
+fn default_focal_mm() -> f32 {
+    50.0
+}
+
+fn default_sensor_mm() -> f32 {
+    36.0
+}
+
+fn default_motion_samples() -> u32 {
+    4
+}
+
+impl Default for SceneRenderSettings {
+    fn default() -> Self {
+        Self {
+            focus_distance: 0.0,
+            f_stop: 0.0,
+            focal_mm: 50.0,
+            sensor_mm: 36.0,
+            shutter: 0.0,
+            motion_samples: 4,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Scene {
     app: String,
@@ -428,6 +470,13 @@ struct Scene {
     /// Cooked CHOP channels and exports, keyed by CHOP Network title.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channels: BTreeMap<String, crate::chop::SavedChannels>,
+    /// Camera lens and motion blur defaults saved with the scene.
+    #[serde(default, skip_serializing_if = "scene_render_is_default")]
+    render: SceneRenderSettings,
+}
+
+fn scene_render_is_default(render: &SceneRenderSettings) -> bool {
+    *render == SceneRenderSettings::default()
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -648,6 +697,8 @@ pub struct Graph {
     pub playback: Playback,
     /// Workspace layout saved with the scene, when the app provides one.
     layout: Option<SceneLayout>,
+    /// Camera lens and motion blur defaults saved with the scene.
+    pub render: SceneRenderSettings,
     /// Bumped whenever anything that can change the evaluation result changes.
     epoch: u64,
     /// Top-level display evaluation reuse: one result per unchanged graph/frame.
@@ -742,6 +793,7 @@ impl Graph {
             frame: 1.0,
             playback: Playback::default(),
             layout: None,
+            render: SceneRenderSettings::default(),
             epoch: 0,
             memo: None,
             evaluate_runs: 0,
@@ -997,6 +1049,26 @@ impl Graph {
             self.frame = frame;
             self.bump_epoch();
         }
+    }
+
+    /// True when a non-camera, non-light node has keyframes.
+    pub fn has_animated_geometry(&self) -> bool {
+        self.g.node_weights().any(|node| {
+            !node.anim.is_empty()
+                && !matches!(
+                    node.kind,
+                    NodeKind::Camera | NodeKind::ObjCam | NodeKind::Light | NodeKind::ObjLight
+                )
+        })
+    }
+
+    /// Evaluate the graph at a sub-frame time, then restore the current frame.
+    pub fn evaluate_at(&mut self, frame: f32) -> Option<Arc<Geometry>> {
+        let saved = self.frame;
+        self.set_frame(frame);
+        let result = self.evaluate();
+        self.set_frame(saved);
+        result
     }
 
     pub fn set_display(&mut self, id: Option<NodeId>) {
@@ -2858,6 +2930,7 @@ impl Graph {
             },
             layout: self.layout.clone(),
             channels: self.chop_channels_map(),
+            render: self.render.clone(),
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
     }
@@ -3022,6 +3095,7 @@ impl Graph {
             ));
         }
         let _saved_channels = scene.channels;
+        let render = scene.render;
         let mut playback = scene.playback;
         let mut graph = Graph::from_body(SceneSubnet {
             nodes: scene.nodes,
@@ -3037,6 +3111,22 @@ impl Graph {
         playback.clamp();
         graph.playback = playback;
         graph.set_frame(playback.frame);
+        graph.render = SceneRenderSettings {
+            focus_distance: render.focus_distance.max(0.0),
+            f_stop: render.f_stop.max(0.0),
+            focal_mm: if render.focal_mm > 0.0 {
+                render.focal_mm
+            } else {
+                50.0
+            },
+            sensor_mm: if render.sensor_mm > 0.0 {
+                render.sensor_mm
+            } else {
+                36.0
+            },
+            shutter: render.shutter.max(0.0),
+            motion_samples: render.motion_samples.clamp(1, 32),
+        };
         graph.layout = scene.layout;
         if let Some(indices) = scene.selection {
             let nodes = graph.nodes();

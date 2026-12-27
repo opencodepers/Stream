@@ -1750,6 +1750,7 @@ fn vex_light_render(path: &str, width: u32, height: u32) -> Result<(), String> {
         texture: None,
         path_trace: false,
         bounces: 4,
+        ..crate::render::RenderSettings::default()
     };
     let output = crate::render::render_outputs(&geometry, &camera, &lights, &settings);
     crate::png::write(std::path::Path::new(path), width, height, &output.beauty)
@@ -4042,6 +4043,10 @@ fn cli_render(args: &[String]) -> Result<(), String> {
     let mut bounces: Option<u32> = None;
     let mut path_trace: Option<bool> = None;
     let mut depth: Option<bool> = None;
+    let mut focus_distance: Option<f32> = None;
+    let mut f_stop: Option<f32> = None;
+    let mut shutter: Option<f32> = None;
+    let mut motion_samples: Option<u32> = None;
     let mut step_override: Option<i32> = None;
     let value = |index: usize, name: &str| -> Result<String, String> {
         args.get(index + 1)
@@ -4171,6 +4176,42 @@ fn cli_render(args: &[String]) -> Result<(), String> {
                 path_trace = Some(true);
                 index += 1;
             }
+            "--focus-distance" => {
+                focus_distance = Some(
+                    value(index, "--focus-distance")?
+                        .parse::<f32>()
+                        .map_err(|_| "render: bad --focus-distance value".to_string())?
+                        .max(0.0),
+                );
+                index += 2;
+            }
+            "--f-stop" => {
+                f_stop = Some(
+                    value(index, "--f-stop")?
+                        .parse::<f32>()
+                        .map_err(|_| "render: bad --f-stop value".to_string())?
+                        .max(0.0),
+                );
+                index += 2;
+            }
+            "--shutter" => {
+                shutter = Some(
+                    value(index, "--shutter")?
+                        .parse::<f32>()
+                        .map_err(|_| "render: bad --shutter value".to_string())?
+                        .max(0.0),
+                );
+                index += 2;
+            }
+            "--motion-samples" => {
+                motion_samples = Some(
+                    value(index, "--motion-samples")?
+                        .parse::<u32>()
+                        .map_err(|_| "render: bad --motion-samples value".to_string())?
+                        .clamp(1, 32),
+                );
+                index += 2;
+            }
             "--depth" => {
                 depth = Some(true);
                 index += 1;
@@ -4186,6 +4227,10 @@ fn cli_render(args: &[String]) -> Result<(), String> {
                 println!("  --aov-output layers|files  AOVs in the beauty EXR or own files");
                 println!("  --precision half|float     EXR precision (default half)");
                 println!("  --overwrite           re-render existing frames");
+                println!("  --focus-distance D    focus distance in world units (0 = target)");
+                println!("  --f-stop N            lens f-stop (0 = pinhole)");
+                println!("  --shutter FRAMES      motion blur shutter interval (0 = off)");
+                println!("  --motion-samples N    geometry time samples in the shutter");
                 return Ok(());
             }
             other if other.starts_with('-') => {
@@ -4255,6 +4300,18 @@ fn cli_render(args: &[String]) -> Result<(), String> {
     }
     if let Some(depth) = depth {
         request.depth = depth;
+    }
+    if let Some(distance) = focus_distance {
+        request.focus_distance = Some(distance);
+    }
+    if let Some(stop) = f_stop {
+        request.f_stop = Some(stop);
+    }
+    if let Some(window) = shutter {
+        request.shutter = Some(window);
+    }
+    if let Some(samples) = motion_samples {
+        request.motion_samples = Some(samples);
     }
     if request.format.is_empty() {
         request.format = request
@@ -4346,8 +4403,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_set_parm","description":"Set a parameter on a node.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
-        {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"}},"required":["path"]}},
-        {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"}},"required":["path"]}},
+        {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
+        {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_chop_list","description":"List the channels of a CHOP Network with sample count, range and current value.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_eval","description":"Evaluate CHOP Network channels at a frame.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]},"channel":{"type":"string"}}}},
@@ -4949,6 +5006,28 @@ fn run_mcp() -> Result<(), String> {
                                     arguments.get("bounces").and_then(|value| value.as_u64())
                                 {
                                     request.bounces = bounces as u32;
+                                }
+                                if let Some(distance) = arguments
+                                    .get("focus_distance")
+                                    .and_then(|value| value.as_f64())
+                                {
+                                    request.focus_distance = Some(distance as f32);
+                                }
+                                if let Some(stop) =
+                                    arguments.get("f_stop").and_then(|value| value.as_f64())
+                                {
+                                    request.f_stop = Some(stop as f32);
+                                }
+                                if let Some(window) =
+                                    arguments.get("shutter").and_then(|value| value.as_f64())
+                                {
+                                    request.shutter = Some(window as f32);
+                                }
+                                if let Some(samples) = arguments
+                                    .get("motion_samples")
+                                    .and_then(|value| value.as_u64())
+                                {
+                                    request.motion_samples = Some(samples as u32);
                                 }
                                 Ok(request)
                             })();

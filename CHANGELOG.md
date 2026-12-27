@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Depth of field and motion blur
+
+- **Thin-lens depth of field:** the CPU renderer and path tracer jitter the camera ray over a lens disk. **Focus distance** (0 = target), **F-stop** (0 = pinhole), focal length and sensor width set the aperture radius; more samples converge the blur and two f-stops give measurably different edge sharpness.
+- **Motion blur:** **Shutter** (frames) and **Motion samples** evaluate the graph at sub-frame times and average beauty renders. Per-node transform keys inside the shutter smear moving geometry; a static scene or zero shutter returns after one render and stays byte-identical. AOVs use the centre frame.
+- **Controls and formats:** Camera and Light Object camera nodes add Focus distance and F-stop parameters; the Render pane adds a **Camera Effects** group (focus distance, f-stop, shutter, motion samples); Render ROP adds the same four fields; scene JSON stores `"render"` defaults; `stream render` adds `--focus-distance`, `--f-stop`, `--shutter`, `--motion-samples`; MCP `stream_shot` and `stream_render` add those fields.
+- **Tests and docs:** `tests/camera_effects.rs` checks focus-plane sharpness, two f-stops, path-trace lens blur, moving-ball smear, static-scene zero cost, Camera node fields and scene JSON render defaults. `docs/RENDER.md`, `docs/PARITY.md`, README and `docs/shots/camera-effects/` document it.
+
 ### Render output, sequences, EXR and AOVs
 
 - **Pure-Rust EXR writer:** `src/exr.rs` writes real uncompressed scanline OpenEXR files with standard header attributes, channel list, line offset table and pixel blocks. Precision is 16-bit half or 32-bit float; arbitrary named channels support AOV layers. It compiles for wasm32, so desktop and browser both write EXR.

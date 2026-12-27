@@ -404,8 +404,8 @@ PNG, with five AOV buffers in memory (`src/render.rs`, `src/headless.rs`).
 | ROP network | Output node graph | None | Missing | L |
 | EXR output | EXR, multilayer | Half-float RGB EXR write and read (`src/imageio.rs`, `imageio::exr_round_trips_floats`) | Done | - |
 | Deep output | Deep EXR | None | Missing | L |
-| Motion blur | Camera and object blur | None | Missing | L |
-| Depth of field | Physical camera DOF | None | Missing | M |
+| Motion blur | Camera and object blur | Animated geometry sampled inside the shutter (`tests/camera_effects.rs`) | Done | - |
+| Depth of field | Physical camera DOF | Thin-lens focus distance, f-stop, focal length and sensor size (`tests/camera_effects.rs`) | Done | - |
 | Adaptive sampling | Variance-based sampling | Fixed sample count | Missing | M |
 | Render products and versions | Render Product/Var LOPs, versioning | One beauty file | Missing | M |
 | husk standalone renderer | Command-line USD render | `--render` on a Stream scene | Missing | L |

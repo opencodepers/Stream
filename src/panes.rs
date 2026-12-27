@@ -625,6 +625,36 @@ impl PaneViewer<'_> {
                     );
                 });
             });
+            ui.add_space(8.0);
+            theme::overline(ui, "Camera Effects");
+            ui.horizontal(|ui| {
+                ui.label("Focus distance");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.focus_distance)
+                        .speed(0.05)
+                        .range(0.0..=1000.0),
+                );
+                ui.label("F-stop");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.f_stop)
+                        .speed(0.05)
+                        .range(0.0..=64.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Shutter");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.shutter)
+                        .speed(0.02)
+                        .range(0.0..=4.0),
+                );
+                ui.label("Motion samples");
+                ui.add(
+                    egui::DragValue::new(&mut self.render_pane.motion_samples)
+                        .speed(1.0)
+                        .range(1..=32),
+                );
+            });
             ui.add_space(12.0);
             if ui.add(egui::Button::new("Render Sequence")).clicked() {
                 clicked = true;
@@ -704,12 +734,21 @@ impl PaneViewer<'_> {
                 texture: None,
                 path_trace: request.path_trace,
                 bounces: request.bounces.clamp(1, 16),
+                focus_distance: self.render_pane.focus_distance.max(0.0),
+                f_stop: self.render_pane.f_stop.max(0.0),
+                focal_mm: 50.0,
+                sensor_mm: 36.0,
+                shutter: self.render_pane.shutter.max(0.0),
+                motion_samples: self.render_pane.motion_samples.clamp(1, 32),
             };
-            let outputs = crate::render::render_outputs(
+            let lights = self.viewport.lights.clone();
+            let outputs = crate::render::render_motion_blur(
+                &mut self.graph,
                 &geometry,
                 &render_camera,
-                &self.viewport.lights,
+                &lights,
                 &settings,
+                *frame as f32,
             );
             let files = match crate::headless::encode_outputs(
                 &output_path,
@@ -1200,6 +1239,7 @@ impl PaneViewer<'_> {
                         texture: None,
                         path_trace: false,
                         bounces: 1,
+                        ..crate::render::RenderSettings::default()
                     };
                     let output =
                         crate::render::render_outputs(geometry, &camera, &scene_lights, &settings);

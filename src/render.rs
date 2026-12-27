@@ -154,6 +154,18 @@ pub struct RenderSettings {
     pub path_trace: bool,
     /// Maximum path length when `path_trace` is on.
     pub bounces: u32,
+    /// Focus distance in world units. 0 focuses on the camera target.
+    pub focus_distance: f32,
+    /// Lens f-stop. 0 keeps the pinhole camera.
+    pub f_stop: f32,
+    /// Focal length in millimetres, used for the aperture radius.
+    pub focal_mm: f32,
+    /// Sensor width in millimetres, used for the aperture radius.
+    pub sensor_mm: f32,
+    /// Shutter interval in frames, centred on the rendered frame. 0 is off.
+    pub shutter: f32,
+    /// Geometry time samples inside the shutter.
+    pub motion_samples: u32,
 }
 
 impl Default for RenderSettings {
@@ -166,8 +178,27 @@ impl Default for RenderSettings {
             texture: None,
             path_trace: false,
             bounces: 3,
+            focus_distance: 0.0,
+            f_stop: 0.0,
+            focal_mm: 50.0,
+            sensor_mm: 36.0,
+            shutter: 0.0,
+            motion_samples: 4,
         }
     }
+}
+
+/// Tone-map linear colour into RGBA bytes, the same way the beauty pass does.
+pub fn encode_beauty(color: &[Vec3]) -> Vec<u8> {
+    let mut out = vec![0u8; color.len() * 4];
+    for (pixel, value) in color.iter().enumerate() {
+        let index = pixel * 4;
+        out[index] = to_byte(value.x);
+        out[index + 1] = to_byte(value.y);
+        out[index + 2] = to_byte(value.z);
+        out[index + 3] = 255;
+    }
+    out
 }
 
 /// Beauty and utility buffers, each row-major RGBA at the render size.
@@ -248,6 +279,51 @@ pub fn render(
 }
 
 /// Render beauty, normal, depth, albedo and UV buffers.
+/// Render at `frame` with motion blur. A static scene or a zero shutter
+/// costs exactly one render. A moving scene averages sub-frame renders
+/// sampled inside the shutter and keeps the centre-frame AOVs.
+pub fn render_motion_blur(
+    graph: &mut crate::graph::Graph,
+    geometry: &Geometry,
+    camera: &RenderCamera,
+    lights: &[LightData],
+    settings: &RenderSettings,
+    frame: f32,
+) -> RenderOutput {
+    let shutter = settings.shutter.max(0.0);
+    let motion_samples = settings.motion_samples.clamp(1, 32);
+    if shutter <= 0.0 || motion_samples <= 1 || !graph.has_animated_geometry() {
+        return render_outputs(geometry, camera, lights, settings);
+    }
+    let mut base = render_outputs(geometry, camera, lights, settings);
+    let sub_samples = settings.samples.div_ceil(motion_samples).max(1);
+    let mut sub = settings.clone();
+    sub.samples = sub_samples;
+    sub.denoise = false;
+    let mut sum = vec![Vec3::ZERO; base.beauty_f32.len()];
+    let mut weight = 0u32;
+    for index in 0..motion_samples {
+        let t = frame + shutter * ((index as f32 + 0.5) / motion_samples as f32 - 0.5);
+        let Some(sample) = graph.evaluate_at(t) else {
+            continue;
+        };
+        let output = render_outputs(&sample, camera, lights, &sub);
+        for (total, value) in sum.iter_mut().zip(&output.beauty_f32) {
+            *total += *value;
+        }
+        weight += 1;
+    }
+    if weight > 0 {
+        let inv = 1.0 / weight as f32;
+        for value in &mut sum {
+            *value *= inv;
+        }
+        base.beauty = encode_beauty(&sum);
+        base.beauty_f32 = sum;
+    }
+    base
+}
+
 pub fn render_outputs(
     geometry: &Geometry,
     camera: &RenderCamera,
@@ -265,6 +341,21 @@ pub fn render_outputs(
     let aspect = width as f32 / height as f32;
     let tan = (camera.fov_y * 0.5).tan();
     let ortho_half = camera.eye.distance(camera.target) * tan;
+    // Thin lens: aperture radius comes from the focal length, f-stop and
+    // sensor width. A zero f-stop keeps the pinhole camera.
+    let lens_radius = if settings.f_stop > 0.0 && !camera.ortho {
+        (settings.focal_mm.max(1.0) / 1000.0) / (2.0 * settings.f_stop)
+            * (settings.sensor_mm.max(1.0) / 36.0)
+    } else {
+        0.0
+    };
+    let target_distance = camera.eye.distance(camera.target).max(0.001);
+    let focus_distance = if settings.focus_distance > 0.0 {
+        settings.focus_distance
+    } else {
+        target_distance
+    };
+    let focus_point = camera.eye + forward * focus_distance;
     let triangles = triangles(geometry, forward, right, up);
     let bvh = build_bvh(&triangles);
     let compiled = crate::light::compile_lights(lights);
@@ -292,6 +383,17 @@ pub fn render_outputs(
                         camera.eye + right * px * ortho_half * aspect + up * py * ortho_half,
                         forward,
                     )
+                } else if lens_radius > 0.0 {
+                    let radius =
+                        lens_radius * hash01(x as u32, y as u32, 0x1000 + sample * 2 + 1).sqrt();
+                    let angle =
+                        std::f32::consts::TAU * hash01(x as u32, y as u32, 0x2000 + sample * 2 + 1);
+                    let lens = right * (radius * angle.cos()) + up * (radius * angle.sin());
+                    let origin = camera.eye + lens;
+                    let goal = focus_point
+                        + right * (px * tan * aspect * focus_distance)
+                        + up * (py * tan * focus_distance);
+                    (origin, (goal - origin).normalize_or(forward))
                 } else {
                     (
                         camera.eye,
@@ -973,7 +1075,7 @@ fn trace_path(
             bvh,
             triangles,
             lights,
-            seed.wrapping_add(bounce * 0x9e37_79b9),
+            seed.wrapping_add(bounce.wrapping_mul(0x9e37_79b9)),
             bounce as f32,
         ) * throughput;
         // Russian roulette keeps long paths unbiased and bounded.
@@ -1629,6 +1731,7 @@ mod tests {
             texture: None,
             path_trace: false,
             bounces: 3,
+            ..RenderSettings::default()
         }
     }
 

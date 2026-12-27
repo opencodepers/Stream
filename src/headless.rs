@@ -38,6 +38,14 @@ pub struct StillRequest {
     pub aov_layers: bool,
     /// Re-render frames that already exist.
     pub overwrite: bool,
+    /// Focus distance override. None uses the camera node or scene setting.
+    pub focus_distance: Option<f32>,
+    /// F-stop override. None uses the camera node or scene setting.
+    pub f_stop: Option<f32>,
+    /// Shutter interval override in frames. None uses the scene setting.
+    pub shutter: Option<f32>,
+    /// Motion blur time samples override. None uses the scene setting.
+    pub motion_samples: Option<u32>,
 }
 
 impl Default for StillRequest {
@@ -58,6 +66,10 @@ impl Default for StillRequest {
             aovs: Vec::new(),
             aov_layers: true,
             overwrite: false,
+            focus_distance: None,
+            f_stop: None,
+            shutter: None,
+            motion_samples: None,
         }
     }
 }
@@ -112,6 +124,31 @@ fn scene_camera(
         fov_y: camera.fov_y,
         ortho: false,
     }
+}
+
+/// Lens values from the active camera node: focus distance, f-stop, focal
+/// length and sensor width. Falls back to the pinhole defaults.
+fn scene_camera_lens(graph: &Graph, frame: f32) -> (f32, f32, f32, f32) {
+    if let Some(node) = graph.active_camera.and_then(|id| graph.node(id))
+        && (node.kind == NodeKind::Camera || node.kind == NodeKind::ObjCam)
+    {
+        let values = node.resolved(frame);
+        if node.kind == NodeKind::ObjCam {
+            return (
+                values.f(11).max(0.0),
+                values.f(12).max(0.0),
+                values.f(6).max(1.0),
+                values.f(7).max(1.0),
+            );
+        }
+        return (
+            values.f(5).max(0.0),
+            values.f(6).max(0.0),
+            values.f(2).max(1.0),
+            values.f(3).max(1.0),
+        );
+    }
+    (0.0, 0.0, 50.0, 36.0)
 }
 
 fn scene_lights(graph: &Graph, frame: f32) -> Vec<LightData> {
@@ -530,7 +567,7 @@ fn render_one_frame(
     output_path: &std::path::Path,
     format: &str,
 ) -> Result<(u32, u32, u32, bool), String> {
-    let (graph, geometry) = load_scene(scene, frame)?;
+    let (mut graph, geometry) = load_scene(scene, frame)?;
     let width = request.width.clamp(64, 4096);
     let height = request.height.clamp(64, 4096);
     let mut camera = scene_camera(&graph, &geometry, frame, width as f32 / height as f32);
@@ -579,6 +616,27 @@ fn render_one_frame(
         write_material_frame(&rendered, format, output_path, request.exr_half)?;
         return Ok((width, height, 1, request.path_trace));
     }
+    let (camera_focus, camera_fstop, focal_mm, sensor_mm) = scene_camera_lens(&graph, frame);
+    let scene_render = graph.render.clone();
+    let focus_distance = request.focus_distance.unwrap_or_else(|| {
+        if camera_focus > 0.0 {
+            camera_focus
+        } else {
+            scene_render.focus_distance
+        }
+    });
+    let f_stop = request.f_stop.unwrap_or_else(|| {
+        if camera_fstop > 0.0 {
+            camera_fstop
+        } else {
+            scene_render.f_stop
+        }
+    });
+    let shutter = request.shutter.unwrap_or(scene_render.shutter);
+    let motion_samples = request
+        .motion_samples
+        .unwrap_or(scene_render.motion_samples)
+        .clamp(1, 32);
     let settings = RenderSettings {
         width,
         height,
@@ -587,9 +645,16 @@ fn render_one_frame(
         texture: None,
         path_trace: request.path_trace,
         bounces: request.bounces.clamp(1, 16),
+        focus_distance,
+        f_stop,
+        focal_mm,
+        sensor_mm,
+        shutter,
+        motion_samples,
     };
+    let lights = scene_lights(&graph, frame);
     let outputs =
-        render::render_outputs(&geometry, &camera, &scene_lights(&graph, frame), &settings);
+        render::render_motion_blur(&mut graph, &geometry, &camera, &lights, &settings, frame);
     let files = encode_outputs(output_path, format, width, height, &outputs, request)?;
     for (target, bytes) in files {
         if let Some(parent) = target.parent()
@@ -714,6 +779,16 @@ pub fn render_rop_request(scene: &std::path::Path) -> Result<Option<StillRequest
     request.samples = text_values.iv(11).max(1) as u32;
     request.path_trace = text_values.bv(12);
     request.bounces = text_values.iv(13).max(1) as u32;
+    if text_values.f(14) > 0.0 {
+        request.focus_distance = Some(text_values.f(14));
+    }
+    if text_values.f(15) > 0.0 {
+        request.f_stop = Some(text_values.f(15));
+    }
+    if text_values.f(16) > 0.0 {
+        request.shutter = Some(text_values.f(16));
+    }
+    request.motion_samples = Some(text_values.iv(17).max(1) as u32);
     Ok(Some(request))
 }
 
