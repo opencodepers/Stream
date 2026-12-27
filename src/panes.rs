@@ -2,6 +2,7 @@
 //! Editor, Composite View, Motion FX View, Geometry Spreadsheet, Parameters,
 //! the `/obj` network, Tree View and Material Palette.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -4368,6 +4369,19 @@ impl PaneViewer<'_> {
     }
 }
 
+const VOP_NODE_W: f32 = 150.0;
+const VOP_NODE_HEAD: f32 = 34.0;
+const VOP_NODE_ROW: f32 = 15.0;
+/// Node moves snap to this graph-space step.
+const VOP_SNAP_STEP: f32 = 10.0;
+/// Alignment guides pull a moved node within this many screen pixels.
+const VOP_ALIGN_PX: f32 = 6.0;
+const VOP_HISTORY_LIMIT: usize = 64;
+
+fn vop_node_height(inputs: usize) -> f32 {
+    VOP_NODE_HEAD + inputs as f32 * VOP_NODE_ROW + 8.0
+}
+
 /// Drag state for one VOP canvas. `mode`: 0 pan, 1 move nodes, 2 box select.
 #[derive(Clone)]
 struct VopCanvasDrag {
@@ -4376,6 +4390,140 @@ struct VopCanvasDrag {
     pan: [f32; 2],
     positions: Vec<(u32, [f32; 2])>,
     box_start: [f32; 2],
+    /// The node under the pointer when the drag started.
+    anchor: u32,
+}
+
+/// Alignment lines for one node drag, in graph space.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct VopGuides {
+    x: Option<f32>,
+    y: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct VopMoveResult {
+    positions: Vec<(u32, [f32; 2])>,
+    guides: VopGuides,
+}
+
+#[derive(Clone)]
+struct VopSnapshot {
+    graph: vop::Graph,
+    selected: u32,
+    selected_many: Vec<u32>,
+}
+
+/// Undo and redo snapshots for one VOP canvas. The app keeps one map so a new
+/// or loaded scene can clear every canvas history at once.
+#[derive(Clone, Default)]
+pub(crate) struct VopHistory {
+    undo: Vec<VopSnapshot>,
+    redo: Vec<VopSnapshot>,
+}
+
+fn vop_record_undo(
+    histories: &mut HashMap<String, VopHistory>,
+    canvas: &str,
+    snapshot: VopSnapshot,
+) {
+    let history = histories.entry(canvas.to_string()).or_default();
+    history.undo.push(snapshot);
+    if history.undo.len() > VOP_HISTORY_LIMIT {
+        history.undo.remove(0);
+    }
+    history.redo.clear();
+}
+
+fn vop_push_undo(
+    histories: &mut HashMap<String, VopHistory>,
+    canvas: &str,
+    graph: &vop::Graph,
+    selected: u32,
+    selected_many: &[u32],
+) {
+    vop_record_undo(
+        histories,
+        canvas,
+        VopSnapshot {
+            graph: graph.clone(),
+            selected,
+            selected_many: selected_many.to_vec(),
+        },
+    );
+}
+
+/// Move the dragged nodes by `raw_delta` in graph units: snap the anchor node
+/// to the 10-unit grid, pull it to a nearby edge or centre of another node
+/// (within `tolerance` graph units) and keep the other dragged nodes at the
+/// same offset. Returns the new positions and the guide lines to draw.
+fn vop_snapped_positions(
+    graph: &vop::Graph,
+    dragged: &[(u32, [f32; 2])],
+    anchor: u32,
+    raw_delta: [f32; 2],
+    tolerance: f32,
+) -> VopMoveResult {
+    let Some(&(_anchor_id, start)) = dragged
+        .iter()
+        .find(|(id, _)| *id == anchor)
+        .or_else(|| dragged.first())
+    else {
+        return VopMoveResult::default();
+    };
+    let mut target = [
+        ((start[0] + raw_delta[0]).max(0.0) / VOP_SNAP_STEP).round() * VOP_SNAP_STEP,
+        ((start[1] + raw_delta[1]).max(0.0) / VOP_SNAP_STEP).round() * VOP_SNAP_STEP,
+    ];
+    let dragged_ids: Vec<u32> = dragged.iter().map(|(id, _)| *id).collect();
+    let mut x_edges: Vec<(f32, f32)> = Vec::new();
+    let mut y_edges: Vec<(f32, f32)> = Vec::new();
+    for node in &graph.nodes {
+        if dragged_ids.contains(&node.id) {
+            continue;
+        }
+        for offset in [0.0, VOP_NODE_W * 0.5, VOP_NODE_W] {
+            x_edges.push((node.pos[0] + offset, offset));
+        }
+        let height = vop_node_height(node.inputs.len());
+        for offset in [0.0, height * 0.5, height] {
+            y_edges.push((node.pos[1] + offset, offset));
+        }
+    }
+    let mut guides = VopGuides::default();
+    let mut best_x: Option<(f32, f32)> = None;
+    for &(other, offset) in &x_edges {
+        let diff = other - (target[0] + offset);
+        if diff.abs() <= tolerance && best_x.is_none_or(|(best, _)| diff.abs() < best) {
+            best_x = Some((diff.abs(), diff));
+            guides.x = Some(other);
+        }
+    }
+    if let Some((_, diff)) = best_x {
+        target[0] += diff;
+    }
+    let mut best_y: Option<(f32, f32)> = None;
+    for &(other, offset) in &y_edges {
+        let diff = other - (target[1] + offset);
+        if diff.abs() <= tolerance && best_y.is_none_or(|(best, _)| diff.abs() < best) {
+            best_y = Some((diff.abs(), diff));
+            guides.y = Some(other);
+        }
+    }
+    if let Some((_, diff)) = best_y {
+        target[1] += diff;
+    }
+    let delta = [target[0] - start[0], target[1] - start[1]];
+    let positions = dragged
+        .iter()
+        .map(|(id, pos)| {
+            (
+                *id,
+                [(pos[0] + delta[0]).max(0.0), (pos[1] + delta[1]).max(0.0)],
+            )
+        })
+        .collect();
+    VopMoveResult { positions, guides }
 }
 
 fn vop_data_key(canvas: &str, part: &str) -> egui::Id {
@@ -4387,8 +4535,9 @@ fn vop_set_fit(ui: &mut egui::Ui, canvas: &str) {
 }
 
 /// Draw the VOP network as a node canvas: cards with typed ports, curved
-/// wires, click-to-wire, pan, zoom, box select, multi-move, copy/paste,
-/// right-click add and per-node errors. Returns true when the graph changed.
+/// wires, click-to-wire, pan, zoom, undo/redo, grid snap, alignment guides,
+/// add-shift box select, multi-move, copy/paste, right-click add and per-node
+/// errors. Returns true when the graph changed.
 #[allow(clippy::too_many_arguments)]
 fn vop_canvas(
     ui: &mut egui::Ui,
@@ -4400,11 +4549,10 @@ fn vop_canvas(
     error_node: Option<u32>,
     canvas: &str,
     nested: bool,
+    histories: &mut HashMap<String, VopHistory>,
 ) -> bool {
-    const W: f32 = 150.0;
-    const HEAD: f32 = 34.0;
-    const ROW: f32 = 15.0;
-    let height = if canvas == "sub" { 180.0 } else { 260.0 };
+    const W: f32 = VOP_NODE_W;
+    let height = if nested { 180.0 } else { 260.0 };
 
     if *selected != 0 && graph.node(*selected).is_none() {
         *selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
@@ -4447,7 +4595,7 @@ fn vop_canvas(
             )
         })
         .collect();
-    let node_height = |inputs: usize| HEAD + inputs as f32 * ROW + 8.0;
+    let node_height = vop_node_height;
 
     let mut max_x: f32 = 1.0;
     let mut max_y: f32 = 1.0;
@@ -4456,7 +4604,14 @@ fn vop_canvas(
         max_y = max_y.max(info.5[1] + node_height(info.3.len()) + 24.0);
     }
     let canvas_size = Vec2::new(ui.available_width().max(280.0), height);
-    let (rect, response) = ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
+    let (_, rect) = ui.allocate_space(canvas_size);
+    // A fixed interaction id keeps keyboard focus when widgets above the
+    // canvas appear or disappear (for example a cook error line).
+    let response = ui.interact(
+        rect,
+        egui::Id::new(("vop-canvas-surface", canvas)),
+        Sense::click_and_drag(),
+    );
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(4), theme::bg_canvas());
     painter.rect_stroke(
@@ -4471,6 +4626,7 @@ fn vop_canvas(
     let zoom_key = vop_data_key(canvas, "zoom");
     let drag_key = vop_data_key(canvas, "drag");
     let clip_key = vop_data_key(canvas, "clipboard");
+    let guides_key = vop_data_key(canvas, "guides");
     let mut fit = ui
         .data(|data| data.get_temp::<bool>(fit_key))
         .unwrap_or(true);
@@ -4510,7 +4666,13 @@ fn vop_canvas(
         ($pos:expr, $inputs:expr) => {{ to_screen!($pos) + Vec2::new(W * zoom, (node_height($inputs) * 0.5) * zoom) }};
     }
     macro_rules! input_pos {
-        ($pos:expr, $slot:expr) => {{ to_screen!($pos) + Vec2::new(0.0, (HEAD + ($slot as f32 + 0.5) * ROW) * zoom) }};
+        ($pos:expr, $slot:expr) => {{
+            to_screen!($pos)
+                + Vec2::new(
+                    0.0,
+                    (VOP_NODE_HEAD + ($slot as f32 + 0.5) * VOP_NODE_ROW) * zoom,
+                )
+        }};
     }
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let mut changed = false;
@@ -4522,8 +4684,14 @@ fn vop_canvas(
         }
     };
 
+    if response.clicked() || response.drag_started() || response.secondary_clicked() {
+        response.request_focus();
+    }
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         *link = None;
+        if response.has_focus() {
+            response.surrender_focus();
+        }
     }
 
     macro_rules! hit_node {
@@ -4569,66 +4737,180 @@ fn vop_canvas(
         }};
     }
 
-    // Keyboard: fit, delete, copy, paste and duplicate.
+    // Keyboard: undo/redo, select all, frame, fit, delete, copy, paste and
+    // duplicate. A click or drag gives the canvas keyboard focus, so the
+    // shortcuts keep working after the pointer leaves it. App::shortcuts
+    // stands aside while the canvas holds focus.
     let hovered = response.hovered();
-    if hovered && !ui.ctx().egui_wants_keyboard_input() {
-        if ui.input(|input| input.key_pressed(egui::Key::F) || input.key_pressed(egui::Key::Home)) {
-            fit = true;
-        }
-        let command = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
-        if command && ui.input(|input| input.key_pressed(egui::Key::C)) {
-            let ids: Vec<u32> = selected_many.clone();
-            if !ids.is_empty() {
-                let copied = graph.extract(&ids);
-                ui.data_mut(|data| data.insert_temp(clip_key, copied));
+    let keyboard = response.has_focus() || (hovered && !ui.ctx().egui_wants_keyboard_input());
+    if keyboard {
+        // Read modifiers from the key event itself. The web backend can deliver
+        // key-down and key-up in the same frame, which clears the global
+        // modifier state before the UI runs.
+        let mut undo = false;
+        let mut redo = false;
+        let mut command_a = false;
+        let mut command_c = false;
+        let mut command_v = false;
+        let mut command_d = false;
+        ui.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    let command = modifiers.command || modifiers.ctrl;
+                    if !command {
+                        continue;
+                    }
+                    match key {
+                        egui::Key::Z if modifiers.shift => redo = true,
+                        egui::Key::Z => undo = true,
+                        egui::Key::Y => redo = true,
+                        egui::Key::A => command_a = true,
+                        egui::Key::C => command_c = true,
+                        egui::Key::V => command_v = true,
+                        egui::Key::D => command_d = true,
+                        _ => {}
+                    }
+                }
             }
-        }
-        if command && ui.input(|input| input.key_pressed(egui::Key::V)) {
-            let mut copied = ui.data(|data| data.get_temp::<vop::Graph>(clip_key));
-            if let Some(copied) = copied.as_mut() {
-                let added = graph.paste(copied, [28.0, 28.0]);
-                for node in &mut copied.nodes {
-                    node.pos[0] += 28.0;
-                    node.pos[1] += 28.0;
+        });
+        if undo || redo {
+            let history = histories.entry(canvas.to_string()).or_default();
+            let snapshot = if redo {
+                history.redo.pop()
+            } else {
+                history.undo.pop()
+            };
+            if let Some(snapshot) = snapshot {
+                let current = VopSnapshot {
+                    graph: graph.clone(),
+                    selected: *selected,
+                    selected_many: selected_many.clone(),
+                };
+                if redo {
+                    history.undo.push(current);
+                } else {
+                    history.redo.push(current);
                 }
-                if let Some(first) = added.first().copied() {
-                    *selected = first;
-                }
-                *selected_many = added;
-                ui.data_mut(|data| data.insert_temp(clip_key, copied.clone()));
-                changed = true;
-            }
-        }
-        if command && ui.input(|input| input.key_pressed(egui::Key::D)) {
-            let ids: Vec<u32> = selected_many.clone();
-            if !ids.is_empty() {
-                let copied = graph.extract(&ids);
-                let added = graph.paste(&copied, [32.0, 32.0]);
-                if let Some(first) = added.first().copied() {
-                    *selected = first;
-                }
-                *selected_many = added;
-                changed = true;
-            }
-        }
-        if ui.input(|input| {
-            input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
-        }) {
-            let mut ids: Vec<u32> = selected_many.clone();
-            if *selected != 0 && !ids.contains(selected) {
-                ids.push(*selected);
-            }
-            if !ids.is_empty() {
-                for id in ids {
-                    graph.remove(id);
-                }
-                *selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
-                selected_many.clear();
-                if *selected != 0 {
-                    selected_many.push(*selected);
-                }
+                *graph = snapshot.graph;
+                *selected = snapshot.selected;
+                *selected_many = snapshot.selected_many;
                 *link = None;
                 changed = true;
+            }
+        } else {
+            if command_a {
+                selected_many.clear();
+                selected_many.extend(nodes.iter().map(|info| info.0));
+                if selected_many.is_empty() {
+                    *selected = 0;
+                } else if *selected == 0 || !selected_many.contains(selected) {
+                    *selected = selected_many[0];
+                }
+                *link = None;
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::Home)) {
+                fit = true;
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::F)) {
+                let chosen: Vec<_> = nodes
+                    .iter()
+                    .filter(|info| selected_many.contains(&info.0))
+                    .collect();
+                if chosen.is_empty() {
+                    fit = true;
+                } else {
+                    let min_x = chosen
+                        .iter()
+                        .map(|info| info.5[0])
+                        .fold(f32::INFINITY, f32::min);
+                    let min_y = chosen
+                        .iter()
+                        .map(|info| info.5[1])
+                        .fold(f32::INFINITY, f32::min);
+                    let max_x = chosen
+                        .iter()
+                        .map(|info| info.5[0] + W)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let max_y = chosen
+                        .iter()
+                        .map(|info| info.5[1] + node_height(info.3.len()))
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let width = (max_x - min_x).max(1.0);
+                    let height_span = (max_y - min_y).max(1.0);
+                    let pad = 28.0;
+                    zoom = (((rect.width() - pad * 2.0) / width)
+                        .min((rect.height() - pad * 2.0) / height_span))
+                    .clamp(0.25, 1.3);
+                    pan = [
+                        (rect.width() - width * zoom) * 0.5 - min_x * zoom,
+                        (rect.height() - height_span * zoom) * 0.5 - min_y * zoom,
+                    ];
+                    fit = false;
+                }
+            }
+            if command_c {
+                let ids: Vec<u32> = selected_many.clone();
+                if !ids.is_empty() {
+                    let copied = graph.extract(&ids);
+                    ui.data_mut(|data| data.insert_temp(clip_key, copied));
+                }
+            }
+            if command_v {
+                let mut copied = ui.data(|data| data.get_temp::<vop::Graph>(clip_key));
+                if let Some(copied) = copied.as_mut() {
+                    vop_push_undo(histories, canvas, graph, *selected, selected_many);
+                    let added = graph.paste(copied, [28.0, 28.0]);
+                    for node in &mut copied.nodes {
+                        node.pos[0] += 28.0;
+                        node.pos[1] += 28.0;
+                    }
+                    if let Some(first) = added.first().copied() {
+                        *selected = first;
+                    }
+                    *selected_many = added;
+                    ui.data_mut(|data| data.insert_temp(clip_key, copied.clone()));
+                    changed = true;
+                }
+            }
+            if command_d {
+                let ids: Vec<u32> = selected_many.clone();
+                if !ids.is_empty() {
+                    vop_push_undo(histories, canvas, graph, *selected, selected_many);
+                    let copied = graph.extract(&ids);
+                    let added = graph.paste(&copied, [32.0, 32.0]);
+                    if let Some(first) = added.first().copied() {
+                        *selected = first;
+                    }
+                    *selected_many = added;
+                    changed = true;
+                }
+            }
+            if ui.input(|input| {
+                input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
+            }) {
+                let mut ids: Vec<u32> = selected_many.clone();
+                if *selected != 0 && !ids.contains(selected) {
+                    ids.push(*selected);
+                }
+                if !ids.is_empty() {
+                    vop_push_undo(histories, canvas, graph, *selected, selected_many);
+                    for id in ids {
+                        graph.remove(id);
+                    }
+                    *selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                    selected_many.clear();
+                    if *selected != 0 {
+                        selected_many.push(*selected);
+                    }
+                    *link = None;
+                    changed = true;
+                }
             }
         }
     }
@@ -4871,6 +5153,7 @@ fn vop_canvas(
 
     // New node from the right-click menu lands where the menu was opened.
     if let Some(kind) = pending_add {
+        vop_push_undo(histories, canvas, graph, *selected, selected_many);
         let id = graph.add(kind);
         if let Some(node) = graph.node_mut(id) {
             node.pos = [add_at[0].max(0.0), add_at[1].max(0.0)];
@@ -4884,40 +5167,52 @@ fn vop_canvas(
     if response.drag_started()
         && let Some(p) = pointer
     {
+        // Decide what was grabbed from the press origin, not from the pointer
+        // after it crossed the drag threshold.
+        let origin = ui.input(|input| input.pointer.press_origin()).unwrap_or(p);
         let shift = ui.input(|input| input.modifiers.shift);
-        let drag = if let Some(id) = hit_node!(p) {
+        let drag = if let Some(id) = hit_node!(origin) {
             if !selected_many.contains(&id) && *selected != id {
                 set_single(selected, selected_many, id);
             }
-            let positions = selected_many
+            let positions: Vec<(u32, [f32; 2])> = selected_many
                 .iter()
                 .filter_map(|id| graph.node(*id).map(|node| (*id, node.pos)))
                 .collect();
+            if !positions.is_empty() {
+                vop_push_undo(histories, canvas, graph, *selected, selected_many);
+            }
             VopCanvasDrag {
                 mode: 1,
-                start: [p.x, p.y],
+                start: [origin.x, origin.y],
                 pan,
                 positions,
-                box_start: to_graph!(p),
+                box_start: to_graph!(origin),
+                anchor: id,
             }
         } else if shift {
             VopCanvasDrag {
                 mode: 2,
-                start: [p.x, p.y],
+                start: [origin.x, origin.y],
                 pan,
                 positions: Vec::new(),
-                box_start: to_graph!(p),
+                box_start: to_graph!(origin),
+                anchor: 0,
             }
         } else {
             VopCanvasDrag {
                 mode: 0,
-                start: [p.x, p.y],
+                start: [origin.x, origin.y],
                 pan,
                 positions: Vec::new(),
-                box_start: to_graph!(p),
+                box_start: to_graph!(origin),
+                anchor: 0,
             }
         };
-        ui.data_mut(|data| data.insert_temp(drag_key, drag));
+        ui.data_mut(|data| {
+            data.remove::<VopGuides>(guides_key);
+            data.insert_temp(drag_key, drag);
+        });
     }
     if response.dragged()
         && let Some(p) = pointer
@@ -4931,12 +5226,36 @@ fn vop_canvas(
                     fit = false;
                 }
                 1 => {
-                    for (id, start) in &drag.positions {
+                    let result = vop_snapped_positions(
+                        graph,
+                        &drag.positions,
+                        drag.anchor,
+                        [delta[0] / zoom, delta[1] / zoom],
+                        VOP_ALIGN_PX / zoom,
+                    );
+                    for (id, pos) in &result.positions {
                         if let Some(node) = graph.node_mut(*id) {
-                            node.pos[0] = (start[0] + delta[0] / zoom).max(0.0);
-                            node.pos[1] = (start[1] + delta[1] / zoom).max(0.0);
+                            node.pos = *pos;
                         }
                     }
+                    let accent = theme::accent();
+                    let guide_color =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190);
+                    if let Some(x) = result.guides.x {
+                        let sx = to_screen!([x, 0.0]).x;
+                        painter.line_segment(
+                            [egui::pos2(sx, rect.min.y), egui::pos2(sx, rect.max.y)],
+                            Stroke::new(1.0, guide_color),
+                        );
+                    }
+                    if let Some(y) = result.guides.y {
+                        let sy = to_screen!([0.0, y]).y;
+                        painter.line_segment(
+                            [egui::pos2(rect.min.x, sy), egui::pos2(rect.max.x, sy)],
+                            Stroke::new(1.0, guide_color),
+                        );
+                    }
+                    ui.data_mut(|data| data.insert_temp(guides_key, result.guides));
                     changed = true;
                 }
                 2 => {
@@ -4981,12 +5300,22 @@ fn vop_canvas(
                 .map(|info| info.0)
                 .collect();
             if !hits.is_empty() {
-                *selected = hits[0];
-                *selected_many = hits;
+                let previous_primary = *selected;
+                for id in hits {
+                    if !selected_many.contains(&id) {
+                        selected_many.push(id);
+                    }
+                }
+                if previous_primary == 0 || !selected_many.contains(&previous_primary) {
+                    *selected = selected_many.first().copied().unwrap_or(0);
+                }
                 *link = None;
             }
         }
-        ui.data_mut(|data| data.remove::<VopCanvasDrag>(drag_key));
+        ui.data_mut(|data| {
+            data.remove::<VopCanvasDrag>(drag_key);
+            data.remove::<VopGuides>(guides_key);
+        });
     }
 
     // Clicks: wire ports, select nodes, toggle with Ctrl.
@@ -5003,8 +5332,26 @@ fn vop_canvas(
             }
             if let Some((source, _)) = *link {
                 if source != target {
+                    let before = graph.clone();
+                    let before_input = graph
+                        .node(target)
+                        .and_then(|node| node.inputs.get(slot).copied().flatten());
                     graph.connect(target, slot, Some(source));
-                    changed = true;
+                    let after_input = graph
+                        .node(target)
+                        .and_then(|node| node.inputs.get(slot).copied().flatten());
+                    if after_input != before_input {
+                        vop_record_undo(
+                            histories,
+                            canvas,
+                            VopSnapshot {
+                                graph: before,
+                                selected: *selected,
+                                selected_many: selected_many.clone(),
+                            },
+                        );
+                        changed = true;
+                    }
                 }
                 *link = None;
             }
@@ -5276,6 +5623,7 @@ impl PaneViewer<'_> {
             *self.vop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
         }
         let mut changed = false;
+        let canvas_key = format!("main-{}", selected.map(|id| id.index()).unwrap_or(0));
 
         pane_toolbar(ui, |ui| {
             ui.label(
@@ -5359,15 +5707,25 @@ impl PaneViewer<'_> {
                 let mut add_kind: Option<vop::VopKind> = None;
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Graph");
+                    let selected_count = self
+                        .vop_selected_many
+                        .iter()
+                        .filter(|id| graph.node(**id).is_some())
+                        .count();
                     ui.label(
-                        RichText::new(format!("{} nodes", graph.nodes.len()))
-                            .font(theme::label_small())
-                            .color(theme::text_muted()),
+                        RichText::new(format!(
+                            "{} nodes · {} selected · snap {:.0}",
+                            graph.nodes.len(),
+                            selected_count,
+                            VOP_SNAP_STEP
+                        ))
+                        .font(theme::label_small())
+                        .color(theme::text_muted()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Fit").on_hover_text("Fit all nodes (F or Home)").clicked()
+                        if ui.button("Fit").on_hover_text("Fit all nodes (Home)").clicked()
                         {
-                            vop_set_fit(ui, "main");
+                            vop_set_fit(ui, &canvas_key);
                         }
                         egui::ComboBox::from_id_salt("vop-canvas-add")
                             .selected_text("+ Add node")
@@ -5396,12 +5754,26 @@ impl PaneViewer<'_> {
                 }
                 ui.label(
                     RichText::new(
-                        "Drag empty: pan · Shift+drag: box select · Wheel: zoom · F: fit · Right-click: add · Ctrl+C/V/D · Del",
+                        "Drag: move (snap 10, alignment guides) · Drag empty: pan · Shift+drag empty: add to selection · Wheel: zoom",
+                    )
+                    .font(theme::label_small())
+                    .color(theme::text_muted()),
+                );
+                ui.label(
+                    RichText::new(
+                        "F: frame selection · Home: fit all · Right-click: add · Ctrl+A all · Ctrl+C/V/D · Del · Ctrl+Z / Ctrl+Shift+Z: undo/redo",
                     )
                     .font(theme::label_small())
                     .color(theme::text_muted()),
                 );
                 if let Some(kind) = add_kind {
+                    vop_push_undo(
+                        self.vop_history,
+                        &canvas_key,
+                        &graph,
+                        *self.vop_selected,
+                        self.vop_selected_many,
+                    );
                     let id = graph.add(kind);
                     *self.vop_selected = id;
                     self.vop_selected_many.clear();
@@ -5418,8 +5790,9 @@ impl PaneViewer<'_> {
                     self.vop_link,
                     error_text.as_deref(),
                     error_node,
-                    "main",
+                    &canvas_key,
                     false,
+                    self.vop_history,
                 ) {
                     changed = true;
                 }
@@ -5436,6 +5809,10 @@ impl PaneViewer<'_> {
                     let sub_sel_key = egui::Id::new(("vop-sub-selected", sub_id));
                     let sub_many_key = egui::Id::new(("vop-sub-many", sub_id));
                     let sub_link_key = egui::Id::new(("vop-sub-link", sub_id));
+                    let sub_canvas_key = format!(
+                        "sub-{}-{sub_id}",
+                        selected.map(|id| id.index()).unwrap_or(0)
+                    );
                     let mut sub_selected = ui
                         .data(|data| data.get_temp::<u32>(sub_sel_key))
                         .unwrap_or(0);
@@ -5457,11 +5834,18 @@ impl PaneViewer<'_> {
                             .color(theme::text_muted()),
                         );
                         if ui.button("Fit").clicked() {
-                            vop_set_fit(ui, "sub");
+                            vop_set_fit(ui, &sub_canvas_key);
                         }
                     });
                     ui.horizontal(|ui| {
                         if ui.button("+ Sub Input").clicked() {
+                            vop_push_undo(
+                                self.vop_history,
+                                &sub_canvas_key,
+                                subnet,
+                                sub_selected,
+                                &sub_many,
+                            );
                             let id = subnet.add(vop::VopKind::SubInput);
                             let count = subnet
                                 .nodes
@@ -5476,6 +5860,13 @@ impl PaneViewer<'_> {
                             changed = true;
                         }
                         if ui.button("+ Sub Output").clicked() {
+                            vop_push_undo(
+                                self.vop_history,
+                                &sub_canvas_key,
+                                subnet,
+                                sub_selected,
+                                &sub_many,
+                            );
                             let id = subnet.add(vop::VopKind::SubOutput);
                             sub_selected = id;
                             sub_many = vec![id];
@@ -5495,22 +5886,33 @@ impl PaneViewer<'_> {
                         &mut sub_link,
                         None,
                         None,
-                        "sub",
+                        &sub_canvas_key,
                         true,
+                        self.vop_history,
                     ) {
                         changed = true;
                     }
                     ui.data_mut(|data| {
                         data.insert_temp(sub_sel_key, sub_selected);
-                        data.insert_temp(sub_many_key, sub_many);
+                        data.insert_temp(sub_many_key, sub_many.clone());
                         data.insert_temp(sub_link_key, sub_link);
                     });
                     egui::CollapsingHeader::new("Inner node parameters")
                         .id_salt(("vop-sub-props", sub_id))
                         .default_open(false)
                         .show(ui, |ui| {
+                            let before_inner: vop::Graph = (**subnet).clone();
                             let mut inner_selected = sub_selected;
                             if vop_properties_ui(ui, subnet, &mut inner_selected, None) {
+                                vop_record_undo(
+                                    self.vop_history,
+                                    &sub_canvas_key,
+                                    VopSnapshot {
+                                        graph: before_inner,
+                                        selected: sub_selected,
+                                        selected_many: sub_many.clone(),
+                                    },
+                                );
                                 sub_selected = inner_selected;
                                 ui.data_mut(|data| data.insert_temp(sub_sel_key, sub_selected));
                                 changed = true;
@@ -5691,6 +6093,15 @@ impl PaneViewer<'_> {
                             .color(theme::text_muted()),
                     );
                 }
+                if !wires.is_empty() || !values.is_empty() || remove.is_some() {
+                    vop_push_undo(
+                        self.vop_history,
+                        &canvas_key,
+                        &graph,
+                        *self.vop_selected,
+                        self.vop_selected_many,
+                    );
+                }
                 for (slot, source) in wires {
                     graph.connect(selected_id, slot, source);
                     changed = true;
@@ -5706,6 +6117,10 @@ impl PaneViewer<'_> {
                 if let Some(id) = remove {
                     graph.remove(id);
                     *self.vop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                    self.vop_selected_many.clear();
+                    if *self.vop_selected != 0 {
+                        self.vop_selected_many.push(*self.vop_selected);
+                    }
                     changed = true;
                 }
 
@@ -5723,8 +6138,17 @@ impl PaneViewer<'_> {
                             }
                         });
                     if let Some(kind) = add {
+                        vop_push_undo(
+                            self.vop_history,
+                            &canvas_key,
+                            &graph,
+                            *self.vop_selected,
+                            self.vop_selected_many,
+                        );
                         let id = graph.add(kind);
                         *self.vop_selected = id;
+                        self.vop_selected_many.clear();
+                        self.vop_selected_many.push(id);
                         changed = true;
                     }
                 });
@@ -5774,21 +6198,49 @@ impl PaneViewer<'_> {
                         }
                     });
                     if changed_name {
+                        vop_push_undo(
+                            self.vop_history,
+                            &canvas_key,
+                            &graph,
+                            *self.vop_selected,
+                            self.vop_selected_many,
+                        );
                         graph.outputs[index].name = name;
                         changed = true;
                     }
                     if picked != source {
+                        vop_push_undo(
+                            self.vop_history,
+                            &canvas_key,
+                            &graph,
+                            *self.vop_selected,
+                            self.vop_selected_many,
+                        );
                         graph.outputs[index].from = picked;
                         changed = true;
                     }
                 }
                 if let Some(index) = drop_output {
+                    vop_push_undo(
+                        self.vop_history,
+                        &canvas_key,
+                        &graph,
+                        *self.vop_selected,
+                        self.vop_selected_many,
+                    );
                     graph.outputs.remove(index);
                     changed = true;
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Add output").clicked() {
                         if let Some(last) = graph.nodes.last() {
+                            vop_push_undo(
+                                self.vop_history,
+                                &canvas_key,
+                                &graph,
+                                *self.vop_selected,
+                                self.vop_selected_many,
+                            );
                             graph.outputs.push(vop::VopOutput {
                                 name: "f@value".to_string(),
                                 from: last.id,
@@ -6344,6 +6796,7 @@ impl PaneViewer<'_> {
     /// a small render of a sphere shaded with the material.
     fn mat_network(&mut self, ui: &mut egui::Ui) {
         let selected = *self.selected;
+        let mat_canvas_key = format!("material-{}", selected.map(|id| id.index()).unwrap_or(0));
         let is_mat = selected
             .and_then(|id| self.graph.node(id))
             .is_some_and(|node| node.kind == NodeKind::MatNetwork);
@@ -6614,6 +7067,13 @@ impl PaneViewer<'_> {
                         let mut mat_many = ui
                             .data(|data| data.get_temp::<Vec<u32>>(mat_many_key))
                             .unwrap_or_default();
+                        ui.label(
+                            RichText::new(
+                                "Drag: move (snap 10, alignment guides) · Shift+drag empty: add to selection · F: frame · Ctrl+Z / Ctrl+Shift+Z: undo/redo",
+                            )
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                        );
                         if vop_canvas(
                             ui,
                             &mut vop_graph,
@@ -6622,8 +7082,9 @@ impl PaneViewer<'_> {
                             self.vop_link,
                             None,
                             None,
-                            "material",
+                            &mat_canvas_key,
                             false,
+                            self.vop_history,
                         ) {
                             store_vop_graph(&mut material_values, &vop_graph);
                         }
@@ -10181,5 +10642,464 @@ mod tests {
             assert!(world_per_pixel > 0.0);
         }
         assert!(axis_constraint(None, &viewport, rect, 0).is_none());
+    }
+
+    fn vop_test_node(id: u32, kind: vop::VopKind, pos: [f32; 2]) -> vop::VopNode {
+        vop::VopNode {
+            id,
+            kind: kind.name().to_string(),
+            inputs: vec![None; kind.input_names().len()],
+            values: kind.defaults(),
+            text: kind.default_text(),
+            pos,
+            name: String::new(),
+            subnet: None,
+        }
+    }
+
+    fn vop_test_graph(nodes: Vec<(u32, vop::VopKind, [f32; 2])>) -> vop::Graph {
+        vop::Graph {
+            nodes: nodes
+                .into_iter()
+                .map(|(id, kind, pos)| vop_test_node(id, kind, pos))
+                .collect(),
+            outputs: Vec::new(),
+        }
+    }
+
+    struct VopCanvasHarness {
+        ctx: egui::Context,
+        graph: vop::Graph,
+        selected: u32,
+        selected_many: Vec<u32>,
+        link: Option<(u32, usize)>,
+        histories: HashMap<String, VopHistory>,
+        canvas: &'static str,
+        time: f64,
+    }
+
+    impl VopCanvasHarness {
+        fn new(graph: vop::Graph) -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            ctx.set_pixels_per_point(1.0);
+            let canvas = "test";
+            ctx.data_mut(|data| {
+                data.insert_temp(vop_data_key(canvas, "fit"), false);
+                data.insert_temp(vop_data_key(canvas, "pan"), [0.0, 0.0]);
+                data.insert_temp(vop_data_key(canvas, "zoom"), 1.0);
+            });
+            let selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+            Self {
+                ctx,
+                graph,
+                selected,
+                selected_many: vec![selected],
+                link: None,
+                histories: HashMap::new(),
+                canvas,
+                time: 0.0,
+            }
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>) -> bool {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 600.0),
+                )),
+                time: Some(self.time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut changed = false;
+            let Self {
+                ctx,
+                graph,
+                selected,
+                selected_many,
+                link,
+                histories,
+                canvas,
+                ..
+            } = self;
+            let cook_error = graph.nodes.is_empty();
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 260.0),
+                    )),
+                    |ui| {
+                        // Like the real pane's error line above the canvas.
+                        if cook_error {
+                            ui.label("cook error");
+                        }
+                        changed = vop_canvas(
+                            ui,
+                            graph,
+                            selected,
+                            selected_many,
+                            link,
+                            None,
+                            None,
+                            canvas,
+                            false,
+                            histories,
+                        );
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            changed
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.run(Vec::new());
+            }
+        }
+
+        fn click(&mut self, pos: egui::Pos2, modifiers: egui::Modifiers) {
+            let mut events = Vec::new();
+            if modifiers != egui::Modifiers::NONE {
+                events.push(egui::Event::ModifiersChanged(modifiers));
+            }
+            events.push(egui::Event::PointerMoved(pos));
+            self.run(events);
+            for pressed in [true, false] {
+                self.run(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                }]);
+            }
+            self.run(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+            self.settle();
+        }
+
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, modifiers: egui::Modifiers) {
+            let mut events = Vec::new();
+            if modifiers != egui::Modifiers::NONE {
+                events.push(egui::Event::ModifiersChanged(modifiers));
+            }
+            events.push(egui::Event::PointerMoved(from));
+            events.push(egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            });
+            self.run(events);
+            let mid = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+            self.run(vec![egui::Event::PointerMoved(mid)]);
+            self.run(vec![egui::Event::PointerMoved(to)]);
+            self.run(vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            }]);
+            self.run(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+            self.settle();
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            // Real input sends ModifiersChanged before the key press.
+            if modifiers != egui::Modifiers::NONE {
+                self.run(vec![egui::Event::ModifiersChanged(modifiers)]);
+            }
+            self.run(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+            self.run(vec![
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]);
+            self.settle();
+        }
+
+        fn guides(&self) -> Option<VopGuides> {
+            self.ctx
+                .data(|data| data.get_temp::<VopGuides>(vop_data_key(self.canvas, "guides")))
+        }
+
+        fn zoom(&self) -> f32 {
+            self.ctx
+                .data(|data| data.get_temp::<f32>(vop_data_key(self.canvas, "zoom")))
+                .unwrap_or(1.0)
+        }
+
+        fn pan(&self) -> [f32; 2] {
+            self.ctx
+                .data(|data| data.get_temp::<[f32; 2]>(vop_data_key(self.canvas, "pan")))
+                .unwrap_or([0.0, 0.0])
+        }
+
+        fn fit(&self) -> bool {
+            self.ctx
+                .data(|data| data.get_temp::<bool>(vop_data_key(self.canvas, "fit")))
+                .unwrap_or(false)
+        }
+    }
+
+    #[test]
+    fn vop_move_snaps_to_grid_and_keeps_group_spacing() {
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [3.0, 4.0]),
+            (2, vop::VopKind::FloatParameter, [53.0, 24.0]),
+            (3, vop::VopKind::FloatParameter, [500.0, 500.0]),
+        ]);
+        let dragged = vec![(1, [3.0, 4.0]), (2, [53.0, 24.0])];
+        let result = vop_snapped_positions(&graph, &dragged, 1, [21.0, 18.0], 6.0);
+        assert_eq!(result.guides, VopGuides::default());
+        assert_eq!(result.positions, vec![(1, [20.0, 20.0]), (2, [70.0, 40.0])]);
+    }
+
+    #[test]
+    fn vop_move_magnets_to_alignment_guides() {
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [0.0, 0.0]),
+            (2, vop::VopKind::FloatParameter, [236.0, 300.0]),
+        ]);
+        let dragged = vec![(1, [0.0, 0.0])];
+        let result = vop_snapped_positions(&graph, &dragged, 1, [240.0, 0.0], 6.0);
+        assert_eq!(
+            result.positions[0].1,
+            [236.0, 0.0],
+            "the snapped left edge is pulled to node 2's left edge"
+        );
+        assert_eq!(result.guides.x, Some(236.0));
+        assert_eq!(result.guides.y, None);
+
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [0.0, 0.0]),
+            (2, vop::VopKind::FloatParameter, [300.0, 106.0]),
+        ]);
+        let result = vop_snapped_positions(&graph, &dragged, 1, [0.0, 110.0], 6.0);
+        assert_eq!(result.positions[0].1, [0.0, 106.0]);
+        assert_eq!(result.guides.y, Some(106.0));
+        assert_eq!(result.guides.x, None);
+    }
+
+    #[test]
+    fn vop_canvas_shortcuts_act_live_when_focused() {
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [40.0, 40.0]),
+            (2, vop::VopKind::FloatParameter, [300.0, 40.0]),
+            (3, vop::VopKind::FloatParameter, [500.0, 180.0]),
+        ]);
+        let mut h = VopCanvasHarness::new(graph);
+        h.settle();
+        h.click(egui::pos2(700.0, 230.0), egui::Modifiers::NONE);
+        assert!(
+            h.ctx.memory(|memory| memory.focused().is_some()),
+            "clicking the canvas gives it keyboard focus"
+        );
+
+        h.key(egui::Key::A, egui::Modifiers::CTRL);
+        assert_eq!(h.selected_many, vec![1, 2, 3]);
+
+        h.key(egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(h.graph.nodes.is_empty(), "Delete removes the selection");
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 3, "Ctrl+Z restores the deleted nodes");
+        assert_eq!(h.selected_many, vec![1, 2, 3]);
+        let redo_mods = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::CTRL
+        };
+        h.key(egui::Key::Z, redo_mods);
+        assert!(h.graph.nodes.is_empty(), "Ctrl+Shift+Z redoes Delete");
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 3);
+        h.key(egui::Key::Y, egui::Modifiers::CTRL);
+        assert!(h.graph.nodes.is_empty(), "Ctrl+Y redoes Delete");
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 3);
+
+        // Click node 1, copy, paste and duplicate it.
+        h.click(egui::pos2(115.0, 61.0), egui::Modifiers::NONE);
+        assert_eq!(h.selected_many, vec![1]);
+        h.key(egui::Key::C, egui::Modifiers::CTRL);
+        h.key(egui::Key::V, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 4, "Ctrl+V pastes a copy");
+        assert_eq!(h.selected_many, vec![4]);
+        assert_eq!(h.graph.node(4).expect("pasted node").pos, [68.0, 68.0]);
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 3, "Ctrl+Z removes the pasted copy");
+        assert_eq!(h.selected_many, vec![1]);
+        h.key(egui::Key::D, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 4, "Ctrl+D duplicates the selection");
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(h.graph.nodes.len(), 3);
+
+        // F frames the selected node; Home fits every node again.
+        h.click(egui::pos2(575.0, 201.0), egui::Modifiers::NONE);
+        assert_eq!(h.selected_many, vec![3]);
+        h.key(egui::Key::F, egui::Modifiers::NONE);
+        let zoom = h.zoom();
+        let pan = h.pan();
+        assert!(!h.fit());
+        let center = [
+            pan[0] + (500.0 + VOP_NODE_W * 0.5) * zoom,
+            pan[1] + (180.0 + vop_node_height(0) * 0.5) * zoom,
+        ];
+        assert!(
+            (center[0] - 400.0).abs() < 2.0 && (center[1] - 130.0).abs() < 2.0,
+            "F centres the selected node, got {center:?}"
+        );
+        h.key(egui::Key::Home, egui::Modifiers::NONE);
+        assert!(h.fit());
+        let zoom = h.zoom();
+        let pan = h.pan();
+        for info in &h.graph.nodes {
+            let left = pan[0] + info.pos[0] * zoom;
+            let top = pan[1] + info.pos[1] * zoom;
+            let right = left + VOP_NODE_W * zoom;
+            let bottom = top + vop_node_height(info.inputs.len()) * zoom;
+            assert!(
+                left >= 0.0 && top >= 0.0 && right <= 800.0 && bottom <= 260.0,
+                "Home fits node {} on the canvas",
+                info.id
+            );
+        }
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(
+            h.ctx.memory(|memory| memory.focused().is_none()),
+            "Escape releases the canvas keyboard focus"
+        );
+    }
+
+    #[test]
+    fn vop_command_shortcuts_read_modifiers_from_the_key_event() {
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [40.0, 40.0]),
+            (2, vop::VopKind::FloatParameter, [300.0, 40.0]),
+        ]);
+        let mut h = VopCanvasHarness::new(graph);
+        h.settle();
+        h.click(egui::pos2(700.0, 230.0), egui::Modifiers::NONE);
+
+        // The web backend can deliver key-down, key-up and the modifier
+        // release in one frame. The global modifiers are already clear when
+        // the canvas runs, so the shortcut must use the key event's own.
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let release = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        h.run(vec![
+            press(egui::Key::A, egui::Modifiers::CTRL),
+            release(egui::Key::A, egui::Modifiers::CTRL),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ]);
+        assert_eq!(h.selected_many, vec![1, 2], "Ctrl+A selects all");
+        h.key(egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(h.graph.nodes.is_empty());
+
+        h.run(vec![
+            press(egui::Key::Z, egui::Modifiers::CTRL),
+            release(egui::Key::Z, egui::Modifiers::CTRL),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ]);
+        assert_eq!(
+            h.graph.nodes.len(),
+            2,
+            "Ctrl+Z in a batched key frame restores the nodes"
+        );
+        assert_eq!(h.selected_many, vec![1, 2]);
+    }
+
+    #[test]
+    fn vop_canvas_drag_snaps_shows_guides_and_shift_marquee_adds() {
+        let graph = vop_test_graph(vec![
+            (1, vop::VopKind::FloatParameter, [100.0, 100.0]),
+            (2, vop::VopKind::FloatParameter, [116.0, 40.0]),
+            (3, vop::VopKind::FloatParameter, [500.0, 150.0]),
+        ]);
+        let mut h = VopCanvasHarness::new(graph);
+        h.settle();
+        h.click(egui::pos2(700.0, 230.0), egui::Modifiers::NONE);
+        let from = egui::pos2(175.0, 121.0);
+        // egui starts the drag when the pointer first crosses the drag
+        // threshold; the move is measured from the press origin.
+        let first = egui::pos2(175.0, 130.0);
+        let to = egui::pos2(198.0, 138.0);
+        h.run(vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        h.run(vec![egui::Event::PointerMoved(first)]);
+        h.run(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(
+            h.graph.node(1).expect("node 1").pos,
+            [116.0, 120.0],
+            "the move snaps to the 10 grid and node 2's left edge"
+        );
+        assert_eq!(
+            h.guides(),
+            Some(VopGuides {
+                x: Some(116.0),
+                y: None
+            })
+        );
+        h.run(vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        h.settle();
+        assert_eq!(h.graph.node(1).expect("node 1").pos, [116.0, 120.0]);
+        assert_eq!(h.guides(), None, "guides clear when the drag ends");
+        assert_eq!(h.selected_many, vec![1]);
+
+        h.drag(
+            egui::pos2(450.0, 100.0),
+            egui::pos2(720.0, 240.0),
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(h.selected, 1, "the existing primary stays primary");
+        assert_eq!(
+            h.selected_many,
+            vec![1, 3],
+            "Shift+drag adds the box hits to the selection"
+        );
+
+        h.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(
+            h.graph.node(1).expect("node 1").pos,
+            [100.0, 100.0],
+            "Ctrl+Z undoes the drag"
+        );
+        assert_eq!(h.selected_many, vec![1]);
     }
 }

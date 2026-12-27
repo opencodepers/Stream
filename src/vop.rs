@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -1958,6 +1959,9 @@ pub fn run(
             record_error(&error.message, error.node);
             error.message
         })?;
+    // wasm32-unknown-unknown has no clock for Instant; the browser report
+    // shows 0.00 ms instead of panicking.
+    #[cfg(not(target_arch = "wasm32"))]
     let start = Instant::now();
     let mode = match settings.class {
         Class::Point => RunMode::Points,
@@ -2011,7 +2015,10 @@ pub fn run(
             store.vectors.remove(bind_name);
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let milliseconds = start.elapsed().as_secs_f32() * 1000.0;
+    #[cfg(target_arch = "wasm32")]
+    let milliseconds = 0.0;
     let class = settings.class;
     let mut report = Report {
         class,

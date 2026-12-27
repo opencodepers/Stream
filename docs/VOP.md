@@ -127,7 +127,8 @@ a scene, cooks it with `hython` and checks every point position and `Cd`.
 
 Select a **VOP Network** node (or a **Material Network** with Material Type
 **VOP Network**). The network pane draws cards with input ports on the left and
-the output port on the right, and curved wires between them.
+the output port on the right, and curved wires between them. The Graph header
+shows the node count, selected count and snap step (`snap 10`).
 
 - Click a node to select it; Ctrl+click toggles nodes into the selection. Its
   parameters, including **Node name**, appear in the **VOP Node** section of the
@@ -136,13 +137,29 @@ the output port on the right, and curved wires between them.
   Click empty canvas or press Escape to cancel. Wires that would make a loop
   are refused.
 - Drag empty canvas to pan; use the mouse wheel to zoom around the pointer.
-  Press **Fit** (in the Graph header) or **F** / **Home** while hovering to fit
-  all nodes in view.
-- Hold Shift and drag on empty canvas to box-select. Dragging any selected card
-  moves every selected node together; positions save with the graph.
-- Ctrl+C copies selected nodes and the wires between them; Ctrl+V pastes with
-  an offset; Ctrl+D duplicates with a small offset. Delete or Backspace removes
-  all selected nodes and their wires.
+- Dragging a node moves the whole selection together. The dragged node snaps to
+  the 10-unit grid. When its left, centre or right edge (or top, middle or
+  bottom edge) comes within about 6 screen pixels of another node's edge, the
+  node pulls onto that line and an accent guide line shows the alignment. The
+  other selected nodes keep their offsets from the dragged node. Positions save
+  with the graph.
+- Hold Shift and drag on empty canvas to draw a marquee. Every node the box
+  touches is **added** to the current selection; the previous primary node
+  stays primary when it is still selected. Plain drag on empty canvas still
+  pans.
+- Click the canvas once and it takes keyboard focus, so these shortcuts keep
+  working while the pointer is elsewhere on the window: **Ctrl+A** selects all
+  nodes, **F** frames the selected nodes, **Home** or the **Fit** button fits
+  all nodes, **Ctrl+C** copies selected nodes and the wires between them,
+  **Ctrl+V** pastes with an offset, **Ctrl+D** duplicates with a small offset,
+  and **Delete** or **Backspace** removes all selected nodes and their wires.
+  Clicking another widget or pressing Escape releases the canvas focus.
+- **Ctrl+Z** undoes and **Ctrl+Shift+Z** or **Ctrl+Y** redoes the last canvas
+  edit: node moves, add, delete, paste, duplicate, wire connect, Sub Input /
+  Sub Output, and edits made in the Graph pane's node, wire and output controls.
+  Each VOP canvas keeps up to 64 steps. Undo restores the graph and the
+  selection; a new or loaded scene clears the history. Subnetwork inner graphs
+  and the Material Network VOP canvas have their own history.
 - **+ Add node** opens a list of every top-level kind. Right-click the canvas
   opens the same list at the pointer. Select a Subnetwork to edit its inner
   graph below the main canvas; use **+ Sub Input**, **+ Sub Output** or
@@ -156,6 +173,9 @@ the output port on the right, and curved wires between them.
 
 The documentation scene in `docs/shots/vop-canvas/scene.json` uses the Grid to
 show Texture, Geometry Query, Volume Sample and a selected Subnetwork together.
+The shots `docs/shots/vop-canvas/1440x900.png` and `1280x800.png` show the
+canvas with nodes 4, 5 and 6 selected and the Graph header showing the
+selection count and snap step.
 
 On a Material Network, choose Material Type **VOP Network** and give it the
 same kind of graph. Output targets `Cd` and `rough` set the surface colour and
@@ -164,8 +184,10 @@ roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 ## Known gaps
 
 - The node set is a useful subset (33 kinds including Output). There are no
-  light or shading VOPs, node groups or notes. There is no snap or undo inside
-  the canvas beyond the normal scene undo.
+  light or shading VOPs, node groups or notes. Canvas edits have their own
+  undo history; changes made outside the VOP pane (for example HScript or a
+  Python panel editing the node parameters) still undo through the scene
+  history, not the canvas history.
 - Volume Sample has no volume payload to read: it samples a built-in procedural
   sphere field by name (radius 1), not a VDB or SOP volume.
 - Texture reads PNG/PPM files with repeat wrapping; no EXR, HDR, atlas or

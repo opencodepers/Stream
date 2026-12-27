@@ -541,6 +541,8 @@ pub struct App {
     vop_selected_many: Vec<u32>,
     /// The VOP output port a wire is being dragged from, if any.
     vop_link: Option<(u32, usize)>,
+    /// Undo and redo history for each VOP canvas, cleared with the scene.
+    vop_history: std::collections::HashMap<String, crate::panes::VopHistory>,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
     /// Open the Help/About popup for its offscreen shot.
@@ -797,6 +799,7 @@ impl App {
             vop_selected: 0,
             vop_selected_many: Vec::new(),
             vop_link: None,
+            vop_history: std::collections::HashMap::new(),
             docs_shot: false,
             about_shot: false,
             startup_warnings: Vec::new(),
@@ -1318,6 +1321,7 @@ impl App {
                 self.playing = false;
                 self.undo.clear();
                 self.redo.clear();
+                self.vop_history.clear();
                 self.hint = "Empty network · press Tab to add a SOP".to_string();
                 self.notify(ctx, "Started an empty scene");
                 mutated = true;
@@ -2983,6 +2987,7 @@ impl App {
         self.graph.active_camera = None;
         self.undo.clear();
         self.redo.clear();
+        self.vop_history.clear();
         self.graph.set_frame(self.timeline.frame);
         self.hint = "Open network · select an operator to edit".to_string();
         self.reframe();
@@ -4428,6 +4433,7 @@ impl App {
             vop_selected: &mut self.vop_selected,
             vop_selected_many: &mut self.vop_selected_many,
             vop_link: &mut self.vop_link,
+            vop_history: &mut self.vop_history,
             chop_selected: 0,
             lop_selected: 0,
             lop_prim: 0,
@@ -5541,7 +5547,7 @@ impl App {
                     vec![Some(2)],
                     vec![],
                     vec![],
-                    [340.0, 58.0],
+                    [340.0, 60.0],
                     "Ripple",
                 );
                 sub.subnet = Some(Box::new(inner));
@@ -5573,7 +5579,7 @@ impl App {
                             vec![],
                             vec![0.0],
                             vec!["P"],
-                            [0.0, 168.0],
+                            [0.0, 170.0],
                             "Surface P",
                         ),
                         make(
@@ -5592,7 +5598,7 @@ impl App {
                             vec![Some(3)],
                             vec![],
                             vec!["density"],
-                            [340.0, 204.0],
+                            [340.0, 200.0],
                             "Volume",
                         ),
                         make(
@@ -5601,7 +5607,7 @@ impl App {
                             vec![Some(2), Some(5)],
                             vec![],
                             vec![],
-                            [540.0, 68.0],
+                            [540.0, 70.0],
                             "Mix Glow",
                         ),
                         make(
@@ -5610,7 +5616,7 @@ impl App {
                             vec![Some(7)],
                             vec![],
                             vec!["Cd"],
-                            [730.0, 68.0],
+                            [730.0, 70.0],
                             "Colour",
                         ),
                         make(
@@ -5619,7 +5625,7 @@ impl App {
                             vec![Some(6), Some(4)],
                             vec![],
                             vec![],
-                            [540.0, 204.0],
+                            [540.0, 200.0],
                             "Density x",
                         ),
                         make(
@@ -5628,7 +5634,7 @@ impl App {
                             vec![Some(9)],
                             vec![],
                             vec!["density"],
-                            [730.0, 204.0],
+                            [730.0, 200.0],
                             "Density Out",
                         ),
                     ],
@@ -5639,7 +5645,7 @@ impl App {
                 app.graph.set_display(Some(kernel));
                 app.selected = Some(kernel);
                 app.vop_selected = 5;
-                app.vop_selected_many = vec![4, 5];
+                app.vop_selected_many = vec![4, 5, 6];
                 Some(Pane::VopNetwork)
             }
             "vex-chops" => {
@@ -6633,6 +6639,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) vop_selected_many: &'a mut Vec<u32>,
     /// The VOP output port a wire is being dragged from, if any.
     pub(crate) vop_link: &'a mut Option<(u32, usize)>,
+    /// Undo and redo history for each VOP canvas.
+    pub(crate) vop_history: &'a mut std::collections::HashMap<String, crate::panes::VopHistory>,
     /// The CHOP node the CHOP Network pane has selected.
     pub(crate) chop_selected: u32,
     /// The LOP node the LOP Network pane has selected.
