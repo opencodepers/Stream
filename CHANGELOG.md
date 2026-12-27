@@ -1,6 +1,72 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-27
+
+Stream 0.7.0 adds Python panels, a compiled VEX engine, a full VOP node canvas with editing finish, HScript and the OpenCodePers UI kit.
+
+### Python panels
+
+- **Panel API:** `stream.panels.register(name, title, build_fn)` turns a Python
+  script into a dockable UI panel. Stream scans `panels/`, `python_panels/` and
+  `.stream/panels/` next to the executable and in the working folder,
+  `~/.stream/panels/`, and every `--python-panel-dir` folder on load.
+- **Widgets and state:** `row`, `column`, `label`, `button`, `slider`,
+  `float_field`, `int_field`, `text_field`, `dropdown`, `toggle`, `separator`,
+  `tree` and `log` return handles whose values persist in the panel's state
+  across rebuilds. Callbacks take zero arguments, the value, or the value and
+  context.
+- **Scene context:** `build_fn(ctx)` gets the current node, selected nodes,
+  scene path, frame and all nodes; helpers set a node parameter, select nodes
+  and write a status bar message.
+- **Errors and layout:** A failing script shows an error pane with the Python
+  traceback and never stops the app or other panels. Loaded panels appear in a
+  **Python panels** group in the pane **+** menu. The panel type name
+  `python:<name>` is stored in the scene `layout`, so open panel tabs reopen on
+  load.
+- **Examples, CLI and docs:** `examples/python_panels/resolution.py` sets the
+  resolution on the selected operator and `scene_tree.py` lists scene nodes in a
+  tree and selects on click. `stream panels list` prints loaded panels and
+  `stream panels check <file>` checks one script without opening the app. See
+  `docs/PANELS.md`, `docs/PYTHON.md`, `docs/PARITY.md` and
+  `docs/shots/python-panels/`.
+
+### Compiled VEX (VCC)
+
+- **Bytecode compiler and register VM:** Every parsed VEX snippet now also
+  compiles once to linear register bytecode in `src/vex/vm.rs`, covering types,
+  structs, control flow, functions and defaults, strings and dictionaries,
+  built-ins, attribute reads and writes, and geometry queries and creation. A
+  small register machine runs it with the same results, errors, error elements
+  and compile-error lines as the interpreter. The interpreter remains the
+  default.
+- **Engine switch:** Set `STREAM_VEX_BYTECODE=1` (or `STREAM_VEX_VM=1`) or pass
+  `--vex-vm` to run the compiled path in Attribute Wrangle, CVEX, Fur CVEX, VOP
+  Network, VEX Generator/Filter, VEX Surface/Displacement, VEX Light/Shadow and
+  the shared VOP/POP/DOP wrangle paths. VEX CHOP stays interpreter-only. The
+  Parameters pane shows the active **VEX engine** for VEX nodes.
+- **Inspect and measure:** `stream --vex-compile <snippet|file|->` prints the
+  disassembly. `stream --vex-compare` runs a 4,096-point loop with a `point()`
+  geometry query on both engines and reports the times and output check.
+- **Parity tests and docs:** Every `tests/vex/*.vex` snippet runs through both
+  engines and compares the full geometry; new tests cover the error matrix,
+  CVEX, Fur CVEX, VEX Surface/Displacement, VEX Light/Shadow, VEX
+  Generator/Filter COPs, geometry creation, disassembly and the engine switch.
+  See `docs/VCC.md`, `docs/VEX.md`, `docs/PARITY.md` and
+  `docs/shots/vcc-1440x900.png`, `docs/shots/vcc-1280x800.png`.
+
+### VOP graphs
+
+- **VOP Network compiler:** VOP networks now compile to VEX source in dependency order and run through the shared VEX engine. The library has 33 node kinds: Constant, Parameter (float, vector, int), Add, Subtract, Multiply, Divide, Dot Product, Cross Product, Normalize, Length, Sin, Cos, Power, Clamp, Mix, Compare, If/Choose, Bind and Bind Export, Global (`P`, `N`, `uv`, `Time`), Noise, Ramp, Switch, Output, Texture, Geometry Query, Volume Sample, Subnetwork, Sub Input and Sub Output. A cycle, an unwired Output, a missing inner Sub Output or a missing node is a clear error on the node, not a crash.
+- **Texture, query, volume and subnetwork nodes:** Texture samples PNG/PPM files by UV through the shared VEX `texture()` builtin. Geometry Query reads point count, primitive count, nearest point, neighbour count or a point attribute. Volume Sample reads a named procedural sphere field (`density`, `temperature`, `mask`) through `volumesample()`. Subnetwork holds an inner VOP graph, passes its `in A` / `in B` ports through Sub Input nodes and returns the Sub Output value; it compiles inline with an `s{id}_` local prefix.
+- **Geometry and materials:** The same VOP graph runs in a VOP Network SOP over points or primitives, and as the new **VOP Network** Material Type on a Material Network, where Output targets `Cd` and `rough` set the surface colour and roughness.
+- **VOP editor:** The VOP pane draws node cards with typed ports and curved wires. Click an output port then an input port to wire, click empty canvas or press Escape to cancel, and drag cards to arrange them. The canvas pans by dragging empty space, zooms with the wheel, fits all nodes with **Fit** or **F** / **Home**, box-selects with Shift+drag and moves the selection together. Ctrl+C/V/D copy, paste and duplicate selected nodes with their internal wires, and Delete/Backspace removes them and their wires. **+ Add node** or a right-click menu lists every node kind. Each card shows its name, kind and first text field. Canvas editing now has undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides and Shift+drag marquee add to selection, with live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
+- **Errors and Properties:** Selecting a node shows its parameters, including its Node name, in the Properties pane as **VOP Node**. A compile error shows in the message line, as a red outline and `!` marker with a hover tooltip, and as an error on the node. Selecting a Subnetwork shows its inner graph and ports below the canvas.
+- **Save and load:** VOP graphs, node names, inner Subnetwork graphs and node positions save and load inside scene files like other nodes. See `docs/VOP.md` and `docs/shots/vop-canvas/`.
+
+### HScript
+
+- **Engine and CLI:** `src/hscript.rs` runs Houdini's text command language from the command line with `stream hscript -c` or a script file, and from the in-app **Console** pane. It handles `opset` re-cook, variables, expressions, `if`/`foreach`, `exread` and `source`, with line-numbered errors. The engine has no desktop-only dependencies, so it is in the browser build too.
+- **Console pane:** The Console pane shows the current operator and frame, a scrollable transcript and a one-line input with history on Up/Down. State persists between lines, `frame`/`faketime` move the timeline, `opset` writes the parameter, re-cooks and marks the scene changed for undo, and errors show in red with line numbers. The pane type saves in layouts as `Console`. See `examples/hscript/demo.hscript`, `docs/HSCRIPT.md` and `docs/shots/hscript/`.
 
 ### Design system
 
@@ -12,7 +78,8 @@
   fields), replacing Stream's duplicated widget code. Chips, overlines,
   dividers, floating menu frames, transport icons and node/status colours stay
   in `src/theme.rs` where the kit has no equivalent. `src/ember_tokens.rs` is
-  removed; `docs/ember/` remains for reference.
+  removed; `docs/ember/` remains for reference. Canvas screenshots are in
+  `docs/shots/ds-wiring/`.
 
 ## [0.6.1] - 2026-12-26
 
