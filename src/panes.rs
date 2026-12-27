@@ -2573,8 +2573,8 @@ impl PaneViewer<'_> {
                 NodeKind::CopNetwork => Some(&[0, 1, 2]),
                 NodeKind::MatNetwork => Some(&[0]),
                 NodeKind::TopNetwork => Some(&[0, 2]),
-                NodeKind::Light => Some(&[0, 1, 2, 8, 9, 10, 11]),
-                NodeKind::ObjLight => Some(&[1, 6, 8, 10, 15, 16, 17, 18, 19, 20, 21]),
+                NodeKind::Light => Some(&[0, 1, 2, 18, 19, 20, 21]),
+                NodeKind::ObjLight => Some(&[1, 6, 7, 8, 15, 16, 17, 18, 21, 22, 23, 24, 25]),
                 _ => None,
             }
         }
@@ -2701,6 +2701,80 @@ impl PaneViewer<'_> {
                         } else {
                             nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
                         };
+
+                        if matches!(kind, NodeKind::Light | NodeKind::ObjLight) {
+                            use crate::nodes::Value;
+                            let map_index = if kind == NodeKind::Light {
+                                crate::nodes::LIGHT_P_ENV_MAP
+                            } else {
+                                crate::nodes::OBJ_LIGHT_P_ENV_MAP
+                            };
+                            let map_ref = match params.0.get(map_index) {
+                                Some(Value::Text(text)) => text.clone(),
+                                _ => String::new(),
+                            };
+                            ui.horizontal(|ui| {
+                                if ui.add(Button::subtle("Load map…")).clicked() {
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        crate::web::pick_env_map_file();
+                                        self.feedback =
+                                            Some("Choose an .hdr or .exr environment map".to_string());
+                                    }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        self.open_env_map_prompt = true;
+                                    }
+                                }
+                                if !map_ref.trim().is_empty()
+                                    && ui.add(Button::subtle("Clear")).clicked()
+                                {
+                                    params.0[map_index] = Value::Text(String::new());
+                                    changed = true;
+                                }
+                            });
+                            if map_ref.trim().is_empty() {
+                                ui.label(
+                                    RichText::new("No map: Color and Intensity stay the fallback fill.")
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            } else {
+                                let values = crate::nodes::Values(params.0.clone());
+                                let light = if kind == NodeKind::Light {
+                                    crate::nodes::light_data(&values)
+                                } else {
+                                    crate::nodes::obj_light_data(&values)
+                                };
+                                match crate::envmap::resolve(&light) {
+                                    Ok(env) => {
+                                        let avg = (env.average.x + env.average.y + env.average.z) / 3.0;
+                                        let peak = (env.map.brightest * env.scale).max_element();
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}×{} · average {:.2} · peak {:.2} · sun ({:.2}, {:.2}, {:.2})",
+                                                env.map.width,
+                                                env.map.height,
+                                                avg,
+                                                peak,
+                                                env.sun_direction.x,
+                                                env.sun_direction.y,
+                                                env.sun_direction.z,
+                                            ))
+                                            .font(theme::micro())
+                                            .color(theme::text_muted()),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        ui.label(
+                                            RichText::new(error)
+                                                .font(theme::body_small())
+                                                .color(theme::down()),
+                                        );
+                                    }
+                                }
+                            }
+                        }
 
                         let exported: Vec<crate::chop::ExportTarget> =
                             crate::chop::export_targets()

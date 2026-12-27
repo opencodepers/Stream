@@ -411,11 +411,11 @@ PNG, with five AOV buffers in memory (`src/render.rs`, `src/headless.rs`).
 | husk standalone renderer | Command-line USD render | `--render` on a Stream scene | Missing | L |
 | Render farm | HQueue and PDG | None | Missing | XL |
 | Background renders | Render gallery | None | Missing | M |
-| HDR environment light | Dome light with HDR | Constant sky only | Missing | M |
+| HDR environment light | Dome light with `.hdr`/`.exr` equirectangular maps and luminance importance sampling | Equirectangular Radiance `.hdr` and OpenEXR `.exr` (uncompressed, RLE, ZIPS, ZIP float RGB) loading in pure Rust for desktop and wasm; Light/ObjLight `Env map`, `Env intensity`, `Env rotation`, `Env tint`; 2D luminance CDF with solid-angle row weights; CPU path tracer environment NEE + diffuse BSDF MIS; simple sky/sun shading in the wgpu viewport, material preview and direct renderer; file picker with inline browser references; clear errors and Color/Intensity fallback (`src/envmap.rs`, `src/render.rs`, `tests/env_light.rs`, `docs/LIGHTS.md`, `docs/shots/env-light/`) | Done | - |
 | Physical camera | Exposure, ISO, shutter | FOV and look-at only | Missing | M |
 | Light types and intensity units | Point, spot, distant, area and ambient lights with physical units | Point, Spot (cone angle, penumbra, falloff), Distant, Area (Rect/Disk with width/height), Ambient and constant Environment; intensity units Intensity, Watts and Lumens (`683 lm = 1 W`); CPU renderer, path tracer, material preview and wgpu viewport agree (`tests/lights.rs`, `docs/LIGHTS.md`) | Done | - |
 | Light linking | Per-light light linker collections | Include/Exclude node patterns (`*`, `?`, title or `/obj/title` path; exclude wins) baked as `light_link_mask` per source object and respected by direct renderer, path tracer, VEX material preview and viewport (`tests/lights.rs`, `src/graph.rs`, `docs/LIGHTS.md`) | Done | - |
-| Light sampling | Importance sampling | Per-light sampling | Missing | M |
+| Light sampling | Importance sampling | Per-light area/disk/rect sampling; environment maps use a 2D luminance importance table with MIS against diffuse BSDF sampling in the path tracer; no general light-tree or specular MIS | Partial | M |
 | Volumetrics | Volumes in render | None | Missing | XL |
 | Displacement | Render-time displacement | None | Missing | L |
 | Render instancing | Packed and native instances | Point instancer export only | Missing | M |

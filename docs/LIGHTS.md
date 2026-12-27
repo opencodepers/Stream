@@ -14,7 +14,7 @@ in scene order light a frame.
 | `Distant` | Directional light, no distance falloff | Color, Intensity, Intensity units |
 | `Area` | Rectangular or disk emitter with `Area width` and `Area height` | Area shape, Area width, Area height |
 | `Ambient` | Constant ambient fill | Color, Intensity, Intensity units |
-| `Environment` | Constant two-colour sky/ground fill | Color, Intensity, Intensity units |
+| `Environment` | HDR map lighting with importance sampling, or constant two-colour sky/ground fill when no valid map is set | Color, Intensity, Intensity units, Env map, Env intensity, Env rotation, Env tint |
 
 Light units and types save in the node parameter array, so scene JSON written
 before these fields existed still loads. Missing trailing parameters take
@@ -88,6 +88,50 @@ same in its lit preview, and the wgpu Scene View passes the mask as a vertex
 attribute and skips unlinked lights per fragment. Lights without any linking
 patterns keep lighting every object exactly as before.
 
+## HDR environment maps
+
+Set **Type** to `Environment` and fill **Env map** with an equirectangular
+`.hdr` (Radiance RGBE) or `.exr` (uncompressed, RLE, ZIPS or ZIP float RGB)
+file. **Load map…** asks for a path on desktop and opens the file picker in the
+browser build, where the chosen file is stored as an inline base64 reference.
+**Clear** removes the map and returns to the Color/Intensity environment fill.
+The four parameters are appended after Include/Exclude on both Light and Light
+Object nodes, so old scenes and the light linker keep working:
+
+| Parameter | Meaning |
+| --- | --- |
+| `Env map` | File path or inline browser data reference; empty means no map |
+| `Env intensity` | Multiplier on map radiance (default `1.0`) |
+| `Env rotation` | Heading around +Y in degrees, -360 to 360 (default `0`) |
+| `Env tint` | Colour multiplier on map radiance (default white) |
+
+**Importance sampling and MIS:** on load Stream builds a luminance importance
+table from the map: the marginal row CDF weights each latitude row by
+`luminance * cos(latitude)` (solid angle), and each row stores its own column
+CDF. The CPU path tracer samples environment directions from that 2D CDF for
+next-event estimation, evaluates the map radiance at the sampled direction and
+uses the balance heuristic to combine it with diffuse BSDF sampling. Escaped
+primary and secondary rays show the map radiance instead of the sky gradient.
+Only the first Environment light with a valid map is importance sampled.
+
+**Viewport and preview:** the wgpu Scene View, the material preview and the
+direct CPU renderer use a simple sky/sun shading from the map. The average map
+radiance lights the sky term and the brightest texel gives the sun direction
+and hue; its magnitude is calibrated from the average sky level so a very
+bright HDR sun does not blow out the preview. Rotating the light rotates the
+preview sun and the path-traced map together.
+
+**Fallback and errors:** a missing, unreadable, unsupported or malformed map
+shows a clear error under the Env map field. The light keeps its Color and
+Intensity constant two-colour fallback in every renderer, and headless
+`stream render` prints a warning before rendering.
+
+![Environment light parameters and sky/sun viewport shading, 1440x900](shots/env-light/env-light-1440x900.png)
+
+![Environment light parameters and sky/sun viewport shading, 1280x800](shots/env-light/env-light-1280x800.png)
+
+![Path-traced environment-lit sphere and floor](shots/env-light/render.png)
+
 ## Scene JSON, CLI and MCP
 
 - **Scene JSON:** Light and Light Object nodes store the new fields as their
@@ -95,7 +139,7 @@ patterns keep lighting every object exactly as before.
 - **CLI list and edit:**
   `stream lights scene.json` lists each light.
   `stream lights scene.json --node key --include "ball_*,floor" --exclude ball_right --shape Disk --units Watts --intensity 0.12 --width 3 --height 2 --penumbra 0.45 --falloff 1.6 --save`
-  edits one light and writes the scene.
+  edits one light and writes the scene. `--env-map sky.hdr --env-intensity 1.5 --env-rotation 45 --env-tint 1,0.9,0.8` edits the environment map fields.
 - **CLI parm:** `stream parm scene.json --node key --set "Intensity units=Watts" --save`
   accepts choice labels (`Watts`, `Disk`, `Spot`, ...) as well as indexes.
 - **MCP:** `stream_light_link` sets `include` and/or `exclude` on a Light or
@@ -105,25 +149,29 @@ patterns keep lighting every object exactly as before.
 ## Where it shows up
 
 - **Parameters pane:** Light nodes expose Type, Area width/height, Intensity
-  units, Area shape, Penumbra, Falloff, Include and Exclude. Light Object nodes
-  expose the same under their OBJ parameters.
+  units, Area shape, Penumbra, Falloff, Include and Exclude, plus Env map,
+  Env intensity, Env rotation and Env tint for Environment lights. Light Object
+  nodes expose the same under their OBJ parameters.
 - **Scene View and Render pane:** the wgpu viewport and the VEX overlay / CPU
   renderer both use units, area shape/size, spot penumbra/falloff and linking.
-- **Screenshots:** the docs shot selects a disk area light with Watts units,
-  penumbra, falloff and a pattern linker while a linked spot lights the other
-  ball.
-
-![Light types and light linking, 1440x900](shots/lights/lights-1440x900.png)
-
-![Light types and light linking, 1280x800](shots/lights/lights-1280x800.png)
+- **Screenshots:** `docs/shots/env-light/` shows the selected Environment
+  light with its map path, intensity, rotation, tint and fallback color, the
+  sky/sun viewport shading, and the path-traced still. `docs/shots/lights/`
+  keeps the area/spot light linking shot.
 
 ## Limits
 
 - Four lights per frame, in scene order.
 - Include/Exclude match source node names and paths, not material or group
   membership.
-- Environment lights are constant-colour; HDR environment maps and importance
-  sampling are still missing (see `docs/PARITY.md`).
+- Only the first Environment light with a valid map is importance sampled.
+- The OpenEXR reader accepts uncompressed, RLE, ZIPS and ZIP float RGB files;
+  PIZ, PXR24, B44 and DWA compression return an unsupported-compression error.
+  EXR maps are read only (the writer stays in `src/exr.rs`).
+- The viewport and preview use a simple sky/sun approximation from the average
+  and brightest texel, not a full environment-map convolution or shadows.
+- Environment maps are read from disk on desktop and from an inline base64
+  reference in the browser build; the browser cannot read arbitrary paths.
 
 ## Proofs
 
@@ -135,3 +183,11 @@ renderer and path tracer, two linked lights, legacy scene defaults, the CLI
 tools. Unit tests in `src/light.rs` check the area samplers, unit scales, spot
 falloff/penumbra and pattern matching; `src/graph.rs` checks the baked
 `light_link_mask` column and live updates when a pattern changes.
+`src/envmap.rs` tests the HDR and EXR round trips, the importance table (bright
+half samples and energy), rotation/tint/intensity, inline base64 references and
+missing/broken-file errors. `render::environment_map_path_trace_matches_the_analytic_plane_and_bright_side`
+renders a sphere on a plane under a temp `.hdr` and checks the plane radiance
+against the analytic value (2.0 within tolerance), the brighter side on the
+sphere, and the Color/Intensity fallback after the map is removed.
+`tests/env_light.rs` checks the CLI parameter round trip, a path-traced `.hdr`
+render, and the warnings for missing and broken maps.

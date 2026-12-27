@@ -452,6 +452,7 @@ enum PromptMode {
     ExportUsd,
     SaveAsset,
     LoadAsset,
+    EnvMap,
     Render,
 }
 
@@ -465,6 +466,7 @@ impl PromptMode {
             PromptMode::ExportUsd => "Export USD stage",
             PromptMode::SaveAsset => "Save HDA asset",
             PromptMode::LoadAsset => "Load HDA asset",
+            PromptMode::EnvMap => "Load environment map",
             PromptMode::Render => "Render still",
         }
     }
@@ -475,6 +477,7 @@ impl PromptMode {
             PromptMode::ExportUsd => "export.usda",
             PromptMode::Import => "model.glb",
             PromptMode::SaveAsset | PromptMode::LoadAsset => "asset.streamhda",
+            PromptMode::EnvMap => "environment.hdr",
             PromptMode::Render => "render.png",
             _ => "scene.json",
         }
@@ -490,6 +493,7 @@ impl PromptMode {
             PromptMode::SaveAsset | PromptMode::LoadAsset => {
                 "asset.streamhda · Subnet plus promoted parameter interface"
             }
+            PromptMode::EnvMap => "environment.hdr or environment.exr · equirectangular HDR map",
             PromptMode::Render => {
                 "render.png · 800×450 PNG with AOVs, path tracing and an optional _texture.png"
             }
@@ -506,6 +510,7 @@ impl PromptMode {
             PromptMode::ExportUsd => "Export",
             PromptMode::SaveAsset => "Save asset",
             PromptMode::LoadAsset => "Load asset",
+            PromptMode::EnvMap => "Load map",
             PromptMode::Render => "Render",
         }
     }
@@ -3107,6 +3112,43 @@ impl App {
         }
     }
 
+    /// Validate an environment map reference and store it on the selected
+    /// Light or Light Object. A bad map leaves the existing fallback intact.
+    fn apply_env_map_to_selected(&mut self, reference: &str) -> Result<String, String> {
+        let id = self
+            .selected
+            .filter(|id| {
+                self.graph
+                    .node(*id)
+                    .is_some_and(|node| matches!(node.kind, NodeKind::Light | NodeKind::ObjLight))
+            })
+            .ok_or_else(|| "Select a Light or Light Object first".to_string())?;
+        let kind = self.graph.node(id).ok_or("light vanished")?.kind;
+        let test_light = nodes::LightData {
+            kind: 5,
+            env_map: reference.to_string(),
+            ..nodes::LightData::default()
+        };
+        let env = crate::envmap::resolve(&test_light)?;
+        let index = if kind == NodeKind::Light {
+            nodes::LIGHT_P_ENV_MAP
+        } else {
+            nodes::OBJ_LIGHT_P_ENV_MAP
+        };
+        let node = self.graph.node_mut(id).ok_or("light vanished")?;
+        if let Some(slot) = node.params.0.get_mut(index) {
+            *slot = nodes::Value::Text(reference.to_string());
+        } else {
+            return Err("the light has no environment map parameter".to_string());
+        }
+        self.graph.touch(id);
+        self.undo_baseline = None;
+        Ok(format!(
+            "Loaded {}×{} environment map",
+            env.map.width, env.map.height
+        ))
+    }
+
     fn apply_scene_text(
         &mut self,
         ctx: &egui::Context,
@@ -3374,6 +3416,13 @@ impl App {
                     self.prompt.error = Some(error);
                 }
             }
+            PromptMode::EnvMap => match self.apply_env_map_to_selected(&path) {
+                Ok(summary) => {
+                    self.prompt.open = false;
+                    self.notify(ctx, summary);
+                }
+                Err(error) => self.prompt.error = Some(error),
+            },
             PromptMode::Render => {
                 let Some(geometry) = self.active_graph_mut().evaluate() else {
                     self.prompt.error =
@@ -4540,12 +4589,21 @@ impl eframe::App for App {
         {
             let ctx = ui.ctx().clone();
             for (kind, name, text) in crate::web::take_picked() {
-                let result = match kind {
-                    crate::web::PickedFile::Asset => self.apply_asset_text(&ctx, &name, &text),
-                    crate::web::PickedFile::Scene => self.apply_scene_text(&ctx, &name, &text),
-                };
-                if let Err(error) = result {
-                    self.notify(&ctx, format!("Could not open {name}: {error}"));
+                match kind {
+                    crate::web::PickedFile::Asset => {
+                        if let Err(error) = self.apply_asset_text(&ctx, &name, &text) {
+                            self.notify(&ctx, format!("Could not open {name}: {error}"));
+                        }
+                    }
+                    crate::web::PickedFile::Scene => {
+                        if let Err(error) = self.apply_scene_text(&ctx, &name, &text) {
+                            self.notify(&ctx, format!("Could not open {name}: {error}"));
+                        }
+                    }
+                    crate::web::PickedFile::EnvMap => match self.apply_env_map_to_selected(&text) {
+                        Ok(summary) => self.notify(&ctx, summary),
+                        Err(error) => self.notify(&ctx, format!("Could not load {name}: {error}")),
+                    },
                 }
             }
         }
@@ -4610,6 +4668,7 @@ impl App {
             top_workers: 4,
             render_pane: &mut self.render_pane,
             console: &mut self.console,
+            open_env_map_prompt: false,
         }
     }
 
@@ -4789,6 +4848,7 @@ impl App {
                 | "render-output"
                 | "camera-effects"
                 | "lights"
+                | "env-light"
         ) {
             return None;
         }
@@ -6777,6 +6837,91 @@ impl App {
                 app.selected = Some(area);
                 None
             }
+            "env-light" => {
+                // A sunset equirectangular HDR map lights a white ball on a
+                // grey floor. The selected Environment light shows the map
+                // path, intensity, rotation, tint and the fallback color.
+                let floor = docs_add(&mut app.graph, "floor", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    floor,
+                    0,
+                    Value::Vec3(glam::Vec3::new(24.0, 0.0, 24.0)),
+                );
+                docs_set(&mut app.graph, floor, 1, Value::Int(48));
+                let floor_color =
+                    docs_add(&mut app.graph, "floor_color", NodeKind::Color, [210.0, 0.0]);
+                for index in [0, 1] {
+                    docs_set(
+                        &mut app.graph,
+                        floor_color,
+                        index,
+                        Value::Color(glam::Vec3::new(0.34, 0.36, 0.40)),
+                    );
+                }
+                docs_set(&mut app.graph, floor_color, 2, Value::Enum(1));
+                docs_set(&mut app.graph, floor_color, 3, Value::Enum(1));
+                docs_connect(&mut app.graph, floor, floor_color);
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 140.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.9));
+                let ball_move = docs_add(
+                    &mut app.graph,
+                    "ball_move",
+                    NodeKind::Transform,
+                    [190.0, 140.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    ball_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.9, 0.0)),
+                );
+                docs_connect(&mut app.graph, ball, ball_move);
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [380.0, 60.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(2));
+                app.graph.connect(floor_color, merge, 0);
+                app.graph.connect(ball_move, merge, 1);
+                app.graph.set_display(Some(merge));
+                let light = docs_add(&mut app.graph, "env_light", NodeKind::Light, [0.0, 320.0]);
+                docs_set(&mut app.graph, light, 0, Value::Enum(5));
+                docs_set(
+                    &mut app.graph,
+                    light,
+                    1,
+                    Value::Color(glam::Vec3::new(1.0, 0.55, 0.3)),
+                );
+                docs_set(&mut app.graph, light, 2, Value::Float(2.5));
+                docs_set(
+                    &mut app.graph,
+                    light,
+                    18,
+                    Value::Text("docs/shots/env-light/sky.hdr".to_string()),
+                );
+                docs_set(&mut app.graph, light, 19, Value::Float(1.0));
+                docs_set(&mut app.graph, light, 20, Value::Float(12.0));
+                docs_set(
+                    &mut app.graph,
+                    light,
+                    21,
+                    Value::Color(glam::Vec3::new(1.0, 0.97, 0.92)),
+                );
+                let camera = docs_add(&mut app.graph, "camera", NodeKind::Camera, [280.0, 320.0]);
+                docs_set(
+                    &mut app.graph,
+                    camera,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 2.6, 8.8)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    camera,
+                    1,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.95, 0.0)),
+                );
+                app.graph.active_camera = Some(camera);
+                app.selected = Some(light);
+                None
+            }
             "camera-effects" => {
                 // Two balls at different depths with the Camera node selected,
                 // so the Parameters pane shows Focus distance and F-stop.
@@ -7198,6 +7343,7 @@ impl App {
             || name == "about"
             || name == "camera-effects"
             || name == "lights"
+            || name == "env-light"
             || Self::pane_from_shot(name).is_some()
     }
 }
@@ -7324,6 +7470,7 @@ impl App {
             key_all_requested,
             transform_drag_started,
             transform_drag_stopped,
+            open_env_map_prompt,
         ) = {
             let mut viewer = self.pane_viewer();
             egui::CentralPanel::default()
@@ -7350,6 +7497,7 @@ impl App {
                 viewer.key_all_requested,
                 viewer.transform_drag_started,
                 viewer.transform_drag_stopped,
+                viewer.open_env_map_prompt,
             )
         };
         match self.workspace_tab {
@@ -7357,6 +7505,9 @@ impl App {
             WorkspaceTab::Main => self.main_dock = dock,
         }
 
+        if open_env_map_prompt {
+            self.prompt.open_as(PromptMode::EnvMap);
+        }
         if let Some((path, pane)) = pending {
             self.focus_or_add_pane(path, pane);
         }
@@ -7511,6 +7662,8 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) render_pane: &'a mut crate::app::RenderPaneState,
     /// The in-app HScript console state and transcript.
     pub(crate) console: &'a mut crate::hscript::ConsoleState,
+    /// Set by the Parameters pane's Load map button on desktop.
+    pub(crate) open_env_map_prompt: bool,
 }
 
 #[cfg(test)]

@@ -178,7 +178,14 @@ fn fs_mesh(input: VertexOut) -> @location(0) vec4<f32> {
         } else if kind == 4 {
             ambient += light.color.rgb * intensity * 0.22;
         } else if kind == 5 {
-            ambient += mix(light.color.rgb * 0.06, light.color.rgb * 0.26, normal.y * 0.5 + 0.5) * intensity;
+            if light.extra.z > 0.5 {
+                let sun_dir = normalize(light.position.xyz);
+                let sun = max(dot(normal, sun_dir), 0.0) * 0.5;
+                direct += light.direction.rgb * sun;
+                ambient += light.color.rgb * (0.35 + 0.5 * (normal.y * 0.5 + 0.5));
+            } else {
+                ambient += mix(light.color.rgb * 0.06, light.color.rgb * 0.26, normal.y * 0.5 + 0.5) * intensity;
+            }
         }
     }
 

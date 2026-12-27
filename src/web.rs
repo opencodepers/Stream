@@ -54,6 +54,7 @@ pub fn start() -> Result<(), JsValue> {
 pub enum PickedFile {
     Scene,
     Asset,
+    EnvMap,
 }
 
 /// Open the browser file picker for a scene JSON file.
@@ -64,6 +65,12 @@ pub fn pick_text_file(accept: &str) {
 /// Open the browser file picker for an asset file.
 pub fn pick_asset_file(accept: &str) {
     pick_file_for(PickedFile::Asset, accept);
+}
+
+/// Open the browser file picker for an HDR or EXR environment map. The file
+/// comes back as an inline base64 data reference.
+pub fn pick_env_map_file() {
+    pick_file_for(PickedFile::EnvMap, ".hdr,.exr");
 }
 
 fn pick_file_for(kind: PickedFile, accept: &str) {
@@ -97,19 +104,40 @@ fn pick_file_for(kind: PickedFile, accept: &str) {
             return;
         };
         let name = file.name();
-        let promise = file.text();
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await
-                && let Some(text) = value.as_string()
-            {
-                PICKED.with(|slot| slot.borrow_mut().push((kind, name, text)));
-                REPAINT.with(|slot| {
-                    if let Some(ctx) = slot.borrow().as_ref() {
-                        ctx.request_repaint();
-                    }
-                });
-            }
-        });
+        if kind == PickedFile::EnvMap {
+            let promise = file.array_buffer();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await {
+                    let bytes = js_sys::Uint8Array::new(&value).to_vec();
+                    let reference = format!(
+                        "data:application/octet-stream;base64,{}",
+                        crate::texture::encode_base64(&bytes)
+                    );
+                    PICKED.with(|slot| {
+                        slot.borrow_mut().push((kind, name, reference));
+                    });
+                    REPAINT.with(|slot| {
+                        if let Some(ctx) = slot.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            });
+        } else {
+            let promise = file.text();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await
+                    && let Some(text) = value.as_string()
+                {
+                    PICKED.with(|slot| slot.borrow_mut().push((kind, name, text)));
+                    REPAINT.with(|slot| {
+                        if let Some(ctx) = slot.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            });
+        }
     });
     input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
     on_change.forget();

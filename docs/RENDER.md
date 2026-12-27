@@ -120,6 +120,19 @@ files, and in the browser it downloads each encoded file.
 
 ![Render pane: pattern, range, EXR half precision, AOV picks and output path](docs/shots/render-output/render-pane-1440x900.png)
 
+## Environment lights in renders
+
+An **Environment** light with an equirectangular `.hdr` or `.exr` map lights the
+still renderer and the path tracer. The map's **Env map**, **Env intensity**,
+**Env rotation** and **Env tint** parameters (on Light and Light Object nodes)
+scale and rotate the radiance. The CPU path tracer builds a 2D luminance
+importance table on load and combines environment next-event estimation with
+diffuse BSDF sampling using MIS; escaped rays show the map as the background.
+The direct renderer, wgpu viewport and material preview use simple sky/sun
+shading from the average map radiance and the brightest texel. A missing or
+broken map falls back to the light's Color/Intensity fill and `stream render`
+prints a warning. See [LIGHTS.md](LIGHTS.md) for the parameter table and limits.
+
 ## Limits and what is left
 
 - EXR output is uncompressed scanline only; there is no EXR input UI beyond the

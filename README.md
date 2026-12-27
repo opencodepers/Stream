@@ -124,7 +124,13 @@ Cannot do: MaterialX import, IOR glass, subsurface, or OSL.
 
 Light and Light Object nodes now cover real **Area** lights (**Rect** or **Disk** with editable width and height), **Spot** lights with cone angle, **Penumbra** and **Falloff**, and **Intensity units** of Intensity, Watts or Lumens (`683 lm = 1 W`). Each light also has **Include** and **Exclude** node-pattern fields: comma-separated names with `*` and `?` wildcards (exclude wins; empty include lights everything). The graph bakes one mask bit per light into a `light_link_mask` point attribute, so the CPU renderer, path tracer, VEX material preview and wgpu Scene View all skip unlinked lights. Scene JSON keeps old defaults; `stream lights`, `stream parm`, MCP `stream_light_link` and `stream_set_parm` edit the fields and choice labels. See [docs/LIGHTS.md](docs/LIGHTS.md).
 
-![Area and spot lights with a pattern light linker](docs/shots/lights/lights-1440x900.png)
+![Environment light with map controls and sky/sun shading](docs/shots/env-light/env-light-1440x900.png)
+
+### HDR environment lights
+
+Environment lights load equirectangular **Radiance `.hdr`** and **OpenEXR `.exr`** maps. Each Light and Light Object node gains **Env map**, **Env intensity**, **Env rotation** (heading in degrees) and **Env tint** parameters after the existing fields, so the light linker and older scene JSON keep working. **Load map…** opens a prompt on desktop and the file picker in the browser build; picked files become inline references in the browser and survive save/load. The map builds a 2D luminance importance-sampling table on load (marginal row CDF and per-row column CDF), and the CPU path tracer combines environment next-event estimation with diffuse BSDF sampling through MIS, so diffuse surfaces converge cleanly. The viewport, material preview and direct renderer show simple sky/sun shading from the map, with the sun direction taken from the brightest texel so it matches the render. Missing or broken files show the error in the Parameters pane and `stream render` warns, while the light keeps its Color/Intensity fallback. `stream lights` edits the fields with `--env-map`, `--env-intensity`, `--env-rotation` and `--env-tint`. See [docs/LIGHTS.md](docs/LIGHTS.md).
+
+![Path-traced environment-lit sphere on a floor](docs/shots/env-light/render.png)
 
 ### Depth of field and motion blur
 
@@ -150,8 +156,8 @@ Cannot do: PDG Python, a farm scheduler, feedback loops, retries or distributed 
 
 ## What it does today
 
-- 316 parity audit rows, 167 Done and 149 Missing.
-- 1,102 tests passing, 1 ignored.
+- 319 parity audit rows, 180 Done, 129 Missing and 10 Partial.
+- 1,219 tests passing, 1 ignored.
 - 21 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.

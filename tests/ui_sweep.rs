@@ -54,6 +54,8 @@ mod dop;
 #[cfg(test)]
 #[path = "../src/dop_scenarios.rs"]
 mod dop_scenarios;
+#[path = "../src/envmap.rs"]
+mod envmap;
 #[path = "../src/expr.rs"]
 mod expr;
 #[path = "../src/exr.rs"]

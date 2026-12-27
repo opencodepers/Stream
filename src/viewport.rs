@@ -1597,7 +1597,7 @@ impl ViewportResources {
             .take(callback.light_count)
             .enumerate()
         {
-            lights[index] = LightUniform {
+            let mut uniform = LightUniform {
                 position: [
                     light.position.x,
                     light.position.y,
@@ -1619,6 +1619,24 @@ impl ViewportResources {
                 ],
                 extra: [light.penumbra, light.falloff, 0.0, 0.0],
             };
+            if light.kind == 5
+                && let Ok(env) = crate::envmap::resolve(light)
+            {
+                // Mapped environment light: the shader reads the sun direction
+                // from position.xyz, sun colour from direction.rgb, average
+                // sky colour from color.rgb and marks the map with extra.z.
+                uniform.position = [
+                    env.sun_direction.x,
+                    env.sun_direction.y,
+                    env.sun_direction.z,
+                    1.0,
+                ];
+                uniform.direction = [env.sun_color.x, env.sun_color.y, env.sun_color.z, 1.0];
+                uniform.color = [env.average.x, env.average.y, env.average.z, 1.0];
+                uniform.params = [5.0, 1.0, 0.0, 0.0];
+                uniform.extra = [light.penumbra, light.falloff, 1.0, 0.0];
+            }
+            lights[index] = uniform;
         }
         let uniform = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),

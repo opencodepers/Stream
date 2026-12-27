@@ -151,6 +151,17 @@ fn scene_camera_lens(graph: &Graph, frame: f32) -> (f32, f32, f32, f32) {
     (0.0, 0.0, 50.0, 36.0)
 }
 
+fn warn_env_map_errors(lights: &[LightData]) {
+    for light in lights {
+        if light.kind == 5
+            && !light.env_map.trim().is_empty()
+            && let Err(error) = crate::envmap::resolve(light)
+        {
+            eprintln!("warning: {error}; using Color/Intensity fallback");
+        }
+    }
+}
+
 fn scene_lights(graph: &Graph, frame: f32) -> Vec<LightData> {
     let mut lights: Vec<LightData> = graph
         .nodes()
@@ -591,6 +602,7 @@ fn render_one_frame(
         };
         let mesh = crate::matrender::mesh_from_geometry(&geometry, material);
         let scene_lights = graph.scene_lights(frame);
+        warn_env_map_errors(&scene_lights);
         let (rendered, _) = if scene_lights.is_empty() {
             crate::matrender::render(
                 &[mesh],
@@ -653,6 +665,7 @@ fn render_one_frame(
         motion_samples,
     };
     let lights = scene_lights(&graph, frame);
+    warn_env_map_errors(&lights);
     let outputs =
         render::render_motion_blur(&mut graph, &geometry, &camera, &lights, &settings, frame);
     let files = encode_outputs(output_path, format, width, height, &outputs, request)?;

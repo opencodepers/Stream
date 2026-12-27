@@ -28,6 +28,7 @@ mod cvex;
 mod dop;
 #[cfg(test)]
 mod dop_scenarios;
+mod envmap;
 mod expr;
 mod exr;
 mod fem;
@@ -3924,6 +3925,10 @@ fn cli_lights(args: &[String]) -> Result<(), String> {
             "--falloff" => Some("Falloff"),
             "--include" => Some("Include"),
             "--exclude" => Some("Exclude"),
+            "--env-map" => Some("Env map"),
+            "--env-intensity" => Some("Env intensity"),
+            "--env-rotation" => Some("Env rotation"),
+            "--env-tint" => Some("Env tint"),
             _ => None,
         };
         if let Some(field) = field {
@@ -3993,11 +3998,14 @@ fn cli_lights(args: &[String]) -> Result<(), String> {
                         .to_string(),
                     crate::nodes::Value::Float(number) => format!("{number:.3}"),
                     crate::nodes::Value::Int(number) => format!("{number}"),
+                    crate::nodes::Value::Color(color) => {
+                        format!("{:.3},{:.3},{:.3}", color.x, color.y, color.z)
+                    }
                     _ => String::new(),
                 }
             };
             format!(
-                "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}'",
+                "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}' env_map='{}' env_intensity={} env_rotation={} env_tint={}",
                 node.title,
                 kind.label(),
                 get("Type"),
@@ -4011,6 +4019,10 @@ fn cli_lights(args: &[String]) -> Result<(), String> {
                 get("Falloff"),
                 get("Include"),
                 get("Exclude"),
+                get("Env map"),
+                get("Env intensity"),
+                get("Env rotation"),
+                get("Env tint"),
             )
         };
         if save {
@@ -4053,11 +4065,14 @@ fn cli_lights(args: &[String]) -> Result<(), String> {
                     .to_string(),
                 crate::nodes::Value::Float(number) => format!("{number:.3}"),
                 crate::nodes::Value::Int(number) => format!("{number}"),
+                crate::nodes::Value::Color(color) => {
+                    format!("{:.3},{:.3},{:.3}", color.x, color.y, color.z)
+                }
                 _ => String::new(),
             }
         };
         println!(
-            "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}'",
+            "{} [{}] type={} intensity={} units={} shape={} size={}x{} cone={} penumbra={} falloff={} include='{}' exclude='{}' env_map='{}' env_intensity={} env_rotation={} env_tint={}",
             node.title,
             kind.label(),
             get("Type"),
@@ -4071,6 +4086,10 @@ fn cli_lights(args: &[String]) -> Result<(), String> {
             get("Falloff"),
             get("Include"),
             get("Exclude"),
+            get("Env map"),
+            get("Env intensity"),
+            get("Env rotation"),
+            get("Env tint"),
         );
     }
     Ok(())

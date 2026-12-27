@@ -571,6 +571,9 @@ fn direction_to_light(light: &crate::nodes::LightData, point: Vec3) -> Vec3 {
     match light.kind {
         0 | 1 | 3 => (light.position - point).try_normalize().unwrap_or(Vec3::Y),
         2 => (-light.direction).try_normalize().unwrap_or(Vec3::NEG_Y),
+        5 => crate::envmap::resolve_optional(light)
+            .map(|env| env.sun_direction)
+            .unwrap_or(Vec3::Y),
         _ => Vec3::Y,
     }
 }
@@ -732,6 +735,18 @@ fn shade_scene_lit(
                 scene_ambient += terms.color * terms.intensity * 0.22;
             }
             5 => {
+                if let Ok(env) = crate::envmap::resolve(light) {
+                    scene_ambient += env.sky_term(normal);
+                    let blocked =
+                        occluded(bvh, triangles, shadow_origin, env.sun_direction, f32::MAX);
+                    shade_lights.push(crate::shader::ShadeLight {
+                        direction: env.sun_direction,
+                        color: env.sun_color,
+                        intensity: 0.5,
+                        shadow: if blocked { 1.0 } else { 0.0 },
+                    });
+                    continue;
+                }
                 let terms = crate::light::evaluate(
                     compiled,
                     point,

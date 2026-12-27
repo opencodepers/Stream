@@ -694,13 +694,21 @@ fn cli_lights_and_mcp_light_linker_edit_scene() {
         .find(|node| node["title"] == "key")
         .expect("key light");
     let params = key["params"].as_array().unwrap();
-    assert_eq!(params.len(), 18);
+    assert_eq!(params.len(), 22);
     assert_eq!(params[12]["Enum"], 1, "Intensity units = Watts");
     assert_eq!(params[13]["Enum"], 1, "Area shape = Disk");
     assert!((params[14]["Float"].as_f64().unwrap() - 0.3).abs() < 1e-6);
     assert!((params[15]["Float"].as_f64().unwrap() - 2.0).abs() < 1e-6);
     assert_eq!(params[16]["Text"], "ball_left");
     assert_eq!(params[17]["Text"], "*right");
+    assert_eq!(params[18], json!({"Text": ""}), "Env map default");
+    assert_eq!(params[19], json!({"Float": 1.0}), "Env intensity default");
+    assert_eq!(params[20], json!({"Float": 0.0}), "Env rotation default");
+    assert_eq!(
+        params[21],
+        json!({"Color": [1.0, 1.0, 1.0]}),
+        "Env tint default"
+    );
 
     // `parm --set` accepts choice labels as well as numeric indexes.
     run_ok(

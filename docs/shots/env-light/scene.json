@@ -1,0 +1,254 @@
+{
+ "app": "stream",
+ "version": 3,
+ "nodes": [
+  {
+   "title": "floor",
+   "kind": "Grid",
+   "params": [
+    {
+     "Vec3": [
+      24.0,
+      0.0,
+      24.0
+     ]
+    },
+    {
+     "Int": 48
+    }
+   ],
+   "pos": [
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "title": "floor_color",
+   "kind": "Color",
+   "params": [
+    {
+     "Color": [
+      0.34,
+      0.36,
+      0.4
+     ]
+    },
+    {
+     "Color": [
+      0.34,
+      0.36,
+      0.4
+     ]
+    },
+    {
+     "Enum": 1
+    },
+    {
+     "Enum": 1
+    }
+   ],
+   "pos": [
+    210.0,
+    0.0
+   ]
+  },
+  {
+   "title": "ball",
+   "kind": "Sphere",
+   "params": [
+    {
+     "Float": 0.9
+    }
+   ],
+   "pos": [
+    0.0,
+    140.0
+   ]
+  },
+  {
+   "title": "ball_move",
+   "kind": "Transform",
+   "params": [
+    {
+     "Vec3": [
+      0.0,
+      0.9,
+      0.0
+     ]
+    }
+   ],
+   "pos": [
+    190.0,
+    140.0
+   ]
+  },
+  {
+   "title": "merge",
+   "kind": "Merge",
+   "params": [
+    {
+     "Int": 2
+    }
+   ],
+   "pos": [
+    380.0,
+    60.0
+   ]
+  },
+  {
+   "title": "env_light",
+   "kind": "Light",
+   "params": [
+    {
+     "Enum": 5
+    },
+    {
+     "Color": [
+      1.0,
+      0.55,
+      0.3
+     ]
+    },
+    {
+     "Float": 2.5
+    },
+    {
+     "Vec3": [
+      0.0,
+      3.0,
+      0.0
+     ]
+    },
+    {
+     "Vec3": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "Float": 45.0
+    },
+    {
+     "Float": 1.0
+    },
+    {
+     "Float": 1.0
+    },
+    {
+     "Enum": 0
+    },
+    {
+     "Text": ""
+    },
+    {
+     "Enum": 0
+    },
+    {
+     "Text": ""
+    },
+    {
+     "Enum": 0
+    },
+    {
+     "Enum": 0
+    },
+    {
+     "Float": 0.0
+    },
+    {
+     "Float": 1.0
+    },
+    {
+     "Text": ""
+    },
+    {
+     "Text": ""
+    },
+    {
+     "Text": "docs/shots/env-light/sky.hdr"
+    },
+    {
+     "Float": 1.0
+    },
+    {
+     "Float": 12.0
+    },
+    {
+     "Color": [
+      1.0,
+      0.97,
+      0.92
+     ]
+    }
+   ],
+   "pos": [
+    0.0,
+    320.0
+   ]
+  },
+  {
+   "title": "camera",
+   "kind": "Camera",
+   "params": [
+    {
+     "Vec3": [
+      0.0,
+      2.6,
+      8.8
+     ]
+    },
+    {
+     "Vec3": [
+      0.0,
+      0.95,
+      0.0
+     ]
+    },
+    {
+     "Float": 50.0
+    },
+    {
+     "Float": 36.0
+    },
+    {
+     "Bool": true
+    }
+   ],
+   "pos": [
+    280.0,
+    320.0
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "from": 0,
+   "to": 1,
+   "slot": 0
+  },
+  {
+   "from": 2,
+   "to": 3,
+   "slot": 0
+  },
+  {
+   "from": 1,
+   "to": 4,
+   "slot": 0
+  },
+  {
+   "from": 3,
+   "to": 4,
+   "slot": 1
+  }
+ ],
+ "display": 4,
+ "active_camera": 6,
+ "playback": {
+  "start": 1.0,
+  "end": 24.0,
+  "fps": 24.0,
+  "frame": 1.0
+ }
+}

@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### HDR environment light with importance sampling
+
+- **Map parameters and picker:** Environment lights load equirectangular Radiance `.hdr` and OpenEXR `.exr` maps. Light and Light Object nodes gain `Env map`, `Env intensity`, `Env rotation` and `Env tint` after the existing parameters, so the light linker and old scenes keep working. The Parameters pane has **Load map…**, **Clear**, the map summary (size, average, peak, sun direction) or the error, and the browser build picks binary maps into inline base64 references.
+- **Importance sampling and MIS:** `src/envmap.rs` decodes RGBE `.hdr` and uncompressed/RLE/ZIPS/ZIP float RGB `.exr` in pure Rust (desktop and wasm), builds a 2D luminance CDF (solid-angle row weights plus per-row column CDFs), and exposes world-space radiance, PDF and sampling with heading, intensity and tint. The CPU path tracer samples the environment for next-event estimation and combines it with diffuse BSDF sampling through the balance heuristic; escaped primary and secondary rays show the map.
+- **Preview, reports and fallback:** the wgpu Scene View, material preview and direct renderer show simple sky/sun shading whose sun direction comes from the brightest texel and stays calibrated from the map average. `stream lights` accepts `--env-map`, `--env-intensity`, `--env-rotation` and `--env-tint`. Missing or broken maps show a clear error and keep the Color/Intensity fallback; headless `stream render` prints a warning.
+- **Docs and tests:** `docs/LIGHTS.md` documents the parameters, sampling, preview, fallback and limits; `docs/PARITY.md` adds the HDR environment-light row. New shots are `docs/shots/env-light/` (1440x900, 1280x800, path-traced render). Tests cover HDR/EXR round trips, importance sampling, rotation/tint, inline browser references, errors, the CLI round trip, the analytic plane radiance and brighter bright-map side, and fallback rendering.
+
 ## [0.7.1] - 2026-12-27
 
 ### Undo restores a whole viewport transform drag

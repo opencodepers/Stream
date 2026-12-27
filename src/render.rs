@@ -269,6 +269,13 @@ struct Shaded {
     object_id: f32,
 }
 
+/// The environment light that the CPU renderers trace with importance
+/// sampling: the first Environment light in scene order with a valid map.
+struct EnvironmentBinding {
+    light_index: usize,
+    env: crate::envmap::ResolvedEnv,
+}
+
 /// Render the geometry and return the beauty pass as row-major RGBA bytes.
 #[allow(dead_code)]
 pub fn render(
@@ -361,6 +368,17 @@ pub fn render_outputs(
     let triangles = triangles(geometry, forward, right, up);
     let bvh = build_bvh(&triangles);
     let compiled = crate::light::compile_lights(lights);
+    let environment = lights
+        .iter()
+        .take(4)
+        .enumerate()
+        .find_map(|(light_index, light)| {
+            (light.kind == 5).then(|| {
+                crate::envmap::resolve(light)
+                    .ok()
+                    .map(|env| EnvironmentBinding { light_index, env })
+            })?
+        });
 
     let pixels = width * height;
     let mut color = vec![Vec3::ZERO; pixels];
@@ -412,6 +430,7 @@ pub fn render_outputs(
                         &compiled,
                         settings,
                         seed,
+                        environment.as_ref(),
                     )
                 } else {
                     shade(
@@ -422,6 +441,7 @@ pub fn render_outputs(
                         &compiled,
                         settings,
                         seed,
+                        environment.as_ref(),
                     )
                 };
                 color[pixel] += shaded.color;
@@ -815,11 +835,14 @@ fn shade(
     lights: &[CompiledLight],
     settings: &RenderSettings,
     seed: u32,
+    environment: Option<&EnvironmentBinding>,
 ) -> Shaded {
     let Some(hit) = bvh.and_then(|bvh| trace(bvh, triangles, origin, direction, 0.0005, f32::MAX))
     else {
         return Shaded {
-            color: sky(direction),
+            color: environment
+                .map(|binding| binding.env.radiance(direction))
+                .unwrap_or_else(|| sky(direction)),
             normal: Vec3::ZERO,
             albedo: Vec3::ZERO,
             uv: Vec2::ZERO,
@@ -992,6 +1015,13 @@ fn shade(
                 ambient += terms.color * terms.intensity * 0.22;
             }
             5 => {
+                if let Some(binding) = environment
+                    && binding.light_index == light_index
+                {
+                    ambient += binding.env.sky_term(normal);
+                    direct += binding.env.sun_term(normal);
+                    continue;
+                }
                 let terms = crate::light::evaluate(
                     compiled_light,
                     point,
@@ -1031,8 +1061,15 @@ fn shade(
 
 /// A CPU path tracer: camera ray, next-event estimation at each hit, cosine
 /// diffuse bounces with a small specular lobe, Russian roulette after two
-/// bounces, and the sky gradient when a ray escapes. It writes the same AOVs
-/// from the first hit as the direct renderer.
+/// bounces, and environment lighting with MIS. It writes the same AOVs from
+/// the first hit as the direct renderer.
+struct EscapeMis {
+    pdf_bsdf: f32,
+    /// False for the jittered specular lobe, which skips diffuse MIS.
+    diffuse: bool,
+    linked: bool,
+}
+
 fn trace_path(
     origin: Vec3,
     direction: Vec3,
@@ -1041,6 +1078,7 @@ fn trace_path(
     lights: &[CompiledLight],
     settings: &RenderSettings,
     seed: u32,
+    environment: Option<&EnvironmentBinding>,
 ) -> Shaded {
     let max_bounces = settings.bounces.clamp(1, 16);
     let mut radiance = Vec3::ZERO;
@@ -1048,11 +1086,37 @@ fn trace_path(
     let mut ray_origin = origin;
     let mut ray_direction = direction;
     let mut primary: Option<Shaded> = None;
-    for bounce in 0..max_bounces {
+    let mut escape: Option<EscapeMis> = None;
+    let env_index = environment.map(|binding| binding.light_index);
+    for bounce in 0..=max_bounces {
         let Some(hit) =
             bvh.and_then(|bvh| trace(bvh, triangles, ray_origin, ray_direction, 0.0005, f32::MAX))
         else {
-            radiance += throughput * sky(ray_direction);
+            match &escape {
+                Some(info) => {
+                    let env_linked = info.linked && environment.is_some();
+                    if let Some(binding) = environment
+                        && env_linked
+                    {
+                        let radiance_env = binding.env.radiance(ray_direction);
+                        let weight = if info.diffuse {
+                            let pdf_env = binding.env.pdf(ray_direction);
+                            info.pdf_bsdf / (info.pdf_bsdf + pdf_env).max(1.0e-8)
+                        } else {
+                            1.0
+                        };
+                        radiance += throughput * radiance_env * weight;
+                    } else {
+                        radiance += throughput * sky(ray_direction);
+                    }
+                }
+                None => {
+                    radiance += throughput
+                        * environment
+                            .map(|binding| binding.env.radiance(ray_direction))
+                            .unwrap_or_else(|| sky(ray_direction));
+                }
+            }
             break;
         };
         let mut normal = hit.normal;
@@ -1082,6 +1146,10 @@ fn trace_path(
                 object_id: hit.object_id,
             });
         }
+        if bounce == max_bounces {
+            break;
+        }
+        let light_seed = seed.wrapping_add((bounce as u32).wrapping_mul(0x9e37_79b9));
         radiance += direct_light(
             point,
             normal,
@@ -1089,10 +1157,35 @@ fn trace_path(
             bvh,
             triangles,
             lights,
-            seed.wrapping_add(bounce.wrapping_mul(0x9e37_79b9)),
+            light_seed,
             bounce as f32,
             hit.light_link_mask,
+            env_index,
         ) * throughput;
+
+        // Environment light next-event estimation, paired with the diffuse
+        // BSDF sample by MIS so diffuse surfaces converge cleanly.
+        if let Some(binding) = environment
+            && hit.light_link_mask & (1 << binding.light_index) != 0
+        {
+            let (to_light, pdf_env, radiance_light) = binding.env.sample_importance(
+                hash01(light_seed, 11, 211),
+                hash01(light_seed, 13, 223),
+                hash01(light_seed, 17, 227),
+                hash01(light_seed, 19, 229),
+            );
+            let cosine = normal.dot(to_light).max(0.0);
+            if cosine > 0.0 && radiance_light.max_element() > 0.0 {
+                let pdf_bsdf = 0.92 * cosine / std::f32::consts::PI;
+                let weight = pdf_env / (pdf_env + pdf_bsdf).max(1.0e-8);
+                let visible_env = unblocked(bvh, triangles, point, normal, to_light);
+                if visible_env && weight > 0.0 {
+                    let f = base / std::f32::consts::PI;
+                    radiance += throughput * radiance_light * f * cosine / pdf_env * weight;
+                }
+            }
+        }
+
         // Russian roulette keeps long paths unbiased and bounded.
         if bounce >= 2 {
             let survive = throughput.max(Vec3::ZERO).max_element().clamp(0.0, 0.95);
@@ -1107,6 +1200,7 @@ fn trace_path(
         // A small mirror lobe plus a cosine diffuse lobe. The fixed 8%
         // specular share gives highlights without a material system.
         let specular = hash01(seed, bounce * 2 + 1, 13) < 0.08;
+        let linked = hit.light_link_mask & env_index.map_or(0, |index| 1 << index) != 0;
         if specular {
             let roughness = 0.08 + hash01(seed, bounce, 37) * 0.18;
             let reflected = ray_direction - normal * (2.0 * ray_direction.dot(normal));
@@ -1119,10 +1213,23 @@ fn trace_path(
             // Divide by the 8% lobe probability so the estimator stays
             // unbiased; without this the mirror lobe is far too dark.
             throughput *= (base * 0.55 + Vec3::splat(0.04)) / 0.08;
+            escape = Some(EscapeMis {
+                pdf_bsdf: 0.0,
+                diffuse: false,
+                linked,
+            });
         } else {
             ray_direction =
                 cosine_hemisphere(normal, hash01(seed, bounce, 53), hash01(seed, bounce, 59));
+            let cosine = normal.dot(ray_direction).max(0.0);
+            // The 92% branch share is part of the effective BSDF PDF.
+            let pdf_bsdf = 0.92 * cosine / std::f32::consts::PI;
             throughput *= base / 0.92;
+            escape = Some(EscapeMis {
+                pdf_bsdf,
+                diffuse: true,
+                linked,
+            });
         }
         ray_origin = point + normal * 0.001;
         throughput = throughput.clamp(Vec3::ZERO, Vec3::splat(4.0));
@@ -1161,6 +1268,7 @@ fn direct_light(
     seed: u32,
     ray_depth: f32,
     light_link_mask: u32,
+    env_index: Option<usize>,
 ) -> Vec3 {
     let mut direct = Vec3::ZERO;
     for (index, compiled_light) in lights.iter().take(4).enumerate() {
@@ -1276,6 +1384,24 @@ fn direct_light(
                     ray_depth,
                 );
                 direct += terms.color * terms.intensity * 0.05;
+            }
+            5 => {
+                // A mapped Environment light is handled by MIS above. Without
+                // a map, its Color and Intensity remain the fallback fill.
+                if env_index == Some(index) {
+                    continue;
+                }
+                let terms = crate::light::evaluate(
+                    compiled_light,
+                    point,
+                    normal,
+                    Vec3::Y,
+                    1.0,
+                    0.0,
+                    1.0,
+                    ray_depth,
+                );
+                direct += terms.color * terms.intensity * 0.15;
             }
             _ => {}
         }
@@ -2284,6 +2410,130 @@ mod tests {
         let a = render(&geo, &camera, &lights, &one);
         let b = render(&geo, &camera, &lights, &four);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn environment_map_path_trace_matches_the_analytic_plane_and_bright_side() {
+        // A 64x32 equirectangular map: the upper hemisphere is white with
+        // radiance 4 on the +X longitude half and 0 on the -X half. For a
+        // white upward-facing Lambertian plane the analytic outgoing radiance
+        // is base * average(L) = 1 * (4 + 0) / 2 = 2. The right half of a sphere
+        // sees the bright half, so the right side must be brighter.
+        let width = 64usize;
+        let height = 32usize;
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let value = if y < height / 2 && x >= width / 2 {
+                    4.0
+                } else {
+                    0.0
+                };
+                pixels.push(Vec3::splat(value));
+            }
+        }
+        let bytes = crate::envmap::encode_hdr(width as u32, height as u32, &pixels)
+            .expect("encode temp hdr");
+        let path = std::env::temp_dir().join(format!(
+            "stream-env-analytic-{}-{}.hdr",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.subsec_nanos())
+        ));
+        std::fs::write(&path, &bytes).expect("write temp hdr");
+        crate::envmap::clear_cache();
+
+        let mut geo = crate::geometry::grid_mesh(Vec2::new(16.0, 16.0), 2);
+        let mut sphere = crate::geometry::sphere_mesh(0.8, 16);
+        for position in &mut sphere.positions {
+            *position += Vec3::new(0.0, 0.9, 0.0);
+        }
+        geo.append(&sphere);
+        for color in &mut geo.colors {
+            *color = Vec3::ONE;
+        }
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 2.2, 5.5),
+            target: Vec3::new(0.0, 0.7, 0.0),
+            up: Vec3::Y,
+            fov_y: 40.0f32.to_radians(),
+            ortho: false,
+        };
+        let lights = [crate::nodes::LightData {
+            kind: 5,
+            color: Vec3::new(1.0, 0.25, 0.1),
+            intensity: 6.0,
+            env_map: path.to_string_lossy().into_owned(),
+            env_intensity: 1.0,
+            env_rotation: 0.0,
+            env_tint: Vec3::ONE,
+            ..crate::nodes::LightData::default()
+        }];
+        let mut settings = base_settings(64, 48);
+        settings.path_trace = true;
+        settings.bounces = 1;
+        settings.samples = 96;
+        settings.denoise = false;
+        let output = render_outputs(&geo, &camera, &lights, &settings);
+        let width = settings.width as usize;
+        let height = settings.height as usize;
+
+        // Bottom corner patch of the plane, away from the sphere.
+        let mut plane = Vec::new();
+        for y in height - 12..height - 2 {
+            for x in 2..14 {
+                let index = y * width + x;
+                if output.depth_f32[index] > 0.0 {
+                    plane.push(output.beauty_f32[index].x);
+                }
+            }
+        }
+        assert!(!plane.is_empty(), "the camera sees the plane");
+        let plane_mean = plane.iter().sum::<f32>() / plane.len() as f32;
+        assert!(
+            (plane_mean - 2.0).abs() < 0.30,
+            "plane radiance {plane_mean:.3} should be within 0.30 of analytic 2.0"
+        );
+
+        let mut left = (0.0f32, 0usize);
+        let mut right = (0.0f32, 0usize);
+        for y in 10..height - 8 {
+            for x in 0..width {
+                let index = y * width + x;
+                if output.depth_f32[index] <= 0.0 {
+                    continue;
+                }
+                let lum = output.beauty_f32[index].x;
+                if x < width / 2 {
+                    left.0 += lum;
+                    left.1 += 1;
+                } else {
+                    right.0 += lum;
+                    right.1 += 1;
+                }
+            }
+        }
+        let left_mean = left.0 / left.1.max(1) as f32;
+        let right_mean = right.0 / right.1.max(1) as f32;
+        assert!(
+            right_mean > left_mean * 1.15,
+            "bright map half must make the right side brighter: left {left_mean:.3}, right {right_mean:.3}"
+        );
+
+        // Remove the map: the checker stays clean and the light falls back to
+        // its Color/Intensity instead of failing the render.
+        std::fs::remove_file(&path).ok();
+        crate::envmap::clear_cache();
+        let fallback = render_outputs(&geo, &camera, &lights, &settings);
+        assert!(
+            fallback
+                .beauty_f32
+                .iter()
+                .any(|pixel| pixel.x > 0.01 && pixel.x.is_finite()),
+            "the Color/Intensity fallback still lights the scene"
+        );
+        assert_eq!(fallback.beauty_f32.len(), output.beauty_f32.len());
     }
 
     #[test]

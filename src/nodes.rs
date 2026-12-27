@@ -2431,6 +2431,10 @@ pub fn obj_light_data(p: &Values) -> LightData {
         } else {
             None
         },
+        env_map: p.string(OBJ_LIGHT_P_ENV_MAP).trim().to_string(),
+        env_intensity: p.f(OBJ_LIGHT_P_ENV_INTENSITY).max(0.0),
+        env_rotation: p.f(OBJ_LIGHT_P_ENV_ROTATION),
+        env_tint: p.v(OBJ_LIGHT_P_ENV_TINT).max(Vec3::ZERO),
     }
 }
 
@@ -2571,7 +2575,7 @@ fn eval_obj_cam(_inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
 /// Light parameters resolved for the renderers. `kind` matches the order in
 /// `LIGHT_TYPES`; ambient/environment lights use no position. The VEX sources
 /// are `Some` only when the VEX Light or VEX Shadow option is selected.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LightData {
     pub kind: u32,
     pub position: Vec3,
@@ -2598,6 +2602,41 @@ pub struct LightData {
     pub exclude: String,
     pub light_source: Option<String>,
     pub shadow_source: Option<String>,
+    /// Environment light map path (or inline data URI in the browser).
+    pub env_map: String,
+    /// Environment map radiance multiplier.
+    pub env_intensity: f32,
+    /// Environment map heading around +Y in degrees.
+    pub env_rotation: f32,
+    /// Environment map tint, multiplied with the map radiance.
+    pub env_tint: Vec3,
+}
+
+impl Default for LightData {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Y,
+            color: Vec3::ONE,
+            intensity: 0.0,
+            cone: 0.0,
+            width: 0.0,
+            height: 0.0,
+            units: 0,
+            shape: 0,
+            penumbra: 0.0,
+            falloff: 1.0,
+            include: String::new(),
+            exclude: String::new(),
+            light_source: None,
+            shadow_source: None,
+            env_map: String::new(),
+            env_intensity: 1.0,
+            env_rotation: 0.0,
+            env_tint: Vec3::ONE,
+        }
+    }
 }
 
 /// Parameter indices shared by the Light and Light Object nodes for the VEX
@@ -2620,6 +2659,10 @@ pub const LIGHT_P_PENUMBRA: usize = 14;
 pub const LIGHT_P_FALLOFF: usize = 15;
 pub const LIGHT_P_INCLUDE: usize = 16;
 pub const LIGHT_P_EXCLUDE: usize = 17;
+pub const LIGHT_P_ENV_MAP: usize = 18;
+pub const LIGHT_P_ENV_INTENSITY: usize = 19;
+pub const LIGHT_P_ENV_ROTATION: usize = 20;
+pub const LIGHT_P_ENV_TINT: usize = 21;
 pub const OBJ_LIGHT_P_AREA_WIDTH: usize = 15;
 pub const OBJ_LIGHT_P_AREA_HEIGHT: usize = 16;
 pub const OBJ_LIGHT_P_UNITS: usize = 17;
@@ -2628,6 +2671,10 @@ pub const OBJ_LIGHT_P_PENUMBRA: usize = 19;
 pub const OBJ_LIGHT_P_FALLOFF: usize = 10;
 pub const OBJ_LIGHT_P_INCLUDE: usize = 20;
 pub const OBJ_LIGHT_P_EXCLUDE: usize = 21;
+pub const OBJ_LIGHT_P_ENV_MAP: usize = 22;
+pub const OBJ_LIGHT_P_ENV_INTENSITY: usize = 23;
+pub const OBJ_LIGHT_P_ENV_ROTATION: usize = 24;
+pub const OBJ_LIGHT_P_ENV_TINT: usize = 25;
 
 pub fn light_data(p: &Values) -> LightData {
     let position = p.v(3);
@@ -2657,6 +2704,10 @@ pub fn light_data(p: &Values) -> LightData {
         } else {
             None
         },
+        env_map: p.string(LIGHT_P_ENV_MAP).trim().to_string(),
+        env_intensity: p.f(LIGHT_P_ENV_INTENSITY).max(0.0),
+        env_rotation: p.f(LIGHT_P_ENV_ROTATION),
+        env_tint: p.v(LIGHT_P_ENV_TINT).max(Vec3::ZERO),
     }
 }
 
@@ -4750,6 +4801,10 @@ for point in geo.points():
                 float("Falloff", 1.0, 0.0, 8.0),
                 text("Include", ""),
                 text("Exclude", ""),
+                text("Env map", ""),
+                float("Env intensity", 1.0, 0.0, 16.0),
+                float("Env rotation", 0.0, -360.0, 360.0),
+                color("Env tint", Vec3::ONE),
             ],
             eval: eval_light,
         },
@@ -4873,6 +4928,10 @@ for point in geo.points():
                 float("Penumbra", 0.0, 0.0, 1.0),
                 text("Include", ""),
                 text("Exclude", ""),
+                text("Env map", ""),
+                float("Env intensity", 1.0, 0.0, 16.0),
+                float("Env rotation", 0.0, -360.0, 360.0),
+                color("Env tint", Vec3::ONE),
             ],
             eval: eval_obj_null,
         },
