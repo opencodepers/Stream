@@ -1384,6 +1384,7 @@ impl PaneViewer<'_> {
         );
         if pointer_in_view && !alt && !shift && transform_mode {
             if response.drag_started_by(egui::PointerButton::Primary) {
+                self.transform_drag_started = true;
                 self.ensure_transform_target();
                 *self.handle_axis = ui
                     .input(|input| input.pointer.interact_pos())
@@ -1413,9 +1414,6 @@ impl PaneViewer<'_> {
                     self.drag_transform(delta, constraint);
                 }
             }
-            if response.drag_stopped() {
-                *self.handle_axis = None;
-            }
         } else if pointer_in_view
             && !alt
             && *self.active_tool == ViewportTool::Hand
@@ -1440,6 +1438,13 @@ impl PaneViewer<'_> {
             self.free_camera();
             let delta = ui.input(|input| input.pointer.delta());
             self.viewport.camera.dolly(delta.y);
+        }
+
+        // A drag that began on the viewport may end outside it or after a
+        // modifier changed; clear the transform handle and tell App either way.
+        if response.drag_stopped() {
+            self.transform_drag_stopped = true;
+            *self.handle_axis = None;
         }
 
         if pointer_in_view && *self.active_tool == ViewportTool::Curve {

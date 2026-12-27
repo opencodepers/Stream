@@ -643,6 +643,10 @@ pub struct App {
     curve_drag: Option<(NodeId, usize)>,
     /// The axis handle under a transform drag, or held down via X/C/V.
     handle_axis: Option<usize>,
+    /// True while a viewport Move/Rotate/Scale drag is in progress. All graph
+    /// edits in one drag share the snapshot taken when the drag started.
+    transform_drag_active: bool,
+    transform_drag_recorded: bool,
     /// Subnet nodes from the root into the network being edited.
     subnet_path: Vec<NodeId>,
     /// Their titles, shown as the network breadcrumb.
@@ -911,6 +915,8 @@ impl App {
             parameters_window: false,
             curve_drag: None,
             handle_axis: None,
+            transform_drag_active: false,
+            transform_drag_recorded: false,
             subnet_path: Vec::new(),
             subnet_labels: Vec::new(),
             last_tool: None,
@@ -1078,6 +1084,9 @@ impl App {
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
+        if self.transform_drag_active {
+            return;
+        }
         if undo_step(
             &mut self.undo,
             &mut self.redo,
@@ -1092,6 +1101,9 @@ impl App {
     }
 
     fn redo(&mut self, ctx: &egui::Context) {
+        if self.transform_drag_active {
+            return;
+        }
         if redo_step(
             &mut self.undo,
             &mut self.redo,
@@ -4570,6 +4582,8 @@ impl App {
             pending_pane: None,
             feedback: None,
             key_all_requested: false,
+            transform_drag_started: false,
+            transform_drag_stopped: false,
             mutated: false,
             vop_selected: &mut self.vop_selected,
             vop_selected_many: &mut self.vop_selected_many,
@@ -7303,7 +7317,14 @@ impl App {
             }
         };
 
-        let (mutated_dock, feedback, pending, key_all_requested) = {
+        let (
+            mutated_dock,
+            feedback,
+            pending,
+            key_all_requested,
+            transform_drag_started,
+            transform_drag_stopped,
+        ) = {
             let mut viewer = self.pane_viewer();
             egui::CentralPanel::default()
                 .frame(
@@ -7327,6 +7348,8 @@ impl App {
                 viewer.feedback.take(),
                 viewer.pending_pane,
                 viewer.key_all_requested,
+                viewer.transform_drag_started,
+                viewer.transform_drag_stopped,
             )
         };
         match self.workspace_tab {
@@ -7380,11 +7403,33 @@ impl App {
         self.prompt_window(&ctx);
         self.snackbar(&ctx);
 
+        // One Move/Rotate/Scale drag is one undo step. Record the snapshot
+        // before the first edit of the drag and ignore later frames until the
+        // pointer is released, so Ctrl+Z restores the transform the drag began
+        // with and Ctrl+Shift+Z puts the finished drag back.
+        if transform_drag_started {
+            self.transform_drag_active = true;
+            self.transform_drag_recorded = false;
+        }
+        let drag_ended = transform_drag_stopped
+            || (self.transform_drag_active && !ctx.input(|input| input.pointer.primary_down()));
         if mutated {
-            self.record(before, before_selected, before_timeline);
-            self.undo_baseline = None;
+            if self.transform_drag_active {
+                if !self.transform_drag_recorded {
+                    self.record(before, before_selected, before_timeline);
+                    self.transform_drag_recorded = true;
+                }
+                self.undo_baseline = None;
+            } else {
+                self.record(before, before_selected, before_timeline);
+                self.undo_baseline = None;
+            }
         } else {
             self.undo_baseline = Some(before);
+        }
+        if drag_ended {
+            self.transform_drag_active = false;
+            self.transform_drag_recorded = false;
         }
     }
 }
@@ -7410,6 +7455,9 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) pending_pane: Option<(NodePath, Pane)>,
     pub(crate) feedback: Option<String>,
     pub(crate) key_all_requested: bool,
+    /// Signals for the one-undo-step viewport transform drag.
+    pub(crate) transform_drag_started: bool,
+    pub(crate) transform_drag_stopped: bool,
     pub(crate) mutated: bool,
     /// The VOP node the VOP Network pane has selected.
     pub(crate) vop_selected: &'a mut u32,
@@ -8223,5 +8271,278 @@ mod history_tests {
                 .any(|(_, tab)| tab == &Pane::Console),
             "the docs shot opens the Console pane"
         );
+    }
+
+    fn workspace_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        time: &mut f64,
+        events: Vec<egui::Event>,
+    ) {
+        *time += 0.1;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            time: Some(*time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.workspace(ui));
+        output.textures_delta.clear();
+    }
+
+    fn primary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn transform_undo_app(tool: ViewportTool) -> (App, NodeId) {
+        let mut app = App::headless();
+        app.graph = Graph::new();
+        let grid = app.graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        let transform = app.graph.add_node(NodeKind::Transform, [240.0, 0.0]);
+        assert!(app.graph.connect(grid, transform, 0));
+        app.graph.set_display(Some(transform));
+        app.selected = Some(transform);
+        app.active_tool = tool;
+        (app, transform)
+    }
+
+    fn transform_state(app: &App, id: NodeId) -> (glam::Vec3, glam::Vec3, glam::Vec3, f32) {
+        let node = app.graph.node(id).expect("transform node");
+        match (
+            &node.params.0[0],
+            &node.params.0[1],
+            &node.params.0[2],
+            &node.params.0[3],
+        ) {
+            (Value::Vec3(t), Value::Vec3(r), Value::Vec3(s), Value::Float(u)) => (*t, *r, *s, *u),
+            other => panic!("unexpected Transform parameters: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_viewport_transform_drag_is_one_undo_step() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(1.0);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let free_start = egui::pos2(500.0, 350.0);
+        let free_points = [
+            free_start,
+            free_start + egui::vec2(14.0, 4.0),
+            free_start + egui::vec2(34.0, 11.0),
+            free_start + egui::vec2(52.0, 19.0),
+            free_start + egui::vec2(71.0, 26.0),
+        ];
+        // `axis_key` holds X for a constrained drag; `gizmo` clicks the X axis
+        // handle itself. Both use the same constraint path as the 3D gizmo.
+        let cases = [
+            (ViewportTool::Move, None, false, 0),
+            (ViewportTool::Move, Some(egui::Key::X), false, 0),
+            (ViewportTool::Move, None, true, 0),
+            (ViewportTool::Rotate, None, false, 1),
+            (ViewportTool::Rotate, Some(egui::Key::X), false, 1),
+            (ViewportTool::Rotate, None, true, 1),
+            (ViewportTool::Scale, None, false, 3),
+            (ViewportTool::Scale, Some(egui::Key::X), false, 2),
+            (ViewportTool::Scale, None, true, 2),
+        ];
+        let mut time = 0.0;
+        for (tool, axis_key, gizmo, param) in cases {
+            let (mut app, transform) = transform_undo_app(tool);
+            let before = transform_state(&app, transform);
+            workspace_frame(&ctx, &mut app, &mut time, Vec::new());
+            let (start, points) = if gizmo {
+                let rect = app.viewport.last_rect.expect("viewport rectangle");
+                let geometry = app.graph.evaluate().expect("grid through Transform");
+                let bounds = geometry.bounds();
+                let pivot = bounds.center();
+                let length = (bounds.max - bounds.min).max_element().clamp(0.4, 25.0) * 0.5;
+                let from = app
+                    .viewport
+                    .screen_position(rect, pivot)
+                    .expect("pivot on screen");
+                let tip = app
+                    .viewport
+                    .screen_position(rect, pivot + glam::Vec3::X * length)
+                    .expect("X handle on screen");
+                let direction = (tip - from).normalized();
+                let start = from + (tip - from) * 0.5;
+                (
+                    start,
+                    vec![
+                        start,
+                        start + direction * 8.0,
+                        start + direction * 22.0,
+                        start + direction * 38.0,
+                        start + direction * 55.0,
+                    ],
+                )
+            } else {
+                (free_start, free_points.to_vec())
+            };
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![egui::Event::PointerMoved(start)],
+            );
+            workspace_frame(&ctx, &mut app, &mut time, vec![primary_button(start, true)]);
+            if let Some(key) = axis_key {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    &mut time,
+                    vec![key_event(key, true, egui::Modifiers::NONE)],
+                );
+            }
+            for (index, &point) in points[1..].iter().enumerate() {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    &mut time,
+                    vec![egui::Event::PointerMoved(point)],
+                );
+                if index == 0 && gizmo {
+                    assert_eq!(
+                        app.handle_axis,
+                        Some(0),
+                        "{tool:?} drag must grab the X gizmo handle"
+                    );
+                }
+            }
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![primary_button(*points.last().unwrap(), false)],
+            );
+            if let Some(key) = axis_key {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    &mut time,
+                    vec![key_event(key, false, egui::Modifiers::NONE)],
+                );
+            }
+            let after = transform_state(&app, transform);
+            assert_ne!(
+                before, after,
+                "{tool:?} drag (axis key {axis_key:?}, gizmo {gizmo}) must move the Transform"
+            );
+            let constrained = axis_key.is_some() || gizmo;
+            match (tool, constrained, param) {
+                (ViewportTool::Move, false, _) => {
+                    assert_ne!(after.0.x, before.0.x);
+                    assert_ne!(after.0.z, before.0.z);
+                }
+                (ViewportTool::Move, true, _) => {
+                    assert_ne!(after.0.x, before.0.x);
+                    assert_eq!((after.0.y, after.0.z), (before.0.y, before.0.z));
+                }
+                (ViewportTool::Rotate, false, _) => {
+                    assert_ne!(after.1.y, before.1.y);
+                }
+                (ViewportTool::Rotate, true, _) => {
+                    assert_ne!(after.1.x, before.1.x);
+                    assert_eq!((after.1.y, after.1.z), (before.1.y, before.1.z));
+                }
+                (ViewportTool::Scale, false, _) => {
+                    assert_ne!(after.3, before.3);
+                }
+                (ViewportTool::Scale, true, _) => {
+                    assert_ne!(after.2.x, before.2.x);
+                    assert_eq!((after.2.y, after.2.z), (before.2.y, before.2.z));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                app.undo.len(),
+                1,
+                "{tool:?} drag (axis key {axis_key:?}, gizmo {gizmo}) must record one undo snapshot, not one per mouse move"
+            );
+            assert!(!app.transform_drag_active, "the drag must end on release");
+
+            let command = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    egui::Event::ModifiersChanged(command),
+                    key_event(egui::Key::Z, true, command),
+                ],
+            );
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    key_event(egui::Key::Z, false, command),
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
+            );
+            assert_eq!(
+                transform_state(&app, transform),
+                before,
+                "Ctrl+Z after a {tool:?} drag must restore the starting transform"
+            );
+            assert!(app.undo.is_empty());
+            assert_eq!(app.redo.len(), 1);
+
+            let redo = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                shift: true,
+                ..Default::default()
+            };
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    egui::Event::ModifiersChanged(redo),
+                    key_event(egui::Key::Z, true, redo),
+                ],
+            );
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    key_event(egui::Key::Z, false, redo),
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
+            );
+            assert_eq!(
+                transform_state(&app, transform),
+                after,
+                "Ctrl+Shift+Z after undo must put the {tool:?} drag back"
+            );
+            assert_eq!(app.undo.len(), 1);
+            assert!(app.redo.is_empty());
+        }
     }
 }

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Undo restores a whole viewport transform drag
+
+- **One drag, one undo step:** a Scene View Move, Rotate or Scale drag now records its undo snapshot before the first edit and coalesces every later pointer move until release. Ctrl+Z restores the starting Translate, Rotate, Scale and Uniform scale for free drags, X/V/C axis-constrained drags and the 3D gizmo handles; Ctrl+Shift+Z puts the finished drag back. The drag covers the single selected Transform (the Scene View has no multi-object transform drag).
+- **Test:** `one_viewport_transform_drag_is_one_undo_step` in `src/app.rs` drives multiple mouse-move frames for all three tools, checks one undo snapshot per drag, restores the starting transform, and redoes the final transform.
+
 ### Windows release bundles Python 3.12
 
 - **Windows runtime:** the `windows-x64` zip and tar.gz now include the official Python 3.12.10 embeddable runtime (`python3.dll`, `python312.dll`, `python312.zip`, `python312._pth`, extension modules and support DLLs) beside `Stream.exe`, so the embedded Python SOP and `hou` module start on a PC with no Python installed. `src/python.rs` sets `PYTHONHOME` to the executable's folder when the runtime is present, and `python312._pth` keeps the interpreter isolated from system installs.

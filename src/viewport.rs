@@ -340,6 +340,9 @@ pub struct Viewport {
     pub marquee: Option<egui::Pos2>,
     /// Houdini's four-pane layout: persp, top, front and right.
     pub quad: bool,
+    /// The viewport rectangle from the last drawn frame, for UI tests.
+    #[cfg(test)]
+    pub(crate) last_rect: Option<egui::Rect>,
 }
 
 impl Default for Viewport {
@@ -362,6 +365,8 @@ impl Default for Viewport {
             picked_geometry: None,
             marquee: None,
             quad: false,
+            #[cfg(test)]
+            last_rect: None,
         }
     }
 }
@@ -370,6 +375,10 @@ impl Viewport {
     pub fn ui(&mut self, ui: &mut egui::Ui, geometry: Option<Arc<Geometry>>) -> egui::Response {
         let size = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        #[cfg(test)]
+        {
+            self.last_rect = Some(rect);
+        }
 
         // Looking through a Camera node owns the projection; orbiting the
         // free camera underneath it would be confusing, so navigation pauses
