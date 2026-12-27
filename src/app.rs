@@ -5999,6 +5999,15 @@ impl App {
                     NodeKind::ChopNetwork,
                     [250.0, 0.0],
                 );
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    5,
+                    Value::Text(
+                        r#"{"nodes":[{"id":1,"kind":"Wave","name":"sine","values":[0.0,1.0,1.0,0.0,0.0]},{"id":2,"kind":"LFO","name":"pulse","values":[1.0,2.0,0.5,0.25,0.0]},{"id":3,"kind":"Constant","name":"offset","values":[0.25]},{"id":4,"kind":"Merge","inputs":[1,2],"values":[]},{"id":5,"kind":"Merge","inputs":[4,3],"values":[]},{"id":6,"kind":"Export","name":"","inputs":[1],"values":[],"text":"ring.radius"}],"output":5}"#
+                            .to_string(),
+                    ),
+                );
                 let tilt = docs_add(&mut app.graph, "tilt", NodeKind::Transform, [500.0, 0.0]);
                 docs_set(
                     &mut app.graph,

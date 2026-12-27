@@ -8,7 +8,7 @@
 //! downstream of it, and nothing else. Unchanged geometry is shared as
 //! `Arc<Geometry>` instead of being cloned or recomputed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -425,6 +425,9 @@ struct Scene {
     selection: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<SceneLayout>,
+    /// Cooked CHOP channels and exports, keyed by CHOP Network title.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    channels: BTreeMap<String, crate::chop::SavedChannels>,
 }
 
 /// The node network. Edge weights are the input slot index on the downstream
@@ -1706,18 +1709,165 @@ impl Graph {
     }
 
     /// Cook every CHOP Network node in this network once, so its channels are
-    /// available to a parameter expression.
+    /// available to a parameter expression. Parameter exports from every
+    /// network are collected together before they are published, so one
+    /// network without exports does not clear another network's bindings.
     fn publish_chop_channels(&self) {
-        let values: Vec<Values> = self
+        let mut targets: Vec<crate::chop::ExportTarget> = Vec::new();
+        for node in self
             .g
             .node_weights()
             .filter(|node| node.kind == NodeKind::ChopNetwork)
-            .map(|node| node.resolved(self.frame))
-            .collect();
-        for values in values {
-            let source = |spec: &str| self.keyframes(spec);
-            let _ = crate::chop::cook(&values, &source);
+        {
+            let values = node.resolved(self.frame);
+            let settings = crate::chop::Settings::from_values(&values);
+            let Ok(graph) = crate::chop::Graph::parse(values.string(crate::chop::P_GRAPH)) else {
+                continue;
+            };
+            let keys = |spec: &str| self.keyframes(spec);
+            if let Ok((channels, report)) = crate::chop::run(&graph, &settings, &keys) {
+                crate::chop::publish(&settings.name, settings.start, settings.fps, channels);
+                targets.extend(report.export_targets);
+            }
         }
+        crate::chop::publish_bindings(&targets);
+    }
+
+    /// The id of a CHOP Network node, by title or as the first one when no
+    /// name is given.
+    pub fn chop_network(&self, name: Option<&str>) -> Option<NodeId> {
+        let wanted = name.map(|name| name.trim().to_ascii_lowercase());
+        self.g.node_indices().find(|id| {
+            self.g.node_weight(*id).is_some_and(|node| {
+                node.kind == NodeKind::ChopNetwork
+                    && wanted.as_deref().is_none_or(|wanted| {
+                        node.title.to_ascii_lowercase() == wanted
+                            || node
+                                .params
+                                .string(crate::chop::P_NAME)
+                                .eq_ignore_ascii_case(wanted)
+                    })
+            })
+        })
+    }
+
+    /// Every CHOP Network node, in graph order.
+    pub fn chop_networks(&self) -> Vec<NodeId> {
+        self.g
+            .node_indices()
+            .filter(|id| {
+                self.g
+                    .node_weight(*id)
+                    .is_some_and(|node| node.kind == NodeKind::ChopNetwork)
+            })
+            .collect()
+    }
+
+    /// Cook one CHOP Network at a frame and return its settings, channels
+    /// and report without touching the published globals.
+    pub fn chop_run_at(
+        &self,
+        id: NodeId,
+        frame: f32,
+    ) -> Result<
+        (
+            crate::chop::Settings,
+            Vec<crate::chop::Channel>,
+            crate::chop::Report,
+        ),
+        String,
+    > {
+        let node = self
+            .g
+            .node_weight(id)
+            .filter(|node| node.kind == NodeKind::ChopNetwork)
+            .ok_or_else(|| "CHOP Network node not found".to_string())?;
+        let values = node.resolved(frame);
+        let settings = crate::chop::Settings::from_values(&values);
+        let graph = crate::chop::Graph::parse(values.string(crate::chop::P_GRAPH))?;
+        let keys = |spec: &str| self.keyframes(spec);
+        let (channels, report) = crate::chop::run(&graph, &settings, &keys)?;
+        Ok((settings, channels, report))
+    }
+
+    /// Snapshot every CHOP Network's channels for the scene JSON.
+    pub fn chop_channels_map(&self) -> BTreeMap<String, crate::chop::SavedChannels> {
+        let mut out = BTreeMap::new();
+        for id in self.chop_networks() {
+            let Some(node) = self.g.node_weight(id) else {
+                continue;
+            };
+            if let Ok((settings, channels, report)) = self.chop_run_at(id, self.frame) {
+                out.insert(
+                    node.title.clone(),
+                    crate::chop::saved_channels(
+                        &settings.name,
+                        &settings,
+                        &channels,
+                        &report.export_targets,
+                    ),
+                );
+            }
+        }
+        out
+    }
+
+    /// Add an Export node to a CHOP Network, wired to the current output.
+    pub fn set_chop_export(
+        &mut self,
+        id: NodeId,
+        target: &str,
+        channel: Option<&str>,
+    ) -> Result<String, String> {
+        let node = self
+            .g
+            .node_weight_mut(id)
+            .filter(|node| node.kind == NodeKind::ChopNetwork)
+            .ok_or_else(|| "CHOP Network node not found".to_string())?;
+        let mut graph = crate::chop::graph_from_values(&node.params);
+        let input = graph.output_node();
+        let new_id = graph.add(crate::chop::ChopKind::Export);
+        let export_node = graph
+            .node_mut(new_id)
+            .ok_or_else(|| "could not add Export node".to_string())?;
+        export_node.text = target.trim().to_string();
+        export_node.name = channel.unwrap_or("").trim().to_string();
+        export_node.inputs = vec![input];
+        graph.output = Some(new_id);
+        crate::chop::store_graph(&mut node.params, &graph);
+        self.touch(id);
+        Ok(format!("node {new_id}"))
+    }
+
+    /// Remove every Export node in a CHOP Network aimed at `target` (or all
+    /// Export nodes when `target` is empty). Returns how many were removed.
+    pub fn remove_chop_exports(&mut self, id: NodeId, target: &str) -> Result<usize, String> {
+        let node = self
+            .g
+            .node_weight_mut(id)
+            .filter(|node| node.kind == NodeKind::ChopNetwork)
+            .ok_or_else(|| "CHOP Network node not found".to_string())?;
+        let mut graph = crate::chop::graph_from_values(&node.params);
+        let wanted = target.trim().to_ascii_lowercase();
+        let remove: Vec<u32> = graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.kind_of() == Some(crate::chop::ChopKind::Export)
+                    && (wanted.is_empty() || node.text.trim().to_ascii_lowercase() == wanted)
+            })
+            .map(|node| node.id)
+            .collect();
+        for id in &remove {
+            let input = graph.node(*id).and_then(|node| node.input(0));
+            graph.remove(*id);
+            if graph.output.is_none() || graph.output == Some(*id) {
+                graph.output = input.or_else(|| graph.nodes.last().map(|node| node.id));
+            }
+        }
+        crate::chop::store_graph(&mut node.params, &graph);
+        self.touch(id);
+        Ok(remove.len())
     }
 
     /// The keyframes an Animation CHOP names, written `node.parameter`. This is
@@ -1835,10 +1985,48 @@ impl Graph {
                 nodes: bundle.nodes.clone(),
             })
             .collect();
+        let chops: Vec<crate::python::ChopSnapshot> = self
+            .g
+            .node_indices()
+            .filter(|index| {
+                self.g
+                    .node_weight(*index)
+                    .is_some_and(|node| node.kind == NodeKind::ChopNetwork)
+            })
+            .filter_map(|index| {
+                let node = self.g.node_weight(index)?;
+                let (settings, channels, report) = self.chop_run_at(index, self.frame).ok()?;
+                Some(crate::python::ChopSnapshot {
+                    path: format!("/obj/{}", node.title),
+                    name: node.title.clone(),
+                    settings_name: settings.name.clone(),
+                    rate: settings.rate,
+                    fps: settings.fps,
+                    start: settings.start,
+                    end: settings.end_frame(),
+                    channels: channels
+                        .iter()
+                        .map(|channel| crate::python::ChopChannelSnapshot {
+                            name: channel.name.clone(),
+                            samples: channel.samples.clone(),
+                        })
+                        .collect(),
+                    exports: report
+                        .export_targets
+                        .iter()
+                        .map(|target| crate::python::ChopExportSnapshot {
+                            target: target.target_text(),
+                            channel: target.channel.clone(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
         crate::python::Context {
             pwd,
             nodes,
             bundles,
+            chops,
             frame: self.frame,
             start: self.playback.start,
             end: self.playback.end,
@@ -2406,7 +2594,11 @@ impl Graph {
 
     fn compute(&self, id: NodeId, inputs: &[Option<Arc<Geometry>>]) -> Option<Arc<Geometry>> {
         let node = self.g.node_weight(id)?;
-        let values = node.resolved(self.frame);
+        let mut values = node.resolved(self.frame);
+        // A CHOP Export node takes over its target parameter for this frame.
+        // The node's own stored value stays untouched, so deleting the export
+        // immediately gives the parameter back its own value.
+        crate::chop::apply_parameter_exports(&node.title, node.kind, &mut values, self.frame);
 
         if node.kind == NodeKind::PythonSop {
             crate::python::set_context(self.python_context(id));
@@ -2479,6 +2671,7 @@ impl Graph {
                 None
             },
             layout: self.layout.clone(),
+            channels: self.chop_channels_map(),
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
     }
@@ -2642,6 +2835,7 @@ impl Graph {
                 scene.version, SCENE_VERSION
             ));
         }
+        let _saved_channels = scene.channels;
         let mut playback = scene.playback;
         let mut graph = Graph::from_body(SceneSubnet {
             nodes: scene.nodes,

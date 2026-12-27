@@ -151,6 +151,7 @@ fn main() -> eframe::Result<()> {
             "export" => cli_export(&args),
             "parm" => cli_parm(&args),
             "bundle" => cli_bundle(&args),
+            "chop" => cli_chop(&args),
             "info" => cli_info(&args),
             "pick" => cli_pick(&args),
             "shot" => cli_shot(&args),
@@ -158,7 +159,7 @@ fn main() -> eframe::Result<()> {
         };
         if matches!(
             command.as_str(),
-            "cook" | "export" | "parm" | "bundle" | "info" | "pick" | "shot"
+            "cook" | "export" | "parm" | "bundle" | "chop" | "info" | "pick" | "shot"
         ) {
             match result {
                 Ok(()) => return Ok(()),
@@ -3155,6 +3156,233 @@ fn cli_bundle(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Check that an export target `node.parameter[.x|.y|.z]` names a real node
+/// and parameter in the scene.
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_chop_target(graph: &crate::graph::Graph, target: &str) -> Result<(), String> {
+    let parts: Vec<&str> = target.trim().split('.').collect();
+    if parts.len() < 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+        return Err(format!(
+            "chop: export target needs node.parameter, got {target:?}"
+        ));
+    }
+    if let Some(component) = parts.get(2) {
+        if !matches!(
+            component.trim().to_ascii_lowercase().as_str(),
+            "x" | "y" | "z"
+        ) {
+            return Err(format!(
+                "chop: export component must be x, y or z, got {component}"
+            ));
+        }
+    }
+    let node_name = parts[0].trim();
+    let Some(id) = find_node_by_path(graph, node_name) else {
+        return Err(format!("chop: no node named {node_name}"));
+    };
+    let kind = graph.node(id).unwrap().kind;
+    let wanted: String = parts[1]
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    let def = crate::nodes::def(kind);
+    let known = parts[1]
+        .trim()
+        .parse::<usize>()
+        .is_ok_and(|index| index < def.params.len())
+        || def.params.iter().any(|param| {
+            param
+                .label
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .map(|ch| ch.to_ascii_lowercase())
+                .collect::<String>()
+                == wanted
+        });
+    if !known {
+        return Err(format!(
+            "chop: {} ({:?}) has no parameter named {}",
+            parts[0].trim(),
+            kind,
+            parts[1].trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_chop(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut net: Option<String> = None;
+    let mut list = false;
+    let mut eval: Option<f32> = None;
+    let mut channel: Option<String> = None;
+    let mut export: Option<String> = None;
+    let mut unexport: Option<String> = None;
+    let mut save = false;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--net" | "--network" => {
+                net = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--list" => {
+                list = true;
+                index += 1;
+            }
+            "--eval" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "chop: --eval needs a frame".to_string())?;
+                eval = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("chop: bad frame {value:?}"))?,
+                );
+                index += 2;
+            }
+            "--frame" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "chop: --frame needs a frame".to_string())?;
+                let frame: f32 = value
+                    .parse()
+                    .map_err(|_| format!("chop: bad frame {value:?}"))?;
+                eval = Some(frame);
+                index += 2;
+            }
+            "--channel" => {
+                channel = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--export" => {
+                export = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--unexport" | "--remove-export" => {
+                unexport = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--save" => {
+                save = true;
+                index += 1;
+            }
+            other => {
+                if file.is_none() {
+                    file = Some(std::path::PathBuf::from(other));
+                }
+                index += 1;
+            }
+        }
+    }
+    let file = file.ok_or_else(|| "chop: missing scene file".to_string())?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("chop: could not read {}: {error}", file.display()))?;
+    let (mut graph, playback) =
+        crate::graph::Graph::from_scene_json(&text).map_err(|error| format!("chop: {error}"))?;
+    let id = graph
+        .chop_network(net.as_deref())
+        .ok_or_else(|| match &net {
+            Some(name) => format!("chop: no CHOP Network named {name}"),
+            None => "chop: the scene has no CHOP Network".to_string(),
+        })?;
+    let title = graph
+        .node(id)
+        .map(|node| node.title.clone())
+        .unwrap_or_default();
+    if let Some(target) = &export {
+        validate_chop_target(&graph, target)?;
+        graph.set_chop_export(id, target, channel.as_deref())?;
+    }
+    if let Some(target) = &unexport {
+        let removed = graph.remove_chop_exports(id, target)?;
+        println!("removed {removed} export(s) from {title}");
+    }
+    let frame = eval.unwrap_or(playback.frame);
+    let (settings, channels, report) = graph
+        .chop_run_at(id, frame)
+        .map_err(|error| format!("chop: {error}"))?;
+    if let Some(target) = &export {
+        let wanted = target.trim().to_ascii_lowercase();
+        if let Some(binding) = report
+            .export_targets
+            .iter()
+            .find(|binding| binding.target_text().to_ascii_lowercase() == wanted)
+        {
+            println!(
+                "exported {} <- channel {} on {}",
+                binding.target_text(),
+                binding.channel,
+                title
+            );
+        }
+    }
+    for binding in &report.export_targets {
+        println!(
+            "export {} channel {} value {:.6}",
+            binding.target_text(),
+            binding.channel,
+            binding.at_frame(frame)
+        );
+    }
+    if list || (eval.is_none() && export.is_none() && unexport.is_none()) {
+        println!(
+            "chop {} ({}) frame {:.0}: {} channels, {} samples at {:.0} Hz, {:.0} fps",
+            title,
+            settings.name,
+            frame,
+            channels.len(),
+            channels.first().map_or(0, |channel| channel.samples.len()),
+            settings.rate,
+            settings.fps
+        );
+        for item in &channels {
+            let low = item.samples.iter().copied().fold(f32::INFINITY, f32::min);
+            let high = item
+                .samples
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            println!(
+                "  {}  {} samples  {:.0} Hz  range {:.4} .. {:.4}  value {:.6}",
+                item.name,
+                item.samples.len(),
+                item.rate,
+                if low.is_finite() { low } else { 0.0 },
+                if high.is_finite() { high } else { 0.0 },
+                item.at_frame(frame, settings.start, settings.fps)
+            );
+        }
+    }
+    if let Some(frame) = eval {
+        println!("chop {} frame {:.0}", title, frame);
+        for item in &channels {
+            if let Some(wanted) = &channel
+                && !item.name.eq_ignore_ascii_case(wanted.trim())
+            {
+                continue;
+            }
+            println!(
+                "{} = {:.6}",
+                item.name,
+                item.at_frame(frame, settings.start, settings.fps)
+            );
+        }
+    }
+    if save {
+        let serialized = graph
+            .to_scene_json(&playback)
+            .map_err(|error| format!("chop: {error}"))?;
+        std::fs::write(&file, serialized)
+            .map_err(|error| format!("chop: could not write {}: {error}", file.display()))?;
+        println!("saved {}", file.display());
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -3412,6 +3640,11 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_export","description":"Export the display geometry.","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render a PNG of the display geometry.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"}},"required":["path"]}},
         {"name":"stream_list_node_types","description":"List node types Stream knows.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_chop_list","description":"List the channels of a CHOP Network with sample count, range and current value.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_chop_eval","description":"Evaluate CHOP Network channels at a frame.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]},"channel":{"type":"string"}}}},
+        {"name":"stream_chop_export","description":"Add an Export node that drives a node parameter from a channel.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"},"channel":{"type":"string"},"frame":{"type":["number","string"]}}}},
+        {"name":"stream_chop_unexport","description":"Remove Export nodes aimed at a target, or every Export node when no target is given.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"}}}},
+        {"name":"stream_chop_cook","description":"Alias of stream_chop_list: cook a CHOP Network and report its channels.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_set_bundle","description":"Create or replace a named bundle of nodes from a name/type pattern and optional node names.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"pattern":{"type":"string"},"nodes":{"type":["array","string"],"items":{"type":"string"}}},"required":["name"]}},
         {"name":"stream_destroy_bundle","description":"Delete a named bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
         {"name":"stream_bundle_members","description":"List the member node names of a bundle.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
@@ -3913,6 +4146,220 @@ fn run_mcp() -> Result<(), String> {
                             match crate::headless::render_scene(file, &request) {
                                 Ok(()) => (format!("wrote {path}"), false),
                                 Err(error) => (format!("shot failed: {error}"), true),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_chop_list" | "stream_chop_cook" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let frame = arguments
+                            .get("frame")
+                            .and_then(|value| {
+                                value
+                                    .as_f64()
+                                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                            })
+                            .unwrap_or(1.0) as f32;
+                        if let Some(graph) = &state_graph {
+                            match graph.chop_network(net) {
+                                Some(id) => match graph.chop_run_at(id, frame) {
+                                    Ok((settings, channels, report)) => {
+                                        let title = graph
+                                            .node(id)
+                                            .map(|node| node.title.clone())
+                                            .unwrap_or_default();
+                                        let mut lines = vec![format!(
+                                            "chop {title} frame {frame:.0}: {} channels, {:.0} Hz, {:.0} fps",
+                                            channels.len(),
+                                            settings.rate,
+                                            settings.fps
+                                        )];
+                                        for channel in &channels {
+                                            let low = channel
+                                                .samples
+                                                .iter()
+                                                .copied()
+                                                .fold(f32::INFINITY, f32::min);
+                                            let high = channel
+                                                .samples
+                                                .iter()
+                                                .copied()
+                                                .fold(f32::NEG_INFINITY, f32::max);
+                                            lines.push(format!(
+                                                "{} samples {} rate {:.0} range {:.4} {:.4} value {:.6}",
+                                                channel.name,
+                                                channel.samples.len(),
+                                                channel.rate,
+                                                if low.is_finite() { low } else { 0.0 },
+                                                if high.is_finite() { high } else { 0.0 },
+                                                channel.at_frame(frame, settings.start, settings.fps)
+                                            ));
+                                        }
+                                        for target in &report.export_targets {
+                                            lines.push(format!(
+                                                "export {} channel {} value {:.6}",
+                                                target.target_text(),
+                                                target.channel,
+                                                target.at_frame(frame)
+                                            ));
+                                        }
+                                        (lines.join("\n"), false)
+                                    }
+                                    Err(error) => (error, true),
+                                },
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no CHOP Network named {name}"),
+                                        None => "no CHOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_chop_eval" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let channel = arguments.get("channel").and_then(|value| value.as_str());
+                        let frame = arguments
+                            .get("frame")
+                            .and_then(|value| {
+                                value
+                                    .as_f64()
+                                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                            })
+                            .unwrap_or(1.0) as f32;
+                        if let Some(graph) = &state_graph {
+                            match graph.chop_network(net) {
+                                Some(id) => match graph.chop_run_at(id, frame) {
+                                    Ok((settings, channels, _)) => {
+                                        let lines: Vec<String> = channels
+                                            .iter()
+                                            .filter(|item| {
+                                                channel.is_none_or(|wanted| {
+                                                    item.name.eq_ignore_ascii_case(wanted.trim())
+                                                })
+                                            })
+                                            .map(|item| {
+                                                format!(
+                                                    "{} = {:.6}",
+                                                    item.name,
+                                                    item.at_frame(
+                                                        frame,
+                                                        settings.start,
+                                                        settings.fps
+                                                    )
+                                                )
+                                            })
+                                            .collect();
+                                        (lines.join("\n"), false)
+                                    }
+                                    Err(error) => (error, true),
+                                },
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no CHOP Network named {name}"),
+                                        None => "no CHOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_chop_export" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let channel = arguments.get("channel").and_then(|value| value.as_str());
+                        let target = arguments
+                            .get("target")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                let node = arguments.get("node")?.as_str()?;
+                                let param = arguments.get("param")?.as_str()?;
+                                Some(format!("{node}.{param}"))
+                            })
+                            .unwrap_or_default();
+                        let frame = arguments
+                            .get("frame")
+                            .and_then(|value| {
+                                value
+                                    .as_f64()
+                                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                            })
+                            .unwrap_or(1.0) as f32;
+                        if let Some(graph) = &mut state_graph {
+                            match graph.chop_network(net) {
+                                Some(id) => {
+                                    if let Err(error) = validate_chop_target(graph, &target) {
+                                        (error, true)
+                                    } else {
+                                        match graph.set_chop_export(id, &target, channel) {
+                                            Ok(_) => match graph.chop_run_at(id, frame) {
+                                                Ok((_, _, report)) => {
+                                                    let lines: Vec<String> = report
+                                                        .export_targets
+                                                        .iter()
+                                                        .map(|binding| {
+                                                            format!(
+                                                                "export {} <- channel {} value {:.6}",
+                                                                binding.target_text(),
+                                                                binding.channel,
+                                                                binding.at_frame(frame)
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    (lines.join("\n"), false)
+                                                }
+                                                Err(error) => (error, true),
+                                            },
+                                            Err(error) => (error, true),
+                                        }
+                                    }
+                                }
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no CHOP Network named {name}"),
+                                        None => "no CHOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
+                            }
+                        } else {
+                            ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_chop_unexport" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let target = arguments
+                            .get("target")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                let node = arguments.get("node")?.as_str()?;
+                                let param = arguments.get("param")?.as_str();
+                                Some(match param {
+                                    Some(param) => format!("{node}.{param}"),
+                                    None => node.to_string(),
+                                })
+                            })
+                            .unwrap_or_default();
+                        if let Some(graph) = &mut state_graph {
+                            match graph.chop_network(net) {
+                                Some(id) => match graph.remove_chop_exports(id, &target) {
+                                    Ok(count) => (format!("removed {count} export(s)"), false),
+                                    Err(error) => (error, true),
+                                },
+                                None => (
+                                    match net {
+                                        Some(name) => format!("no CHOP Network named {name}"),
+                                        None => "no CHOP Network in scene".to_string(),
+                                    },
+                                    true,
+                                ),
                             }
                         } else {
                             ("no scene open".to_string(), true)

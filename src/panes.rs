@@ -2372,6 +2372,41 @@ impl PaneViewer<'_> {
                             nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
                         };
 
+                        let exported: Vec<crate::chop::ExportTarget> =
+                            crate::chop::export_targets()
+                                .into_iter()
+                                .filter(|target| target.node.eq_ignore_ascii_case(title.trim()))
+                                .collect();
+                        if !exported.is_empty() {
+                            theme::divider(ui);
+                            ui.horizontal(|ui| {
+                                theme::overline(ui, "CHOP Exports");
+                                ui.label(
+                                    RichText::new("driven each frame")
+                                        .font(theme::label_small())
+                                        .color(theme::accent()),
+                                );
+                            });
+                            for target in &exported {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}", target.target_text()))
+                                            .font(theme::label_small())
+                                            .color(theme::text_primary()),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "exported · {} = {:.3}",
+                                            target.channel,
+                                            target.at_frame(frame)
+                                        ))
+                                        .font(theme::label_small())
+                                        .color(theme::accent()),
+                                    );
+                                });
+                            }
+                        }
+
                         if matches!(
                             kind,
                             NodeKind::AttributeWrangle
@@ -6601,6 +6636,19 @@ impl PaneViewer<'_> {
             .map(|node| node.title.clone());
         let report = chop::last_report();
         let error = chop::last_error();
+        let preview: Option<(chop::Settings, Vec<chop::Channel>)> = if is_chop {
+            selected
+                .and_then(|id| self.graph.node(id))
+                .and_then(|node| {
+                    let values = node.resolved(self.frame());
+                    let settings = chop::Settings::from_values(&values);
+                    let graph = chop::Graph::parse(values.string(chop::P_GRAPH)).ok()?;
+                    let (channels, _) = chop::run(&graph, &settings, &|_| None).ok()?;
+                    Some((settings, channels))
+                })
+        } else {
+            None
+        };
         if self.chop_selected == 0 {
             self.chop_selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
         }
@@ -6635,6 +6683,169 @@ impl PaneViewer<'_> {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::overline(ui, "Channels");
+                    if let Some((settings, channels)) = &preview {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} channel{} · {:.0}-{:.0} at {:.0} Hz, {:.0} fps · frame {:.0}",
+                                channels.len(),
+                                if channels.len() == 1 { "" } else { "s" },
+                                settings.start,
+                                settings.end_frame(),
+                                settings.rate,
+                                settings.fps,
+                                self.frame()
+                            ))
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                        );
+                    }
+                });
+                if let Some((settings, channels)) = &preview {
+                    if channels.is_empty() {
+                        ui.label(
+                            RichText::new("The network has no output channel.")
+                                .font(theme::body_small())
+                                .color(theme::text_muted()),
+                        );
+                    } else {
+                        let colors = [
+                            theme::accent(),
+                            theme::info(),
+                            theme::up(),
+                            theme::warning(),
+                            theme::down(),
+                            theme::text_secondary(),
+                        ];
+                        let width = ui.available_width().clamp(320.0, 920.0);
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(width, 176.0),
+                            Sense::hover(),
+                        );
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(rect, CornerRadius::same(4), theme::bg_sunken());
+                        painter.rect_stroke(
+                            rect,
+                            CornerRadius::same(4),
+                            Stroke::new(1.0, theme::border_subtle()),
+                            egui::StrokeKind::Inside,
+                        );
+                        for step in 0..=4 {
+                            let fraction = step as f32 / 4.0;
+                            let x = rect.left() + fraction * rect.width();
+                            let y = rect.top() + fraction * rect.height();
+                            painter.line_segment(
+                                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                                Stroke::new(0.5, theme::border_subtle()),
+                            );
+                            painter.line_segment(
+                                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                                Stroke::new(0.5, theme::border_subtle()),
+                            );
+                        }
+                        let mut low = f32::MAX;
+                        let mut high = f32::MIN;
+                        for channel in channels {
+                            for sample in &channel.samples {
+                                low = low.min(*sample);
+                                high = high.max(*sample);
+                            }
+                        }
+                        if (high - low).abs() < 1e-4 {
+                            low -= 1.0;
+                            high += 1.0;
+                        } else {
+                            let pad = (high - low) * 0.08;
+                            low -= pad;
+                            high += pad;
+                        }
+                        let inner = rect.shrink(6.0);
+                        let total = channels
+                            .iter()
+                            .map(|channel| channel.samples.len())
+                            .max()
+                            .unwrap_or(0)
+                            .max(2);
+                        for (index, channel) in channels.iter().enumerate() {
+                            if channel.samples.is_empty() {
+                                continue;
+                            }
+                            let stride = (channel.samples.len() / 600).max(1);
+                            let mut points = Vec::new();
+                            let mut sample_index = 0;
+                            while sample_index < channel.samples.len() {
+                                let x = inner.left()
+                                    + inner.width()
+                                        * sample_index as f32 / (total - 1) as f32;
+                                let value = channel.samples[sample_index];
+                                let y = inner.bottom()
+                                    - inner.height() * (value - low) / (high - low);
+                                points.push(egui::pos2(x, y));
+                                sample_index += stride;
+                            }
+                            if let Some(last) = channel.samples.last() {
+                                let x = inner.left()
+                                    + inner.width()
+                                        * (channel.samples.len() - 1) as f32
+                                        / (total - 1) as f32;
+                                let y = inner.bottom()
+                                    - inner.height() * (*last - low) / (high - low);
+                                points.push(egui::pos2(x, y));
+                            }
+                            let color = colors[index % colors.len()];
+                            painter.add(egui::Shape::line(
+                                points,
+                                Stroke::new(1.4, color),
+                            ));
+                        }
+                        let span = settings.end_frame() - settings.start;
+                        if span > 0.0 {
+                            let frame = self.frame().clamp(settings.start, settings.end_frame());
+                            let x = inner.left()
+                                + inner.width() * (frame - settings.start) / span;
+                            painter.line_segment(
+                                [egui::pos2(x, inner.top()), egui::pos2(x, inner.bottom())],
+                                Stroke::new(1.0, theme::text_muted()),
+                            );
+                        }
+                        ui.add_space(3.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, channel) in channels.iter().enumerate() {
+                                let color = colors[index % colors.len()];
+                                let value = channel.at_frame(
+                                    self.frame(),
+                                    settings.start,
+                                    settings.fps,
+                                );
+                                ui.colored_label(
+                                    color,
+                                    format!(
+                                        "\u{25a0} {} = {:.3}  ({} samples at {:.0} Hz)",
+                                        channel.name,
+                                        value,
+                                        channel.samples.len(),
+                                        channel.rate
+                                    ),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("range {:.3} .. {:.3}", low, high))
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                    }
+                } else if is_chop {
+                    empty_state(
+                        ui,
+                        "Channel viewer",
+                        "Cook a CHOP Network operator to graph its channels.",
+                    );
+                }
+
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Result");
                     ui.label(
@@ -6814,6 +7025,32 @@ impl PaneViewer<'_> {
                                     keyed = Some(text);
                                 }
                             });
+                        }
+                        if kind == chop::ChopKind::Export {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Export target")
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let mut text = node.text.clone();
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .desired_width(260.0)
+                                            .hint_text("node.parameter or node.parameter.x")
+                                            .font(theme::body_small()),
+                                    )
+                                    .changed()
+                                {
+                                    keyed = Some(text);
+                                }
+                            });
+                            ui.label(
+                                RichText::new("Channel name selects which input channel to export; empty exports the first one.")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
                         }
                         if kind == chop::ChopKind::Vex {
                             ui.horizontal(|ui| {
@@ -7091,6 +7328,20 @@ impl PaneViewer<'_> {
                             .color(theme::text_primary()),
                         );
                     }
+                }
+                let bindings = chop::export_targets();
+                for target in &bindings {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} ← channel {} · {:.3} at frame {:.0}",
+                            target.target_text(),
+                            target.channel,
+                            target.at_frame(self.frame()),
+                            self.frame()
+                        ))
+                        .font(theme::body_small())
+                        .color(theme::accent()),
+                    );
                 }
             });
 

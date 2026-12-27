@@ -26,6 +26,7 @@ use crate::nodes::{Value, Values};
 thread_local! {
     static PERLIN: Perlin = Perlin::new(0);
     static EXPORTS: RefCell<Vec<Export>> = const { RefCell::new(Vec::new()) };
+    static BINDINGS: RefCell<Vec<ExportTarget>> = const { RefCell::new(Vec::new()) };
     static LAST_REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     static LAST_VEX_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -74,6 +75,97 @@ pub struct Export {
     pub channels: Vec<Channel>,
 }
 
+/// One parameter export: a channel that takes over a node parameter each frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportTarget {
+    pub node: String,
+    pub parameter: String,
+    pub component: Option<u8>,
+    pub channel: String,
+    pub start: f32,
+    pub fps: f32,
+    pub rate: f32,
+    pub samples: Vec<f32>,
+}
+
+impl ExportTarget {
+    pub fn at_frame(&self, frame: f32) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let time = (frame - self.start) / self.fps.max(1e-6);
+        let index = (time * self.rate.max(1e-6)).round();
+        let index = (index.max(0.0) as usize).min(self.samples.len() - 1);
+        self.samples[index]
+    }
+
+    pub fn target_text(&self) -> String {
+        let suffix = match self.component {
+            Some(0) => ".x",
+            Some(1) => ".y",
+            Some(2) => ".z",
+            _ => "",
+        };
+        format!("{}.{}{}", self.node, self.parameter, suffix)
+    }
+}
+
+/// Channels as they are written into the scene JSON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedChannel {
+    pub name: String,
+    pub rate: f32,
+    pub samples: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedExport {
+    pub target: String,
+    pub channel: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedChannels {
+    pub name: String,
+    pub rate: f32,
+    pub fps: f32,
+    pub start: f32,
+    #[serde(default)]
+    pub channels: Vec<SavedChannel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<SavedExport>,
+}
+
+/// Snapshot channels and exports for the scene file.
+pub fn saved_channels(
+    name: &str,
+    settings: &Settings,
+    channels: &[Channel],
+    exports: &[ExportTarget],
+) -> SavedChannels {
+    SavedChannels {
+        name: name.to_string(),
+        rate: settings.rate,
+        fps: settings.fps,
+        start: settings.start,
+        channels: channels
+            .iter()
+            .map(|channel| SavedChannel {
+                name: channel.name.clone(),
+                rate: channel.rate,
+                samples: channel.samples.clone(),
+            })
+            .collect(),
+        exports: exports
+            .iter()
+            .map(|target| SavedExport {
+                target: target.target_text(),
+                channel: target.channel.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// Publish a network's output channels, replacing the entry for that node.
 pub fn publish(node: &str, start: f32, fps: f32, channels: Vec<Channel>) {
     EXPORTS.with(|slot| {
@@ -92,6 +184,113 @@ pub fn publish(node: &str, start: f32, fps: f32, channels: Vec<Channel>) {
 /// cook so a deleted network does not leave its channels behind.
 pub fn clear_exports() {
     EXPORTS.with(|slot| slot.borrow_mut().clear());
+    BINDINGS.with(|slot| slot.borrow_mut().clear());
+}
+
+/// Publish the parameter exports from the last cook.
+pub fn publish_bindings(targets: &[ExportTarget]) {
+    BINDINGS.with(|slot| *slot.borrow_mut() = targets.to_vec());
+}
+
+/// Every parameter export published by the last cook.
+pub fn export_targets() -> Vec<ExportTarget> {
+    BINDINGS.with(|slot| slot.borrow().clone())
+}
+
+fn normalize_name(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// Apply every published export aimed at `title` to resolved parameter values.
+pub fn apply_parameter_exports(
+    title: &str,
+    kind: crate::nodes::NodeKind,
+    values: &mut Values,
+    frame: f32,
+) {
+    let targets: Vec<ExportTarget> = BINDINGS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .filter(|target| target.node.eq_ignore_ascii_case(title.trim()))
+            .cloned()
+            .collect()
+    });
+    if targets.is_empty() {
+        return;
+    }
+    let def = crate::nodes::def(kind);
+    for target in targets {
+        let index = target
+            .parameter
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < def.params.len())
+            .or_else(|| {
+                let wanted = normalize_name(&target.parameter);
+                def.params
+                    .iter()
+                    .position(|param| normalize_name(param.label) == wanted)
+            });
+        let Some(index) = index else {
+            continue;
+        };
+        let sample = target.at_frame(frame);
+        let Some(slot) = values.0.get_mut(index) else {
+            continue;
+        };
+        *slot = match slot {
+            Value::Float(_) => Value::Float(sample),
+            Value::Int(_) => Value::Int(sample.round() as i32),
+            Value::Bool(_) => Value::Bool(sample != 0.0),
+            Value::Vec3(vector) => {
+                if let Some(component) = target.component {
+                    let mut updated = *vector;
+                    match component {
+                        0 => updated.x = sample,
+                        1 => updated.y = sample,
+                        _ => updated.z = sample,
+                    }
+                    Value::Vec3(updated)
+                } else {
+                    Value::Vec3(glam::Vec3::splat(sample))
+                }
+            }
+            Value::Color(vector) => {
+                if let Some(component) = target.component {
+                    let mut updated = *vector;
+                    match component {
+                        0 => updated.x = sample,
+                        1 => updated.y = sample,
+                        _ => updated.z = sample,
+                    }
+                    Value::Color(updated)
+                } else {
+                    Value::Color(glam::Vec3::splat(sample))
+                }
+            }
+            Value::Enum(choice) => Value::Enum(sample.round().max(0.0) as usize),
+            Value::Text(_) => Value::Text(format!("{sample}")),
+        };
+    }
+}
+
+/// The exported channel that takes over a parameter, with its value at `frame`.
+pub fn parameter_export(title: &str, label: &str, frame: f32) -> Option<(String, f32)> {
+    let wanted = normalize_name(label);
+    BINDINGS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find(|target| {
+                target.node.eq_ignore_ascii_case(title.trim())
+                    && (normalize_name(&target.parameter) == wanted
+                        || target.parameter == label
+                        || target.parameter.parse::<usize>().is_ok())
+            })
+            .map(|target| (target.channel.clone(), target.at_frame(frame)))
+    })
 }
 
 /// Every published channel, for the pane and the docs.
@@ -150,22 +349,30 @@ pub enum ChopKind {
     Resample,
     Animation,
     Vex,
+    Lfo,
+    Limit,
+    Rename,
+    Export,
 }
 
 impl ChopKind {
-    pub const ALL: [ChopKind; 12] = [
+    pub const ALL: [ChopKind; 16] = [
         ChopKind::Constant,
         ChopKind::Wave,
         ChopKind::Noise,
+        ChopKind::Lfo,
         ChopKind::Math,
         ChopKind::Lag,
+        ChopKind::Limit,
         ChopKind::Slope,
         ChopKind::Trigger,
         ChopKind::Merge,
+        ChopKind::Rename,
         ChopKind::Switch,
         ChopKind::Resample,
         ChopKind::Animation,
         ChopKind::Vex,
+        ChopKind::Export,
     ];
 
     pub fn name(self) -> &'static str {
@@ -182,6 +389,10 @@ impl ChopKind {
             ChopKind::Resample => "Resample",
             ChopKind::Animation => "Animation",
             ChopKind::Vex => "VEX",
+            ChopKind::Lfo => "LFO",
+            ChopKind::Limit => "Limit",
+            ChopKind::Rename => "Channel Rename",
+            ChopKind::Export => "Export",
         }
     }
 
@@ -198,7 +409,11 @@ impl ChopKind {
 
     pub fn input_names(self) -> &'static [&'static str] {
         match self {
-            ChopKind::Constant | ChopKind::Wave | ChopKind::Noise | ChopKind::Animation => &[],
+            ChopKind::Constant
+            | ChopKind::Wave
+            | ChopKind::Noise
+            | ChopKind::Lfo
+            | ChopKind::Animation => &[],
             ChopKind::Vex => &["input"],
             ChopKind::Merge => &["a", "b"],
             ChopKind::Switch => &["a", "b", "index"],
@@ -224,7 +439,11 @@ impl ChopKind {
             ChopKind::Merge | ChopKind::Switch => Vec::new(),
             // Rate in hertz, sample count.
             ChopKind::Resample => vec![24.0, 240.0],
-            ChopKind::Animation | ChopKind::Vex => Vec::new(),
+            ChopKind::Animation | ChopKind::Vex | ChopKind::Rename | ChopKind::Export => Vec::new(),
+            // Shape, frequency, amplitude, offset, phase.
+            ChopKind::Lfo => vec![0.0, 1.0, 1.0, 0.0, 0.0],
+            // Minimum, maximum.
+            ChopKind::Limit => vec![-1.0, 1.0],
         }
     }
 
@@ -239,13 +458,16 @@ impl ChopKind {
             ChopKind::Trigger => &["Threshold", "Hold"],
             ChopKind::Merge | ChopKind::Switch => &[],
             ChopKind::Resample => &["Rate", "Samples"],
-            ChopKind::Animation | ChopKind::Vex => &[],
+            ChopKind::Animation | ChopKind::Vex | ChopKind::Rename | ChopKind::Export => &[],
+            ChopKind::Lfo => &["Shape", "Frequency (Hz)", "Amplitude", "Offset", "Phase"],
+            ChopKind::Limit => &["Min", "Max"],
         }
     }
 
     pub fn value_choice(self, index: usize) -> Option<&'static [&'static str]> {
         match (self, index) {
-            (ChopKind::Wave, 0) => Some(&["Sine", "Square", "Triangle"]),
+            (ChopKind::Wave, 0) => Some(&["Sine", "Square", "Triangle", "Saw"]),
+            (ChopKind::Lfo, 0) => Some(&["Sine", "Square", "Triangle", "Saw"]),
             (ChopKind::Math, 0) => Some(&["Add", "Multiply", "Sine", "Clamp", "Fit Range"]),
             _ => None,
         }
@@ -266,6 +488,10 @@ impl ChopKind {
             ChopKind::Resample => "resample",
             ChopKind::Animation => "animation",
             ChopKind::Vex => "vex",
+            ChopKind::Lfo => "lfo",
+            ChopKind::Limit => "limit",
+            ChopKind::Rename => "renamed",
+            ChopKind::Export => "export",
         }
     }
 }
@@ -651,6 +877,7 @@ pub struct Report {
     pub channels: usize,
     pub milliseconds: f32,
     pub outputs: Vec<OutputReport>,
+    pub export_targets: Vec<ExportTarget>,
 }
 
 pub fn last_report() -> Option<Report> {
@@ -712,6 +939,44 @@ pub fn run(
     }
     let milliseconds = start.elapsed().as_secs_f32() * 1000.0;
     let channels = results.get(program.output).cloned().unwrap_or_default();
+    // Export steps bind one of their input channels to a target node parameter.
+    let mut export_targets: Vec<ExportTarget> = Vec::new();
+    for (slot, step) in program.steps.iter().enumerate() {
+        if step.kind != ChopKind::Export {
+            continue;
+        }
+        let Some(spec) = parse_export_target(&step.text) else {
+            return Err(format!(
+                "CHOP Network Export node {} needs a target such as `node.parameter`",
+                step.name
+            ));
+        };
+        let available = results.get(slot).map(Vec::as_slice).unwrap_or(&[]);
+        let picked = if step.explicit {
+            available
+                .iter()
+                .find(|channel| channel.name.eq_ignore_ascii_case(&step.name))
+                .or_else(|| available.first())
+        } else {
+            available.first()
+        };
+        let Some(channel) = picked else {
+            return Err(format!(
+                "CHOP Network Export node {} has no channel to export",
+                step.name
+            ));
+        };
+        export_targets.push(ExportTarget {
+            node: spec.0,
+            parameter: spec.1,
+            component: spec.2,
+            channel: channel.name.clone(),
+            start: settings.start,
+            fps: settings.fps,
+            rate: channel.rate.max(1e-6),
+            samples: channel.samples.clone(),
+        });
+    }
     let mut report = Report {
         start: settings.start,
         end: settings.end_frame(),
@@ -722,6 +987,7 @@ pub fn run(
         channels: channels.len(),
         milliseconds,
         outputs: Vec::new(),
+        export_targets,
     };
     for channel in &channels {
         report.outputs.push(OutputReport {
@@ -826,6 +1092,41 @@ fn chop_vex_error(error: crate::vex::VexError) -> String {
     }
 }
 
+fn shape_sample(shape: i32, turns: f32) -> f32 {
+    let angle = turns * std::f32::consts::TAU;
+    match shape {
+        1 => {
+            if angle.sin() >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        2 => 2.0 / std::f32::consts::PI * angle.sin().asin(),
+        3 => 2.0 * (turns + 0.5 - (turns + 0.5).floor()) - 1.0,
+        _ => angle.sin(),
+    }
+}
+
+fn parse_export_target(text: &str) -> Option<(String, String, Option<u8>)> {
+    let parts: Vec<&str> = text.trim().split('.').collect();
+    if parts.len() < 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+        return None;
+    }
+    let component = match parts.get(2).map(|part| part.trim().to_ascii_lowercase()) {
+        Some(part) if part == "x" => Some(0),
+        Some(part) if part == "y" => Some(1),
+        Some(part) if part == "z" => Some(2),
+        Some(_) => return None,
+        None => None,
+    };
+    Some((
+        parts[0].trim().to_string(),
+        parts[1].trim().to_string(),
+        component,
+    ))
+}
+
 fn eval_step(
     step: &Step,
     inputs: &[Option<&[Channel]>],
@@ -854,20 +1155,7 @@ fn eval_step(
             for index in 0..count {
                 let time = index as f32 / rate;
                 let turns = time / period + phase;
-                let sample = match shape {
-                    1 => {
-                        if (turns * std::f32::consts::TAU).sin() >= 0.0 {
-                            1.0
-                        } else {
-                            -1.0
-                        }
-                    }
-                    2 => {
-                        let angle = (turns * std::f32::consts::TAU).sin();
-                        2.0 / std::f32::consts::PI * angle.asin()
-                    }
-                    _ => (turns * std::f32::consts::TAU).sin(),
-                };
+                let sample = shape_sample(shape, turns);
                 samples.push(sample * amplitude + offset);
             }
             vec![Channel::new(name, rate, samples)]
@@ -1102,6 +1390,69 @@ fn eval_step(
             }
             out
         }
+        ChopKind::Lfo => {
+            let shape = value(values, 0, 0.0) as i32;
+            let frequency = value(values, 1, 1.0);
+            let amplitude = value(values, 2, 1.0);
+            let offset = value(values, 3, 0.0);
+            let phase = value(values, 4, 0.0);
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let time = index as f32 / rate;
+                let turns = time * frequency + phase;
+                samples.push(shape_sample(shape, turns) * amplitude + offset);
+            }
+            vec![Channel::new(name, rate, samples)]
+        }
+        ChopKind::Limit => {
+            let mut low = value(values, 0, -1.0);
+            let mut high = value(values, 1, 1.0);
+            if low > high {
+                std::mem::swap(&mut low, &mut high);
+            }
+            let source =
+                first.ok_or_else(|| format!("CHOP Network {} has no input to limit", step.name))?;
+            source
+                .iter()
+                .map(|channel| {
+                    Channel::new(
+                        filtered_name(step, &channel.name),
+                        channel.rate,
+                        channel
+                            .samples
+                            .iter()
+                            .map(|sample| sample.clamp(low, high))
+                            .collect(),
+                    )
+                })
+                .collect()
+        }
+        ChopKind::Rename => {
+            let source = first
+                .ok_or_else(|| format!("CHOP Network {} has no input to rename", step.name))?;
+            let target = if step.explicit {
+                step.name.clone()
+            } else {
+                "renamed".to_string()
+            };
+            source
+                .iter()
+                .enumerate()
+                .map(|(index, channel)| {
+                    let label = if index == 0 {
+                        target.clone()
+                    } else {
+                        format!("{}{}", target, index + 1)
+                    };
+                    Channel::new(label, channel.rate, channel.samples.clone())
+                })
+                .collect()
+        }
+        ChopKind::Export => {
+            let source = first
+                .ok_or_else(|| format!("CHOP Network {} has no input to export", step.name))?;
+            source.to_vec()
+        }
         ChopKind::Animation => {
             let spec = step.text.trim();
             if spec.is_empty() {
@@ -1177,6 +1528,7 @@ fn cook_once(values: &Values, keys: KeySource) -> Result<Report, String> {
     let graph = Graph::parse(values.string(P_GRAPH))?;
     let (channels, report) = run(&graph, &settings, keys)?;
     publish(&settings.name, settings.start, settings.fps, channels);
+    publish_bindings(&report.export_targets);
     LAST_REPORT.with(|slot| *slot.borrow_mut() = Some(report.clone()));
     Ok(report)
 }

@@ -75,12 +75,41 @@ pub struct BundleSnapshot {
     pub nodes: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct ChopChannelSnapshot {
+    pub name: String,
+    pub samples: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct ChopExportSnapshot {
+    pub target: String,
+    pub channel: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct ChopSnapshot {
+    pub path: String,
+    pub name: String,
+    pub settings_name: String,
+    pub rate: f32,
+    pub fps: f32,
+    pub start: f32,
+    pub end: f32,
+    pub channels: Vec<ChopChannelSnapshot>,
+    pub exports: Vec<ChopExportSnapshot>,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct Context {
     pub pwd: String,
     pub nodes: Vec<NodeSnapshot>,
     pub bundles: Vec<BundleSnapshot>,
+    pub chops: Vec<ChopSnapshot>,
     pub frame: f32,
     pub start: f32,
     pub end: f32,
@@ -92,6 +121,7 @@ impl Context {
             pwd: "/obj/python1".to_string(),
             nodes: Vec::new(),
             bundles: Vec::new(),
+            chops: Vec::new(),
             frame: 1.0,
             start: 1.0,
             end: 120.0,

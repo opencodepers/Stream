@@ -91,11 +91,40 @@ pub struct BundleSnapshot {
     pub nodes: Vec<String>,
 }
 
+/// One channel of a CHOP Network, as Python sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChopChannelSnapshot {
+    pub name: String,
+    pub samples: Vec<f32>,
+}
+
+/// One parameter export of a CHOP Network, as Python sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChopExportSnapshot {
+    pub target: String,
+    pub channel: String,
+}
+
+/// A cooked CHOP Network snapshot passed to `hou.ChopNet` helpers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChopSnapshot {
+    pub path: String,
+    pub name: String,
+    pub settings_name: String,
+    pub rate: f32,
+    pub fps: f32,
+    pub start: f32,
+    pub end: f32,
+    pub channels: Vec<ChopChannelSnapshot>,
+    pub exports: Vec<ChopExportSnapshot>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Context {
     pub pwd: String,
     pub nodes: Vec<NodeSnapshot>,
     pub bundles: Vec<BundleSnapshot>,
+    pub chops: Vec<ChopSnapshot>,
     pub frame: f32,
     pub start: f32,
     pub end: f32,
@@ -146,6 +175,7 @@ impl Context {
             start: 1.0,
             end: 120.0,
             bundles: Vec::new(),
+            chops: Vec::new(),
         }
     }
 }
@@ -1701,6 +1731,35 @@ fn script_state<'py>(py: Python<'py>, context: &Context) -> PyResult<Bound<'py, 
         bundles.set_item(bundle.name.as_str(), record)?;
     }
     state.set_item("bundles", bundles)?;
+    let chops = PyDict::new(py);
+    for chop in &context.chops {
+        let record = PyDict::new(py);
+        record.set_item("path", chop.path.as_str())?;
+        record.set_item("name", chop.name.as_str())?;
+        record.set_item("settings_name", chop.settings_name.as_str())?;
+        record.set_item("rate", chop.rate as f64)?;
+        record.set_item("fps", chop.fps as f64)?;
+        record.set_item("start", chop.start as f64)?;
+        record.set_item("end", chop.end as f64)?;
+        let channels = PyDict::new(py);
+        for channel in &chop.channels {
+            let entry = PyDict::new(py);
+            entry.set_item("name", channel.name.as_str())?;
+            entry.set_item("samples", channel.samples.clone())?;
+            channels.set_item(channel.name.as_str(), entry)?;
+        }
+        record.set_item("channels", channels)?;
+        let exports = PyList::empty(py);
+        for export in &chop.exports {
+            let entry = PyDict::new(py);
+            entry.set_item("target", export.target.as_str())?;
+            entry.set_item("channel", export.channel.as_str())?;
+            exports.append(entry)?;
+        }
+        record.set_item("exports", exports)?;
+        chops.set_item(chop.path.as_str(), record)?;
+    }
+    state.set_item("chops", chops)?;
     Ok(state)
 }
 

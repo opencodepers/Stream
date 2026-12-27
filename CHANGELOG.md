@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### CHOPs
+
+- **Channel context:** CHOP Networks gain Wave shapes (sine, square, triangle, saw with period, amplitude, offset and phase), LFO, Math add/multiply/clamp/fit range, Lag, Limit, Channel Merge, Channel Rename and Export nodes alongside the existing Constant, Noise, Slope, Trigger, Switch, Resample, Animation and VEX nodes. Channels are float curves sampled over frames and evaluate on the timeline.
+- **Channel viewer and pane:** The CHOPs pane graphs every output channel with a frame cursor, legend values and range, lists channels with sample count/rate/range/value, edits Export targets, and lists published parameter exports. Scene JSON now stores each network's channel snapshot under `channels`.
+- **Parameter export:** Export nodes drive `node.parameter[.x/.y/.z]` for scalar, vector, colour and enum parameters each frame. The exported value is applied to a resolved copy so the Parameters pane shows a **CHOP Exports** card while the stored value stays untouched, and removing the Export node restores the parameter's own value.
+- **CLI, MCP and Python:** `stream chop scene.json --list|--eval <frame>|--export <target>|--unexport <target> [--channel] [--net] [--save]` lists, evaluates and edits exports. MCP adds `stream_chop_list`, `stream_chop_cook`, `stream_chop_eval`, `stream_chop_export` and `stream_chop_unexport`. Python adds `hou.ChopNet` / `hou.chopNet` with `channelNames()`, `channels()`, `channel()`, `samples()`, `eval()`, `exports()`, `export()`, `clearExports()` and `cook()`. `tests/chops.rs` covers the nodes, export override/restore, scene JSON, pane shot, CLI, MCP and Python; `docs/CHOPS.md`, `docs/CONTROLS.md`, `docs/PARITY.md`, README and `docs/shots/chops/` document it.
+
 ### Node bundles and selection
 
 - **Named bundles:** A graph holds named bundles (`NodeBundle`) whose pattern covers node names and types with `*` and `?` globs, `!` exclusions and `name:`/`title:`/`type:` tokens, plus optional explicit node names. Membership follows the scene and survives renames. Bundles live per network and are saved in scene JSON for the main graph and every subnet.

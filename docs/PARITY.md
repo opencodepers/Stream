@@ -302,15 +302,16 @@ it on the CPU, including VEX Generator and VEX Filter. The Composite View pane i
 ## 7. CHOPs (channels)
 
 Houdini: a CHOP network for channel data, animation layers, audio, device
-input and parameter export. Stream: keyframe curves (`src/anim.rs`) plus one
-CHOP Network SOP node with twelve channel operators, including a VEX CHOP.
+input and parameter export. Stream: keyframe curves (`src/anim.rs`) plus a
+CHOP Network node with sixteen channel operators, a timeline-evaluated channel
+viewer and parameter Export nodes (`docs/CHOPS.md`).
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
-| CHOP network context | Channel node graph | One CHOP Network SOP node holding an ordered graph of channel operators: every channel has a name, a sample rate and a sample array, compiled into a topological order and cooked over the whole range at once (`src/chop.rs`, `tests/chop/*.json`, `docs/CHOP.md`) | Done | - |
-| Channel operators | Math, filter, lag, noise, count, shift | Twelve real operators: Constant, Wave (sine, square, triangle), Noise (seeded), Math (add, multiply, sine, clamp, fit range), Lag, Slope, Trigger, Merge, Switch, Resample, Animation, VEX (`src/chop.rs`, `tests/chop/wave_shapes.json`, `math_fit.json`, `lag_slope_trigger.json`, `merge_switch.json`, `vex_chop.json`) | Done | - |
-| CHOP node library | About 100 channel operators | Twelve of them; no Count, Shift, Trim, Sequence, Sort, Record, Limit, Hold, Logic, Filter, Cycle or Audio node, and no channel editor | Missing | M |
-| CHOP export to parameters | Drive any parameter from a channel | A published channel is read by the existing channel reference: a parameter expression `ch("wave")` returns the sample at the current frame, so a wave moves a transform over the timeline (`src/chop.rs`, `src/expr.rs`, `tests/chop/two_frames.json`, `export_channel.json`) | Done | - |
+| CHOP network context | Channel node graph | One CHOP Network node holding an ordered graph of channel operators: every channel has a name, a sample rate and a sample array, compiled into a topological order and cooked over the whole range at once; the CHOPs pane graphs the channels on the timeline and the channel snapshot is saved in scene JSON under `channels` (`src/chop.rs`, `src/graph.rs`, `docs/CHOPS.md`, `tests/chops.rs`) | Done | - |
+| Channel operators | Math, filter, lag, noise, count, shift | Sixteen real operators: Constant, Wave (sine, square, triangle, saw), Noise (seeded), LFO (sine, square, triangle, saw), Math (add, multiply, sine, clamp, fit range), Lag, Limit, Merge, Channel Rename, Switch, Resample, Animation, VEX, Export (`src/chop.rs`, `src/panes.rs`, `tests/chop/*.json`, `tests/chops.rs`) | Done | - |
+| CHOP node library | About 100 channel operators | Sixteen of them; no Count, Shift, Trim, Sequence, Sort, Record, Hold, Logic, Filter, Cycle, Slope/Trigger are present but no channel editor beyond the channel viewer (`docs/CHOPS.md`) | Missing | M |
+| CHOP export to parameters | Drive any parameter from a channel | Export nodes bind a channel to `node.parameter[.x/.y/.z]`; the exported channel takes over the parameter each frame on a resolved copy, the Parameters pane shows a CHOP Exports card, and removing the export restores the parameter's own value. The older `ch("wave")` expression reference still reads published channels (`src/chop.rs`, `src/graph.rs`, `src/panes.rs`, `src/main.rs`, `tests/chops.rs`) | Done | - |
 | Animation layers | Layer CHOP and Animation Layer pane | None | Missing | L |
 | Audio CHOP | Audio input and analysis | None | Missing | M |
 | Device and mocap input | MIDI, OSC, mocap | None | Missing | L |
@@ -436,7 +437,7 @@ animation, 0.059 ms without.
 | Channel groups and colors | Grouped channels | None | Missing | S |
 | Table view | Numeric key table | None | Missing | M |
 | Animation layers | Weighted layers and layer keys | None | Missing | L |
-| CHOP export | Channels driving parameters | A wave into a Transform's Translate through `ch("wave")`, cooked at frames 1 and 12 (`tests/chop/two_frames.json`); the Animation CHOP reads the app's own keyframes (`tests/chop/animation_keys.json`) | Done | - |
+| CHOP export | Channels driving parameters | Export CHOP nodes drive node parameters each frame and restore own values when removed (`tests/chops.rs`); a wave into a Transform's Translate through `ch("wave")` still cooks at frames 1 and 12 (`tests/chop/two_frames.json`); the Animation CHOP reads the app's own keyframes (`tests/chop/animation_keys.json`) | Done | - |
 | Constraints and parenting | Parent, blend, constraint networks | None | Missing | L |
 | APEX Animate and ragdoll | APEX animation, ragdoll, pose mirror | None | Missing | XL |
 | Motion paths | Editable motion path | None | Missing | M |

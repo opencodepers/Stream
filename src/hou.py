@@ -2037,6 +2037,136 @@ playbar = Playbar()
 
 
 _nodes = {}
+class ChopChannel:
+    """One CHOP channel with sample access and timeline evaluation."""
+
+    def __init__(self, record):
+        self._record = record
+
+    def name(self):
+        return self._record.get("name", "")
+
+    def samples(self):
+        return tuple(float(value) for value in self._record.get("samples", []))
+
+    def numSamples(self):
+        return len(self._record.get("samples", []))
+
+    def eval(self, frame=None):
+        chop = getattr(self, "_chop", None)
+        if chop is None:
+            return 0.0
+        return chop.eval(self.name(), frame)
+
+
+class ChopNet(Node):
+    """A CHOP Network node with channel and export helpers."""
+
+    def _snapshot(self):
+        record = _chops.get(self._path)
+        if record is None:
+            raise OperationError("No cooked CHOP Network at %s" % self._path)
+        return record
+
+    def _channel_record(self, name):
+        record = self._snapshot()
+        channels = record.get("channels", {})
+        if name in channels:
+            return channels[name]
+        lowered = str(name).lower()
+        for key, value in channels.items():
+            if key.lower() == lowered:
+                return value
+        raise OperationError('No channel named "%s" on %s' % (name, self._path))
+
+    def channelNames(self):
+        return tuple(self._snapshot().get("channels", {}).keys())
+
+    def channels(self):
+        return self.channelNames()
+
+    def channel(self, name):
+        entry = self._channel_record(name)
+        channel = ChopChannel(entry)
+        channel._chop = self
+        return channel
+
+    def samples(self, name):
+        return self.channel(name).samples()
+
+    def eval(self, name, frame=None):
+        record = self._snapshot()
+        entry = self._channel_record(name)
+        values = entry.get("samples", [])
+        if not values:
+            return 0.0
+        frame = _frame if frame is None else float(frame)
+        rate = float(record.get("rate", 24.0))
+        fps = max(float(record.get("fps", 24.0)), 1e-6)
+        start = float(record.get("start", 1.0))
+        index = round(((frame - start) / fps) * rate)
+        index = max(0, min(len(values) - 1, int(index)))
+        return float(values[index])
+
+    def exports(self):
+        return tuple(
+            (str(item.get("target", "")), str(item.get("channel", "")))
+            for item in self._snapshot().get("exports", [])
+        )
+
+    def cook(self, frame=None):
+        return True
+
+    def export(self, target, channel=None, name=None):
+        target = str(target)
+        if "." not in target:
+            raise OperationError("CHOP export target needs node.parameter")
+        data = _node_data(self._path)
+        text = data["params"].get("CHOP graph", "")
+        try:
+            graph = json.loads(text) if str(text).strip() else {"nodes": [], "output": None}
+        except Exception as error:
+            raise OperationError("CHOP graph is not valid JSON: %s" % error)
+        nodes = graph.setdefault("nodes", [])
+        output = graph.get("output")
+        if output is None and nodes:
+            output = nodes[-1].get("id")
+        next_id = max([int(item.get("id", 0)) for item in nodes] or [0]) + 1
+        node = {
+            "id": next_id,
+            "kind": "Export",
+            "name": "" if channel is None else str(channel),
+            "inputs": [output],
+            "values": [],
+        }
+        if name is not None:
+            node["name"] = str(name)
+        node["text"] = target
+        nodes.append(node)
+        graph["output"] = next_id
+        self.parm("CHOP graph").set(json.dumps(graph, separators=(",", ":")))
+        return True
+
+    def clearExports(self):
+        data = _node_data(self._path)
+        text = data["params"].get("CHOP graph", "")
+        try:
+            graph = json.loads(text) if str(text).strip() else {"nodes": [], "output": None}
+        except Exception as error:
+            raise OperationError("CHOP graph is not valid JSON: %s" % error)
+        nodes = graph.get("nodes", [])
+        removed = [item for item in nodes if item.get("kind") == "Export"]
+        graph["nodes"] = [item for item in nodes if item.get("kind") != "Export"]
+        if graph.get("output") in [item.get("id") for item in removed]:
+            graph["output"] = graph["nodes"][-1].get("id") if graph["nodes"] else None
+        self.parm("CHOP graph").set(json.dumps(graph, separators=(",", ":")))
+        return len(removed)
+
+
+def chopNet(path):
+    return ChopNet(path)
+
+
 _bundles = {}
 _pwd = "/obj/python1"
 _geometry = None
@@ -2210,9 +2340,12 @@ def parmTuple(path):
     return Node(parent).parmTuple(name)
 
 
+_chops = {}
+
 def _begin(state):
-    global _nodes, _bundles, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
+    global _nodes, _bundles, _chops, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
     _nodes = state.get("nodes", {})
+    _chops = state.get("chops", {})
     _bundles = {}
     for bundle_name, record in state.get("bundles", {}).items():
         _bundles[bundle_name] = {

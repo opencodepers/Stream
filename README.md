@@ -86,11 +86,11 @@ Cannot do: arbitrary VEX snippets beyond the node set, sparse VDB volumes, multi
 
 ### CHOP (Channel Operators)
 
-Builds channels (wave, noise, audio, LFO, math, filter, lag, resample) and exports them to a CSV or WAV file. Channels can be read by expressions in other networks.
+Builds channels over the timeline: Constant, Wave (sine, square, triangle, saw with period, amplitude, offset and phase), Noise, LFO, Math (add, multiply, sine, clamp, fit range), Lag, Limit, Slope, Trigger, merge, Channel Rename, Switch, Resample, Animation, VEX and Export. The CHOPs pane graphs every output channel with a frame cursor and channel list. Export nodes drive `node.parameter` (or `.x`/`.y`/`.z`) on SOP nodes each frame; the parameter shows its export and removing the export gives it back its own value. Channels save in scene JSON under `channels`. Drive it with `stream chop scene.json --list|--eval <frame>|--export box1.size.x|--unexport box1.size.x [--save]`, MCP tools `stream_chop_list`, `stream_chop_eval`, `stream_chop_export`, `stream_chop_unexport`, or Python `hou.ChopNet` helpers (`channelNames()`, `channel()`, `eval()`, `export()`, `clearExports()`). See [docs/CHOPS.md](docs/CHOPS.md) and [docs/CONTROLS.md](docs/CONTROLS.md).
 
-Cannot do: CHOPs that drive SOP geometry directly, or MIDI input.
+Cannot do: Clip, Trim, Count, audio or MIDI input, or a full channel editor.
 
-![CHOP network: the default wave and lag channels beside the viewport result](docs/shots/chop.png)
+![CHOPs pane: wave, LFO and constant channels graphed with the channel list and export](docs/shots/chops/1440x900.png)
 
 ### LOP (Lighting Operators)
 
