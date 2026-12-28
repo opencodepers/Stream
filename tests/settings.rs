@@ -470,6 +470,164 @@ fn changed_settings_reach_the_rendered_settings_pane_and_survive_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Draw the Settings pane itself in a pane-sized rect, the way the dock hands
+/// it the screen height that is left below the chrome and above the timeline.
+fn render_pane(width: f32, height: f32) -> (Frame, Option<(Vec2, Vec2)>) {
+    let ctx = egui::Context::default();
+    settings::apply_theme(&ctx);
+    ctx.set_pixels_per_point(1.0);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+    let input = egui::RawInput {
+        screen_rect: Some(rect),
+        time: Some(0.25),
+        ..Default::default()
+    };
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                |ui| {
+                    let _ = workbench::show_settings(ui);
+                },
+            );
+        });
+        output.textures_delta.clear();
+        shapes = output.shapes;
+    }
+    let fit = workbench::settings_fit(&ctx);
+    let texts = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => None,
+        })
+        .collect();
+    let rects = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Rect(rect) => Some(rect.clone()),
+            _ => None,
+        })
+        .collect();
+    (
+        Frame {
+            shapes,
+            texts,
+            rects,
+        },
+        fit,
+    )
+}
+
+#[test]
+fn settings_fits_without_a_scroll_at_dense_1280x800_and_comfortable_1440x900() {
+    // The global settings switch is process-wide; run the sequence in a child
+    // process so the replayed unit tests keep the default tokens.
+    if std::env::var_os("STREAM_SETTINGS_FIT_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("current test exe");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "settings_fits_without_a_scroll_at_dense_1280x800_and_comfortable_1440x900",
+                "--nocapture",
+            ])
+            .env("STREAM_SETTINGS_FIT_CHILD", "1")
+            .status()
+            .expect("run the Settings fit child test");
+        assert!(status.success(), "the Settings fit child test failed");
+        return;
+    }
+
+    let settings_controls = [
+        "Theme",
+        "Density",
+        "Font scale",
+        "Accent",
+        "Gap",
+        "Pad",
+        "Row",
+        "Control",
+        "Radius",
+    ];
+    let sections = [
+        "SURFACES",
+        "TYPOGRAPHY",
+        "STATES",
+        "INK AND ACCENT",
+        "STATUS",
+        "SPECTRUM",
+        "BADGES, PILLS AND KEYS",
+        "TEXT AND CODE",
+        "BUTTONS",
+        "PROPERTY GRID",
+        "TABLE",
+        "OVERLAYS AND TOASTS",
+    ];
+    let cases: [(Density, f32, f32, f32); 4] = [
+        (Density::Dense, 1280.0, 800.0, 1.0),
+        (Density::Dense, 1280.0, 800.0, 1.25),
+        (Density::Comfortable, 1440.0, 900.0, 1.0),
+        (Density::Comfortable, 1440.0, 900.0, 1.25),
+    ];
+    for (density, width, height, scale) in cases {
+        activate(Settings {
+            version: settings::VERSION,
+            theme: ThemeChoice::Dark,
+            density,
+            font_scale: if (scale - 1.0).abs() < f32::EPSILON {
+                None
+            } else {
+                Some(scale)
+            },
+            ..Settings::default()
+        });
+        let t = tokens::tokens_with(Mode::Dark, density, &settings::current().overrides());
+        let bars = t.components.bars;
+        // The app chrome takes the menu bar, the two shelf bars and the dock
+        // tab bar at the top, and the status bar and timeline at the bottom.
+        let pane_height = height
+            - bars.menu
+            - bars.shelf_tabs
+            - bars.shelf
+            - bars.shelf_tabs
+            - bars.status
+            - bars.timeline;
+        let (frame, fit) = render_pane(width, pane_height);
+        let (content, viewport) = fit.expect("the Settings pane recorded its measured fit");
+        let what = format!(
+            "{density:?} {width:.0}x{height:.0} at {:.0} %",
+            scale * 100.0
+        );
+        assert!(
+            content.y <= viewport.y + 0.5,
+            "{what}: the Settings preview scrolls: content {:.1} px, viewport {:.1} px (pane {:.1} px)",
+            content.y,
+            viewport.y,
+            pane_height
+        );
+        for label in settings_controls {
+            let rect = frame.find(label);
+            assert!(
+                rect.bottom() <= pane_height && rect.right() <= width,
+                "{what}: the {label} setting is clipped at {rect:?} in a pane {width:.0} x {pane_height:.1}"
+            );
+        }
+        for title in sections {
+            let rect = frame.find(title);
+            assert!(
+                rect.bottom() <= pane_height && rect.right() <= width,
+                "{what}: the {title} preview section is clipped at {rect:?} in a pane {width:.0} x {pane_height:.1}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_old_or_broken_settings_file_is_reported_clearly() {
     let dir = std::env::temp_dir().join(format!("stream-settings-bad-test-{}", std::process::id()));

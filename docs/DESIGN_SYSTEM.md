@@ -226,8 +226,8 @@ the table rows; a guard test refuses numeric spacing literals in
 
 The Settings screen (`Pane::Settings`: File → Settings…, Windows → Settings,
 the Settings button in the Workbench header, `--ui-shot settings`, browser
-`?pane=settings`) is the whole workbench as the settings view. A two-row band
-above the same four specimen columns edits the settings live:
+`?pane=settings`) shows a live two-row settings band above a compact preview
+of the component workbench. The band edits the settings live:
 
 - **Workspace:** Theme (System / Light / Dark), Density (Dense / Comfortable),
   Font scale (75–150 %, step 5) and Accent colour (the shared colour field:
@@ -245,7 +245,20 @@ saves version 1 JSON to `STREAM_SETTINGS_DIR/settings.json`, else
 under `stream.settings`. An older, newer, broken or out-of-range file falls
 back to the defaults with a message in the status bar and in the Settings band.
 Do not add a one-off setting in a pane: add the override to `tokens::Overrides`
-and a control to the band so the tokens stay the source of truth. Corner
+and a control to the band so the tokens stay the source of truth. Keep the
+band to two rows and every setting visible; tighten the spacing around it
+(the hairline uses an S1 space on each side) rather than dropping a control.
+The Settings preview is the compact form of the Workbench specimen so the
+whole screen fits without a scroll at dense 1280x800 and comfortable
+1440x900 at 100 % and 125 % type: Surfaces, six type roles (display, title,
+heading, body, caption, code), States (loading and disabled check), Ink and
+accent, Status, a one-row Spectrum strip, Badges, pills and keys (Done,
+Paused, Failed, Info; Running, Blocked; Ctrl and S keys), Text and code (two
+inputs, error note, two-line VEX editor), Overlays and toasts (Drawer, Dialog,
+Confirm), Buttons, a three-row Property grid and a two-row Table. The full
+specimen (twelve type roles, empty state, gradient editor, prose editor,
+Selection block, three-row table, full overlay rows with path and status
+line) stays on the Workbench screen. Corner
 radius reaches every kit widget too: Stream vendors the pinned kit
 (`vendor/opencodepers-ui`, patched from `6c3377b`) and installs it with the
 Tier 3 control radius and the derived overlay radius (base + 2), so buttons,
@@ -259,10 +272,16 @@ text line so nothing clips at 75 % or 150 %. Limits of the theme layer: no
 CSS export, and no high-contrast mode beyond the light and dark palettes.
 Shots: `docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png`,
 `settings-browser-{dark,light}-{1440x900,1280x800}.png`,
+`settings-comfortable[-browser]-{dark,light}-1440x900.png`,
+`settings-dense125[-browser]-{dark,light}-1280x800.png`,
+`settings-comfortable125[-browser]-{dark,light}-1440x900.png`,
 `settings-radius{0,16}[-browser]-{dark,light}-{1440x900,1280x800}.png` and
 `settings-font{75,150}[-browser]-{dark,light}-{1440x900,1280x800}.png`. Tests: `settings::tests` (JSON
 round trip, ranges, old/broken fallback, atomic file save),
 `tokens::tests` (`default_overrides_equal_the_plain_tokens`,
 `overrides_write_tier_two_and_tier_three_values`,
 `custom_accents_stay_legible_in_both_themes`) and `tests/settings.rs` (the
-rendered pane proves every changed setting reaches the painted shapes).
+rendered pane proves every changed setting reaches the painted shapes, and
+`settings_fits_without_a_scroll_at_dense_1280x800_and_comfortable_1440x900`
+measures the preview content, viewport and every setting and section at the
+four size, density and type combinations).

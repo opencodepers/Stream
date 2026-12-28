@@ -170,6 +170,26 @@ to `control - 6` (16 px in a 22 px dense control, 22 px in a 28 px comfortable
 control), badges clamp to the micro line + 6 px (18 -> 27 px, 14 px at 75 %)
 and pills likewise (20 -> 30 px, 15 px at 75 %).
 
+Settings layout: the header, the two-row settings band and the preview are
+separated by one hairline with an S1 space on each side (the separator brings
+its own pad), and the Settings pane draws a compact preview instead of the
+full Workbench specimen: six type roles (display, title, heading, body,
+caption, code), the loading and disabled states without the empty-state
+block, a one-row spectrum chip strip, two badge and pill rows with the key
+chips, a two-line VEX editor without the prose editor, the overlay buttons
+under Text and code, a three-row property grid (Name, Colour, Mix) and a
+two-row table. `workbench::settings_fit` records the preview content and
+viewport sizes each frame; `tests/settings.rs` renders the pane at the height
+the app chrome leaves (`window - menu - shelf tabs - shelf - dock tab bar -
+status - timeline`) and asserts `content.y <= viewport.y` plus every setting
+and section inside the pane at dense 1280x800 and comfortable 1440x900 with
+the type at 100 % and 125 %. Measured content / viewport: dense 100 % 259 /
+406 (pane 562), dense 125 % 274 / 345 (pane 501), comfortable 100 % 319 / 434
+(pane 630), comfortable 125 % 335 / 365 (pane 561). The Settings preview keeps
+its vertical `ScrollArea`, so at 150 % or with larger custom gap, row or
+control overrides it scrolls instead of clipping. The Workbench screen keeps
+the full four-column specimen and still scrolls at comfortable density.
+
 Limits: no CSS export, and no high-contrast mode beyond the light and dark
 palettes. Size overrides other than font scale (toolbar gap, pad, row and
 control height) do not multiply with the font factor; the font scale grows

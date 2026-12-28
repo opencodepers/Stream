@@ -139,6 +139,25 @@ impl View {
     }
 }
 
+/// The six type roles the compact Settings preview shows; the Workbench
+/// specimen shows all twelve.
+const PREVIEW_ROLES: [TypeRole; 6] = [
+    TypeRole::Display,
+    TypeRole::Title,
+    TypeRole::Heading,
+    TypeRole::Body,
+    TypeRole::Caption,
+    TypeRole::Code,
+];
+
+fn preview_roles(compact: bool) -> &'static [TypeRole] {
+    if compact {
+        &PREVIEW_ROLES
+    } else {
+        &TypeRole::ALL
+    }
+}
+
 /// The spacing tokens for the pane's active density.
 fn spacing(ui: &Ui) -> tokens::ToolbarTokens {
     theme::tokens_for(ui).components.toolbar
@@ -151,6 +170,15 @@ fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing = Vec2::splat(gap);
         ui.horizontal_wrapped(add);
     });
+}
+
+/// Hairline between the header, the settings band and the preview. The
+/// separator carries its own pad, so one S1 space on each side keeps the rule
+/// tight and gives the rows below the height they need.
+fn rule(ui: &mut Ui) {
+    ui.add_space(tokens::space::S1);
+    ui::separator(ui);
+    ui.add_space(tokens::space::S1);
 }
 
 /// Section header: the overline role, with one extra gap token above it so
@@ -260,7 +288,7 @@ fn swatch_grid(ui: &mut Ui, items: &[(&str, Color32)]) {
     });
 }
 
-fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
+fn column_type(ui: &mut Ui, state: &mut WorkbenchState, compact: bool) {
     let t = theme::tokens_for(ui);
     let tb = t.components.toolbar;
     ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
@@ -285,7 +313,7 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
     // A list: rows stack edge to edge like table rows on the shared row token.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = tokens::space::S0;
-        for role in TypeRole::ALL {
+        for &role in preview_roles(compact) {
             let rt = t.type_scale.role(role);
             let row_h = rt.line_height.max(tb.row);
             ui.allocate_ui_with_layout(
@@ -320,14 +348,16 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
     });
 
     section(ui, "States", false);
-    let action = ui::empty_state(
-        ui,
-        "No operator selected",
-        "Pick a node to edit its parameters.",
-        Some("Select node"),
-    );
-    if action {
-        state.toasts.info("Empty state", "Action button clicked.");
+    if !compact {
+        let action = ui::empty_state(
+            ui,
+            "No operator selected",
+            "Pick a node to edit its parameters.",
+            Some("Select node"),
+        );
+        if action {
+            state.toasts.info("Empty state", "Action button clicked.");
+        }
     }
     row(ui, |ui| {
         ui::loading_state(ui, "Cooking");
@@ -337,7 +367,7 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
     });
 }
 
-fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
     let t = theme::tokens_for(ui);
     let sem = t.semantic;
     ui.spacing_mut().item_spacing = Vec2::splat(t.components.toolbar.gap);
@@ -371,15 +401,25 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
 
     section(ui, "Spectrum", false);
     let spectrum: Vec<(&str, Color32)> = sem.spectrum.iter().map(|s| (s.name, s.ink)).collect();
-    swatch_grid(ui, &spectrum);
+    if compact {
+        // One row of colour chips: the compact preview keeps the spectrum
+        // hues visible without a second four-row swatch grid.
+        row(ui, |ui| {
+            for (name, color) in &spectrum {
+                chip(ui, name, *color);
+            }
+        });
+    } else {
+        swatch_grid(ui, &spectrum);
 
-    section(ui, "Gradient", false);
-    ui.scope(|ui| {
-        ui::gradient_editor(ui, &format!("{salt}-gradient"), &mut state.gradient);
-    });
+        section(ui, "Gradient", false);
+        ui.scope(|ui| {
+            ui::gradient_editor(ui, &format!("{salt}-gradient"), &mut state.gradient);
+        });
+    }
 }
 
-fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
     let tb = spacing(ui);
     ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
     section(ui, "Badges, pills and keys", true);
@@ -388,15 +428,25 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
         ui::badge(ui, ui::Tone::Warning, "Paused");
         ui::badge(ui, ui::Tone::Danger, "Failed");
         ui::badge(ui, ui::Tone::Info, "Info");
-        ui::badge(ui, ui::Tone::Accent, "Active");
+        if !compact {
+            ui::badge(ui, ui::Tone::Accent, "Active");
+        }
     });
     row(ui, |ui| {
         ui::pill(ui, ui::Tone::Success, "Running", true);
-        ui::pill(ui, ui::Tone::Warning, "Queued", true);
-        ui::pill(ui, ui::Tone::Danger, "Blocked", true);
-        ui::pill(ui, ui::Tone::Neutral, "Idle", false);
-        ui::kbd(ui, "Ctrl");
-        ui::kbd(ui, "S");
+        if compact {
+            // Two states and the key chips share one short row so the
+            // compact preview stays inside the dense 125 % viewport.
+            ui::pill(ui, ui::Tone::Danger, "Blocked", true);
+            ui::kbd(ui, "Ctrl");
+            ui::kbd(ui, "S");
+        } else {
+            ui::pill(ui, ui::Tone::Warning, "Queued", true);
+            ui::pill(ui, ui::Tone::Danger, "Blocked", true);
+            ui::pill(ui, ui::Tone::Neutral, "Idle", false);
+            ui::kbd(ui, "Ctrl");
+            ui::kbd(ui, "S");
+        }
     });
 
     section(ui, "Text and code", false);
@@ -407,6 +457,24 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
     });
     ui::property_note(ui, "Frame range must be numbers.", true);
     ui::code_editor(ui, &mut state.code, 2, "VEX");
+    if compact {
+        // The compact preview keeps the overlay buttons in this column; the
+        // Workbench shows the full toast row, path and status line below the
+        // table instead.
+        section(ui, "Overlays and toasts", false);
+        row(ui, |ui| {
+            if ui.add(Button::new("Drawer")).clicked() {
+                state.drawer_open = true;
+            }
+            if ui.add(Button::new("Dialog")).clicked() {
+                state.dialog_open = true;
+            }
+            if ui.add(Button::new("Confirm")).clicked() {
+                state.confirm_open = true;
+            }
+        });
+        return;
+    }
     ui::prose_editor(ui, &mut state.prose, 2, "Note");
 
     section(ui, "Selection", false);
@@ -444,7 +512,7 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
     });
 }
 
-fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
     let tb = spacing(ui);
     ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
     section(ui, "Buttons", true);
@@ -474,19 +542,21 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
         ui::property_row(ui, "Mix", |ui| {
             ui::slider_value(ui, "", &mut state.prop_mix, 0.0..=1.0, 0.01, 2);
         });
-        ui::property_row(ui, "Mode", |ui| {
-            ui::select(
-                ui,
-                &format!("{salt}-prop-mode"),
-                &mut state.prop_mode,
-                &["Average", "Add", "Max"],
-                110.0,
-            );
-        });
-        ui::property_row(ui, "Loop", |ui| {
-            ui::switch(ui, &mut state.prop_loop, "Repeat");
-        });
-        ui::property_note(ui, "Rows stack when the pane is narrow.", false);
+        if !compact {
+            ui::property_row(ui, "Mode", |ui| {
+                ui::select(
+                    ui,
+                    &format!("{salt}-prop-mode"),
+                    &mut state.prop_mode,
+                    &["Average", "Add", "Max"],
+                    110.0,
+                );
+            });
+            ui::property_row(ui, "Loop", |ui| {
+                ui::switch(ui, &mut state.prop_loop, "Repeat");
+            });
+            ui::property_note(ui, "Rows stack when the pane is narrow.", false);
+        }
     });
 
     section(ui, "Table", false);
@@ -495,7 +565,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
         ui::Column::new("Type", 84.0),
         ui::Column::new("Cook", 68.0).right(),
     ];
-    let rows = vec![
+    let mut rows = vec![
         vec![
             "geo1".to_string(),
             "Sphere".to_string(),
@@ -504,6 +574,9 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
         vec!["grid1".to_string(), "Grid".to_string(), "8 ms".to_string()],
         vec!["ramp1".to_string(), "Ramp".to_string(), "21 ms".to_string()],
     ];
+    if compact {
+        rows.pop();
+    }
     let out = ui::table(
         ui,
         &format!("{salt}-table"),
@@ -518,6 +591,9 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
             .info("Table", "Row activated with the keyboard.");
     }
 
+    if compact {
+        return;
+    }
     section(ui, "Overlays and toasts", false);
     row(ui, |ui| {
         if ui.add(Button::new("Drawer")).clicked() {
@@ -569,6 +645,12 @@ pub fn show(ui: &mut Ui) -> bool {
 /// workbench. Returns true when its Workbench button was clicked.
 pub fn show_settings(ui: &mut Ui) -> bool {
     show_view(ui, View::Settings)
+}
+
+/// The Settings preview size measured on the last frame: content size and
+/// viewport size. Content fits without a scroll when content.y <= viewport.y.
+pub fn settings_fit(ctx: &egui::Context) -> Option<(egui::Vec2, egui::Vec2)> {
+    ctx.data(|data| data.get_temp::<(egui::Vec2, egui::Vec2)>(egui::Id::new("stream-settings-fit")))
 }
 
 fn setting_label(ui: &mut Ui, text: &str, tip: &str) {
@@ -958,16 +1040,13 @@ fn show_view(ui: &mut Ui, view: View) -> bool {
                 }
                 ui.ctx().request_repaint();
             }
-            ui.add_space(tb.gap);
-            ui::separator(ui);
-            ui.add_space(tb.gap);
-            if view == View::Settings {
+            rule(ui);
+            let compact = view == View::Settings;
+            if compact {
                 settings_band(ui, &mut state);
-                ui.add_space(tb.gap);
-                ui::separator(ui);
-                ui.add_space(tb.gap);
+                rule(ui);
             }
-            ScrollArea::vertical()
+            let scroll_out = ScrollArea::vertical()
                 .id_salt(format!("{salt}-scroll"))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -975,12 +1054,20 @@ fn show_view(ui: &mut Ui, view: View) -> bool {
                     // four panes read as one even grid.
                     ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
                     ui.columns(4, |cols| {
-                        column_type(&mut cols[0], &mut state);
-                        column_colour(&mut cols[1], &mut state, salt);
-                        column_controls(&mut cols[2], &mut state, salt);
-                        column_data(&mut cols[3], &mut state, salt);
+                        column_type(&mut cols[0], &mut state, compact);
+                        column_colour(&mut cols[1], &mut state, salt, compact);
+                        column_controls(&mut cols[2], &mut state, salt, compact);
+                        column_data(&mut cols[3], &mut state, salt, compact);
                     });
                 });
+            // The Settings test reads the last measured fit (content height
+            // against viewport height) to prove the screen needs no scroll.
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("stream-settings-fit"),
+                    (scroll_out.content_size, scroll_out.inner_rect.size()),
+                );
+            });
         });
 
     // Overlay hosts, drawn above the columns.
