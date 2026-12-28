@@ -100,7 +100,7 @@ pub fn badge(ui: &mut Ui, tone: Tone, text: &str) -> Response {
             rect,
             CornerRadius::same(b.radius),
             status.wash,
-            Stroke::new(tokens::stroke::HAIRLINE, status.line),
+            Stroke::new(t.border, status.line),
             StrokeKind::Inside,
         );
         if b.dot > 0.0 {
@@ -137,7 +137,7 @@ pub fn pill(ui: &mut Ui, tone: Tone, text: &str, dot: bool) -> Response {
             rect,
             CornerRadius::same(p.radius),
             status.wash,
-            Stroke::new(tokens::stroke::HAIRLINE, status.line),
+            Stroke::new(t.border, status.line),
             StrokeKind::Inside,
         );
         if dot {
@@ -174,7 +174,7 @@ pub fn kbd(ui: &mut Ui, text: &str) -> Response {
             rect,
             CornerRadius::same(tokens::radius::XS),
             sem.raised,
-            Stroke::new(tokens::stroke::HAIRLINE, sem.border_subtle),
+            Stroke::new(t.border, sem.border_subtle),
             StrokeKind::Inside,
         );
         ui.painter().galley(
@@ -191,17 +191,18 @@ pub fn kbd(ui: &mut Ui, text: &str) -> Response {
 
 /// Horizontal hairline separator.
 pub fn separator(ui: &mut Ui) -> Response {
-    let color = theme::tokens_for(ui).semantic.border_subtle;
+    let t = theme::tokens_for(ui);
+    let color = t.semantic.border_subtle;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, tokens::space::S4 + tokens::stroke::HAIRLINE),
+        Vec2::new(width, tokens::space::S4 + t.border),
         Sense::hover(),
     );
     let y = type_scale::snap_baseline(rect.center().y, ui.ctx().pixels_per_point());
     ui.painter().rect_filled(
         Rect::from_min_max(
             Pos2::new(rect.left(), y),
-            Pos2::new(rect.right(), y + tokens::stroke::HAIRLINE),
+            Pos2::new(rect.right(), y + t.border),
         ),
         CornerRadius::same(0),
         color,
@@ -211,19 +212,17 @@ pub fn separator(ui: &mut Ui) -> Response {
 
 /// Vertical hairline separator.
 pub fn separator_vertical(ui: &mut Ui, height: f32) {
-    let color = theme::tokens_for(ui).semantic.border_subtle;
+    let t = theme::tokens_for(ui);
+    let color = t.semantic.border_subtle;
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(tokens::space::S3 + tokens::stroke::HAIRLINE, height),
+        Vec2::new(tokens::space::S3 + t.border, height),
         Sense::hover(),
     );
     let x = type_scale::snap_baseline(rect.center().x, ui.ctx().pixels_per_point());
     ui.painter().rect_filled(
         Rect::from_min_max(
             Pos2::new(x, rect.top() + tokens::space::S1),
-            Pos2::new(
-                x + tokens::stroke::HAIRLINE,
-                rect.bottom() - tokens::space::S1,
-            ),
+            Pos2::new(x + t.border, rect.bottom() - tokens::space::S1),
         ),
         CornerRadius::same(0),
         color,
@@ -263,7 +262,7 @@ pub fn code_editor(ui: &mut Ui, value: &mut String, rows: usize, hint: &str) -> 
     let code = type_scale::font_for(&t.type_scale.code);
     let frame = egui::Frame::new()
         .fill(inp.fill)
-        .stroke(Stroke::new(tokens::stroke::HAIRLINE, inp.border))
+        .stroke(Stroke::new(t.border, inp.border))
         .corner_radius(CornerRadius::same(inp.radius))
         .inner_margin(Margin::symmetric(
             inp.pad_x.round() as i8,
@@ -302,7 +301,7 @@ pub fn prose_editor(ui: &mut Ui, value: &mut String, rows: usize, hint: &str) ->
     let font = type_scale::font(Role::Body);
     let frame = egui::Frame::new()
         .fill(inp.fill)
-        .stroke(Stroke::new(tokens::stroke::HAIRLINE, inp.border))
+        .stroke(Stroke::new(t.border, inp.border))
         .corner_radius(CornerRadius::same(inp.radius))
         .inner_margin(Margin::symmetric(
             inp.pad_x.round() as i8,
@@ -387,9 +386,113 @@ pub fn check(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
     ui.add(ocp::Checkbox::new(value).label(label)).changed()
 }
 
-/// Kit `Toggle` as a switch.
+/// Toggle primitive: a kit `Toggle` switch, or a kit `Checkbox` when the
+/// Components setting asks for the checkbox form.
 pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
-    ui.add(ocp::Toggle::new(value).label(label)).changed()
+    if theme::tokens_for(ui).toggle_style == tokens::ToggleStyle::Checkbox {
+        ui.add(ocp::Checkbox::new(value).label(label)).changed()
+    } else {
+        ui.add(ocp::Toggle::new(value).label(label)).changed()
+    }
+}
+
+/// Which token button to draw: the primary action, a secondary action, a
+/// destructive action or a quiet action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    Primary,
+    Secondary,
+    Destructive,
+    Ghost,
+}
+
+/// Token-driven action button. It reads `components.button` (height, pad,
+/// radius, state fills, ink, border, disabled colours) and the active border
+/// width, so the Settings screen and the Workbench show control height,
+/// radius, border weight, accent and button style on a real component.
+pub fn action_button(ui: &mut Ui, kind: ActionKind, label: &str) -> Response {
+    let t = theme::tokens_for(ui);
+    let c = &t.components.button;
+    let sem = &t.semantic;
+    let enabled = ui.is_enabled();
+    let colors = match kind {
+        ActionKind::Primary => c.primary,
+        ActionKind::Secondary => c.secondary,
+        ActionKind::Destructive => c.destructive,
+        ActionKind::Ghost => c.ghost,
+    };
+    let confirm = matches!(kind, ActionKind::Destructive);
+    let outline = match kind {
+        ActionKind::Primary => t.button_style == tokens::ButtonStyle::Outline,
+        ActionKind::Secondary => true,
+        ActionKind::Ghost | ActionKind::Destructive => false,
+    };
+    let fill = if !enabled {
+        c.disabled_fill
+    } else if !confirm {
+        colors.rest
+    } else {
+        colors.rest
+    };
+    let ink = if enabled { colors.ink } else { c.disabled_ink };
+    let font = type_scale::font(Role::Label);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    let width = (galley.size().x + c.pad_x * 2.0).max(c.height);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let fill = if !enabled {
+            c.disabled_fill
+        } else if pressed {
+            colors.active
+        } else if hovered {
+            colors.hover
+        } else {
+            fill
+        };
+        let border = if outline {
+            let tone = match kind {
+                ActionKind::Primary => t.components.button.border_strong,
+                _ => {
+                    if hovered {
+                        t.components.button.border_strong
+                    } else {
+                        c.border
+                    }
+                }
+            };
+            Stroke::new(t.border, tone)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(c.radius),
+            fill,
+            border,
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            Pos2::new(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ink,
+        );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(c.radius),
+                Stroke::new(tokens::stroke::FOCUS, sem.focus_ring),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
+    response
 }
 
 /// Kit `RadioGroup`, vertical or horizontal.
@@ -764,11 +867,12 @@ pub fn table(
             );
             x += column.width;
         }
-        let y = hrect.bottom() - tokens::stroke::HAIRLINE;
+        let border = theme::tokens_for(ui).border;
+        let y = hrect.bottom() - border;
         ui.painter().rect_filled(
             Rect::from_min_max(
                 Pos2::new(hrect.left(), y),
-                Pos2::new(hrect.right(), y + tokens::stroke::HAIRLINE),
+                Pos2::new(hrect.right(), y + border),
             ),
             CornerRadius::same(0),
             tt.grid,
@@ -945,11 +1049,12 @@ pub fn table(
                             tt.selection_bar,
                         );
                     }
-                    let y = rect.bottom() - tokens::stroke::HAIRLINE;
+                    let border = theme::tokens_for(ui).border;
+                    let y = rect.bottom() - border;
                     painter.rect_filled(
                         Rect::from_min_max(
                             Pos2::new(rect.left(), y),
-                            Pos2::new(rect.right(), y + tokens::stroke::HAIRLINE),
+                            Pos2::new(rect.right(), y + border),
                         ),
                         CornerRadius::same(0),
                         tt.grid,
@@ -1031,7 +1136,7 @@ pub fn drawer<R>(
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(dr.fill)
-                .stroke(Stroke::new(tokens::stroke::HAIRLINE, dr.border))
+                .stroke(Stroke::new(theme::tokens_for(ui).border, dr.border))
                 .corner_radius(CornerRadius::same(dr.radius))
                 .shadow(dr.shadow)
                 .inner_margin(Margin::same(dr.pad.round() as i8))
@@ -1127,7 +1232,7 @@ pub fn flyout<R>(
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(fl.fill)
-                .stroke(Stroke::new(tokens::stroke::HAIRLINE, fl.border))
+                .stroke(Stroke::new(theme::tokens_for(ui).border, fl.border))
                 .corner_radius(CornerRadius::same(fl.radius))
                 .shadow(fl.shadow)
                 .inner_margin(Margin::same(fl.pad.round() as i8))
@@ -1436,7 +1541,7 @@ impl Toasts {
                 .show(ctx, |ui| {
                     egui::Frame::new()
                         .fill(tt.fill)
-                        .stroke(Stroke::new(tokens::stroke::HAIRLINE, tt.border))
+                        .stroke(Stroke::new(t.border, tt.border))
                         .corner_radius(CornerRadius::same(tt.radius))
                         .shadow(tt.shadow)
                         .inner_margin(Margin::same(tt.pad.round() as i8))
@@ -1453,7 +1558,7 @@ impl Toasts {
                                     tt.gap * 0.75,
                                     status.ink,
                                 );
-                                ui.add_space(tt.gap + tokens::space::S2 + tokens::stroke::HAIRLINE);
+                                ui.add_space(tt.gap + tokens::space::S2 + t.border);
                                 ui.add(
                                     egui::Label::new(
                                         type_scale::rich(Role::Label, &item.title)
@@ -1590,7 +1695,7 @@ fn paint_swatch(
     painter.rect_stroke(
         rect,
         CornerRadius::same(radius),
-        Stroke::new(tokens::stroke::HAIRLINE, border),
+        Stroke::new(theme::tokens_for(ui).border, border),
         StrokeKind::Inside,
     );
     if let Some(ring) = ring {
@@ -1751,10 +1856,7 @@ pub fn color_field(ui: &mut Ui, id_salt: &str, rgb: &mut [f32; 3]) -> bool {
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
                 .fill(t.semantic.overlay)
-                .stroke(Stroke::new(
-                    tokens::stroke::HAIRLINE,
-                    t.semantic.border_strong,
-                ))
+                .stroke(Stroke::new(t.border, t.semantic.border_strong))
                 .corner_radius(CornerRadius::same(t.components.flyout.radius))
                 .shadow(t.semantic.elevations.flyout)
                 .inner_margin(Margin::same(tokens::space::S4.round() as i8))
@@ -1964,7 +2066,7 @@ pub fn gradient_editor(ui: &mut Ui, id_salt: &str, gradient: &mut Gradient) -> b
         ui.painter().rect_stroke(
             bar,
             CornerRadius::same(g.radius),
-            Stroke::new(tokens::stroke::HAIRLINE, g.track_border),
+            Stroke::new(theme::tokens_for(ui).border, g.track_border),
             StrokeKind::Inside,
         );
     }

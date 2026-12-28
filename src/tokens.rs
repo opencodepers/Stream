@@ -1221,6 +1221,14 @@ pub struct KitTokens {
     pub overlay: u8,
 }
 
+/// Slim panel header: fill and bottom rule. `Bar` fills with `sunken` and
+/// draws the rule; `Rule` only draws the rule; `Plain` has neither.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeaderTokens {
+    pub fill: Color32,
+    pub rule: Color32,
+}
+
 /// Spacing shared by the workspace chrome and the workbench screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarTokens {
@@ -1300,6 +1308,7 @@ pub struct Components {
     pub toolbar: ToolbarTokens,
     pub bars: BarTokens,
     pub kit: KitTokens,
+    pub header: HeaderTokens,
 }
 
 /// Resolve every Tier 3 component token from Tier 2 and the density scale.
@@ -1694,6 +1703,11 @@ pub fn components(sem: &Semantic) -> Components {
         overlay: radius::MD,
     };
 
+    let header = HeaderTokens {
+        fill: sem.sunken,
+        rule: sem.border_subtle,
+    };
+
     Components {
         button,
         input,
@@ -1721,6 +1735,7 @@ pub fn components(sem: &Semantic) -> Components {
         toolbar,
         bars,
         kit,
+        header,
     }
 }
 
@@ -1732,6 +1747,13 @@ pub struct Tokens {
     pub type_scale: TypeScale,
     /// Active font-scale factor (1.0 by default, clamped 0.75 to 1.5).
     pub font_scale: f32,
+    /// Active hairline width in pixels (1.0 by default, clamped 1 to 3).
+    pub border: f32,
+    /// Resolved component styles from the Settings screen.
+    pub button_style: ButtonStyle,
+    pub toggle_style: ToggleStyle,
+    pub tag_style: TagStyle,
+    pub panel_header_style: PanelHeaderStyle,
 }
 
 /// Resolve all three tiers for `mode` and `density`.
@@ -1739,10 +1761,184 @@ pub fn tokens(mode: Mode, density: Density) -> Tokens {
     tokens_with(mode, density, &Overrides::default())
 }
 
-/// Live overrides written by the Settings screen. `None` keeps the token
-/// default for the active mode and density. Overrides change Tier 2 values
-/// (the density scale and the accent family) and Tier 3 component tokens;
-/// widgets still read only tokens.
+/// Style of the primary action button. `Solid` is the filled accent button,
+/// `Outline` is a raised button with accent text, `Soft` is an accent-wash
+/// button with accent text. All three read Tier 2/3 tokens only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonStyle {
+    #[default]
+    Solid,
+    Outline,
+    Soft,
+}
+
+impl ButtonStyle {
+    pub const ALL: [ButtonStyle; 3] = [ButtonStyle::Solid, ButtonStyle::Outline, ButtonStyle::Soft];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonStyle::Solid => "Solid",
+            ButtonStyle::Outline => "Outline",
+            ButtonStyle::Soft => "Soft",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            ButtonStyle::Solid => 0,
+            ButtonStyle::Outline => 1,
+            ButtonStyle::Soft => 2,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => ButtonStyle::Outline,
+            2 => ButtonStyle::Soft,
+            _ => ButtonStyle::Solid,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == ButtonStyle::Solid
+    }
+}
+
+/// Style of the toggle primitive: a switch (`Toggle`) or a checkbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToggleStyle {
+    #[default]
+    Switch,
+    Checkbox,
+}
+
+impl ToggleStyle {
+    pub const ALL: [ToggleStyle; 2] = [ToggleStyle::Switch, ToggleStyle::Checkbox];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToggleStyle::Switch => "Switch",
+            ToggleStyle::Checkbox => "Checkbox",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            ToggleStyle::Switch => 0,
+            ToggleStyle::Checkbox => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => ToggleStyle::Checkbox,
+            _ => ToggleStyle::Switch,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == ToggleStyle::Switch
+    }
+}
+
+/// Style of badges and pills: `Soft` uses the tone wash and line, `Solid`
+/// fills with the tone ink and prints `canvas` ink on it, `Outline` keeps the
+/// tone ink and line on the plain surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagStyle {
+    #[default]
+    Soft,
+    Solid,
+    Outline,
+}
+
+impl TagStyle {
+    pub const ALL: [TagStyle; 3] = [TagStyle::Soft, TagStyle::Solid, TagStyle::Outline];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TagStyle::Soft => "Soft",
+            TagStyle::Solid => "Solid",
+            TagStyle::Outline => "Outline",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            TagStyle::Soft => 0,
+            TagStyle::Solid => 1,
+            TagStyle::Outline => 2,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => TagStyle::Solid,
+            2 => TagStyle::Outline,
+            _ => TagStyle::Soft,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == TagStyle::Soft
+    }
+}
+
+/// Style of the slim panel header (Settings and Workbench): a filled bar
+/// with a bottom rule (`Bar`, the default), a flat header with a rule
+/// (`Rule`), or a flat header with no rule (`Plain`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelHeaderStyle {
+    #[default]
+    Bar,
+    Rule,
+    Plain,
+}
+
+impl PanelHeaderStyle {
+    pub const ALL: [PanelHeaderStyle; 3] = [
+        PanelHeaderStyle::Bar,
+        PanelHeaderStyle::Rule,
+        PanelHeaderStyle::Plain,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelHeaderStyle::Bar => "Bar",
+            PanelHeaderStyle::Rule => "Rule",
+            PanelHeaderStyle::Plain => "Plain",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            PanelHeaderStyle::Bar => 0,
+            PanelHeaderStyle::Rule => 1,
+            PanelHeaderStyle::Plain => 2,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => PanelHeaderStyle::Rule,
+            2 => PanelHeaderStyle::Plain,
+            _ => PanelHeaderStyle::Bar,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == PanelHeaderStyle::Bar
+    }
+}
+
+/// Live overrides written by the Settings screen. `None` (and a default
+/// style) keeps the token default for the active mode and density. Overrides
+/// change Tier 2 values (the density scale, the accent and status families)
+/// and Tier 3 component tokens; widgets still read only tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Overrides {
     /// Gap between controls in toolbars and button rows (`toolbar.gap`).
@@ -1760,6 +1956,18 @@ pub struct Overrides {
     pub accent: Option<[u8; 3]>,
     /// Multiplier for all twelve typography roles (1.0 is the default).
     pub font_scale: Option<f32>,
+    /// Status colours as sRGB bytes; `None` keeps the built-in status ramp.
+    pub success: Option<[u8; 3]>,
+    pub warning: Option<[u8; 3]>,
+    pub danger: Option<[u8; 3]>,
+    pub info: Option<[u8; 3]>,
+    /// Width of hairlines, rules and token-drawn control outlines (1..3 px).
+    pub border_weight: Option<f32>,
+    /// Primary button, toggle, tag and panel header styles.
+    pub button_style: ButtonStyle,
+    pub toggle_style: ToggleStyle,
+    pub tag_style: TagStyle,
+    pub panel_header_style: PanelHeaderStyle,
 }
 
 /// Resolve all three tiers for `mode` and `density`, then apply live
@@ -1791,6 +1999,22 @@ pub fn tokens_with(mode: Mode, density: Density, overrides: &Overrides) -> Token
         apply_accent(&mut semantic, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
         custom_accent = true;
     }
+    for (slot, rgb) in [
+        (0u8, overrides.success),
+        (1, overrides.warning),
+        (2, overrides.danger),
+        (3, overrides.info),
+    ] {
+        if let Some(rgb) = rgb {
+            let status = derived_status(&semantic, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            match slot {
+                0 => semantic.success = status,
+                1 => semantic.warning = status,
+                2 => semantic.danger = status,
+                _ => semantic.info = status,
+            }
+        }
+    }
     let mut components = components(&semantic);
     if custom_accent {
         // The destructive fill is a fixed dark red, so its label stays white
@@ -1799,6 +2023,16 @@ pub fn tokens_with(mode: Mode, density: Density, overrides: &Overrides) -> Token
     }
     if let Some(base) = overrides.corner_radius {
         apply_radius(&mut components, base.min(16));
+    }
+    apply_button_style(&mut components.button, &semantic, overrides.button_style);
+    apply_tag_style(&mut components, &semantic, overrides.tag_style);
+    match overrides.panel_header_style {
+        PanelHeaderStyle::Bar => {}
+        PanelHeaderStyle::Rule => components.header.fill = Color32::TRANSPARENT,
+        PanelHeaderStyle::Plain => {
+            components.header.fill = Color32::TRANSPARENT;
+            components.header.rule = Color32::TRANSPARENT;
+        }
     }
     let mut type_scale = type_scale(density);
     let font_scale = overrides
@@ -1809,12 +2043,129 @@ pub fn tokens_with(mode: Mode, density: Density, overrides: &Overrides) -> Token
         scale_type(&mut type_scale, font_scale);
         scale_metrics(&mut semantic, &mut components, &type_scale, font_scale);
     }
+    let border = overrides
+        .border_weight
+        .map(|weight| weight.clamp(1.0, 3.0))
+        .unwrap_or(stroke::HAIRLINE);
     Tokens {
         semantic,
         components,
         type_scale,
         font_scale,
+        border,
+        button_style: overrides.button_style,
+        toggle_style: overrides.toggle_style,
+        tag_style: overrides.tag_style,
+        panel_header_style: overrides.panel_header_style,
     }
+}
+
+/// Derive a custom status ramp from one picked colour: the wash mixes the
+/// colour into the surface, the line is the colour itself, and the ink steps
+/// the colour towards white (dark mode) or black (light mode) until it reads
+/// at WCAG AA on every surface and on its own wash.
+fn derived_status(sem: &Semantic, base: Color32) -> Status {
+    let target = match sem.mode {
+        Mode::Dark => Color32::WHITE,
+        Mode::Light => Color32::BLACK,
+    };
+    let wash = match sem.mode {
+        Mode::Dark => mix(base, sem.surface, 0.78),
+        Mode::Light => mix(base, sem.raised, 0.86),
+    };
+    let surfaces = [
+        sem.canvas,
+        sem.sunken,
+        sem.surface,
+        sem.raised,
+        sem.overlay,
+        sem.hover,
+        sem.pressed,
+        wash,
+    ];
+    let legible = |color: Color32| surfaces.iter().all(|bg| contrast(color, *bg) >= 4.5);
+    let ink = if legible(base) {
+        base
+    } else {
+        let mut found = target;
+        for step in 1..=200 {
+            let candidate = mix(base, target, step as f32 / 200.0);
+            if legible(candidate) {
+                found = candidate;
+                break;
+            }
+        }
+        found
+    };
+    Status {
+        ink,
+        wash,
+        line: base,
+    }
+}
+
+/// Restyle the primary action button: `Solid` keeps the accent fill;
+/// `Outline` uses the secondary surfaces with accent text (the outline is
+/// drawn by `ui::action_button`); `Soft` uses the accent wash with accent
+/// text. Accent text is AA on each of these surfaces by construction.
+fn apply_button_style(button: &mut ButtonTokens, sem: &Semantic, style: ButtonStyle) {
+    match style {
+        ButtonStyle::Solid => {}
+        ButtonStyle::Outline => {
+            button.primary = StateColors {
+                rest: sem.raised,
+                hover: sem.hover,
+                active: sem.pressed,
+                ink: sem.accent_text,
+            };
+        }
+        ButtonStyle::Soft => {
+            button.primary = StateColors {
+                rest: sem.accent_wash,
+                hover: mix(sem.accent_wash, sem.accent, 0.12),
+                active: mix(sem.accent_wash, sem.accent, 0.22),
+                ink: sem.accent_text,
+            };
+        }
+    }
+}
+
+/// Restyle one tag tone (badge or pill) for the selected tag style.
+fn styled_tag(status: Status, sem: &Semantic, style: TagStyle) -> Status {
+    match style {
+        TagStyle::Soft => status,
+        TagStyle::Solid => Status {
+            ink: sem.canvas,
+            wash: status.ink,
+            line: status.ink,
+        },
+        TagStyle::Outline => Status {
+            ink: status.ink,
+            wash: sem.surface,
+            line: status.line,
+        },
+    }
+}
+
+/// Restyle every badge and pill tone together.
+fn apply_tag_style(components: &mut Components, sem: &Semantic, style: TagStyle) {
+    if style == TagStyle::Soft {
+        return;
+    }
+    let b = &mut components.badge;
+    for tone in [
+        &mut b.neutral,
+        &mut b.accent,
+        &mut b.success,
+        &mut b.warning,
+        &mut b.danger,
+        &mut b.info,
+    ] {
+        *tone = styled_tag(*tone, sem, style);
+    }
+    let p = &mut components.pill;
+    p.neutral = styled_tag(p.neutral, sem, style);
+    p.accent = styled_tag(p.accent, sem, style);
 }
 
 /// Scale the non-text metrics with the font factor: icons, badges, pills and
@@ -2757,6 +3108,7 @@ mod tests {
                     corner_radius: Some(10),
                     accent: Some([0xFF, 0xC8, 0x00]),
                     font_scale: Some(1.25),
+                    ..Overrides::default()
                 };
                 let t = tokens_with(mode, density, &overrides);
                 let tb = t.components.toolbar;
@@ -2916,5 +3268,286 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    #[test]
+    fn border_weight_is_optional_and_clamped() {
+        assert_eq!(tokens(Mode::Dark, Density::Dense).border, stroke::HAIRLINE);
+        for (weight, expected) in [(0.5, 1.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (9.0, 3.0)] {
+            let t = tokens_with(
+                Mode::Dark,
+                Density::Dense,
+                &Overrides {
+                    border_weight: Some(weight),
+                    ..Overrides::default()
+                },
+            );
+            assert_eq!(t.border, expected, "weight {weight}");
+        }
+    }
+
+    #[test]
+    fn status_overrides_keep_every_ink_legible_on_every_surface() {
+        let picks: [[u8; 3]; 8] = [
+            [0xFF, 0xC8, 0x00], // amber
+            [0xFF, 0xFF, 0xFF], // white
+            [0x00, 0x00, 0x00], // black
+            [0x80, 0x80, 0x80], // mid grey
+            [0x22, 0xAA, 0x66], // green
+            [0xDD, 0x33, 0x44], // red
+            [0x33, 0x88, 0xDD], // blue
+            [0x7F, 0x7F, 0x00], // olive
+        ];
+        for mode in Mode::ALL {
+            for pick in picks {
+                let t = tokens_with(
+                    mode,
+                    Density::Dense,
+                    &Overrides {
+                        success: Some(pick),
+                        warning: Some(pick),
+                        danger: Some(pick),
+                        info: Some(pick),
+                        ..Overrides::default()
+                    },
+                );
+                let s = &t.semantic;
+                let tag = format!("{mode:?} {pick:?}");
+                for (name, status) in [
+                    ("success", s.success),
+                    ("warning", s.warning),
+                    ("danger", s.danger),
+                    ("info", s.info),
+                ] {
+                    assert_eq!(
+                        status.line,
+                        Color32::from_rgb(pick[0], pick[1], pick[2]),
+                        "{tag}: {name} keeps the picked hue as its line"
+                    );
+                    for (surface_name, bg) in [
+                        ("canvas", s.canvas),
+                        ("sunken", s.sunken),
+                        ("surface", s.surface),
+                        ("raised", s.raised),
+                        ("overlay", s.overlay),
+                        ("hover", s.hover),
+                        ("pressed", s.pressed),
+                        ("wash", status.wash),
+                    ] {
+                        let ratio = contrast(status.ink, bg);
+                        assert!(
+                            ratio >= 4.5,
+                            "{tag}: {name} ink on {surface_name} is {ratio:.2}:1"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn button_styles_restyle_only_the_primary_button() {
+        for mode in Mode::ALL {
+            let base = tokens(mode, Density::Dense);
+            for style in ButtonStyle::ALL {
+                let t = tokens_with(
+                    mode,
+                    Density::Dense,
+                    &Overrides {
+                        button_style: style,
+                        ..Overrides::default()
+                    },
+                );
+                let s = &t.semantic;
+                assert_eq!(t.button_style, style);
+                assert_eq!(
+                    style.index(),
+                    ButtonStyle::from_index(style.index()).index()
+                );
+                assert_eq!(
+                    t.components.button.secondary,
+                    base.components.button.secondary
+                );
+                assert_eq!(
+                    t.components.button.destructive,
+                    base.components.button.destructive
+                );
+                let primary = t.components.button.primary;
+                match style {
+                    ButtonStyle::Solid => {
+                        assert_eq!(primary, base.components.button.primary);
+                    }
+                    ButtonStyle::Outline => {
+                        assert_eq!(primary.rest, s.raised);
+                        assert_eq!(primary.hover, s.hover);
+                        assert_eq!(primary.active, s.pressed);
+                        assert_eq!(primary.ink, s.accent_text);
+                    }
+                    ButtonStyle::Soft => {
+                        assert_eq!(primary.rest, s.accent_wash);
+                        assert_eq!(primary.ink, s.accent_text);
+                        assert_ne!(primary.hover, primary.rest);
+                        assert_ne!(primary.active, primary.hover);
+                    }
+                }
+                for (state, fill) in [
+                    ("rest", primary.rest),
+                    ("hover", primary.hover),
+                    ("active", primary.active),
+                ] {
+                    assert!(
+                        contrast(primary.ink, fill) >= 4.5,
+                        "{mode:?} {style:?} {state}: primary ink contrast"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tag_styles_restyle_every_badge_and_pill_tone() {
+        for mode in Mode::ALL {
+            let base = tokens(mode, Density::Dense);
+            let plain = tokens_with(
+                mode,
+                Density::Dense,
+                &Overrides {
+                    corner_radius: Some(8),
+                    accent: Some([0xE8, 0xB8, 0x4B]),
+                    ..Overrides::default()
+                },
+            );
+            let s = &plain.semantic;
+            // Soft is the default: the badge and pill tones stay as built.
+            assert_eq!(
+                plain.components.badge,
+                tokens_with(
+                    mode,
+                    Density::Dense,
+                    &Overrides {
+                        corner_radius: Some(8),
+                        accent: Some([0xE8, 0xB8, 0x4B]),
+                        tag_style: TagStyle::Soft,
+                        ..Overrides::default()
+                    },
+                )
+                .components
+                .badge
+            );
+            for style in [TagStyle::Solid, TagStyle::Outline] {
+                let t = tokens_with(
+                    mode,
+                    Density::Dense,
+                    &Overrides {
+                        corner_radius: Some(8),
+                        accent: Some([0xE8, 0xB8, 0x4B]),
+                        tag_style: style,
+                        ..Overrides::default()
+                    },
+                );
+                let b = &t.components.badge;
+                let pairs = [
+                    ("neutral", b.neutral, base.components.badge.neutral),
+                    ("accent", b.accent, plain.components.badge.accent),
+                    ("success", b.success, base.components.badge.success),
+                    ("warning", b.warning, base.components.badge.warning),
+                    ("danger", b.danger, base.components.badge.danger),
+                    ("info", b.info, base.components.badge.info),
+                    (
+                        "pill neutral",
+                        t.components.pill.neutral,
+                        base.components.pill.neutral,
+                    ),
+                    (
+                        "pill accent",
+                        t.components.pill.accent,
+                        plain.components.pill.accent,
+                    ),
+                ];
+                for (name, tone, original) in pairs {
+                    match style {
+                        TagStyle::Solid => {
+                            assert_eq!(tone.wash, original.ink, "{mode:?} {name}: solid wash");
+                            assert_eq!(tone.line, original.ink, "{mode:?} {name}: solid line");
+                            assert_eq!(tone.ink, s.canvas, "{mode:?} {name}: solid ink");
+                        }
+                        TagStyle::Outline => {
+                            assert_eq!(tone.wash, s.surface, "{mode:?} {name}: outline wash");
+                            assert_eq!(tone.ink, original.ink, "{mode:?} {name}: outline ink");
+                            assert_eq!(tone.line, original.line, "{mode:?} {name}: outline line");
+                        }
+                        TagStyle::Soft => {}
+                    }
+                    let ratio = contrast(tone.ink, tone.wash);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode:?} {style:?} {name}: tag contrast is {ratio:.2}:1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_header_styles_set_fill_and_rule() {
+        let base = tokens(Mode::Dark, Density::Dense);
+        assert_eq!(base.components.header.fill, base.semantic.sunken);
+        assert_eq!(base.components.header.rule, base.semantic.border_subtle);
+        let rule = tokens_with(
+            Mode::Light,
+            Density::Dense,
+            &Overrides {
+                panel_header_style: PanelHeaderStyle::Rule,
+                ..Overrides::default()
+            },
+        );
+        assert_eq!(rule.components.header.fill, Color32::TRANSPARENT);
+        assert_eq!(
+            rule.components.header.rule,
+            tokens(Mode::Light, Density::Dense).semantic.border_subtle
+        );
+        let plain = tokens_with(
+            Mode::Dark,
+            Density::Dense,
+            &Overrides {
+                panel_header_style: PanelHeaderStyle::Plain,
+                ..Overrides::default()
+            },
+        );
+        assert_eq!(plain.components.header.fill, Color32::TRANSPARENT);
+        assert_eq!(plain.components.header.rule, Color32::TRANSPARENT);
+        for style in PanelHeaderStyle::ALL {
+            assert_eq!(
+                style.index(),
+                PanelHeaderStyle::from_index(style.index()).index()
+            );
+            assert!(PanelHeaderStyle::from_index(style.index()).is_default() == style.is_default());
+        }
+    }
+
+    #[test]
+    fn style_enums_map_indexes_and_labels() {
+        for (index, style) in ButtonStyle::ALL.iter().enumerate() {
+            assert_eq!(style.index(), index);
+            assert_eq!(ButtonStyle::from_index(index), *style);
+            assert!(!style.label().is_empty());
+        }
+        for (index, style) in ToggleStyle::ALL.iter().enumerate() {
+            assert_eq!(style.index(), index);
+            assert_eq!(ToggleStyle::from_index(index), *style);
+            assert!(!style.label().is_empty());
+        }
+        for (index, style) in TagStyle::ALL.iter().enumerate() {
+            assert_eq!(style.index(), index);
+            assert_eq!(TagStyle::from_index(index), *style);
+            assert!(!style.label().is_empty());
+        }
+        assert_eq!(ButtonStyle::from_index(99), ButtonStyle::Solid);
+        assert_eq!(TagStyle::from_index(99), TagStyle::Soft);
     }
 }

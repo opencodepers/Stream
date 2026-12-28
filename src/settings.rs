@@ -17,7 +17,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use crate::tokens::{self, Overrides};
+use crate::tokens::{self, ButtonStyle, Overrides, PanelHeaderStyle, TagStyle, ToggleStyle};
 
 /// Version written to every settings file and accepted on load.
 pub const VERSION: u32 = 1;
@@ -34,6 +34,7 @@ pub const ROW_RANGE: (f32, f32) = (18.0, 40.0);
 pub const CONTROL_RANGE: (f32, f32) = (18.0, 40.0);
 pub const RADIUS_RANGE: (u8, u8) = (0, 16);
 pub const FONT_RANGE: (f32, f32) = (0.75, 1.5);
+pub const BORDER_RANGE: (f32, f32) = (1.0, 3.0);
 
 /// Theme preference. `System` follows the OS/browser colour scheme; `Dark`
 /// and `Light` force one.
@@ -74,6 +75,33 @@ impl ThemeChoice {
     }
 }
 
+/// One of the four status colour slots in Settings and Overrides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusSlot {
+    Success,
+    Warning,
+    Danger,
+    Info,
+}
+
+impl StatusSlot {
+    pub const ALL: [StatusSlot; 4] = [
+        StatusSlot::Success,
+        StatusSlot::Warning,
+        StatusSlot::Danger,
+        StatusSlot::Info,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StatusSlot::Success => "Success",
+            StatusSlot::Warning => "Warning",
+            StatusSlot::Danger => "Danger",
+            StatusSlot::Info => "Info",
+        }
+    }
+}
+
 /// The saved settings. `None` on an override means "use the token default for
 /// the active density".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +124,27 @@ pub struct Settings {
     pub accent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_scale: Option<f32>,
+    /// Status colours as `#RRGGBB`; absent keeps the built-in status ramp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<String>,
+    /// Hairline and outline width in pixels (1 to 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_weight: Option<f32>,
+    /// Component styles; the default style is left out of the file.
+    #[serde(default, skip_serializing_if = "ButtonStyle::is_default")]
+    pub button_style: ButtonStyle,
+    #[serde(default, skip_serializing_if = "ToggleStyle::is_default")]
+    pub toggle_style: ToggleStyle,
+    #[serde(default, skip_serializing_if = "TagStyle::is_default")]
+    pub tag_style: TagStyle,
+    #[serde(default, skip_serializing_if = "PanelHeaderStyle::is_default")]
+    pub panel_header_style: PanelHeaderStyle,
 }
 
 impl Default for Settings {
@@ -111,6 +160,15 @@ impl Default for Settings {
             corner_radius: None,
             accent: None,
             font_scale: None,
+            success: None,
+            warning: None,
+            danger: None,
+            info: None,
+            border_weight: None,
+            button_style: ButtonStyle::Solid,
+            toggle_style: ToggleStyle::Switch,
+            tag_style: TagStyle::Soft,
+            panel_header_style: PanelHeaderStyle::Bar,
         }
     }
 }
@@ -160,6 +218,35 @@ impl Settings {
         self.accent.as_deref().and_then(parse_hex_rgb)
     }
 
+    /// One status colour override as sRGB bytes, when set and valid.
+    pub fn status_rgb(&self, slot: StatusSlot) -> Option<[u8; 3]> {
+        self.status_text(slot).and_then(parse_hex_rgb)
+    }
+
+    /// The stored `#RRGGBB` text of one status colour override.
+    pub fn status_text(&self, slot: StatusSlot) -> Option<&str> {
+        match slot {
+            StatusSlot::Success => self.success.as_deref(),
+            StatusSlot::Warning => self.warning.as_deref(),
+            StatusSlot::Danger => self.danger.as_deref(),
+            StatusSlot::Info => self.info.as_deref(),
+        }
+    }
+
+    fn status_slot_mut(&mut self, slot: StatusSlot) -> &mut Option<String> {
+        match slot {
+            StatusSlot::Success => &mut self.success,
+            StatusSlot::Warning => &mut self.warning,
+            StatusSlot::Danger => &mut self.danger,
+            StatusSlot::Info => &mut self.info,
+        }
+    }
+
+    /// Set or clear one status colour from sRGB bytes.
+    pub fn set_status_rgb(&mut self, slot: StatusSlot, rgb: [u8; 3]) {
+        *self.status_slot_mut(slot) = Some(hex_rgb(rgb));
+    }
+
     /// Drop overrides that equal the active density's default (and a 100 %
     /// font scale or the default accent), so they follow the default again.
     pub fn normalize(&mut self) {
@@ -197,6 +284,15 @@ impl Settings {
             corner_radius: self.corner_radius,
             accent: self.accent_rgb().filter(|rgb| *rgb != default_accent_rgb()),
             font_scale: self.font_scale.filter(|s| (*s - 1.0).abs() > 0.001),
+            success: self.status_rgb(StatusSlot::Success),
+            warning: self.status_rgb(StatusSlot::Warning),
+            danger: self.status_rgb(StatusSlot::Danger),
+            info: self.status_rgb(StatusSlot::Info),
+            border_weight: self.border_weight,
+            button_style: self.button_style,
+            toggle_style: self.toggle_style,
+            tag_style: self.tag_style,
+            panel_header_style: self.panel_header_style,
         }
     }
 
@@ -226,6 +322,19 @@ impl Settings {
             && parse_hex_rgb(accent).is_none()
         {
             return Err(format!("accent {accent:?} is not #RRGGBB"));
+        }
+        check_range("border_weight", self.border_weight, BORDER_RANGE)?;
+        for (name, value) in [
+            ("success", &self.success),
+            ("warning", &self.warning),
+            ("danger", &self.danger),
+            ("info", &self.info),
+        ] {
+            if let Some(text) = value
+                && parse_hex_rgb(text).is_none()
+            {
+                return Err(format!("{name} {text:?} is not #RRGGBB"));
+            }
         }
         Ok(())
     }
@@ -613,6 +722,15 @@ mod tests {
             corner_radius: Some(7),
             accent: Some("#2E8B57".to_string()),
             font_scale: Some(1.15),
+            success: Some("#22AA66".to_string()),
+            warning: Some("#DDAA22".to_string()),
+            danger: Some("#DD3344".to_string()),
+            info: Some("#3388DD".to_string()),
+            border_weight: Some(2.0),
+            button_style: ButtonStyle::Outline,
+            toggle_style: ToggleStyle::Checkbox,
+            tag_style: TagStyle::Outline,
+            panel_header_style: PanelHeaderStyle::Rule,
         };
         settings.normalize();
         assert_eq!(settings.toolbar_gap, Some(5.0));
@@ -630,6 +748,15 @@ mod tests {
                 corner_radius: Some(7),
                 accent: Some([0x2E, 0x8B, 0x57]),
                 font_scale: Some(1.15),
+                success: Some([0x22, 0xAA, 0x66]),
+                warning: Some([0xDD, 0xAA, 0x22]),
+                danger: Some([0xDD, 0x33, 0x44]),
+                info: Some([0x33, 0x88, 0xDD]),
+                border_weight: Some(2.0),
+                button_style: ButtonStyle::Outline,
+                toggle_style: ToggleStyle::Checkbox,
+                tag_style: TagStyle::Outline,
+                panel_header_style: PanelHeaderStyle::Rule,
             }
         );
         // Every theme and density label round-trips too.

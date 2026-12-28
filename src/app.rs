@@ -7651,8 +7651,16 @@ impl App {
             "bundles" => Some(Pane::Bundles),
             "render-output" | "render" => Some(Pane::Render),
             "queue" => Some(Pane::Queue),
-            "workbench" => Some(Pane::Workbench),
-            "settings" => Some(Pane::Settings),
+            "workbench" | "workbench-gallery" => Some(Pane::Workbench),
+            "settings"
+            | "settings-appearance"
+            | "settings-colour"
+            | "settings-shape"
+            | "settings-spacing"
+            | "settings-components"
+            | "settings-search"
+            | "settings-collapsed"
+            | "settings-font125" => Some(Pane::Settings),
             "addons" => Some(Pane::Addons),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),

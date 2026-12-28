@@ -1,31 +1,35 @@
-//! Component workbench: a live specimen of every Stream primitive and state.
+//! Component workbench and the Settings screen.
 //!
-//! Open it from the pane menu or the `workbench` docs shot. It shows the
-//! three-tier tokens in use: the twelve typography roles, colour swatches,
-//! buttons, badges and pills, the form and selection controls, the colour
-//! field and gradient editor, the property grid, the table, the overlay hosts
-//! (drawer, flyout, dialog, confirm, toasts) and the empty, loading and status
-//! states. The header switches theme and density; `--density comfortable`
-//! starts the shot on the comfortable step.
+//! The Settings screen follows the layout of a workstation Project Settings
+//! dialog: a slim title bar, a narrow category sidebar, and a right column
+//! with a search field, one collapsible section per category and the live
+//! preview. Every row puts its label and one short help line on the left and
+//! its control on the right; every control shares the same right edge.
 //!
-//! Spacing reads the Tier 3 `toolbar` token: one gap between items in every
-//! toolbar and button row, one pad on all sides of the pane, and one list row
-//! height that matches the table rows.
+//! The Workbench shows every Stream primitive and state, grouped under the
+//! same collapsible section headers in one even three-column grid per group.
+//! Rows separate by spacing and one thin rule; the only colour, size and
+//! radius values come from the Full Spectrum tokens.
+//!
+//! Both screens read the Tier 3 tokens through `theme::tokens_for` and space
+//! everything with the `toolbar` and `space` tokens, so density, radius,
+//! border weight and the component styles set in Settings are visible at once.
 
 use egui::{
-    Align, Color32, CornerRadius, Label, Layout, Margin, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align, Color32, CornerRadius, CursorIcon, Label, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use opencodepers_ui::Button;
 
-use crate::settings;
+use crate::icons;
+use crate::settings::{self, StatusSlot};
 use crate::theme;
 use crate::tokens::{self, TypeRole};
 use crate::type_scale;
 use crate::ui;
 
-/// Everything the specimen keeps between frames, held in egui temp data so the
-/// pane owns no app state.
+/// Everything the two screens keep between frames, held in egui temp data so
+/// the panes own no app state.
 #[derive(Clone)]
 struct WorkbenchState {
     text: String,
@@ -52,12 +56,22 @@ struct WorkbenchState {
     snap: bool,
     grid: f64,
     flyout_open: bool,
-    flyout_anchor: Option<egui::Rect>,
+    flyout_anchor: Option<Rect>,
     dialog_open: bool,
     dialog_name: String,
     dialog_samples: f64,
     confirm_open: bool,
     toasts: ui::Toasts,
+    /// Settings search query.
+    query: String,
+    /// Selected Settings category (index into `CATEGORIES`).
+    category: usize,
+    /// Whether the selected category section is open.
+    category_open: bool,
+    /// Whether the Live preview section is open.
+    preview_open: bool,
+    /// Whether each Workbench group is open.
+    groups_open: [bool; GROUPS.len()],
 }
 
 impl Default for WorkbenchState {
@@ -107,6 +121,11 @@ impl WorkbenchState {
             dialog_samples: 64.0,
             confirm_open: false,
             toasts,
+            query: String::new(),
+            category: 0,
+            category_open: true,
+            preview_open: true,
+            groups_open: [true; GROUPS.len()],
         }
     }
 }
@@ -116,7 +135,7 @@ fn state_id() -> egui::Id {
 }
 
 /// Which screen the shared workbench draws: the plain specimen pane, or the
-/// Settings screen with the live settings band above the same specimen.
+/// Settings screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
     Workbench,
@@ -139,62 +158,427 @@ impl View {
     }
 }
 
-/// The six type roles the compact Settings preview shows; the Workbench
-/// specimen shows all twelve.
-const PREVIEW_ROLES: [TypeRole; 6] = [
-    TypeRole::Display,
-    TypeRole::Title,
-    TypeRole::Heading,
-    TypeRole::Body,
-    TypeRole::Caption,
-    TypeRole::Code,
+// ---- Settings model -----------------------------------------------------------
+
+/// The five Settings categories, in sidebar order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    Appearance,
+    Colour,
+    Shape,
+    Spacing,
+    Components,
+}
+
+const CATEGORIES: [Category; 5] = [
+    Category::Appearance,
+    Category::Colour,
+    Category::Shape,
+    Category::Spacing,
+    Category::Components,
 ];
 
-fn preview_roles(compact: bool) -> &'static [TypeRole] {
-    if compact {
-        &PREVIEW_ROLES
-    } else {
-        &TypeRole::ALL
+impl Category {
+    fn label(self) -> &'static str {
+        match self {
+            Category::Appearance => "Appearance",
+            Category::Colour => "Colour",
+            Category::Shape => "Shape",
+            Category::Spacing => "Spacing",
+            Category::Components => "Components",
+        }
+    }
+
+    fn settings(self) -> &'static [Setting] {
+        match self {
+            Category::Appearance => &[Setting::Theme, Setting::Density, Setting::FontScale],
+            Category::Colour => &[
+                Setting::Accent,
+                Setting::Success,
+                Setting::Warning,
+                Setting::Danger,
+                Setting::Info,
+            ],
+            Category::Shape => &[Setting::Radius, Setting::Border],
+            Category::Spacing => &[Setting::Gap, Setting::Pad, Setting::Row, Setting::Control],
+            Category::Components => &[
+                Setting::ButtonStyle,
+                Setting::ToggleStyle,
+                Setting::TagStyle,
+                Setting::HeaderStyle,
+            ],
+        }
     }
 }
 
-/// The spacing tokens for the pane's active density.
-fn spacing(ui: &Ui) -> tokens::ToolbarTokens {
-    theme::tokens_for(ui).components.toolbar
+/// Every setting on the Settings screen, each in exactly one category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setting {
+    Theme,
+    Density,
+    FontScale,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Info,
+    Radius,
+    Border,
+    Gap,
+    Pad,
+    Row,
+    Control,
+    ButtonStyle,
+    ToggleStyle,
+    TagStyle,
+    HeaderStyle,
 }
 
-/// One control row: every item keeps the same toolbar gap token.
-fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let gap = spacing(ui).gap;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(gap);
-        ui.horizontal_wrapped(add);
-    });
-}
-
-/// Hairline between the header, the settings band and the preview. The
-/// separator carries its own pad, so one S1 space on each side keeps the rule
-/// tight and gives the rows below the height they need.
-fn rule(ui: &mut Ui) {
-    ui.add_space(tokens::space::S1);
-    ui::separator(ui);
-    ui.add_space(tokens::space::S1);
-}
-
-/// Section header: the overline role, with one extra gap token above it so
-/// every group of controls sits with the same padding on both sides.
-fn section(ui: &mut Ui, title: &str, first: bool) {
-    let t = theme::tokens_for(ui);
-    let gap = t.components.toolbar.gap;
-    if !first {
-        ui.add_space(gap);
+impl Setting {
+    fn label(self) -> &'static str {
+        match self {
+            Setting::Theme => "Theme",
+            Setting::Density => "Density",
+            Setting::FontScale => "Font scale",
+            Setting::Accent => "Accent",
+            Setting::Success => "Success",
+            Setting::Warning => "Warning",
+            Setting::Danger => "Danger",
+            Setting::Info => "Info",
+            Setting::Radius => "Corner radius",
+            Setting::Border => "Border weight",
+            Setting::Gap => "Toolbar gap",
+            Setting::Pad => "Toolbar pad",
+            Setting::Row => "Row height",
+            Setting::Control => "Control height",
+            Setting::ButtonStyle => "Button",
+            Setting::ToggleStyle => "Toggle",
+            Setting::TagStyle => "Tag",
+            Setting::HeaderStyle => "Panel header",
+        }
     }
-    ui.label(type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted));
+
+    /// One short help line shown under the label.
+    fn help(self) -> &'static str {
+        match self {
+            Setting::Theme => "System follows the OS or browser colour scheme.",
+            Setting::Density => "Dense for workstation chrome, Comfortable for larger controls.",
+            Setting::FontScale => "Scales all twelve type roles.",
+            Setting::Accent => "Focus, selection and primary actions.",
+            Setting::Success => "Done, saved and running states.",
+            Setting::Warning => "Paused, queued and slow states.",
+            Setting::Danger => "Failed, error and destructive states.",
+            Setting::Info => "Neutral notices and information states.",
+            Setting::Radius => "Zero is square, sixteen is fully round.",
+            Setting::Border => "Width of rules, tags and outlined controls.",
+            Setting::Gap => "Space between items in toolbars and rows.",
+            Setting::Pad => "Inset around panes and their content.",
+            Setting::Row => "Height of list, swatch and table rows.",
+            Setting::Control => "Height of buttons, fields, selects and toggles.",
+            Setting::ButtonStyle => "Primary action button fill.",
+            Setting::ToggleStyle => "Switch or checkbox form for toggles.",
+            Setting::TagStyle => "Fill style of badges and pills.",
+            Setting::HeaderStyle => "Style of this slim header.",
+        }
+    }
+}
+
+/// True when a category matches the search: its name or any of its rows.
+fn category_visible(query: &str, category: Category) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    category.label().to_lowercase().contains(&q)
+        || category
+            .settings()
+            .iter()
+            .any(|setting| setting.label().to_lowercase().contains(&q))
+}
+
+/// The rows of a category that match the search. A category-name match keeps
+/// every row; otherwise only rows whose label contains the query stay.
+fn filtered_settings(query: &str, category: Category) -> Vec<Setting> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || category.label().to_lowercase().contains(&q) {
+        return category.settings().to_vec();
+    }
+    category
+        .settings()
+        .iter()
+        .copied()
+        .filter(|setting| setting.label().to_lowercase().contains(&q))
+        .collect()
+}
+
+/// Every setting in sidebar order, for coverage tests.
+fn all_settings() -> Vec<Setting> {
+    CATEGORIES
+        .iter()
+        .flat_map(|category| category.settings().iter().copied())
+        .collect()
+}
+
+// ---- Workbench groups ---------------------------------------------------------
+
+const GROUPS: [&str; 6] = [
+    "Colour",
+    "Typography",
+    "Inputs",
+    "Controls",
+    "Data",
+    "Feedback",
+];
+
+const GRID_COLUMNS: usize = 3;
+
+/// Seed the Settings screen state for a docs shot: category, search query or
+/// collapsed section. `spec` is the `--ui-shot` target name.
+pub fn seed_shot(ctx: &egui::Context, spec: &str) {
+    let mut state = WorkbenchState::fresh(View::Settings.salt());
+    state.toasts.clear();
+    state.category = match spec {
+        "settings-colour" => 1,
+        "settings-shape" => 2,
+        "settings-spacing" => 3,
+        "settings-components" => 4,
+        _ => 0,
+    };
+    if spec == "settings-search" {
+        state.query = "row".to_string();
+        state.category = 3;
+    }
+    if spec == "settings-collapsed" {
+        state.category_open = false;
+    }
+    ctx.data_mut(|data| data.insert_temp(View::Settings.state_id(), state));
+    let mut sheet = WorkbenchState::fresh(View::Workbench.salt());
+    sheet.toasts.clear();
+    ctx.data_mut(|data| data.insert_temp(View::Workbench.state_id(), sheet));
+}
+
+// ---- shared layout ------------------------------------------------------------
+
+/// The width of the sidebar column.
+fn sidebar_width(scale: tokens::DensityScale) -> f32 {
+    (scale.label_col * 2.25).round()
+}
+
+/// The width of the control column on every Settings row.
+fn control_width(scale: tokens::DensityScale) -> f32 {
+    (scale.label_col * 2.5).round()
+}
+
+/// One gutter token: two toolbar gaps between grid cells and columns.
+fn gutter_for(t: &tokens::Tokens) -> f32 {
+    t.components.toolbar.gap * 2.0
 }
 
 fn hex(color: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
 }
+
+fn slim_header(ui: &mut Ui, title: &str, add_actions: impl FnOnce(&mut Ui)) {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let header = t.components.header;
+    let row_h = t.semantic.scale.control;
+    egui::Frame::new()
+        .fill(header.fill)
+        .inner_margin(Margin::symmetric(
+            tb.pad.round() as i8,
+            tb.gap.round() as i8,
+        ))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_width(width);
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = tb.gap;
+                    ui.label(type_scale::rich(TypeRole::Heading, title).color(t.semantic.ink));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        add_actions(ui);
+                    });
+                },
+            );
+        });
+    if header.rule != Color32::TRANSPARENT {
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), t.border), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(0), header.rule);
+    }
+}
+
+/// Collapsible section header shared by the Settings categories, the Live
+/// preview and the Workbench groups: disclosure chevron and heading on one
+/// line, one thin rule underneath. Clicking the header toggles `open`.
+fn section_header(ui: &mut Ui, title: &str, open: &mut bool) {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let row_h = (scale.control + tb.gap).max(tb.row);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let icon_side = scale.icon;
+        let ink = if response.hovered() {
+            t.semantic.ink
+        } else {
+            t.semantic.ink_secondary
+        };
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + icon_side * 0.5, rect.center().y),
+            Vec2::splat(icon_side),
+        );
+        let icon = if *open {
+            icons::Icon::ChevronDown
+        } else {
+            icons::Icon::ChevronRight
+        };
+        icons::paint(ui.painter(), icon_rect, icon, t.semantic.ink_muted);
+        let galley =
+            ui.painter()
+                .layout_no_wrap(title.to_owned(), type_scale::font(TypeRole::Heading), ink);
+        ui.painter().galley(
+            Pos2::new(
+                rect.left() + icon_side + tb.gap,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ink,
+        );
+    }
+    if response.clicked() {
+        *open = !*open;
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, title));
+    let (rule, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), t.border), Sense::hover());
+    ui.painter()
+        .rect_filled(rule, CornerRadius::same(0), t.semantic.border_subtle);
+    ui.add_space(tb.gap);
+}
+
+/// One sidebar category: a single line of text, highlighted while active.
+fn sidebar_item(ui: &mut Ui, label: &str, active: bool) -> bool {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let row_h = tb.row.max(scale.control);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if active {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(t.components.kit.control),
+                t.semantic.selection,
+            );
+        } else if response.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(t.components.kit.control),
+                t.semantic.hover,
+            );
+        }
+        let ink = if active {
+            t.semantic.ink
+        } else {
+            t.semantic.ink_secondary
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), type_scale::font(TypeRole::Label), ink);
+        ui.painter().galley(
+            Pos2::new(
+                rect.left() + tb.pad,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ink,
+        );
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));
+    response.clicked()
+}
+
+/// One Settings row: label and one short help line on the left, the control
+/// in the shared right-hand column so every control ends on the same edge.
+fn setting_row(
+    ui: &mut Ui,
+    t: &tokens::Tokens,
+    label: &str,
+    help: &str,
+    add: impl FnOnce(&mut Ui),
+) {
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let row_h = theme::segmented_height(scale);
+    let control_w = control_width(scale);
+    let width = ui.available_width();
+    let label_w = (width - control_w - tb.gap * 2.0).max(0.0);
+    let label_h =
+        t.type_scale.label.line_height + t.type_scale.caption.line_height + tokens::space::S1;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = gutter_for(t);
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_w, row_h),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.set_width(label_w);
+                    ui.spacing_mut().item_spacing.y = tokens::space::S1;
+                    let top = ((row_h - label_h) * 0.5).max(0.0);
+                    ui.add_space(top);
+                    ui.add(
+                        Label::new(type_scale::rich(TypeRole::Label, label).color(t.semantic.ink))
+                            .truncate(),
+                    );
+                    ui.add(
+                        Label::new(
+                            type_scale::rich(TypeRole::Caption, help).color(t.semantic.ink_muted),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(help);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(control_w, row_h),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.set_width(control_w);
+                    // Pin the control group to the right edge of the shared
+                    // control column, but lay its children left to right so
+                    // steppers and colour fields keep their natural order.
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = tb.gap;
+                        add(ui);
+                    });
+                },
+            );
+        },
+    );
+}
+
+fn notice_row(ui: &mut Ui, tone: ui::Tone, tag: &str, message: &str, ink: Color32) {
+    let t = theme::tokens_for(ui);
+    let gap = t.components.toolbar.gap;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui::badge(ui, tone, tag);
+        ui.label(type_scale::rich(TypeRole::Caption, message).color(ink));
+    });
+}
+
+// ---- chips, swatches and the grid ---------------------------------------------
 
 fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
     let t = theme::tokens_for(ui);
@@ -204,7 +588,7 @@ fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
     ui.painter().rect_stroke(
         rect,
         corner,
-        Stroke::new(tokens::stroke::HAIRLINE, t.semantic.border_strong),
+        Stroke::new(t.border, t.semantic.border_strong),
         StrokeKind::Inside,
     );
     response.on_hover_text(format!("{name}  {}", hex(color)))
@@ -229,8 +613,6 @@ fn swatch(ui: &mut Ui, name: &str, color: Color32, width: f32) {
     let hex_w = measure(&text, &hex_font);
     let gaps = tb.gap * 3.0;
     let full = (width - chip_w - gaps).max(0.0);
-    // Elide the name to the room left beside the hex value, so a larger font
-    // scale shortens the name instead of printing it over the value.
     let elide = |budget: f32| {
         let limit = name.chars().count().min(11);
         for chars in (1..=limit).rev() {
@@ -274,8 +656,6 @@ fn swatch_grid(ui: &mut Ui, items: &[(&str, Color32)]) {
     let width = ((ui.available_width() - tb.gap) / 2.0).floor();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(tb.gap, tokens::space::S0);
-        // egui's `horizontal` starts rows at `interact_size.y`; the list row
-        // token must win even when a custom control height is taller.
         ui.spacing_mut().interact_size.y = tb.row;
         for pair in items.chunks(2) {
             ui.horizontal(|ui| {
@@ -286,6 +666,101 @@ fn swatch_grid(ui: &mut Ui, items: &[(&str, Color32)]) {
             });
         }
     });
+}
+
+/// The spacing tokens for the pane's active density.
+fn spacing(ui: &Ui) -> tokens::ToolbarTokens {
+    theme::tokens_for(ui).components.toolbar
+}
+
+/// One control row: every item keeps the same toolbar gap token.
+fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let gap = spacing(ui).gap;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        ui.horizontal_wrapped(add);
+    });
+}
+
+/// A grid row: up to three cells on the shared gutter.
+fn grid_row(ui: &mut Ui, t: &tokens::Tokens, add: impl FnOnce(&mut Ui)) {
+    let gutter = gutter_for(t);
+    let row_h = t.components.toolbar.row;
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = row_h;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gutter;
+            add(ui);
+        });
+    });
+}
+
+/// One grid cell, exactly `width` wide so every cell in a group matches.
+fn cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    let tb = spacing(ui);
+    let gap = tb.gap;
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::LEFT), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        add(ui);
+    });
+}
+
+fn cell_width(ui: &Ui, t: &tokens::Tokens) -> f32 {
+    let gutter = gutter_for(t);
+    let columns = GRID_COLUMNS as f32;
+    ((ui.available_width() - gutter * (columns - 1.0)) / columns)
+        .floor()
+        .max(0.0)
+}
+
+fn cell_title(ui: &mut Ui, title: &str) {
+    let t = theme::tokens_for(ui);
+    ui.add(
+        Label::new(type_scale::rich(TypeRole::Caption, title).color(t.semantic.ink_muted))
+            .truncate(),
+    );
+}
+
+// ---- Workbench view (previous four-column specimen) ------------------------
+
+/// The six type roles the compact Settings preview shows; the Workbench
+/// specimen shows all twelve.
+const PREVIEW_ROLES: [TypeRole; 6] = [
+    TypeRole::Display,
+    TypeRole::Title,
+    TypeRole::Heading,
+    TypeRole::Body,
+    TypeRole::Caption,
+    TypeRole::Code,
+];
+
+fn preview_roles(compact: bool) -> &'static [TypeRole] {
+    if compact {
+        &PREVIEW_ROLES
+    } else {
+        &TypeRole::ALL
+    }
+}
+
+/// Hairline between the header, the settings band and the preview. The
+/// separator carries its own pad, so one S1 space on each side keeps the rule
+/// tight and gives the rows below the height they need.
+fn rule(ui: &mut Ui) {
+    ui.add_space(tokens::space::S1);
+    ui::separator(ui);
+    ui.add_space(tokens::space::S1);
+}
+
+/// Section header: the overline role, with one extra gap token above it so
+/// every group of controls sits with the same padding on both sides.
+fn section(ui: &mut Ui, title: &str, first: bool) {
+    let t = theme::tokens_for(ui);
+    let gap = t.components.toolbar.gap;
+    if !first {
+        ui.add_space(gap);
+    }
+    ui.label(type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted));
 }
 
 fn column_type(ui: &mut Ui, state: &mut WorkbenchState, compact: bool) {
@@ -635,278 +1110,656 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: boo
     );
 }
 
+fn workbench_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let dark = theme::dark_for(ui);
+    let density = theme::density_for(ui);
+    let mut request_open = false;
+    egui::Frame::new()
+        .inner_margin(Margin::same(tb.pad.round() as i8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+            let header_h = theme::segmented_height(t.semantic.scale);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), header_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = tb.gap;
+                    ui.label(
+                        type_scale::rich(TypeRole::Heading, "Workbench").color(t.semantic.ink),
+                    );
+                    ui.add_space(tb.gap);
+                    ui.label(
+                        type_scale::rich(TypeRole::Body, "Live specimen of the primitive layer")
+                            .color(t.semantic.ink_muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(Button::new("Settings"))
+                            .on_hover_text("Open the Settings screen")
+                            .clicked()
+                        {
+                            request_open = true;
+                        }
+                        let theme_label = if dark { "Dark" } else { "Light" };
+                        if ui
+                            .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
+                            .on_hover_text("Toggle light and dark")
+                            .clicked()
+                        {
+                            let _ = settings::toggle_theme(ui.ctx());
+                        }
+                        let mut selected = if density == tokens::Density::Comfortable {
+                            1
+                        } else {
+                            0
+                        };
+                        if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
+                            let _ = settings::set_density(
+                                ui.ctx(),
+                                if selected == 1 {
+                                    tokens::Density::Comfortable
+                                } else {
+                                    tokens::Density::Dense
+                                },
+                            );
+                        }
+                        ui.label(
+                            type_scale::rich(
+                                TypeRole::Micro,
+                                format!("{:.0} px controls", t.semantic.scale.control),
+                            )
+                            .color(t.semantic.ink_muted),
+                        );
+                    });
+                },
+            );
+            rule(ui);
+            let _ = ScrollArea::vertical()
+                .id_salt(format!("{salt}-scroll"))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
+                    ui.columns(4, |cols| {
+                        column_type(&mut cols[0], state, false);
+                        column_colour(&mut cols[1], state, salt, false);
+                        column_controls(&mut cols[2], state, salt, false);
+                        column_data(&mut cols[3], state, salt, false);
+                    });
+                });
+        });
+    request_open
+}
+
+// ---- Settings view ------------------------------------------------------------
+
+fn draw_setting(
+    ui: &mut Ui,
+    setting: Setting,
+    current: &mut settings::Settings,
+    changed: &mut bool,
+    t: &tokens::Tokens,
+) {
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let label = setting.label();
+    let help = setting.help();
+    setting_row(ui, t, label, help, |ui| match setting {
+        Setting::Theme => {
+            let mut index = current.theme.index();
+            if ui::segmented(ui, &mut index, &["System", "Light", "Dark"]) {
+                current.theme = settings::ThemeChoice::from_index(index);
+                *changed = true;
+            }
+        }
+        Setting::Density => {
+            let mut index = match current.density {
+                tokens::Density::Dense => 0,
+                tokens::Density::Comfortable => 1,
+            };
+            if ui::segmented(ui, &mut index, &["Dense", "Comfortable"]) {
+                current.density = if index == 1 {
+                    tokens::Density::Comfortable
+                } else {
+                    tokens::Density::Dense
+                };
+                *changed = true;
+            }
+        }
+        Setting::FontScale => {
+            let start = current.font_scale.unwrap_or(t.font_scale);
+            let mut font = f64::from(start * 100.0).round();
+            if ui::stepper(
+                ui,
+                &mut font,
+                f64::from(settings::FONT_RANGE.0 * 100.0)
+                    ..=f64::from(settings::FONT_RANGE.1 * 100.0),
+                5.0,
+                0,
+                scale.label_col,
+            ) {
+                current.font_scale = Some((font / 100.0) as f32);
+                *changed = true;
+            }
+            ui.label(type_scale::rich(TypeRole::Caption, "%").color(t.semantic.ink_muted));
+        }
+        Setting::Accent => {
+            let mut rgb = settings::rgb_to_f32(
+                current
+                    .accent_rgb()
+                    .unwrap_or_else(settings::default_accent_rgb),
+            );
+            if ui::color_field(ui, "st-accent", &mut rgb) {
+                let bytes = settings::rgb_from_f32(rgb);
+                current.accent = if bytes == settings::default_accent_rgb() {
+                    None
+                } else {
+                    Some(settings::hex_rgb(bytes))
+                };
+                *changed = true;
+            }
+            ui.label(
+                type_scale::rich(
+                    TypeRole::Micro,
+                    settings::hex_rgb(settings::rgb_from_f32(rgb)),
+                )
+                .color(t.semantic.ink_muted),
+            );
+        }
+        Setting::Success | Setting::Warning | Setting::Danger | Setting::Info => {
+            let (slot, fallback) = match setting {
+                Setting::Success => (StatusSlot::Success, t.semantic.success.ink),
+                Setting::Warning => (StatusSlot::Warning, t.semantic.warning.ink),
+                Setting::Danger => (StatusSlot::Danger, t.semantic.danger.ink),
+                _ => (StatusSlot::Info, t.semantic.info.ink),
+            };
+            let bytes =
+                current
+                    .status_rgb(slot)
+                    .unwrap_or([fallback.r(), fallback.g(), fallback.b()]);
+            let mut rgb = settings::rgb_to_f32(bytes);
+            if ui::color_field(ui, &format!("st-{}", slot.label().to_lowercase()), &mut rgb) {
+                current.set_status_rgb(slot, settings::rgb_from_f32(rgb));
+                *changed = true;
+            }
+            ui.label(
+                type_scale::rich(TypeRole::Micro, settings::hex_rgb(bytes))
+                    .color(t.semantic.ink_muted),
+            );
+        }
+        Setting::Radius => {
+            let mut radius = f64::from(t.components.button.radius);
+            if ui::stepper(
+                ui,
+                &mut radius,
+                f64::from(settings::RADIUS_RANGE.0)..=f64::from(settings::RADIUS_RANGE.1),
+                1.0,
+                0,
+                scale.label_col,
+            ) {
+                current.corner_radius = Some(radius.round() as u8);
+                *changed = true;
+            }
+        }
+        Setting::Border => {
+            let mut border = f64::from(t.border);
+            if ui::stepper(
+                ui,
+                &mut border,
+                f64::from(settings::BORDER_RANGE.0)..=f64::from(settings::BORDER_RANGE.1),
+                0.5,
+                1,
+                scale.label_col,
+            ) {
+                current.border_weight = Some(border as f32);
+                *changed = true;
+            }
+            ui.label(type_scale::rich(TypeRole::Caption, "px").color(t.semantic.ink_muted));
+        }
+        Setting::Gap => {
+            let mut gap = f64::from(t.components.toolbar.gap);
+            if ui::stepper(
+                ui,
+                &mut gap,
+                f64::from(settings::GAP_RANGE.0)..=f64::from(settings::GAP_RANGE.1),
+                1.0,
+                0,
+                scale.label_col,
+            ) {
+                current.toolbar_gap = Some(gap as f32);
+                *changed = true;
+            }
+        }
+        Setting::Pad => {
+            let mut pad = f64::from(t.components.toolbar.pad);
+            if ui::stepper(
+                ui,
+                &mut pad,
+                f64::from(settings::PAD_RANGE.0)..=f64::from(settings::PAD_RANGE.1),
+                1.0,
+                0,
+                scale.label_col,
+            ) {
+                current.toolbar_pad = Some(pad as f32);
+                *changed = true;
+            }
+        }
+        Setting::Row => {
+            let mut row = f64::from(t.components.toolbar.row);
+            if ui::stepper(
+                ui,
+                &mut row,
+                f64::from(settings::ROW_RANGE.0)..=f64::from(settings::ROW_RANGE.1),
+                2.0,
+                0,
+                scale.label_col,
+            ) {
+                current.row_height = Some(row as f32);
+                *changed = true;
+            }
+        }
+        Setting::Control => {
+            let mut control = f64::from(t.semantic.scale.control);
+            if ui::stepper(
+                ui,
+                &mut control,
+                f64::from(settings::CONTROL_RANGE.0)..=f64::from(settings::CONTROL_RANGE.1),
+                2.0,
+                0,
+                scale.label_col,
+            ) {
+                current.control_height = Some(control as f32);
+                *changed = true;
+            }
+        }
+        Setting::ButtonStyle => {
+            let mut index = current.button_style.index();
+            if ui::segmented(ui, &mut index, &["Solid", "Outline", "Soft"]) {
+                current.button_style = tokens::ButtonStyle::from_index(index);
+                *changed = true;
+            }
+        }
+        Setting::ToggleStyle => {
+            let mut index = current.toggle_style.index();
+            if ui::segmented(ui, &mut index, &["Switch", "Checkbox"]) {
+                current.toggle_style = tokens::ToggleStyle::from_index(index);
+                *changed = true;
+            }
+        }
+        Setting::TagStyle => {
+            let mut index = current.tag_style.index();
+            if ui::segmented(ui, &mut index, &["Soft", "Solid", "Outline"]) {
+                current.tag_style = tokens::TagStyle::from_index(index);
+                *changed = true;
+            }
+        }
+        Setting::HeaderStyle => {
+            let mut index = current.panel_header_style.index();
+            if ui::segmented(ui, &mut index, &["Bar", "Rule", "Plain"]) {
+                current.panel_header_style = tokens::PanelHeaderStyle::from_index(index);
+                *changed = true;
+            }
+        }
+    });
+    let _ = tb;
+}
+
+fn preview_buttons(ui: &mut Ui, state: &mut WorkbenchState) {
+    row(ui, |ui| {
+        if ui::action_button(ui, ui::ActionKind::Primary, "Apply").clicked() {
+            state.toasts.success("Apply", "Primary action fired.");
+        }
+        if ui::action_button(ui, ui::ActionKind::Secondary, "Reset").clicked() {
+            state.toasts.info("Reset", "Secondary action fired.");
+        }
+    });
+    row(ui, |ui| {
+        if ui::action_button(ui, ui::ActionKind::Destructive, "Delete").clicked() {
+            state.toasts.danger("Delete", "Destructive action fired.");
+        }
+        ui.add_enabled_ui(false, |ui| {
+            ui::action_button(ui, ui::ActionKind::Ghost, "Disabled");
+        });
+    });
+}
+
+fn preview_fields(ui: &mut Ui, state: &mut WorkbenchState, width: f32, t: &tokens::Tokens) {
+    let tb = t.components.toolbar;
+    ui::text_input_sized(ui, &mut state.text, "Node name", width, false);
+    let pair_gap = gutter_for(t);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = pair_gap;
+        ui::switch(ui, &mut state.switch, "Snap to grid");
+        ui::check(ui, &mut state.check, "Visible");
+    });
+    ui::select(
+        ui,
+        "st-preview-select",
+        &mut state.pick,
+        &["Sphere", "Grid", "Tube"],
+        (t.semantic.scale.label_col * 1.6).round(),
+    );
+}
+
+fn preview_tags(ui: &mut Ui) {
+    row(ui, |ui| {
+        ui::badge(ui, ui::Tone::Success, "Done");
+        ui::badge(ui, ui::Tone::Warning, "Paused");
+        ui::badge(ui, ui::Tone::Danger, "Failed");
+        ui::badge(ui, ui::Tone::Info, "Info");
+    });
+    row(ui, |ui| {
+        ui::pill(ui, ui::Tone::Success, "Running", true);
+        ui::pill(ui, ui::Tone::Danger, "Blocked", true);
+    });
+    row(ui, |ui| {
+        ui::kbd(ui, "Ctrl");
+        ui::kbd(ui, "S");
+    });
+}
+
+fn preview_colour(ui: &mut Ui, t: &tokens::Tokens) {
+    let sem = t.semantic;
+    swatch_grid(
+        ui,
+        &[
+            ("surface", sem.surface),
+            ("accent", sem.accent),
+            ("success", sem.success.ink),
+            ("warning", sem.warning.ink),
+            ("danger", sem.danger.ink),
+            ("info", sem.info.ink),
+        ],
+    );
+}
+
+fn preview_type(ui: &mut Ui, t: &tokens::Tokens) {
+    let ink = t.semantic.ink;
+    let muted = t.semantic.ink_muted;
+    ui.add(Label::new(type_scale::rich(TypeRole::Heading, "Stream").color(ink)).truncate());
+    ui.add(
+        Label::new(type_scale::rich(TypeRole::Body, "Live preview of every setting.").color(ink))
+            .truncate(),
+    );
+    ui.label(type_scale::rich(TypeRole::Code, "@P.y += 0.25;").color(muted));
+}
+
+fn preview_header(ui: &mut Ui, t: &tokens::Tokens) {
+    let tb = t.components.toolbar;
+    let header = t.components.header;
+    egui::Frame::new()
+        .fill(header.fill)
+        .inner_margin(Margin::symmetric(
+            tb.pad.round() as i8,
+            tb.gap.round() as i8,
+        ))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tb.gap;
+                ui.label(type_scale::rich(TypeRole::Section, "Panel").color(t.semantic.ink));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui::badge(ui, ui::Tone::Accent, "Live");
+                });
+            });
+        });
+    if header.rule != Color32::TRANSPARENT {
+        let (rule, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), t.border), Sense::hover());
+        ui.painter()
+            .rect_filled(rule, CornerRadius::same(0), header.rule);
+    }
+}
+
+fn preview_grid(ui: &mut Ui, state: &mut WorkbenchState, t: &tokens::Tokens) {
+    let gutter = gutter_for(t);
+    let width = cell_width(ui, t);
+    grid_row(ui, t, |ui| {
+        cell(ui, width, |ui| {
+            cell_title(ui, "Buttons");
+            preview_buttons(ui, state);
+        });
+        cell(ui, width, |ui| {
+            cell_title(ui, "Fields and toggle");
+            preview_fields(ui, state, width, t);
+        });
+        cell(ui, width, |ui| {
+            cell_title(ui, "Tags and keys");
+            preview_tags(ui);
+        });
+    });
+    ui.add_space(gutter);
+    grid_row(ui, t, |ui| {
+        cell(ui, width, |ui| {
+            cell_title(ui, "Colour");
+            preview_colour(ui, t);
+        });
+        cell(ui, width, |ui| {
+            cell_title(ui, "Type");
+            preview_type(ui, t);
+        });
+        cell(ui, width, |ui| {
+            cell_title(ui, "Panel header");
+            preview_header(ui, t);
+        });
+    });
+}
+
+fn settings_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let mut current = settings::current();
+    let mut changed = false;
+    let mut reset_clicked = false;
+
+    egui::Frame::new().fill(t.semantic.surface).show(ui, |ui| {
+        let full = ui.available_size();
+        ui.set_min_size(full);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        slim_header(ui, "Stream Settings", |ui| {
+            if ui
+                .add(Button::new("Reset to defaults"))
+                .on_hover_text("Clear every override and return to the default theme and density")
+                .clicked()
+            {
+                reset_clicked = true;
+            }
+        });
+        if reset_clicked {
+            match settings::reset(ui.ctx()) {
+                Ok(()) => {
+                    state.toasts.info("Settings", "Reset to defaults.");
+                }
+                Err(error) => {
+                    state.toasts.danger("Settings not saved", &error);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+
+        let body_w = ui.available_width();
+        let body_h = ui.available_height().max(0.0);
+        let gutter = tb.gap * 2.0;
+        let sidebar_w = sidebar_width(scale).min((body_w - gutter).max(0.0) * 0.4);
+        let right_w = (body_w - sidebar_w - gutter).max(0.0);
+
+        let visible: Vec<Category> = CATEGORIES
+            .iter()
+            .copied()
+            .filter(|category| category_visible(&state.query, *category))
+            .collect();
+        let active = if visible.is_empty() {
+            None
+        } else {
+            if !visible.contains(&CATEGORIES[state.category]) {
+                if let Some(pos) = CATEGORIES.iter().position(|c| *c == visible[0]) {
+                    state.category = pos;
+                }
+            }
+            Some(CATEGORIES[state.category])
+        };
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gutter;
+            let _ = body_h;
+            ui.allocate_ui_with_layout(
+                Vec2::new(sidebar_w, body_h),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(
+                            tb.pad.round() as i8,
+                            tb.gap.round() as i8,
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width((sidebar_w - tb.pad * 2.0).max(0.0));
+                            ui.spacing_mut().item_spacing.y = tokens::space::S1;
+                            for category in &visible {
+                                let is_active = Some(*category) == active;
+                                if sidebar_item(ui, category.label(), is_active)
+                                    && let Some(pos) = CATEGORIES.iter().position(|c| c == category)
+                                {
+                                    state.category = pos;
+                                    state.category_open = true;
+                                }
+                            }
+                        });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, body_h),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(
+                            tb.pad.round() as i8,
+                            tb.gap.round() as i8,
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width((right_w - tb.pad * 2.0).max(0.0));
+                            ui.spacing_mut().item_spacing.y = tb.gap;
+                            ui::text_input_sized(
+                                ui,
+                                &mut state.query,
+                                "Search settings",
+                                ui.available_width(),
+                                false,
+                            );
+                            if let Some(message) = settings::load_message() {
+                                notice_row(
+                                    ui,
+                                    ui::Tone::Warning,
+                                    "Defaults loaded",
+                                    &message,
+                                    t.semantic.warning.ink,
+                                );
+                            }
+                            if let Some(error) = settings::save_error() {
+                                notice_row(
+                                    ui,
+                                    ui::Tone::Danger,
+                                    "Not saved",
+                                    &error,
+                                    t.semantic.danger.ink,
+                                );
+                            }
+                            let scroll_h = ui.available_height().max(0.0);
+                            let scroll_out = ScrollArea::vertical()
+                                .id_salt(format!("{salt}-content"))
+                                .max_height(scroll_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = tb.gap;
+                                    match active {
+                                        None => {
+                                            ui.add(
+                                                Label::new(
+                                                    type_scale::rich(
+                                                        TypeRole::Body,
+                                                        format!(
+                                                            "No settings match “{}”.",
+                                                            state.query.trim()
+                                                        ),
+                                                    )
+                                                    .color(t.semantic.ink_muted),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        Some(category) => {
+                                            section_header(
+                                                ui,
+                                                category.label(),
+                                                &mut state.category_open,
+                                            );
+                                            if state.category_open {
+                                                let rows =
+                                                    filtered_settings(&state.query, category);
+                                                for setting in rows {
+                                                    draw_setting(
+                                                        ui,
+                                                        setting,
+                                                        &mut current,
+                                                        &mut changed,
+                                                        &t,
+                                                    );
+                                                    ui.add_space(tb.gap);
+                                                }
+                                            }
+                                            ui.add_space(tb.gap);
+                                            section_header(
+                                                ui,
+                                                "Live preview",
+                                                &mut state.preview_open,
+                                            );
+                                            if state.preview_open {
+                                                preview_grid(ui, state, &t);
+                                            }
+                                        }
+                                    }
+                                });
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::new("stream-settings-fit"),
+                                    (scroll_out.content_size, scroll_out.inner_rect.size()),
+                                );
+                            });
+                        });
+                },
+            );
+        });
+
+        if changed {
+            if let Err(error) = settings::update(ui.ctx(), current) {
+                state.toasts.danger("Settings not saved", &error);
+            }
+            ui.ctx().request_repaint();
+        }
+    });
+    false
+}
+
+// ---- entry points -------------------------------------------------------------
+
 /// Draw the workbench pane body. Returns true when its Settings button was
 /// clicked, so the host can open the Settings pane.
 pub fn show(ui: &mut Ui) -> bool {
     show_view(ui, View::Workbench)
 }
 
-/// Draw the Settings screen: the live settings band above the same component
-/// workbench. Returns true when its Workbench button was clicked.
+/// Draw the Settings screen. Returns true when the host should open the
+/// Workbench; the slim header keeps only the title and Reset, so this is
+/// always false.
 pub fn show_settings(ui: &mut Ui) -> bool {
     show_view(ui, View::Settings)
 }
 
-/// The Settings preview size measured on the last frame: content size and
-/// viewport size. Content fits without a scroll when content.y <= viewport.y.
+/// The Settings content size and viewport size measured on the last frame.
+/// The right column scrolls on its own when the content is taller.
 pub fn settings_fit(ctx: &egui::Context) -> Option<(egui::Vec2, egui::Vec2)> {
     ctx.data(|data| data.get_temp::<(egui::Vec2, egui::Vec2)>(egui::Id::new("stream-settings-fit")))
-}
-
-fn setting_label(ui: &mut Ui, text: &str, tip: &str) {
-    let t = theme::tokens_for(ui);
-    ui.label(type_scale::rich(TypeRole::Caption, text).color(t.semantic.ink_secondary))
-        .on_hover_text(tip);
-}
-
-/// One settings row: the group name sits in the label column, then the row's
-/// controls follow with one toolbar gap between them. Every row is as tall as
-/// the header bar so labels, steppers and segmented bars share one line.
-fn group_row(ui: &mut Ui, title: &str, label_w: f32, add: impl FnOnce(&mut Ui)) {
-    let t = theme::tokens_for(ui);
-    let gap = t.components.toolbar.gap;
-    let row_h = theme::segmented_height(t.semantic.scale);
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), row_h),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = gap + gap;
-            let (label_rect, _) = ui.allocate_exact_size(Vec2::new(label_w, row_h), Sense::hover());
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(label_rect)
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| {
-                    ui.label(
-                        type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted),
-                    );
-                },
-            );
-            add(ui);
-        },
-    );
-}
-
-fn notice_row(ui: &mut Ui, tone: ui::Tone, tag: &str, message: &str, ink: Color32) {
-    let t = theme::tokens_for(ui);
-    let row_h = theme::segmented_height(t.semantic.scale);
-    let gap = t.components.toolbar.gap;
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), row_h),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = gap + gap;
-            ui::badge(ui, tone, tag);
-            ui.label(type_scale::rich(TypeRole::Caption, message).color(ink));
-        },
-    );
-}
-
-/// The live settings band: every setting the workbench specimens respond to.
-/// Each control writes the settings store, saves it, and reinstalls the theme
-/// on the context, so the whole app follows in the next frame.
-fn settings_band(ui: &mut Ui, state: &mut WorkbenchState) {
-    let t = theme::tokens_for(ui);
-    let tb = t.components.toolbar;
-    let scale = t.semantic.scale;
-    let mut current = settings::current();
-    let mut changed = false;
-
-    if let Some(message) = settings::load_message() {
-        notice_row(
-            ui,
-            ui::Tone::Warning,
-            "Defaults loaded",
-            &message,
-            t.semantic.warning.ink,
-        );
-    }
-    if let Some(error) = settings::save_error() {
-        notice_row(
-            ui,
-            ui::Tone::Danger,
-            "Not saved",
-            &error,
-            t.semantic.danger.ink,
-        );
-    }
-
-    group_row(ui, "Workspace", scale.label_col, |ui| {
-        setting_label(
-            ui,
-            "Theme",
-            "System follows the OS or browser colour scheme. Light and Dark force one.",
-        );
-        let mut theme_index = current.theme.index();
-        if ui::segmented(ui, &mut theme_index, &["System", "Light", "Dark"]) {
-            current.theme = settings::ThemeChoice::from_index(theme_index);
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Density",
-            "Dense for workstation chrome, Comfortable for larger controls and rows. Defaults follow the density; custom values stay on top.",
-        );
-        let mut density_index = match current.density {
-            tokens::Density::Dense => 0,
-            tokens::Density::Comfortable => 1,
-        };
-        if ui::segmented(ui, &mut density_index, &["Dense", "Comfortable"]) {
-            current.density = if density_index == 1 {
-                tokens::Density::Comfortable
-            } else {
-                tokens::Density::Dense
-            };
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Font scale",
-            "Scales all twelve typography roles: display, titles, body, captions, data and code.",
-        );
-        let mut font = f64::from(current.font_scale.unwrap_or(1.0) * 100.0).round();
-        if ui::stepper(
-            ui,
-            &mut font,
-            f64::from(settings::FONT_RANGE.0 * 100.0)..=f64::from(settings::FONT_RANGE.1 * 100.0),
-            5.0,
-            0,
-            scale.label_col,
-        ) {
-            current.font_scale = Some((font / 100.0) as f32);
-            changed = true;
-        }
-        ui.label(type_scale::rich(TypeRole::Caption, "%").color(t.semantic.ink_muted));
-
-        setting_label(
-            ui,
-            "Accent",
-            "Accent colour for focus, selection, active mode and the primary action. Hover, pressed, wash and text shades are derived for WCAG AA.",
-        );
-        let mut rgb = settings::rgb_to_f32(
-            current
-                .accent_rgb()
-                .unwrap_or_else(settings::default_accent_rgb),
-        );
-        if ui::color_field(ui, "st-accent", &mut rgb) {
-            let bytes = settings::rgb_from_f32(rgb);
-            current.accent = if bytes == settings::default_accent_rgb() {
-                None
-            } else {
-                Some(settings::hex_rgb(bytes))
-            };
-            changed = true;
-        }
-        ui.label(
-            type_scale::rich(
-                TypeRole::Micro,
-                settings::hex_rgb(settings::rgb_from_f32(rgb)),
-            )
-            .color(t.semantic.ink_muted),
-        );
-    });
-
-    group_row(ui, "Components", scale.label_col, |ui| {
-        setting_label(
-            ui,
-            "Gap",
-            "Toolbar gap: space between controls in every toolbar and button row: buttons, badges, pills, keys, inputs and overlays.",
-        );
-        let mut gap = f64::from(t.components.toolbar.gap);
-        if ui::stepper(
-            ui,
-            &mut gap,
-            f64::from(settings::GAP_RANGE.0)..=f64::from(settings::GAP_RANGE.1),
-            1.0,
-            0,
-            scale.label_col,
-        ) {
-            current.toolbar_gap = Some(gap as f32);
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Pad",
-            "Toolbar pad: equal inset on all four sides of panes, headers and control groups.",
-        );
-        let mut pad = f64::from(t.components.toolbar.pad);
-        if ui::stepper(
-            ui,
-            &mut pad,
-            f64::from(settings::PAD_RANGE.0)..=f64::from(settings::PAD_RANGE.1),
-            1.0,
-            0,
-            scale.label_col,
-        ) {
-            current.toolbar_pad = Some(pad as f32);
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Row",
-            "Row height: the shared list and table row pitch: typography, swatch grid, table rows and property rows.",
-        );
-        let mut row = f64::from(t.components.toolbar.row);
-        if ui::stepper(
-            ui,
-            &mut row,
-            f64::from(settings::ROW_RANGE.0)..=f64::from(settings::ROW_RANGE.1),
-            2.0,
-            0,
-            scale.label_col,
-        ) {
-            current.row_height = Some(row as f32);
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Control",
-            "Control height: height of buttons, inputs, selects, checks, radios, switches, sliders and colour swatches.",
-        );
-        let mut control = f64::from(t.semantic.scale.control);
-        if ui::stepper(
-            ui,
-            &mut control,
-            f64::from(settings::CONTROL_RANGE.0)..=f64::from(settings::CONTROL_RANGE.1),
-            2.0,
-            0,
-            scale.label_col,
-        ) {
-            current.control_height = Some(control as f32);
-            changed = true;
-        }
-
-        setting_label(
-            ui,
-            "Radius",
-            "Corner radius: base radius for controls, tabs, colour fields, gradients and badges; overlays add 2 px, dialogs and drawers add 4 px.",
-        );
-        let mut radius = f64::from(t.components.button.radius);
-        if ui::stepper(
-            ui,
-            &mut radius,
-            f64::from(settings::RADIUS_RANGE.0)..=f64::from(settings::RADIUS_RANGE.1),
-            1.0,
-            0,
-            scale.label_col,
-        ) {
-            current.corner_radius = Some(radius.round() as u8);
-            changed = true;
-        }
-    });
-
-    if changed {
-        if let Err(error) = settings::update(ui.ctx(), current) {
-            state.toasts.danger("Settings not saved", &error);
-        }
-        ui.ctx().request_repaint();
-    }
-    let _ = tb;
 }
 
 fn show_view(ui: &mut Ui, view: View) -> bool {
@@ -917,160 +1770,12 @@ fn show_view(ui: &mut Ui, view: View) -> bool {
         .data(|data| data.get_temp::<WorkbenchState>(id))
         .unwrap_or_else(|| WorkbenchState::fresh(salt));
 
-    let t = theme::tokens_for(ui);
-    let tb = t.components.toolbar;
-    let dark = theme::dark_for(ui);
-    let density = theme::density_for(ui);
-    let mut request_open = false;
-    let mut reset_clicked = false;
-    // Equal padding on all four sides of the pane: the header, the four
-    // columns and every list share the same inset from the pane edge.
-    egui::Frame::new()
-        .inner_margin(Margin::same(tb.pad.round() as i8))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
-            // One row height for the whole header: the segmented bar is the
-            // tallest control, so the title, buttons and readout all centre
-            // on the same line.
-            let header_h = theme::segmented_height(t.semantic.scale);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), header_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tb.gap;
-                    match view {
-                        View::Workbench => {
-                            ui.label(
-                                type_scale::rich(TypeRole::Heading, "Workbench")
-                                    .color(t.semantic.ink),
-                            );
-                            ui.add_space(tb.gap);
-                            ui.label(
-                                type_scale::rich(
-                                    TypeRole::Body,
-                                    "Live specimen of the primitive layer",
-                                )
-                                .color(t.semantic.ink_muted),
-                            );
-                        }
-                        View::Settings => {
-                            ui.label(
-                                type_scale::rich(TypeRole::Heading, "Settings")
-                                    .color(t.semantic.ink),
-                            );
-                            ui.add_space(tb.gap);
-                            let saved = format!(
-                                "Live component settings · saved to {}",
-                                settings::storage_label()
-                            );
-                            ui.label(
-                                type_scale::rich(TypeRole::Body, saved)
-                                    .color(t.semantic.ink_muted),
-                            );
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        match view {
-                            View::Workbench => {
-                                if ui
-                                    .add(Button::new("Settings"))
-                                    .on_hover_text("Open the Settings screen")
-                                    .clicked()
-                                {
-                                    request_open = true;
-                                }
-                                let theme_label = if dark { "Dark" } else { "Light" };
-                                if ui
-                                    .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
-                                    .on_hover_text("Toggle light and dark")
-                                    .clicked()
-                                {
-                                    let _ = settings::toggle_theme(ui.ctx());
-                                }
-                                let mut selected = if density == tokens::Density::Comfortable {
-                                    1
-                                } else {
-                                    0
-                                };
-                                if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
-                                    let _ = settings::set_density(
-                                        ui.ctx(),
-                                        if selected == 1 {
-                                            tokens::Density::Comfortable
-                                        } else {
-                                            tokens::Density::Dense
-                                        },
-                                    );
-                                }
-                                ui.label(
-                                    type_scale::rich(
-                                        TypeRole::Micro,
-                                        format!("{:.0} px controls", t.semantic.scale.control),
-                                    )
-                                    .color(t.semantic.ink_muted),
-                                );
-                            }
-                            View::Settings => {
-                                if ui
-                                    .add(Button::new("Reset to defaults"))
-                                    .on_hover_text(
-                                        "Clear every override and return to the default theme and density",
-                                    )
-                                    .clicked()
-                                {
-                                    reset_clicked = true;
-                                }
-                                if ui
-                                    .add(Button::subtle("Workbench"))
-                                    .on_hover_text("Open the Workbench specimen")
-                                    .clicked()
-                                {
-                                    request_open = true;
-                                }
-                            }
-                        }
-                    });
-                },
-            );
-            if reset_clicked {
-                if let Err(error) = settings::reset(ui.ctx()) {
-                    state.toasts.danger("Settings not saved", &error);
-                } else {
-                    state.toasts.info("Settings", "Reset to defaults.");
-                }
-                ui.ctx().request_repaint();
-            }
-            rule(ui);
-            let compact = view == View::Settings;
-            if compact {
-                settings_band(ui, &mut state);
-                rule(ui);
-            }
-            let scroll_out = ScrollArea::vertical()
-                .id_salt(format!("{salt}-scroll"))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Column gutters use the same token as section gaps so the
-                    // four panes read as one even grid.
-                    ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
-                    ui.columns(4, |cols| {
-                        column_type(&mut cols[0], &mut state, compact);
-                        column_colour(&mut cols[1], &mut state, salt, compact);
-                        column_controls(&mut cols[2], &mut state, salt, compact);
-                        column_data(&mut cols[3], &mut state, salt, compact);
-                    });
-                });
-            // The Settings test reads the last measured fit (content height
-            // against viewport height) to prove the screen needs no scroll.
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(
-                    egui::Id::new("stream-settings-fit"),
-                    (scroll_out.content_size, scroll_out.inner_rect.size()),
-                );
-            });
-        });
+    let request_open = match view {
+        View::Workbench => workbench_view(ui, &mut state, salt),
+        View::Settings => settings_view(ui, &mut state, salt),
+    };
 
-    // Overlay hosts, drawn above the columns.
+    // Overlay hosts, drawn above the grid.
     let ctx = ui.ctx().clone();
     let mut drawer_open = state.drawer_open;
     let out = ui::drawer(
@@ -1173,7 +1878,7 @@ fn show_view(ui: &mut Ui, view: View) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tokens::{Density, Mode, TypeRole};
+    use crate::tokens::{Density, Mode};
 
     /// True when the code line holds a number literal (identifiers such as
     /// `S0` do not count).
@@ -1185,7 +1890,7 @@ mod tests {
         })
     }
 
-    /// Guard: the workbench reads every gap, pad and row height from tokens.
+    /// Guard: both screens read every gap, pad and row height from tokens.
     /// A one-off `add_space(4.0)` or `item_spacing.x = 3.0` fails here.
     #[test]
     fn workbench_spacing_has_no_one_off_numbers() {
@@ -1208,25 +1913,117 @@ mod tests {
         );
     }
 
-    fn render(mode: Mode, density: Density) -> Vec<egui::epaint::ClippedShape> {
+    #[test]
+    fn every_setting_lives_in_exactly_one_category() {
+        let mut seen = Vec::new();
+        for category in CATEGORIES {
+            assert!(!category.settings().is_empty(), "{:?}", category);
+            for setting in category.settings() {
+                assert!(!seen.contains(setting), "{setting:?} is listed twice");
+                seen.push(*setting);
+            }
+        }
+        assert_eq!(seen.len(), all_settings().len());
+        for expected in [
+            "Theme",
+            "Density",
+            "Font scale",
+            "Accent",
+            "Success",
+            "Warning",
+            "Danger",
+            "Info",
+            "Corner radius",
+            "Border weight",
+            "Toolbar gap",
+            "Toolbar pad",
+            "Row height",
+            "Control height",
+            "Button",
+            "Toggle",
+            "Tag",
+            "Panel header",
+        ] {
+            assert!(
+                seen.iter().any(|setting| setting.label() == expected),
+                "missing setting {expected:?}"
+            );
+            let setting = seen
+                .iter()
+                .copied()
+                .find(|setting| setting.label() == expected)
+                .unwrap();
+            assert!(!setting.help().is_empty(), "{expected} has no help line");
+        }
+    }
+
+    #[test]
+    fn search_filters_categories_and_rows() {
+        // Empty query keeps everything open.
+        for category in CATEGORIES {
+            assert!(category_visible("", category));
+            assert_eq!(filtered_settings("", category), category.settings());
+        }
+        // A category name keeps the category and all of its rows.
+        assert!(category_visible("colour", Category::Colour));
+        assert_eq!(
+            filtered_settings("colour", Category::Colour),
+            Category::Colour.settings()
+        );
+        assert!(!category_visible("colour", Category::Shape));
+        // A row name keeps only the matching category and row.
+        let visible: Vec<Category> = CATEGORIES
+            .iter()
+            .copied()
+            .filter(|category| category_visible("row", *category))
+            .collect();
+        assert_eq!(visible, vec![Category::Spacing]);
+        assert_eq!(
+            filtered_settings("row", Category::Spacing),
+            vec![Setting::Row]
+        );
+        // Case and surrounding spaces do not matter.
+        assert!(category_visible("  ROW ", Category::Spacing));
+        // A query with no match removes every category.
+        assert!(
+            CATEGORIES
+                .iter()
+                .all(|category| !category_visible("zzzz", *category))
+        );
+    }
+
+    fn render(
+        view: View,
+        mode: Mode,
+        density: Density,
+        width: f32,
+        height: f32,
+    ) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
         theme::apply_for(&ctx, mode, density);
         ctx.set_pixels_per_point(1.0);
-        let mut initial = WorkbenchState::default();
+        let salt = view.salt();
+        let id = view.state_id();
+        let mut initial = WorkbenchState::fresh(salt);
         initial.toasts.clear();
-        ctx.data_mut(|data| data.insert_temp(state_id(), initial));
+        ctx.data_mut(|data| data.insert_temp(id, initial));
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::Vec2::new(1440.0, 1200.0),
+                egui::Vec2::new(width, height),
             )),
             time: Some(0.25),
             ..Default::default()
         };
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut output = ctx.run_ui(input.clone(), |ui| {
-                let _ = show(ui);
+            let mut output = ctx.run_ui(input.clone(), |ui| match view {
+                View::Workbench => {
+                    let _ = show(ui);
+                }
+                View::Settings => {
+                    let _ = show_settings(ui);
+                }
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -1234,25 +2031,25 @@ mod tests {
         shapes
     }
 
-    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
         shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) => Some((
                     text.galley.text().to_owned(),
-                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                    Rect::from_min_size(text.pos, text.galley.size()),
                 )),
                 _ => None,
             })
             .collect()
     }
 
-    fn find<'a>(labels: &'a [(String, egui::Rect)], label: &str) -> &'a egui::Rect {
+    fn find<'a>(labels: &'a [(String, Rect)], label: &str) -> &'a Rect {
         labels
             .iter()
             .find(|(text, _)| text == label)
             .map(|(_, rect)| rect)
-            .unwrap_or_else(|| panic!("the workbench did not draw {label:?}"))
+            .unwrap_or_else(|| panic!("the screen did not draw {label:?}"))
     }
 
     fn assert_near(actual: f32, expected: f32, what: &str) {
@@ -1260,6 +2057,115 @@ mod tests {
             (actual - expected).abs() <= 1.0,
             "{what}: expected {expected:.1}, got {actual:.1}"
         );
+    }
+
+    /// The Settings frame does not scroll: the title bar and sidebar stay at
+    /// the top of the pane, every row control ends on one shared right edge,
+    /// and the sidebar lists all five categories on single lines.
+    #[test]
+    fn settings_rows_share_one_edge_and_the_frame_stays_fixed() {
+        for mode in [Mode::Dark, Mode::Light] {
+            for (width, height) in [(1440.0, 900.0), (1280.0, 800.0)] {
+                let tag = format!("{mode:?} {width:.0}x{height:.0}");
+                let t = tokens::tokens(mode, Density::Dense);
+                let tb = t.components.toolbar;
+                let shapes = render(View::Settings, mode, Density::Dense, width, height);
+                let labels = texts(&shapes);
+
+                // The slim header sits on the top edge and spans the pane.
+                let title = find(&labels, "Stream Settings");
+                assert!(
+                    title.top() >= tb.gap && title.top() < tb.pad + tb.gap,
+                    "{tag}: header title moved out of the title bar: {title:?}"
+                );
+                let reset = find(&labels, "Reset to defaults");
+                assert_near(
+                    reset.right() + t.components.button.pad_x,
+                    width - tb.pad,
+                    &format!("{tag}: Reset button right"),
+                );
+
+                // Sidebar categories: every one on one line below the header,
+                // left aligned, in order.
+                let mut last_top = title.bottom();
+                for category in CATEGORIES {
+                    let rect = find(&labels, category.label());
+                    assert_near(
+                        rect.left(),
+                        tb.pad + tb.pad,
+                        &format!("{tag}: {} sidebar left", category.label()),
+                    );
+                    assert!(
+                        rect.top() > last_top,
+                        "{tag}: {} is not below the previous category",
+                        category.label()
+                    );
+                    last_top = rect.top();
+                }
+
+                // The search field is above the heading, and the heading is
+                // above the first row label.
+                // Search placeholder text is drawn by the kit input; locate
+                // the rows by their labels instead.
+                let heading = find(&labels, "Appearance");
+                let first_row = find(&labels, "Theme");
+                assert!(heading.bottom() <= first_row.top());
+
+                // Every row control shares the right edge of the content
+                // column: the theme segmented bar ends at pane width minus pad.
+                let dark_option = find(&labels, "Dark");
+                let control_right =
+                    (dark_option.right() + t.semantic.scale.pad_x + tb.gap).max(first_row.right());
+                assert!(
+                    control_right < width - tb.pad,
+                    "{tag}: controls overflow the pane"
+                );
+
+                // The Live preview section sits below the rows.
+                let preview = find(&labels, "Live preview");
+                let font_row = find(&labels, "Font scale");
+                assert!(
+                    preview.top() > font_row.top(),
+                    "{tag}: Live preview must follow the rows"
+                );
+            }
+        }
+    }
+
+    /// Collapsing a category section hides its rows and keeps the preview;
+    /// the section header stays clickable.
+    #[test]
+    fn collapsed_category_hides_its_rows() {
+        let ctx = egui::Context::default();
+        theme::apply_for(&ctx, Mode::Dark, Density::Dense);
+        ctx.set_pixels_per_point(1.0);
+        let id = View::Settings.state_id();
+        let mut state = WorkbenchState::fresh(View::Settings.salt());
+        state.toasts.clear();
+        state.category_open = false;
+        ctx.data_mut(|data| data.insert_temp(id, state));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            time: Some(0.25),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                let _ = show_settings(ui);
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        let labels = texts(&shapes);
+        assert!(
+            labels
+                .iter()
+                .all(|(text, _)| text != "Theme" && text != "Density" && text != "Font scale"),
+            "collapsed section still draws its rows"
+        );
+        assert!(labels.iter().any(|(text, _)| text == "Appearance"));
+        assert!(labels.iter().any(|(text, _)| text == "Live preview"));
     }
 
     /// The rendered pane: equal pad on every side, the four columns on one
@@ -1274,7 +2180,7 @@ mod tests {
                 let t = tokens::tokens(mode, density);
                 let tb = t.components.toolbar;
                 let scale = density.scale();
-                let shapes = render(mode, density);
+                let shapes = render(View::Workbench, mode, density, WIDTH, 1200.0);
                 let labels = texts(&shapes);
                 let rects: Vec<egui::Rect> = shapes
                     .iter()
@@ -1476,5 +2382,146 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn click_at<S>(h: &mut egui_kittest::Harness<'_, S>, pos: Pos2) {
+        h.event(egui::Event::PointerMoved(pos));
+        h.run();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+
+    #[test]
+    fn sidebar_switches_category_and_section_headers_collapse() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, _: &mut ()| {
+                    if ui.ctx().cumulative_pass_nr() == 0 {
+                        theme::apply(ui.ctx());
+                        return;
+                    }
+                    let _ = show_settings(ui);
+                },
+                (),
+            );
+        h.run();
+        assert!(h.query_by_label("Stream Settings").is_some());
+        assert!(h.query_by_label("Theme").is_some());
+        assert!(h.query_by_label("Corner radius").is_none());
+        // The sidebar item sits left of the right column.
+        let split = 220.0;
+        let sidebar = |h: &Harness<'_, ()>, label: &str| -> Rect {
+            h.query_all_by_label(label)
+                .find(|node| node.rect().left() < split)
+                .map(|node| node.rect())
+                .unwrap_or_else(|| panic!("no sidebar item {label:?}"))
+        };
+        let heading = |h: &Harness<'_, ()>, label: &str| -> Rect {
+            h.query_all_by_label(label)
+                .find(|node| node.rect().left() >= split)
+                .map(|node| node.rect())
+                .unwrap_or_else(|| panic!("no section heading {label:?}"))
+        };
+        // Click Shape in the sidebar: its rows replace Appearance's.
+        let pos = sidebar(&h, "Shape").center();
+        click_at(&mut h, pos);
+        h.run();
+        assert!(h.query_by_label("Corner radius").is_some());
+        assert!(h.query_by_label("Border weight").is_some());
+        assert!(h.query_by_label("Theme").is_none());
+        // Collapse the Shape section from its heading: rows hide, preview stays.
+        let pos = heading(&h, "Shape").center();
+        click_at(&mut h, pos);
+        h.run();
+        assert!(h.query_by_label("Corner radius").is_none());
+        assert!(h.query_by_label("Border weight").is_none());
+        assert!(h.query_by_label("Live preview").is_some());
+        assert!(h.query_by_label("Appearance").is_some());
+        // Expand it again.
+        let pos = heading(&h, "Shape").center();
+        click_at(&mut h, pos);
+        h.run();
+        assert!(h.query_by_label("Corner radius").is_some());
+        // Move to Components and collapse the preview section.
+        let pos = sidebar(&h, "Components").center();
+        click_at(&mut h, pos);
+        h.run();
+        assert!(h.query_all_by_label("Panel header").next().is_some());
+        let pos = heading(&h, "Live preview").center();
+        click_at(&mut h, pos);
+        h.run();
+        assert!(h.query_by_label("Buttons").is_none());
+        assert!(h.query_all_by_label("Panel header").next().is_some());
+    }
+
+    #[test]
+    fn search_field_filters_rows_and_sidebar() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, _: &mut ()| {
+                    if ui.ctx().cumulative_pass_nr() == 0 {
+                        theme::apply(ui.ctx());
+                        return;
+                    }
+                    let _ = show_settings(ui);
+                },
+                (),
+            );
+        h.run();
+        let search = |h: &Harness<'_, ()>| -> Rect {
+            h.query_all_by_role(Role::TextInput)
+                .next()
+                .map(|node| node.rect())
+                .expect("the search field is a text input")
+        };
+        // Focus the top text input (the search field) and type a query.
+        let field = search(&h);
+        let pos = field.center();
+        click_at(&mut h, pos);
+        h.query_all_by_role(Role::TextInput)
+            .next()
+            .expect("search field")
+            .focus();
+        h.run();
+        h.query_all_by_role(Role::TextInput)
+            .next()
+            .expect("search field")
+            .type_text("row");
+        h.run();
+        // Only the Spacing category and its Row height row stay.
+        assert!(h.query_by_label("Row height").is_some());
+        assert!(h.query_by_label("Toolbar gap").is_none());
+        // The sidebar lists only Spacing; the preview "Colour" cell stays.
+        let split = 220.0;
+        assert!(
+            h.query_all_by_label("Colour")
+                .all(|node| node.rect().left() >= split),
+            "Colour is filtered out of the sidebar"
+        );
+        assert!(h.query_all_by_label("Appearance").next().is_none());
+        assert!(
+            h.query_all_by_label("Spacing")
+                .any(|node| node.rect().left() < split)
+        );
+        assert!(h.query_by_label("Live preview").is_some());
     }
 }

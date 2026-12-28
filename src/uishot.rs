@@ -88,9 +88,21 @@ pub fn shot(app: &mut App, what: &str, width: u32, height: u32) -> Result<Shot, 
     let height = height.clamp(240, 4096);
     let ctx = egui::Context::default();
     // Docs shots render the default tokens for the requested theme and density,
-    // never the user's saved settings overrides.
-    theme::apply_for(&ctx, theme::mode(), theme::density());
+    // never the user's saved settings overrides. The 125 % type shot is the one
+    // exception: it shows the Settings screen at a 1.25 font scale.
+    if what == "settings-font125" {
+        let overrides = crate::tokens::Overrides {
+            font_scale: Some(1.25),
+            ..Default::default()
+        };
+        theme::apply_with_overrides(&ctx, theme::mode(), theme::density(), &overrides);
+    } else {
+        theme::apply_for(&ctx, theme::mode(), theme::density());
+    }
     ctx.set_pixels_per_point(1.0);
+    // Settings and Workbench shots pick their category, search or collapsed
+    // section from the shot name, so one binary renders every docs state.
+    crate::workbench::seed_shot(&ctx, what);
 
     // Two passes: the first sizes the containers, the second draws them at the
     // size they settled on. Docked layouts need the second pass to be exact.
