@@ -1,130 +1,485 @@
-# Roadmap: toward Houdini parity
+# Stream roadmap — full Houdini capability parity
 
-Stream is a SOP workspace. Houdini is a full DCC, so "match 70%" only means
-something once it is measured against a defined feature matrix rather than a
-line count. This file is that matrix: what exists, what each milestone adds, and
-the cumulative percentage each milestone is expected to reach.
+## The end goal
 
-[PARITY.md](PARITY.md) is now an item-by-item audit against Houdini 20.5: 319
-capabilities, 182 done, 127 missing and 10 partial, each with a file name or the
-missing system. There is no percentage score. The coverage values and milestone targets
-below are planning estimates from 2026-12-08 and are kept only to show the
-original order.
+Stream's long-term goal is **full feature and workflow parity with SideFX Houdini 22.0**, while remaining an independent, open-source Rust application with its own interface, architecture and identity.
 
-Percentages are counted against Houdini 22's documented surfaces, by context
-(SOP, POP/DOP, LOP, COP, TOP, CHOP, VOP/VEX, ROP, SHOP) plus the cross-cutting layers
-(attributes and groups, curves, UVs, rendering, HDAs, scripting, the viewport
-and the network editor). Every milestone is one or more pull requests, and the
-percentage is re-measured when it lands, not promised in advance.
+This is not a plan to make a small Houdini-inspired SOP editor. Stream is intended to grow into a complete procedural 3D creation, animation, simulation, look-development, rendering and production-pipeline environment.
 
-## Where Stream is now
+"100% parity" means every documented first-party Houdini capability in the defined reference scope has a usable Stream equivalent at comparable functional depth. It does not mean matching Houdini's source code, UI pixel-for-pixel, licensing, internal implementation or proprietary infrastructure. A feature is not complete just because a node with the same name exists.
 
-| Area | State | Coverage |
+### Reference scope
+
+- **Baseline:** Houdini 22.0 and its official documentation, node families, workflows, APIs and release features.
+- **Core scope:** first-party Houdini capabilities documented by SideFX: OBJ, SOP, DOP, POP, VOP/VEX, CHOP, COP/Copernicus, LOP/Solaris/USD, TOP/PDG, ROP, MAT/materials, APEX/KineFX, rendering, animation, scripting, asset creation, pipeline and UI.
+- **Houdini 22 additions are included:** Gaussian splats, modern character/APEX workflows, improved quad remeshing and subdivision editing, curve animation/morphing, Solaris world-building and instancing, USD-in-SOP workflows, Karma improvements, Copernicus workflows and ML/data-generation tools.
+- **SideFX Labs:** track useful first-party Labs tools as an additional compatibility programme. Labs tools are not a reason to narrow or delay core Houdini parity.
+- **Third-party plugins:** not part of the 100% first-party baseline, but Stream must provide a documented extension SDK so an ecosystem can grow.
+- **Desktop and web:** native desktop remains the primary full-capability product. The continuously updated browser app is also a real product and should reach the greatest practical parity; browser-only platform restrictions must be explicit and must not limit desktop.
+
+### Reference documentation
+
+- [Houdini 22.0 documentation](https://www.sidefx.com/docs/houdini/)
+- [Houdini 22 — What's New](https://www.sidefx.com/products/whats-new-in-h22/)
+- [Houdini node families](https://www.sidefx.com/docs/houdini/nodes)
+- [Houdini geometry/SOPs](https://www.sidefx.com/docs/houdini/nodes/sop)
+- [Solaris, Karma and Copernicus in H22](https://www.sidefx.com/products/whats-new-in-h22/lookdev/)
+- [VEX reference](https://www.sidefx.com/docs/houdini/vex/)
+- [Houdini Object Model / Python](https://www.sidefx.com/docs/houdini/hom/)
+- [TOPs / PDG schedulers](https://www.sidefx.com/docs/houdini/tops/schedulers.html)
+
+## How this roadmap is maintained
+
+- This is the **one canonical roadmap**. Update this file in place; do not create another competing roadmap.
+- [PARITY.md](PARITY.md) is the detailed, item-by-item implementation audit. Refresh it against the current repository and Houdini 22.0 before using old counts or declaring a percentage.
+- The previous parity audit is a historical snapshot, not proof of the current state. The README, roadmap and audit have drifted as features shipped. Reconcile them before prioritising individual gaps.
+- Do not publish a guessed overall percentage. Count individual capabilities and workflows, and distinguish **Done**, **Partial**, **Missing**, **Not applicable** and **Needs verification**.
+- A capability is **Done** only when its real implementation, parameters, inputs/outputs, data semantics, error handling, documentation and automated tests are present. A similarly named placeholder, preset alias or pass-through node is not parity.
+- A broad node family is not complete because a few representative nodes work. Audit the actual documented node families and their meaningful variants.
+- Preserve existing completed work, release history, known limitations and architecture. Never replace a working subsystem merely to make it look more like Houdini.
+- Every major subsystem must integrate with the others: geometry, attributes, VEX, Python, simulation, USD, materials, rendering, animation and PDG must be composable in real projects.
+- Each milestone is a sequence of reviewable changes. Build foundations before dependent systems, add regression tests, and update [PARITY.md](PARITY.md) as each capability lands.
+
+## Current project baseline
+
+Stream has already moved well beyond its original small SOP-workspace scope. The repository README documents a native Rust/egui/wgpu application and a browser build. Existing work includes geometry and attribute workflows, a large SOP catalogue, multiple network types, VEX and VOP work, Python/Hython and HScript subsets, simulation systems, USD/LOP functionality, materials, an offline renderer, a local render queue, asset loading and a custom visual system.
+
+The following are **existing foundations, not claims of full Houdini parity**. Their depth and limitations must be re-audited against the current code before a phase is closed:
+
+- Geometry SOPs, logical polygons, attributes, groups, curves, UVs, terrain and procedural geometry.
+- Object/scene graph, cameras, lights, transforms, instancing and scene viewport.
+- DOP/POP/FEM/CHOP/COP/LOP/TOP/VOP/APEX-related graph or network foundations.
+- VEX interpreter/compiler paths, wrangle-style workflows and VOP graph evaluation.
+- Python SOPs, parameter expressions, a HOM-inspired API, Hython and Python panels.
+- HScript subset, scene automation, CLI and MCP access.
+- Cloth, fluid, rigid-body, pyro, wire, ocean, MPM, FEM, crowd and rig-related foundations.
+- USD stage workflows, material/shading graphs, CPU rendering, AOVs, image I/O and render queue.
+- Houdini asset readers and Stream's own subnet/digital-asset foundations.
+- Shared design tokens, typography, reusable UI primitives, settings and visual audit tooling.
+- Browser build and local-first workflows.
+
+**Node counts are not a measure of parity.** A large catalogue made from shared presets does not equal hundreds of independently implemented Houdini operators. Audit implementation depth and behavior, not labels.
+
+---
+
+# Full capability roadmap
+
+The sections below define the complete target surface. Individual checkboxes are open work unless the current implementation is verified and recorded in [PARITY.md](PARITY.md). Existing working features should be marked complete only after that verification.
+
+## 0. Parity audit, architecture and release discipline
+
+- [ ] Re-audit every existing Stream capability against the current source tree; reconcile README, ROADMAP and PARITY so they describe the same build.
+- [ ] Build a Houdini 22 capability inventory from official docs: contexts, node families, tools, panes, APIs, file formats, render features and production workflows.
+- [ ] Give every audit row a stable ID, reference link, Stream implementation path, status, test/evidence link, known limitation and dependency.
+- [ ] Split "node exists" from "node behavior is compatible"; record parameter, input, output, data-type and edge-case coverage.
+- [ ] Track compatibility by workflow as well as individual nodes: model, groom, rig, simulate, shade, light, render, composite, publish and automate.
+- [ ] Establish reference scenes and golden outputs for geometry, simulation, materials, USD, animation, image processing and rendering.
+- [ ] Establish a versioned scene/project format with migrations, deterministic serialization, recovery and backward compatibility.
+- [ ] Define a stable internal data model for geometry, volumes, curves, packed data, agents, USD, images, channels and work items.
+- [ ] Define a common cook/evaluation model: dependency graph, dirty propagation, caching, time dependency, error states, cancellation, scheduling and profiling.
+- [ ] Establish capability gates for desktop and browser so each feature's support is visible and testable.
+- [ ] Add release notes and compatibility notes for every shipped milestone.
+
+## 1. Geometry data model and core procedural foundations
+
+Houdini's breadth depends on supporting more than triangle meshes. Stream needs a general geometry/data model that all contexts and operators can use.
+
+- [ ] Complete point, vertex, primitive and detail attribute semantics, including type info, defaults, metadata, groups, intrinsics, ownership and conversion rules.
+- [ ] Complete point, vertex, edge and primitive groups, ordered selections, group expressions, pattern syntax, membership operations and group transfer.
+- [ ] Add native NURBS curves and surfaces, rational weights, knots, orders, CVs, trims and surface parameterisation.
+- [ ] Complete Bezier curves and surfaces, editable handles, tangent modes, arc-length parameterisation and curve/surface evaluation.
+- [ ] Add native volume primitives, named fields, transforms, voxel metadata, sampling, resampling and sparse storage.
+- [ ] Add OpenVDB-compatible sparse volumes, level sets, fog volumes, vector grids, topology operations and VDB I/O.
+- [ ] Complete packed primitives, packed fragments, instances, prototypes, point instancers and efficient shared geometry.
+- [ ] Add first-class point-cloud data and spatial-query APIs, including nearest point, radius search, neighbours and density workflows.
+- [ ] Add tetrahedral, polygonal, curve, particle, agent, hair, groom, skeletal and USD-backed data types.
+- [ ] Add robust mesh topology operations, half-edge/adjacency queries, manifold checks, non-manifold handling and repair.
+- [ ] Add precision controls, large-coordinate support, stable transforms, units, normals, tangents and consistent coordinate conventions.
+- [ ] Define interoperable geometry APIs for SOPs, VEX, Python, simulations, rendering and USD.
+
+## 2. SOPs — complete geometry and procedural modelling
+
+The target is the documented Houdini SOP surface, not just the current starter set.
+
+### Core modelling and topology
+- [ ] Audit and implement the full documented SOP catalogue with real independent behavior and complete parameter sets.
+- [ ] Complete polygon editing: PolyDraw, PolyExtrude, PolyBevel, PolyBridge, PolySplit, PolyCut, PolyDoctor, PolyFill, PolyCap, PolyFrame, PolyExpand2D, PolyPath, PolyKnit and related topology tools.
+- [ ] Complete remeshing: adaptive remesh, quad remesh, target edge length, hard-edge preservation, symmetry, CAD-friendly topology and organic flow.
+- [ ] Complete subdivision workflows: Catmull-Clark, Loop, creases, limit-surface display/editing, cage display and interactive refinement.
+- [ ] Add metaballs, implicit surfaces, surface meshing and conversion workflows.
+- [ ] Complete Boolean operations, robust intersections, holes, self-intersections, open meshes and attribute/group preservation.
+- [ ] Add CAD-style modelling support, curves-on-surface, fillets, bevels, shells, thickness and precision construction tools.
+- [ ] Complete procedural primitives, generators, copying, instancing, packing, stamping and attribute-driven variation.
+
+### Curves and surfaces
+- [ ] Full curve toolset: draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, fillet, project and convert.
+- [ ] Full NURBS/Bezier surface workflows: loft, sweep, revolve, skin, birail, boundary, stitch, trim, detach, extend and tessellate.
+- [ ] Curve/surface intersections, closest-point queries, UV/parameter evaluation, frames, curvature and arc-length tools.
+- [ ] Curve animation and morphing with stable topology, tangent interpolation and profile blending.
+
+### Attributes, groups and procedural logic
+- [ ] Complete attribute create/adjust/copy/transfer/promote/delete/rename/swap/combine/composite/remap/noise/blur/fade/visualise operations.
+- [ ] Attribute expressions, ramps, string/dictionary/array attributes, metadata, type conversion and per-element evaluation.
+- [ ] Complete group create, combine, expand, shrink, promote, transfer, delete, expression and visualisation tools.
+- [ ] Full For-Each, feedback loops, compile blocks, block begin/end, metadata, piece iteration, feedback and nested subnet behavior.
+- [ ] Complete switch, merge, blend, time shift, cache, file, null, object merge and reference workflows.
+- [ ] Add node recipes, reusable presets, operator help, searchable parameter documentation and node versioning.
+
+### UVs, textures and surfaces
+- [ ] Complete UV project, unwrap, flatten, layout, pack, transform, edit, seam, stitch, relax, smooth, transfer and inspect tools.
+- [ ] Add UV distortion, texture border, UV noise, UDIM workflows, multiple UV sets and per-face texture assignment.
+- [ ] Add texture baking, maps, cages, dilation, padding, normal/AO/curvature/position baking and export.
+- [ ] Complete surface attribute workflows for normals, tangents, curvature, thickness, rest positions and shading groups.
+
+### Terrain and world building
+- [ ] Complete heightfield layer model, masks, erosion, sediment, flow, deposition, remapping and compositing.
+- [ ] Add interactive heightfield sculpt, paint, flatten, smooth, terrace, draw, mask and layer brushes.
+- [ ] Add terrain tile streaming, LOD, erosion at scale, river networks, roads, paths, sediment and biome tools.
+- [ ] Add procedural vegetation, scattering, instancing, environment dressing, art-directed distribution and collision-aware placement.
+- [ ] Add Houdini 22-style world-building and layout workflows, including USD-native and SOP-native variants.
+
+### Advanced SOP data and effects
+- [ ] Complete dense and sparse volume SOPs, VDB conversion, filtering, morphology, segmentation, advection and volume deformation.
+- [ ] Add point-cloud SOPs, surfel workflows, point rasterisation and point-based reconstruction.
+- [ ] Complete packed geometry and instance SOPs, packed fragment workflows and prototype editing.
+- [ ] Add Gaussian splat creation, import, editing, animation, relighting, simulation, rendering and compositing.
+- [ ] Complete hair/fur grooming SOPs: guides, comb, brush, clump, frizz, noise, skinning, interpolation, width, masks and caches.
+- [ ] Complete KineFX SOPs and APEX geometry integration.
+- [ ] Add all remaining documented SOP families and variants discovered in the maintained audit.
+
+## 3. Object level, scene graph and viewport
+
+- [ ] Complete OBJ/object network behavior: parenting, hierarchy, transforms, pivots, constraints, display/render flags, object merges and instancing.
+- [ ] Add object types and workflows for geometry, cameras, lights, bones, agents, volumes, effects and USD references.
+- [ ] Complete transform spaces, handles, construction planes, snapping, alignment, pivot editing and transform orientation.
+- [ ] Add full viewport states and interactive tools, including custom viewer states and tool handles.
+- [ ] Complete selection, component editing, soft selection, lasso, brush, selection masks, groups and reusable selection sets.
+- [ ] Add robust viewport shading modes, material preview, texture display, volumes, hair, particles, splats and USD Hydra-style viewing.
+- [ ] Add viewport render, progressive feedback, overlays, guides, annotations, measurement and visualisation controls.
+- [ ] Complete camera tools, physical camera controls, lens effects, depth of field, motion blur preview and camera rigs.
+- [ ] Add viewport performance controls: LOD, display budgets, proxy geometry, background cooking and memory reporting.
+
+## 4. VEX, VOPs and procedural programming
+
+### VEX language and runtime
+- [ ] Complete VEX language compatibility: types, arrays, structs, dictionaries, strings, matrices, functions, overloads, scopes, control flow and error behavior.
+- [ ] Implement the full relevant VEX standard library, including math, geometry, topology, noise, volumes, strings, arrays, dictionaries, matrices, sampling and shading functions.
+- [ ] Complete geometry queries and mutation APIs with matching ownership, return values, reference arguments and failure semantics.
+- [ ] Support all relevant run-over modes and contexts: points, vertices, primitives, detail, numbers, volumes, particles, channels, shading and CVEX.
+- [ ] Complete random/noise functions and deterministic seeding behavior.
+- [ ] Add compiler diagnostics, source locations, warnings, debugging, profiling, optimisation and bytecode/runtime parity tests.
+- [ ] Add multithreaded execution, SIMD/vectorisation where useful, safe parallel writes and predictable determinism.
+- [ ] Expand VEX use consistently across SOP, POP, DOP, CHOP, COP, CVEX and shader workflows.
+
+### VOP networks
+- [ ] Complete general VOP graph editing, node types, signatures, type conversion, subnet interfaces, parameter promotion and graph inspection.
+- [ ] Add VOP nodes for the complete relevant VEX function surface.
+- [ ] Add shader VOPs, material VOPs, lighting VOPs, displacement, volume and utility nodes.
+- [ ] Add VOP graph compilation, generated-code inspection, error localisation and parity with direct VEX snippets.
+- [ ] Add reusable VOP subnet assets, galleries and versioning.
+
+### Python, HOM and HScript
+- [ ] Expand the HOM-compatible API across nodes, networks, geometry, attributes, groups, parameters, keyframes, animation, viewers, panes, assets, USD, rendering and PDG.
+- [ ] Add Python-defined node types, parameter templates, callbacks, event handlers, state registration and custom tools.
+- [ ] Add Python viewer states and interactive viewport handles.
+- [ ] Complete Python SOP, Python expressions, Python panels, startup scripts, shelf tools and package loading.
+- [ ] Add robust Python debugging, console, script editor, traceback navigation, profiling and documentation.
+- [ ] Expand HScript command and expression compatibility, including textport workflows and documented commands.
+- [ ] Add compatibility tests and clear reports for unsupported Houdini API calls.
+- [ ] Keep Stream's scene format distinct and documented; do not claim native .hip compatibility unless it is genuinely implemented.
+
+## 5. DOPs, POPs and simulation framework
+
+- [ ] Provide a real DOP network context with objects, data, relationships, solver nodes, microsolvers, merge/modify behavior and network-level controls.
+- [ ] Provide a complete POP network context with the documented particle operators, forces, sources, collisions, attributes, groups, instancing and render properties.
+- [ ] Build a shared simulation framework for substeps, constraints, fields, collision geometry, time stepping, caching, retiming, checkpointing and deterministic resume.
+- [ ] Support CPU and GPU solver backends, with documented feature parity and fallback behavior.
+- [ ] Add simulation visualisation, guides, diagnostics, solver profiling, cache inspection and interactive playback.
+
+### Rigid bodies and destruction
+- [ ] Complete RBD objects, packed pieces, constraints, glue, pin, hinge, slider, spring, cone twist, soft constraints and constraint breaking.
+- [ ] Add robust collision detection, continuous collision detection, friction, restitution, sleeping, substeps and high-speed stability.
+- [ ] Complete fracture workflows: Voronoi, boolean, material-based, impact, procedural fracture, cluster, interior surfaces, constraints and repair.
+- [ ] Add deforming/animated colliders, packed fragments, active/passive objects and proxy workflows.
+- [ ] Add production behavior, caching, retiming and large-scale simulations.
+
+### Vellum, cloth, grains and soft bodies
+- [ ] Complete Vellum cloth: stretch, bend, shear, stitch, attach, pin, plasticity, tearing, self-collision and friction.
+- [ ] Add hair, fur, strings, wires, balloons, soft bodies, grains and fluid-like Vellum constraints.
+- [ ] Add constraint painting, constraint geometry, post-solve constraints, collision layers and per-constraint attributes.
+- [ ] Add stable high-resolution solving, substeps, pressure, tearing, rest-length changes and cache workflows.
+
+### Fluids, Pyro, volumes and oceans
+- [ ] Complete FLIP fluids: sourcing, reseeding, viscosity, surface tension, narrow band, boundaries, colliders, whitewater, foam, spray and meshing.
+- [ ] Add APIC/FLIP variants, particle-grid transfers, adaptive grids and production-scale fluid controls.
+- [ ] Complete Pyro: sparse volumes, density, temperature, fuel, combustion, flames, pressure, divergence, turbulence, shredding, disturbance, dissipation and microsolvers.
+- [ ] Add smoke/fire/explosion sourcing, shaping, resizing, guiding, retiming, caching and rendering.
+- [ ] Add gas microsolver families, field operations, advection, confinement, turbulence, sourcing and custom VEX microsolvers.
+- [ ] Add ocean spectrum generation, ocean evaluation, whitecaps, foam, spray, ocean tools, flat tanks, shallow water and FLIP/ocean coupling.
+- [ ] Add ripple, wave, SDF and other documented fluid solver families.
+
+### Other simulation systems
+- [ ] Complete MPM materials and solvers: snow, sand, soil, mud, concrete, metal, rubber, jello, water and honey, with colliders, containers and GPU paths.
+- [ ] Complete FEM: tetrahedralisation, material models, plasticity, fracture, attachments, targets, fusing and self-collision.
+- [ ] Complete wire/filament simulation, collisions, plasticity, constraints and rendering.
+- [ ] Complete particle tools: emission, forces, collision, fluids, trails, sprites, instancing, advection, attributes and cache workflows.
+- [ ] Complete crowd agents: agent primitives, clips, layers, locomotion, steering, avoidance, crowd state, ragdolls and simulation.
+- [ ] Complete hair dynamics and grooming simulation.
+- [ ] Add solver interoperability so particles, fluids, RBD, Vellum, Pyro, MPM, FEM, crowds and geometry can interact.
+
+## 6. KineFX, APEX, character and motion workflows
+
+- [ ] Complete skeleton creation, joint capture, rig attributes, rest transforms, skinning, blend shapes and deformation.
+- [ ] Add full KineFX SOP workflows: skeleton editing, capture, deform, retarget, motion clips, motion blending, pose tools and character import/export.
+- [ ] Build a complete APEX graph system: graph construction, ports, functions, joints, transforms, rig components, graph compilation and debugging.
+- [ ] Add APEX rig components, controls, solvers, state machines, animation graphs and reusable rig components.
+- [ ] Add character rigging tools, autorigging, rig validation, pose libraries and mirroring.
+- [ ] Add animation retargeting, motion matching, locomotion, ragdolls, constraints and procedural secondary motion.
+- [ ] Add crowd/character integration, agent clips and animation layers.
+- [ ] Add facial rigging, blendshape workflows and deformation tools.
+- [ ] Add character pipeline import/export and USD skeleton/animation interchange.
+
+## 7. Animation, CHOPs and time
+
+- [ ] Complete CHOP network behavior and the documented channel operator library.
+- [ ] Add channel groups, channel naming, channel layers, sample rates, time ranges and channel export/import.
+- [ ] Add filters, math, audio, motion, noise, lag, spring, trigger, lookup, retime, blend and constraint CHOP families.
+- [ ] Complete animation editor: graph editor, dopesheet, channel list, channel table, tangent handles, interpolation modes and editing tools.
+- [ ] Add animation layers, takes, overrides, blending, clips, constraints, parenting and motion paths.
+- [ ] Add keyframe copy/paste, scale, shift, retime, breakdowns, bookmarks, channel colours and reusable animation presets.
+- [ ] Add time warp, retiming, subframes, fractional frames, motion blur samples and robust playback controls.
+- [ ] Add audio import, waveform display, scrubbing, sync and audio-driven channels.
+- [ ] Connect CHOPs to parameters, geometry, rigs, simulations, cameras, lights and render settings.
+
+## 8. LOPs, Solaris and USD production workflows
+
+- [ ] Complete a true LOP network context with editable stage composition and node-by-node USD evaluation.
+- [ ] Support USD layers, sublayers, references, payloads, variants, inherits, specializes, collections, relationships and metadata.
+- [ ] Add stage manager, scene graph tree, layer stack, primitive properties, variant editor and composition diagnostics.
+- [ ] Complete SOP Import, SOP Create, component builders, USD in SOPs, USD instancing and round-trip workflows.
+- [ ] Add USD asset/component workflows, pivots, proxies, purpose, visibility, purpose switching and asset resolution.
+- [ ] Add layout, scatter, paint instances, procedural instancing, masking, variation, deferred evaluation and large-scene handling.
+- [ ] Add Solaris lighting, cameras, light filters, light blockers, render settings, render products and render vars.
+- [ ] Add USD materials, MaterialX assignment, collections, bindings, overrides and look development.
+- [ ] Add USD animation, skeletons, blend shapes, clips, point caches and simulation caches.
+- [ ] Add USD validation, diagnostics, flattening, publishing, package resolution and production asset management.
+- [ ] Verify .usd, .usda, .usdc, .usdz and supported schema interoperability with external USD tools.
+
+## 9. COPs / Copernicus and image processing
+
+- [ ] Complete the COP network and modern Copernicus 2D/3D image processing model.
+- [ ] Add GPU-accelerated image graph evaluation, tiled processing, caching, deep images and large-format support.
+- [ ] Implement the documented image operator families: input/output, colour, levels, blur, sharpen, transform, distort, filter, noise, masks, channels, compositing and utility nodes.
+- [ ] Add layer/plane workflows, AOV manipulation, alpha handling, premultiplication, colour management and deep compositing.
+- [ ] Add 3D texture workflows, volume/image sampling, procedural textures and material-library integration.
+- [ ] Add image painting, clone/retouch, masks, projection, texture authoring and interactive tools.
+- [ ] Add texture baking and USD-native image filters.
+- [ ] Add machine-learning image operations where part of the Houdini 22 documented workflow.
+- [ ] Add image sequences, metadata, colour profiles, OCIO integration and production export.
+- [ ] Complete Composite View and image inspection tools.
+
+## 10. Materials, VOP shading and look development
+
+- [ ] Complete the MAT/material network context and the full documented material/shader node families.
+- [ ] Add physically based surface models: diffuse, conductor, dielectric, glass, coat, sheen, subsurface, thin film, hair and layered materials.
+- [ ] Add complete MaterialX authoring, import, export, validation, node coverage and renderer compatibility.
+- [ ] Add texture workflows: file textures, UDIMs, image sequences, procedural textures, triplanar, projection, normal/bump/displacement and filtering.
+- [ ] Add material layering, masks, blends, overrides, inheritance, assignments and per-face materials.
+- [ ] Add VEX surface, displacement, light, shadow, volume and CVEX shading compatibility.
+- [ ] Add volume, hair, particle, ocean, splat and point-cloud shading.
+- [ ] Add material libraries, galleries, presets, asset previews and searchable help.
+- [ ] Add interactive material preview and viewport/render consistency.
+- [ ] Add MaterialX features introduced in Houdini 22, including flakes, curvature and ambient-occlusion shading.
+
+## 11. Rendering, Karma and ROPs
+
+- [ ] Build a complete render-output context with render nodes, dependencies, render settings, output drivers and batch rendering.
+- [ ] Develop a production path tracer and/or equivalent renderer with CPU and GPU backends.
+- [ ] Add Karma-equivalent render workflows: CPU/XPU-style backend selection, interactive rendering, progressive refinement and production output.
+- [ ] Complete physically based lighting, indirect illumination, MIS, specular transport, caustics, volumes, hair and displacement.
+- [ ] Add volumetric rendering, heterogeneous media, phase functions, volume lights and high-quality volume sampling.
+- [ ] Add motion blur, depth of field, rolling shutter, lens distortion, camera exposure and physical camera models.
+- [ ] Add render passes/AOVs, deep output, Cryptomatte-style masks, arbitrary data outputs and multi-layer EXR.
+- [ ] Add denoising, adaptive sampling, variance control, render diagnostics and reproducible sampling.
+- [ ] Add render regions, render gallery, render history, background renders, resumable renders and render comparisons.
+- [ ] Add render products, image sequences, output templates, path variables and versioned publishing.
+- [ ] Add light linking, shadow linking, light filters, blockers, per-instance lights and advanced light sampling.
+- [ ] Add Hydra/viewport render integration and USD render delegation.
+- [ ] Add Mantra-era compatibility workflows where they remain part of the documented Houdini surface; prioritise current Karma workflows.
+- [ ] Verify material, viewport and final-render consistency.
+
+## 12. TOPs / PDG and procedural automation
+
+- [ ] Complete a full TOP/PDG graph and work-item data model.
+- [ ] Implement the documented TOP node families: work-item generation, partitioning, filtering, mapping, batching, wedge, attribute, cache, file, script and service nodes.
+- [ ] Add dependency graph planning, dirty propagation, dynamic work items, nested graphs and graph inspection.
+- [ ] Add local process, local scheduler, HQueue-compatible, farm and custom scheduler interfaces.
+- [ ] Add distributed workers, heartbeats, leases, retries, cancellation, resource requirements, job priorities and persistent queues.
+- [ ] Add work-item logs, output files, attributes, performance metrics and visual debugging.
+- [ ] Add PDG integration with SOPs, simulations, renders, USD publishing, COPs and external tools.
+- [ ] Add Python callbacks, command execution, environment variables, containers and custom task plugins.
+- [ ] Add path maps, data layers, work-item tables, task graphs and scheduler monitoring.
+- [ ] Integrate render farm scheduling with PDG rather than keeping render jobs isolated.
+
+## 13. Digital assets, extensibility and SDK
+
+- [ ] Complete Stream digital assets with editable contents, nested networks, versioning, namespaces, libraries, dependencies and migration.
+- [ ] Improve Houdini HDA/OTL compatibility: parameter templates, multiparms, ramps, dynamic menus, conditionals, callbacks, help, sections and embedded contents.
+- [ ] Execute compatible asset contents where technically feasible; clearly report unsupported binary or proprietary sections.
+- [ ] Add asset manager, search, categories, version control, install/uninstall, dependency resolution and asset publishing.
+- [ ] Add Python-defined custom node types and custom parameter interfaces.
+- [ ] Add custom viewer states, handles, shelf tools, scripts, packages and startup hooks.
+- [ ] Design a stable Rust plugin SDK for custom SOP/DOP/ROP/LOP/COP/TOP nodes, data types, panes and tools.
+- [ ] Add a C ABI or another documented cross-language boundary for external plugins where appropriate.
+- [ ] Add node registration, versioning, capability declarations, permissions, error isolation and plugin diagnostics.
+- [ ] Add custom UI panels, inspectors, node help, documentation generators and examples.
+- [ ] Add a documented Houdini Engine/HAPI-compatible integration layer or a clearly scoped equivalent for embedding Stream in external applications.
+- [ ] Add an SDK sample repository and automated compatibility tests.
+
+## 14. File formats, interchange and pipeline
+
+- [ ] Complete geometry interchange: OBJ, STL, FBX, Alembic, glTF/GLB, USD, BGEO and relevant Houdini geometry variants.
+- [ ] Add Alembic import/export with hierarchy, transforms, geometry, curves, cameras, attributes and animation.
+- [ ] Complete FBX import/export for meshes, transforms, cameras, lights, skeletons, skinning, animation and materials.
+- [ ] Complete glTF/GLB export for static and animated geometry, skinning, morph targets, materials, textures and instancing.
+- [ ] Complete Houdini geometry compatibility: ASCII .geo, binary .bgeo, compressed .bgeo.sc and supported primitive/attribute types.
+- [ ] Add OpenVDB import/export and volume cache interoperability.
+- [ ] Complete USD formats and schemas, including binary and package forms.
+- [ ] Add image formats and sequences: EXR, HDR, PNG, JPEG, TIFF, RAT/PIC-compatible paths where appropriate, plus multi-plane/deep formats.
+- [ ] Add simulation cache formats, versioning, compression, checkpoints, partial reads and cache manifests.
+- [ ] Add audio, motion capture, camera, point-cloud, Gaussian splat and character interchange.
+- [ ] Add colour management with OCIO, units, frame rates, timecode, coordinate systems and metadata preservation.
+- [ ] Add robust import/export reports, warnings, conversion settings and round-trip tests.
+- [ ] Support command-line batch processing, headless cooking, rendering, conversion and publishing.
+
+## 15. UI, interaction and production usability
+
+- [ ] Complete the Houdini-style pane/workspace model: split, tab, float, dock, pin, link, save, restore and workspace presets.
+- [ ] Add all relevant editors and viewers: network, scene, geometry spreadsheet, parameter, animation, channel, UV, material, composite, motion FX, render, stage/scene graph, task graph and performance monitor.
+- [ ] Complete network editor behavior: node creation, search, wiring, reroute, sticky notes, network boxes, bookmarks, flags, bypass, lock, display, templates and context menus.
+- [ ] Add node recipes, galleries, operator help, tooltips, node info, parameter search and contextual documentation.
+- [ ] Complete parameter interfaces: folders, tabs, multiparms, ramps, colour ramps, menus, conditionals, callbacks, spare parameters and promoted parameters.
+- [ ] Complete viewer interaction: state tools, handles, snapping, construction planes, radial menus, selection modes and context-sensitive shortcuts.
+- [ ] Audit the full documented Houdini hotkey set and implement matching behavior where it makes sense.
+- [ ] Add takes, bundles, groups, selection sets, bookmarks, shelves, toolbars and custom workspaces.
+- [ ] Add performance monitor, cook history, node timing, memory usage, cache inspection and profiling.
+- [ ] Add accessible keyboard navigation, scalable UI, high-DPI support, localisation and configurable shortcuts.
+- [ ] Preserve Stream's own design system and interaction quality; parity is about capability, not copying Houdini's visual design.
+
+## 16. Pipeline, production and machine learning
+
+- [ ] Add project management: project roots, variables, path mapping, package environments, dependencies and portable project archives.
+- [ ] Add production publishing, versioning, asset validation, dependency reports and reproducible builds.
+- [ ] Add render-farm and compute-farm orchestration with scheduler plugins, worker management, monitoring and recovery.
+- [ ] Add batch/headless execution for every major context and command-line automation.
+- [ ] Add machine-learning data generation, synthetic dataset creation, labelling, preprocessing, training/export integration and inference workflows corresponding to Houdini's documented ML surface.
+- [ ] Add Gaussian splat and neural scene workflows where they intersect with geometry, animation, simulation, rendering and compositing.
+- [ ] Add external DCC/game-engine integration, USD pipelines, asset exchange and documented automation APIs.
+- [ ] Add logging, diagnostics, crash recovery, autosave, backup, project repair and migration tooling.
+- [ ] Add performance targets and stress scenes for large geometry, dense simulations, complex USD stages, large PDG graphs and high-resolution rendering.
+
+## 17. Browser application parity
+
+The browser application is already linked from the project README. It is a product, not a future placeholder. Its exact current capability coverage must be tested rather than inferred.
+
+- [ ] Maintain continuous deployment from approved repository changes, with preview builds and a stable release channel.
+- [ ] Show version/build identifiers and clearly communicate browser-specific limitations.
+- [ ] Support project creation, editing, saving, import/export and local-first persistence.
+- [ ] Reach parity for all features that can run in the browser through Rust/WASM, WebGPU or browser APIs.
+- [ ] Add browser equivalents or clear alternatives for desktop-only Python, filesystem, plugin, process and farm workflows.
+- [ ] Add browser-safe local asset storage, project portability and explicit user-controlled file access.
+- [ ] Add WebGPU capability detection and a documented fallback for unsupported hardware/browsers.
+- [ ] Add browser automated tests for node graphs, geometry, VEX, materials, rendering, image processing, USD, project round-trips and representative workflows.
+- [ ] Keep desktop functionality independent; browser restrictions must never silently remove or downgrade native capabilities.
+- [ ] Track desktop and browser status separately in [PARITY.md](PARITY.md).
+
+## 18. Quality, compatibility and definition of complete parity
+
+- [ ] Maintain a test for every audited capability and meaningful parameter/behavior variant.
+- [ ] Maintain golden reference projects covering complete Houdini-style production workflows.
+- [ ] Test interoperability with real files produced by Houdini and other DCC tools; record the exact tested versions.
+- [ ] Validate geometry, attributes, topology, simulation stability, USD composition, shader output, render output and animation over time.
+- [ ] Add performance benchmarks for cook speed, memory, GPU use, viewport interaction, cache throughput, render throughput and startup.
+- [ ] Test large production scenes, long simulations, high-resolution images and distributed jobs.
+- [ ] Add deterministic/reproducible modes where expected and document nondeterministic GPU behavior.
+- [ ] Add regression testing for saved projects across releases and schema migrations.
+- [ ] Ensure errors are actionable and unsupported workflows fail clearly rather than silently producing incorrect output.
+- [ ] Publish a current compatibility matrix with links to implementation and evidence.
+
+A feature family is complete only when its documented workflows are implemented to production-usable depth, not when the menu, node name or basic demonstration exists. Full parity is reached only when the maintained Houdini 22.0 audit has no unexplained Missing or Partial items inside the agreed first-party scope.
+
+---
+
+# Delivery order
+
+The following order is dependency-aware. It is a planning sequence, not a claim that later areas are unimportant. The parity audit may change the order as implementation evidence improves.
+
+| Phase | Focus | Main outcome |
 | --- | --- | --- |
-| SOP context | 523 node kinds (521 geometry SOPs): primitives, curves, deformers, combiners, attribute/group tools, UVs, remeshing, topology, subdivision, terrain, MPM, FEM, Crowd, Rig, Subnet and For-Each | 42.2% measured before the labs and effects systems; 8 of 8 data classes |
-| Attributes and groups | point, vertex, primitive and detail attributes; point, vertex, primitive and edge groups; group specs | 8 of 8 classes |
-| POP/DOP simulations | Particle, Vellum, RBD, FLIP, Pyro, Wire, Ocean, Hair Guides, MPM, FEM, Crowd and Rig SOPs: particles, cloth, rigid bodies, a particle fluid, grid smoke, a cable solver, wave surfaces, snow/sand, a soft body, steering agents and a skinned skeleton; no production ocean or DOP network | ~45% |
-| LOP/USD | ASCII `.usda` mesh import; stage export with a mesh or point instancer, camera, lights and a `UsdPreviewSurface` material; no LOP network or stage editing | ~20% |
-| COPs/TOPs/CHOPs | none; numeric keyframed channels only | ~2% |
-| VEX/VOPs/Python/hscript | a VEX interpreter (types, structs, control flow, functions, strings, dictionaries, 72 built-ins, geometry queries and creation, four run modes), a Python SOP, Python parameter expressions, hython with HOM, startup scripts and Python parameter expressions; no VOP networks or hscript | 17 of 23 audit rows are Done |
-| Shading, materials, textures | a 17 node shading graph, VEX Surface and bounded VEX Displacement, VEX Light and VEX Shadow on scene lights, per-vertex `Cd` and `pscale`, one image texture in the still renderer; no texture files in a shader, MaterialX or VOP shader network | ~30% |
-| Rendering | offline CPU renderer: camera rays, scene lights, shadows, textures, AOVs, anti-aliasing, an edge-aware denoiser, PNG/EXR/JPG output, HDR `.hdr`/`.exr` environment lights with luminance importance sampling and MIS in the path tracer, and 16 bounces; local render farm queue (`stream farm serve`, `stream worker`, Queue pane); no shader graph, HQueue/Deadline/Tractor or PDG farm integration | ~48% |
-| File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD and `.bgeo`/gzip `.bgeo.sc` polygon meshes in; OBJ, ASCII USD and `.bgeo`/gzip `.bgeo.sc` out; scene JSON | ~8% |
-| Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
-| Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
-| HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; Houdini `.hda`/`.otl` reader for INDX and gzip/cpio containers with section listing (`stream addons sections`), operator definitions with parameter templates, tabs, groups and promoted parameters (`stream addons params`), install/list/remove store (`stream addons install|list|remove`, MCP `stream_addons_*`), Add-ons pane, network Add menu that creates add-on nodes whose template parameters, operator snapshot and colour save in the scene JSON, asset Python (`PythonModule`, `OnCreated`, parameter callbacks, `OnParmChanged`) in the shared Python runner with not-run reports, see [ADDONS.md](ADDONS.md); no asset manager or Houdini Engine | ~48% |
-| Visual system | three-tier token engine (core scales, semantic roles, component tokens), Full Spectrum light and dark palette, 22 px dense / 28 px comfortable scale, CSS-independent egui/kbar kit adapter, typography roles, primitive layer wired through the panels, Workbench specimen pane, Settings screen (live component settings written as token overrides, versioned desktop file and browser `localStorage`, Reset, clear fallback message), audit and design-system docs (`docs/THEME.md`, `docs/AUDIT.md`, `docs/DESIGN_SYSTEM.md`) | tokens, typography, primitives, workbench, settings, audit and docs done |
-| **Overall** | | **Audited in [PARITY.md](PARITY.md); no score** |
+| P0 | Audit and architecture | Current, reproducible Houdini 22.0 gap inventory; reconcile docs and establish shared data/cook contracts |
+| P1 | Geometry core | Complete geometry types, topology, attributes, groups, curves, volumes, packed data and point clouds |
+| P2 | SOP completeness | Real operator implementations across modelling, curves, UVs, terrain, volumes, procedural tools and advanced data |
+| P3 | Object level and viewport | Production scene graph, viewer states, selection, handles, display and viewport workflows |
+| P4 | VEX/VOP and scripting | Deep VEX/VOP coverage, HOM, Python node types, viewer states and HScript compatibility |
+| P5 | Simulation framework | Full DOP/POP model, constraints, caches, fields, substeps, GPU backends and solver interoperability |
+| P6 | Simulation families | Production RBD, Vellum, FLIP, Pyro, ocean, MPM, FEM, wire, hair, grains, crowds and particles |
+| P7 | KineFX/APEX and animation | Character rigging, graph-based rigs, retargeting, CHOPs, animation layers and motion workflows |
+| P8 | Solaris/USD | Editable USD stages, composition, layout, instancing, lighting and production publishing |
+| P9 | Materials and rendering | MaterialX, full shading, Karma-class rendering, ROPs, AOVs, volumes and image sequences |
+| P10 | Copernicus | GPU image processing, compositing, texture authoring, baking and image workflows |
+| P11 | TOPs/PDG | Full work-item graphs, schedulers, farm integration, distributed processing and data layers |
+| P12 | Assets and SDK | Complete digital assets, Python-defined nodes, viewer states, plugin SDK and Engine-style integration |
+| P13 | Interchange and pipeline | Production file formats, project management, colour management and external pipelines |
+| P14 | UI and production polish | Complete editors, panes, shortcuts, profiling, help, accessibility and workflow consistency |
+| P15 | Browser parity | Continuous browser product with independently verified feature coverage |
+| P16 | Conformance | No unexplained gaps in the agreed Houdini 22.0 first-party audit; performance and interoperability evidence published |
 
-## Milestones
+## Existing completed work and project-specific notes
 
-| # | Milestone | Adds | Target overall |
-| --- | --- | --- | --- |
-| M1 | Attribute and group data layer | **Done.** Named float/vector/color attributes, point groups, group specs, spreadsheet columns, Attribute Adjust, Group Create | 5% |
-| M2 | SOP depth | **Done.** Remesh, PolyReduce, PolyBevel, PolyExtrude with groups, Boolean, UV-free cleanup, Attribute Transfer/Blur/Copy, Group Combine/Expand, plus the 100-, 200- and 300-operator breadth batches | 8% |
-| M3 | Curves and the viewport tool | Editable Bezier/Path in the viewport, Draw Curve, curve ops (Resample, Carve, Refine, Ends, Join), component selection modes, display options | 11% |
-| M4 | UVs and shading | UV attribute, UV Project/Flatten/Unwrap, attribute-driven materials, image textures, a small shader graph | 16% |
-| M5 | Subnets and loops | Subnets, For-Each with metadata, Compile Blocks, Switch and Blast by expression | 20% |
-| M6 | VEX | A VEX subset (wrangle SOP, point/prim attributes, `@P`, `@Cd`, `neighbour`, loops), a VOP network compiling to the same | 27% |
-| M7 | Renderer | Karma-like CPU path tracer: materials, lights, sampling, denoise-lite, render ROP with a file output | 35% |
-| M8 | Simulations | Vellum (cloth/grains), RBD, FLIP, Pyro, POPs with caching to disk and a SOP Solver | 48% |
-| M9 | USD/Solaris | A LOP stage, SOP Import, scene graph instancing, a USD file format | 56% |
-| M10 | COPs, TOPs, CHOPs | Compositing network, PDG scheduler, CHOP channels driving parameters | 64% |
-| M11 | HDAs and packaging | Digital assets, a Python expression subset, Houdini Engine-style parameter interface, packaging and signing | 70% |
+The original roadmap's early foundation milestones remain historical completed work:
 
-That ordering is deliberate: attributes and groups come first because almost
-every later operator reads them, and USD, simulations and the renderer each need
-the attribute layer to be meaningful.
+- **M1 — Attribute and group data layer: Done.** Named attributes, point groups, group specs, spreadsheet support, Attribute Adjust and Group Create.
+- **M2 — SOP depth: Done at the scope originally recorded.** Remesh, PolyReduce, PolyBevel, PolyExtrude with groups, Boolean, cleanup, Attribute Transfer/Blur/Copy, Group Combine/Expand and the original breadth batches. This does not mean the full Houdini SOP library is complete.
+- The visual-system batch below is recorded as completed in the previous roadmap. Keep its evidence and limitations; do not redo it just to satisfy feature parity.
+- Existing feature implementations and tests remain in place. New work should deepen and connect them rather than discard them.
 
-M1 and M2 are done. The target column is the original estimate and is not
-re-based. The order of the remaining milestones is still the useful part; the
-concrete build order is at the end of [PARITY.md](PARITY.md).
+## Visual system — existing completed work
 
-## Visual system
+- [x] **Three-tier tokens:** core scales, semantic roles with WCAG AA pairs in light/dark, component tokens per primitive, contrast tests and a guard against hard-coded widget colours (src/tokens.rs, docs/THEME.md).
+- [x] **Typography:** Source Sans 3, Inter with tabular digits, JetBrains Mono for code/paths, twelve roles, explicit line heights, truncation rules and tests (src/type_scale.rs, tools/tabular-inter.py).
+- [x] **Primitives wired through panels:** inputs, selects, comboboxes, checkboxes, radios, switches, sliders, steppers, colour controls, segmented controls, tabs, tables, property grids, split panes, drawers, badges, pills, tooltips, toasts and dialogs.
+- [x] **Workbench, audit and docs:** live Workbench specimen, theme/density switches, audit findings and fixes, design-system guide, README updates and desktop/browser screenshots (src/workbench.rs, docs/AUDIT.md, docs/DESIGN_SYSTEM.md).
+- [x] **Settings screen:** theme, density, font scale, accent, spacing and sizing controls; versioned persistence on desktop and browser; reset and fallback behavior; tests that verify settings affect rendered shapes.
 
-The owner's visual-system batch runs before more feature code:
+## Existing HDA and extensibility work — preserve and deepen
 
-- [x] **Three-tier tokens:** Tier 1 core scales, Tier 2 semantic roles with WCAG AA pairs in light and dark, Tier 3 component tokens per primitive, contrast tests in both themes and a guard test that no widget module hard-codes a colour (`src/tokens.rs`, `docs/THEME.md`).
-- [x] **Typography:** twelve roles on bundled Source Sans 3, Inter 4.1 with tabular digits for numbers, micro-UI and data, JetBrains Mono for code and paths, explicit whole-pixel line heights, measured and character truncation rules, pixel-snapped baselines, tests (`src/type_scale.rs`, `tools/tabular-inter.py`, `docs/THEME.md`).
-- [x] **Primitives wired through real panels:** Spectrum-grade inputs, selects, comboboxes, checkboxes, radios, switches, sliders with value boxes, steppers, colour and gradient, segmented controls, tabs, tables, property grids, split panes, drawers, flying panels, badges, pills, tooltips, toasts and dialogs; replace the raw egui controls in Stream's panels, using the shared kit where it fits.
-- [x] **Workbench, audit and docs:** the **Workbench** pane (`src/workbench.rs`) is a live specimen covering every primitive and state in four columns, with header switches for theme and density and `--density comfortable` for the desktop shot (browser `?pane=workbench`); nine defects found and fixed in the specimen, primitives, panels, spacing and Settings screen are recorded in `docs/AUDIT.md`; `docs/DESIGN_SYSTEM.md` is the working guide; README section, shots (desktop, browser, comfortable, 1440x900 and 1280x800, light and dark) and `docs/THEME.md` links updated.
-- [x] **Settings screen:** `Pane::Settings` (File → Settings…, Windows → Settings, Settings button in the Workbench header, `--ui-shot settings`, browser `?pane=settings`) opens the whole component workbench as the settings view, with a live band for theme (System/Light/Dark), density, font scale, accent colour, toolbar gap and pad, row height, control height and corner radius, plus Reset to defaults. The choices write Tier 2/Tier 3 token overrides through `tokens::tokens_with`, persist as version 1 JSON in `STREAM_SETTINGS_DIR/settings.json` or `~/.stream/settings.json` on desktop and `localStorage` in the browser, load on start, and an older, newer, broken or out-of-range file falls back to defaults with a clear message. `tests/settings.rs` renders the real pane and checks every changed setting reaches the painted shapes; workflow, browser and Settings shots are in `docs/shots/visual-system/` (`settings-*`, `workbench-*`). Limits: kit-drawn widgets keep the kit's fixed 4 px control radius and 6 px overlay radius; font scale moves text roles and kit text, not icons or bar heights.
+Stream already has a Houdini .hda/.otl reader for supported container and readable sections, operator-definition extraction, install/list/remove workflows, an Add-ons pane, template-driven parameter display and limited asset Python callbacks. See [ADDONS.md](ADDONS.md).
 
-Remaining after the batch: more feature code (SOPs, contexts, renderer, farm integrations) resumes once the visual system is signed off.
+Known limits that remain roadmap work:
+- [ ] Cook the asset's internal Contents network rather than passing geometry through.
+- [ ] Support multiparms, dynamic menus, conditional parameters, full parameter template semantics and additional event handlers.
+- [ ] Improve binary/proprietary section handling where technically possible and report unsupported sections accurately.
+- [ ] Add asset help, type properties, versioning, dependency management and a complete asset browser.
+- [ ] Add Python-defined nodes, viewer states and the Stream plugin SDK.
+- [ ] Add an Engine/HAPI-style integration or a documented equivalent.
 
-## HDA and extensibility
+## Houdini interaction and keyboard parity
 
-- **Third-party Houdini add-ons:** `.hda` and `.otl` assets from Houdini are read as far as their readable sections go. Item 1 adds the container reader: INDX index archives, gzip/cpio archives, nested operator archives and gzip sections, listed with names and sizes by `stream addons sections <file>`; corrupt and unknown input gives a clear error that names the section. Item 2 turns the readable sections into operator definitions: type name, label, inputs and outputs, and parameter templates (float, int, toggle, menu, string, ramp, vector) with defaults, ranges, menu items, promoted flags, order, tabs and groups, printed by `stream addons params <file>`. Unreadable items are reported in an issue list, and `src/addons/ui.rs` draws the parameters from the templates alone. Item 3 installs and uses assets: `stream addons install|list|remove` (also MCP tools `stream_addons_install`, `stream_addons_list`, `stream_addons_remove`) copy the original file into `~/.stream/addons` and write a registry; the Add-ons pane lists installed assets and their operators; the network Add menu creates an add-on node that shows the template-driven controls and its promoted parameters; the node snapshots the operator so a saved scene reloads with its values, colour and templates without the asset installed. The Contents child network is not cooked, so the node passes its first input geometry through, and the browser keeps installed assets in memory for the page session. Item 4 runs the asset's Python in the shared Python runner: `PythonModule` loads once per operator, `OnCreated` runs on node creation, and a parameter's `script_callback` plus the operator's `OnParmChanged` section run on parameter changes, with `hdaModule()`, `setColor` and `Parm.set` writing back to the node. Every handler that is not run (`OnInputChanged`, HScript handlers, other event sections, all sections in the browser) is listed in a report on the node, shown in the Parameters pane and saved in the scene. Scope and limits are documented in docs/ADDONS.md at the end of this batch.
+Keep the existing shortcut audit and update it against the current application and current SideFX documentation. Existing supported chords must remain working. Known historical gaps include temporary view-tool behavior, UV view shortcuts, view-all, node handles and modifier-based snapping; verify each against current code before carrying it forward as open.
 
-## Houdini UI and keyboard parity
+The rule for closing a shortcut gap: test the exact key, modifiers, pointer context, focus behavior and resulting action. Do not mark it done because a similar shortcut exists.
 
-Sources: SideFX's [hotkey quick reference](https://www.sidefx.com/docs/houdini/start/hotkeys),
-the [network editor shortcut reference](https://www.sidefx.com/docs/houdini/network/shortcuts.html)
-and [viewing the scene](https://www.sidefx.com/docs/houdini/basics/view.html).
+## Agent and contributor instructions
 
-Stream already matches Houdini where it can: `S`/`T`/`R`/`E` for the Select,
-Move, Rotate and Scale tools, `Esc` for the view tool, `W` for wireframe,
-`G` for the grid, `Tab` for the add menu, `Home` for framing the network, and
-`Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y` for undo and redo. Where Stream cannot use
-Houdini's exact chord yet, the divergence is listed here instead of being left
-implicit.
-
-The README table lists the shortcuts Stream supports and the Houdini chords it
-does not match. [PARITY.md](PARITY.md) counts each missing UI capability as a
-separate item instead of a percentage.
-
-| Houdini | Stream today | Gap |
-| --- | --- | --- |
-| `Space` held = temporary view tool | `Space`-held chords work; `Space` alone is playback on release | A held `Space` with no chord should tumble the view |
-| `Space`+`H` / `A` / `G` home grid / all / selected | supported, plus plain `H` / `A` / `F` | done |
-| `Space`+`1`–`5` perspective / top / front / right / UV | `Space`+`1`–`4` | No UV view yet; needs UVs (M4) |
-| `1`–`5` selection modes (objects, points, edges, primitives, vertices) | `1`–`5` modes, click and marquee pick each kind, Shift adds | Delete builds a Delete SOP for point selections only |
-| `F8` object/component toggle | supported | done |
-| `Space`+`B` single/quad viewports, `Space`+`E` view all | `Space`+`B` splits the scene view into persp/top/front/right | `Space`+`E` view all still missing |
-| `D` display options | supported | done |
-| `Q` repeat last tool | supported | done |
-| `Enter` node handles, `C` radial menu | `C` radial menu over the scene view | Node handles still missing |
-| `X`/`C`/`V` grid/primitive/point snapping | magnet toggle; `C` is the radial menu | Needs the modifier keys during a tool drag |
-| Network: `=` File node, `Shift+O` network box, `Shift+P` sticky note, `P` floating parameter pane, `H`/`G` frame all/selected | `Tab`, `Home`, the node menu, display and bypass flags, `=` File SOP, `Shift+P` sticky notes, `Shift+O` boxes, `P` floating parameters | done |
-
-The rule for closing these: a row is only ticked when the chord behaves like
-Houdini's, including the modifier and the pointer context, and a test covers it.
-
-## Browser application (planned; not shipped unless checked off)
-
-The native desktop application remains the primary full-capability product. A continuously updated browser version is also a product goal, not merely a marketing page or static demo.
-
-- [ ] Establish a real browser application with its own documented build and deployment pipeline.
-- [ ] Keep the browser build continuously updated from approved changes to this repository; use preview deployments for testing and a stable release channel for users.
-- [ ] Show the browser app's version/build identifier and make release status clear.
-- [ ] Support browser-native project creation, editing, saving, import and export wherever the underlying feature can run safely in a browser.
-- [ ] Use WebAssembly and WebGPU where they are supported and appropriate; provide a clear fallback or explain the limitation when a browser lacks a required capability.
-- [ ] Keep browser work local-first. Do not make an account, subscription, paid service or cloud storage mandatory.
-- [ ] Add browser-specific automated tests and smoke tests, including project round-trips and representative workflows.
-- [ ] Track browser support and limitations explicitly. Do not mark a feature complete merely because the desktop implementation exists; verify it in the browser build.
-- [ ] Preserve the native desktop application and its existing workflows. Browser limitations must not silently reduce desktop functionality.
-- [ ] Do not claim desktop/browser feature parity until each relevant workflow has been tested in both environments.
-
-### Agent instructions
-
-Treat this file as the canonical roadmap for this repository. Update the existing sections and checkboxes in place; do not create a competing roadmap or copy this roadmap into another file. Preserve the current release history, evidence requirements, known limitations and project-specific scope. Never mark work as done without implementation and verification evidence. Browser work is planned until the relevant checkbox is checked with proof. Do not infer that a browser version already exists from this roadmap entry.
+1. Read this roadmap, [PARITY.md](PARITY.md), the README and relevant subsystem documentation before changing Stream.
+2. Inspect the current source and tests. Do not assume this document's status notes are newer than the code.
+3. Update the existing implementation and audit in place. Do not create a second roadmap.
+4. Work in small, coherent milestones. Avoid giant placeholder batches and avoid adding node names backed by shared pass-through implementations.
+5. For every feature, implement the real behavior, complete parameters, validation, error handling, docs and tests.
+6. Add cross-system tests where a feature should compose with another system (for example SOP → USD → render, VEX → simulation, CHOP → animation, TOP → render).
+7. Update README and subsystem docs when user-visible capabilities change.
+8. Update [PARITY.md](PARITY.md) with source paths and evidence; distinguish desktop and browser support.
+9. Never mark a capability Done without tests or reproducible verification. Keep Partial items Partial until the missing behavior is implemented.
+10. Preserve existing release history, completed work, architecture decisions and known limitations.
+11. Prefer native Rust implementations and shared infrastructure where appropriate; do not compromise the native app to simplify the web build.
+12. Do not claim 100% parity until every in-scope audit row and end-to-end workflow is verified against the Houdini 22.0 reference.
