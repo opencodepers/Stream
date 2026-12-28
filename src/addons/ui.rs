@@ -33,14 +33,32 @@ pub fn params_ui(
     params: &[AddonParam],
     values: &mut crate::nodes::Values,
 ) -> bool {
+    let mut edited = Vec::new();
+    params_ui_tracked(ui, id, tabs, params, values, &mut edited)
+}
+
+/// The same controls as `params_ui`, and also the index of every parameter
+/// the user edited or clicked this frame, so the caller can run that
+/// parameter's Python callback.
+pub fn params_ui_tracked(
+    ui: &mut egui::Ui,
+    id: &str,
+    tabs: &[AddonTab],
+    params: &[AddonParam],
+    values: &mut crate::nodes::Values,
+    edited: &mut Vec<usize>,
+) -> bool {
     if values.len() != params.len() {
         values.0 = params.iter().map(|param| param.default.clone()).collect();
     }
     if tabs.is_empty() {
         let mut changed = false;
         for (index, param) in params.iter().enumerate() {
-            if let Some(value) = values.0.get_mut(index) {
-                changed |= param_ui(ui, &format!("{id}-{index}"), param, value);
+            if let Some(value) = values.0.get_mut(index)
+                && param_ui(ui, &format!("{id}-{index}"), param, value)
+            {
+                changed = true;
+                edited.push(index);
             }
         }
         return changed;
@@ -73,7 +91,7 @@ pub fn params_ui(
         if !tab.label.is_empty() {
             theme::overline(ui, &tab.label.to_uppercase());
         }
-        changed |= rows_ui(ui, id, &tab.rows, params, values);
+        changed |= rows_ui(ui, id, &tab.rows, params, values, edited);
     }
     changed
 }
@@ -84,6 +102,7 @@ fn rows_ui(
     rows: &[AddonRow],
     params: &[AddonParam],
     values: &mut crate::nodes::Values,
+    edited: &mut Vec<usize>,
 ) -> bool {
     let mut changed = false;
     for (row_index, row) in rows.iter().enumerate() {
@@ -91,8 +110,10 @@ fn rows_ui(
             AddonRow::Param(param_index) => {
                 if let (Some(param), Some(value)) =
                     (params.get(*param_index), values.0.get_mut(*param_index))
+                    && param_ui(ui, &format!("{id}-{param_index}"), param, value)
                 {
-                    changed |= param_ui(ui, &format!("{id}-{param_index}"), param, value);
+                    changed = true;
+                    edited.push(*param_index);
                 }
             }
             AddonRow::Folder {
@@ -114,12 +135,12 @@ fn rows_ui(
                     .id_salt(salt)
                     .default_open(false)
                     .show(ui, |ui| {
-                        changed |= rows_ui(ui, id, rows, params, values);
+                        changed |= rows_ui(ui, id, rows, params, values, edited);
                     });
                 } else {
                     theme::overline(ui, &label.to_uppercase());
                     ui.indent(salt, |ui| {
-                        changed |= rows_ui(ui, id, rows, params, values);
+                        changed |= rows_ui(ui, id, rows, params, values, edited);
                     });
                 }
                 for note in notes {

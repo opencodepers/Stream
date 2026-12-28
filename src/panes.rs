@@ -11394,10 +11394,12 @@ impl PaneViewer<'_> {
         };
         let mut title = node.title.clone();
         let mut params = node.params.clone();
+        let reports = node.addon_reports.clone();
         let mut displayed = self.graph.display == Some(id);
         let mut changed = false;
         let mut display_change = false;
         let mut reset = false;
+        let mut edited_params: Vec<usize> = Vec::new();
         let available = (ui.clip_rect().bottom() - ui.cursor().top()).max(120.0);
         egui::ScrollArea::vertical()
             .id_salt("parameters-scroll")
@@ -11459,12 +11461,13 @@ impl PaneViewer<'_> {
                             .color(theme::text_secondary()),
                         );
                         ui.add_space(2.0);
-                        changed |= crate::addons::ui::params_ui(
+                        changed |= crate::addons::ui::params_ui_tracked(
                             ui,
                             &format!("addon-node-{id:?}"),
                             &operator.tabs,
                             &operator.params,
                             &mut params,
+                            &mut edited_params,
                         );
                         theme::divider(ui);
                         ui.label(
@@ -11474,13 +11477,35 @@ impl PaneViewer<'_> {
                             .font(theme::body_small())
                             .color(theme::text_muted()),
                         );
+                        if !reports.is_empty() {
+                            theme::overline(ui, "Python on this node");
+                            for line in &reports {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(line)
+                                            .font(theme::body_small())
+                                            .color(if line.contains("not run")
+                                                || line.contains("error:")
+                                            {
+                                                theme::text_muted()
+                                            } else {
+                                                theme::text_secondary()
+                                            }),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
                         if !operator.issues.is_empty() {
                             theme::overline(ui, "Reported while reading");
                             for issue in &operator.issues {
-                                ui.label(
-                                    RichText::new(format!("not read: {issue}"))
-                                        .font(theme::body_small())
-                                        .color(theme::text_muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("not read: {issue}"))
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         }
@@ -11502,6 +11527,17 @@ impl PaneViewer<'_> {
             self.graph
                 .set_display(if displayed { Some(id) } else { None });
             self.mutated = true;
+        }
+        // Run the parameter's Python callback and OnParmChanged after the new
+        // values are in the graph, so handlers see the edited value.
+        if reset {
+            self.graph.run_addon_param_changed(id, "");
+        } else {
+            for index in &edited_params {
+                if let Some(param) = operator.params.get(*index) {
+                    self.graph.run_addon_param_changed(id, &param.name);
+                }
+            }
         }
     }
 }
