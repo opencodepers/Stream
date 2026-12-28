@@ -10,6 +10,8 @@ Stream is a desktop application for building geometry in a node network. It is o
 
 Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and TOP. Each network is a node graph that cooks a different kind of data; the SOP graph is the one that makes geometry.
 
+**Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
+
 ## Networks
 
 ### SOP (Surface Operators)
