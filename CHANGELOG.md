@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Design guidance
+
+- Added root-level `design.md` as the contributor/agent visual-quality contract for Stream's existing token engine, primitives and shared UI kit. It adds explicit icon-spacing, border-inset, alignment and close-up screenshot QA rules without replacing Stream's design system.
+
 ### Settings screen
 
 - **Settings pane:** `Pane::Settings` (File → Settings…, Windows → Settings, the Settings button in the Workbench header, `--ui-shot settings`, browser `?pane=settings`) shows the whole component workbench as the settings view: a live two-row settings band above the same four specimen columns, with Reset to defaults in the header. The Workbench pane is unchanged except for the Settings button; `--ui-shot workbench` and `?pane=workbench` still open it.

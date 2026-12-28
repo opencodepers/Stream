@@ -1,5 +1,9 @@
 # Stream roadmap — full Houdini capability parity
 
+## Visual design guidance
+
+The root [`design.md`](../design.md) is the contributor/agent visual-quality contract for Stream's existing design system. It formalises precision, screenshot inspection and workbench/audit expectations; it does not introduce a new visual system or claim that the existing visual audit is complete.
+
 ## The end goal
 
 Stream's long-term goal is **full feature and workflow parity with SideFX Houdini 22.0**, while remaining an independent, open-source Rust application with its own interface, architecture and identity.
