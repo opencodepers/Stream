@@ -511,6 +511,15 @@ fn read_payload(
 
 // ---- cpio archives ----------------------------------------------------------
 
+/// Read the `(name, bytes)` files of a cpio archive. Public inside the crate
+/// so the Contents reader uses the same parser as the container reader.
+pub(crate) fn cpio_entries(
+    archive: &str,
+    bytes: &[u8],
+) -> Result<Vec<(String, Vec<u8>)>, AddonError> {
+    parse_cpio(archive, bytes)
+}
+
 fn parse_cpio(archive: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, AddonError> {
     let mut entries = Vec::new();
     let mut pos = 0usize;

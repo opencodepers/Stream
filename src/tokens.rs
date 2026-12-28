@@ -2308,6 +2308,7 @@ mod tests {
             "src/icons.rs",
             "src/uishot.rs",
             "src/workbench.rs",
+            "src/addons/ui.rs",
         ];
         let forbidden = [
             "Color32::from_rgb(",

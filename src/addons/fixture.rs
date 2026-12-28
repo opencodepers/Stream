@@ -96,3 +96,148 @@ pub fn cpio_newc(entries: &[(&str, &[u8])]) -> Vec<u8> {
     push("TRAILER!!!", b"");
     out
 }
+
+/// Build the payload of a `Contents.gz` section: a four-byte little-endian
+/// length followed by a cpio odc archive of `(entry name, bytes)`.
+pub fn contents_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let cpio = cpio_odc(entries);
+    let mut out = Vec::with_capacity(4 + cpio.len());
+    out.extend_from_slice(&(cpio.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cpio);
+    out
+}
+
+/// Gzip-compressed `Contents` payload, as stored in the `Contents.gz` section.
+pub fn contents_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    gzip(&contents_archive(entries))
+}
+
+/// The DialogScript used by the reader, operator and UI tests: floats, ints,
+/// toggles, menus, a string, a vector, a ramp, callbacks, a dynamic menu, a
+/// baseparm, two tabs and a collapsible group.
+pub fn sample_dialog() -> &'static str {
+    r#"# Dialog script for fixture_op automatically generated
+{
+    name	fixture::sop::1.0
+    script	fixture::sop
+    label	"Fixture Operator"
+
+    help {
+	""
+    }
+
+    inputlabel	1	"Geometry Input"
+    inputlabel	2	"Sub-Network Input #2"
+    outputlabel	1	"Geometry Output"
+
+    parm {
+        name    "width"
+        label   "Width"
+        type    float
+        default { "2.5" }
+        range   { 0.5 10 }
+    }
+    parm {
+        name    "count"
+        label   "Count"
+        type    integer
+        default { "4" }
+        range   { 0! 16! }
+    }
+    parm {
+        name    "enabled"
+        label   "Enabled"
+        type    toggle
+        default { "on" }
+    }
+    parm {
+        name    "mode"
+        label   "Mode"
+        type    ordinal
+        default { "accurate" }
+        menu {
+            "fast"     "Fast"
+            "accurate" "Accurate"
+            "custom"   "Custom"
+        }
+    }
+    parm {
+        name    "quality"
+        label   "Quality"
+        type    integer
+        default { "0" }
+        menu {
+            "0" "Draft"
+            "1" "Final"
+        }
+    }
+    parm {
+        name    "prefix"
+        label   "Prefix"
+        type    string
+        default { "noise" }
+    }
+    parm {
+        name    "offset"
+        label   "Offset"
+        type    vector
+        size    3
+        default { "0" "1" "0.5" }
+        range   { -2 2 }
+    }
+    parm {
+        name    "profile"
+        label   "Profile"
+        type    ramp_flt
+        default { "0" "0" "1" "1" }
+    }
+    parm {
+        name    "notes"
+        label   "Notes"
+        type    string
+        default { "hello" }
+        parmtag { "script_callback" "kwargs['node'].hdaModule().on_notes(kwargs)" }
+        parmtag { "script_callback_language" "python" }
+    }
+    group {
+        name    "shape_tab"
+        label   "Shape"
+        parm {
+            name    "direction"
+            label   "Direction"
+            type    string
+            default { "up" }
+            menutoggle {
+                [ "opmenu -l direction" ]
+            }
+        }
+        groupcollapsible {
+            name    "extra"
+            label   "Extra"
+            parm {
+                name    "amount"
+                label   "Amount"
+                type    float
+                default { "1" }
+                range   { 0 5 }
+            }
+            parm {
+                name    "gain"
+                label   "Gain"
+                type    float
+                default { "1" }
+                range   { 0! 4 }
+                parmtag { "script_callback" "kwargs['node'].hdaModule().on_gain_changed(kwargs)" }
+                parmtag { "script_callback_language" "python" }
+            }
+        }
+    }
+    parm {
+        name    "legacy"
+        label   "Legacy Field"
+        baseparm
+        export none
+    }
+}
+"#
+}
