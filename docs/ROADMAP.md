@@ -32,7 +32,7 @@ percentage is re-measured when it lands, not promised in advance.
 | File I/O | OBJ, STL, glTF/GLB, FBX, ASCII USD and `.bgeo`/gzip `.bgeo.sc` polygon meshes in; OBJ, ASCII USD and `.bgeo`/gzip `.bgeo.sc` out; scene JSON | ~8% |
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
-| HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; no asset manager or Houdini Engine | ~45% |
+| HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; Houdini `.hda`/`.otl` reader for INDX and gzip/cpio containers with section listing (`stream addons sections`), see [ADDONS.md](ADDONS.md); no asset manager or Houdini Engine | ~48% |
 | Visual system | three-tier token engine (core scales, semantic roles, component tokens), Full Spectrum light and dark palette, 22 px dense / 28 px comfortable scale, CSS-independent egui/kbar kit adapter, typography roles, primitive layer wired through the panels, Workbench specimen pane, audit and design-system docs (`docs/THEME.md`, `docs/AUDIT.md`, `docs/DESIGN_SYSTEM.md`) | tokens, typography, primitives, workbench, audit and docs done |
 | **Overall** | | **Audited in [PARITY.md](PARITY.md); no score** |
 
@@ -73,7 +73,7 @@ Remaining after the batch: more feature code (SOPs, contexts, renderer, farm int
 
 ## HDA and extensibility
 
-- **Third-party Houdini add-ons:** `.hda` and `.otl` assets from Houdini are **not supported yet** and are **wanted**. Stream currently reads and writes only its own saved Subnet assets (`.streamhda`).
+- **Third-party Houdini add-ons:** `.hda` and `.otl` assets from Houdini are read as far as their readable sections go. Item 1 (this commit) adds the container reader: INDX index archives, gzip/cpio archives, nested operator archives and gzip sections, listed with names and sizes by `stream addons sections <file>`; corrupt and unknown input gives a clear error that names the section. Reader only so far: definitions are not used in the UI yet. Scope and limits are documented in docs/ADDONS.md at the end of this batch.
 
 ## Houdini UI and keyboard parity
 

@@ -25,6 +25,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/addons/mod.rs"]
+mod addons;
 #[path = "../src/anim.rs"]
 mod anim;
 #[path = "../src/app.rs"]

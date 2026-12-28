@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Houdini add-ons 1: file reader
+
+- **Add-on file reader:** new `src/addons/container.rs` reads real Houdini `.hda` and `.otl` files: modern `INDX` index archives with nested operator archives and legacy gzip/`cpio` archives (odc and newc headers), inflating gzip-deflated sections such as `Contents.gz`. `stream addons sections <file>` prints every section with its stored and unpacked size. Unknown or corrupt files never panic: whole-file errors say what was found, and a bad section, gzip stream or INDEX entry is reported with the section path while the readable sections still load.
+- **Tests:** `addons::container::tests` builds its archives in the test (INDX `.hda`, gzip/cpio `.hda`, newc cpio, plain cpio, unknown bytes, a truncated INDX table, an out-of-range INDEX entry, a corrupt gzip section and corrupt cpio). Ten fixture tests pass.
+
 ### Component workbench, audit and design-system docs
 
 - **Workbench:** the new **Workbench** pane (`src/workbench.rs`, Windows → Workbench) is a live specimen of every primitive and state in four columns: the twelve type roles, surface chips, ink, accent, status and spectrum swatches with resolved hex values, buttons, badges, pills and key chips, single-line and error inputs, code and prose editors, select, number, stepper, slider, check, switch, radio, segmented and disabled states, the property grid, the table, the colour field, the gradient editor, the drawer, flyout, dialog, confirm dialog and toast triggers, and the empty, loading and status states. Its header switches theme and density; `--density comfortable` starts the desktop shot on the comfortable step, and the browser opens the same view for `?pane=workbench`.

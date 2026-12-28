@@ -12,6 +12,7 @@
 // must not open a console window behind the workspace.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod addons;
 mod anim;
 mod app;
 mod attributes;
@@ -158,6 +159,16 @@ fn main() -> eframe::Result<()> {
         }
         if command == "worker" {
             match cli_worker(&args[1..]) {
+                Ok(0) => return Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if command == "addons" {
+            match cli_addons(&args[1..]) {
                 Ok(0) => return Ok(()),
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
@@ -5087,6 +5098,13 @@ fn cli_shot(args: &[String]) -> Result<(), String> {
     request.frame = frame;
     crate::headless::render_scene(&file, &request).map_err(|error| format!("shot: {error}"))?;
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// `stream addons ...`: read add-on file sections (install/list/remove live in
+/// `addons::cli`).
+fn cli_addons(args: &[String]) -> Result<i32, String> {
+    crate::addons::cli(args)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
