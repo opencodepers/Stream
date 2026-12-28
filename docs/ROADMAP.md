@@ -366,6 +366,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [ ] Add accessible keyboard navigation, scalable UI, high-DPI support, localisation and configurable shortcuts.
 - [ ] Preserve Stream's own design system and interaction quality; parity is about capability, not copying Houdini's visual design.
 
+> Note (current batch): the Settings screen restyle (category sidebar, search, label/control rows, collapsible sections, live preview, component styles) and the regrouped Workbench gallery touch the parameter-interface and design-system items above. They are Stream UI quality work; every checkbox in this section remains open.
+
 ## 16. Pipeline, production and machine learning
 
 - [ ] Add project management: project roots, variables, path mapping, package environments, dependencies and portable project archives.
@@ -392,6 +394,8 @@ The browser application is already linked from the project README. It is a produ
 - [ ] Add browser automated tests for node graphs, geometry, VEX, materials, rendering, image processing, USD, project round-trips and representative workflows.
 - [ ] Keep desktop functionality independent; browser restrictions must never silently remove or downgrade native capabilities.
 - [ ] Track desktop and browser status separately in [PARITY.md](PARITY.md).
+
+> Note (current batch): both restyled screens ship in the browser build and were checked at 1440x900 and 1280x800 in dark and light; this verifies shared UI only and closes no browser parity item above.
 
 ## 18. Quality, compatibility and definition of complete parity
 
@@ -454,6 +458,8 @@ The original roadmap's early foundation milestones remain historical completed w
 - [x] **Font scale everywhere:** icons, kit icon metrics, raw font helpers, badges, pills and the fixed chrome bar heights scale with the font factor and clamp against their content; `tests/font_scale.rs` checks a badge, an icon button, a pill and each bar at 75 %, 100 %, 125 % and 150 %; desktop and browser shots at 75 % and 150 %.
 - [x] **Compile to VEX:** the VOP Network toolbar opens a read-only panel with the graph's compiled VEX source and a Copy button, or a clear error naming the node it cannot compile; all 45 `VopKind` kinds compile and no node falls back to a separate interpreter (the cook runs the compiled VEX on the shared engine); `src/vop.rs::compiled_vex_matches_the_vop_cook_on_the_same_geometry` checks the compiled VEX and `vop::run` agree within 1e-5; kittest tests click the real button and Copy; desktop and browser shots in `docs/shots/vop-vex/`; docs/VOP.md lists coverage.
 - [x] **Kit radius tokens:** the vendored kit reads the Tier 3 control radius and the derived overlay radius (base + 2) from its theme, so buttons, inputs, selects, checkboxes, segmented bars, tabs, menus and modals reshape with Settings; radius 0 is square and radius 16 is round; key chips stay 2 px (vendor/opencodepers-ui, tests/kit_radius.rs).
+
+> Note (current batch): the Settings screen now follows the Project Settings reference layout (sidebar categories, search, label-left/control-right rows, collapsible sections, right pane that scrolls on its own) and the Workbench is regrouped into six collapsible even grids. This supersedes the earlier two-row band and compact four-column preview notes above; nothing is newly marked done and every open item stays open.
 
 ## Existing HDA and extensibility work — preserve and deepen
 

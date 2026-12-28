@@ -722,53 +722,11 @@ fn cell_title(ui: &mut Ui, title: &str) {
     );
 }
 
-// ---- Workbench view (previous four-column specimen) ------------------------
+// ---- Workbench specimens ------------------------------------------------------
 
-/// The six type roles the compact Settings preview shows; the Workbench
-/// specimen shows all twelve.
-const PREVIEW_ROLES: [TypeRole; 6] = [
-    TypeRole::Display,
-    TypeRole::Title,
-    TypeRole::Heading,
-    TypeRole::Body,
-    TypeRole::Caption,
-    TypeRole::Code,
-];
-
-fn preview_roles(compact: bool) -> &'static [TypeRole] {
-    if compact {
-        &PREVIEW_ROLES
-    } else {
-        &TypeRole::ALL
-    }
-}
-
-/// Hairline between the header, the settings band and the preview. The
-/// separator carries its own pad, so one S1 space on each side keeps the rule
-/// tight and gives the rows below the height they need.
-fn rule(ui: &mut Ui) {
-    ui.add_space(tokens::space::S1);
-    ui::separator(ui);
-    ui.add_space(tokens::space::S1);
-}
-
-/// Section header: the overline role, with one extra gap token above it so
-/// every group of controls sits with the same padding on both sides.
-fn section(ui: &mut Ui, title: &str, first: bool) {
-    let t = theme::tokens_for(ui);
-    let gap = t.components.toolbar.gap;
-    if !first {
-        ui.add_space(gap);
-    }
-    ui.label(type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted));
-}
-
-fn column_type(ui: &mut Ui, state: &mut WorkbenchState, compact: bool) {
-    let t = theme::tokens_for(ui);
-    let tb = t.components.toolbar;
-    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+fn specimen_surfaces(ui: &mut Ui, t: &tokens::Tokens) {
     let sem = t.semantic;
-    section(ui, "Surfaces", true);
+    cell_title(ui, "Surfaces");
     row(ui, |ui| {
         for (name, color) in [
             ("canvas", sem.canvas),
@@ -783,70 +741,11 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState, compact: bool) {
             chip(ui, name, color);
         }
     });
-
-    section(ui, "Typography", false);
-    // A list: rows stack edge to edge like table rows on the shared row token.
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = tokens::space::S0;
-        for &role in preview_roles(compact) {
-            let rt = t.type_scale.role(role);
-            let row_h = rt.line_height.max(tb.row);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), row_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    let info = format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height);
-                    // The sample truncates to the room left beside the role
-                    // readout, so a large font scale never prints over it.
-                    let info_w = ui
-                        .painter()
-                        .layout_no_wrap(
-                            info.clone(),
-                            type_scale::font(TypeRole::Micro),
-                            sem.ink_muted,
-                        )
-                        .size()
-                        .x;
-                    let gap = t.components.toolbar.gap;
-                    let sample_w = (ui.available_width() - info_w - gap * 2.0).max(0.0);
-                    ui.add_sized(
-                        [sample_w, row_h],
-                        Label::new(type_scale::rich(role, "Pack my box 0123").color(sem.ink))
-                            .truncate(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(type_scale::rich(TypeRole::Micro, info).color(sem.ink_muted));
-                    });
-                },
-            );
-        }
-    });
-
-    section(ui, "States", false);
-    if !compact {
-        let action = ui::empty_state(
-            ui,
-            "No operator selected",
-            "Pick a node to edit its parameters.",
-            Some("Select node"),
-        );
-        if action {
-            state.toasts.info("Empty state", "Action button clicked.");
-        }
-    }
-    row(ui, |ui| {
-        ui::loading_state(ui, "Cooking");
-        ui.add_enabled_ui(false, |ui| {
-            ui::check(ui, &mut state.disabled_check, "Disabled check");
-        });
-    });
 }
 
-fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
-    let t = theme::tokens_for(ui);
+fn specimen_ink(ui: &mut Ui, t: &tokens::Tokens) {
     let sem = t.semantic;
-    ui.spacing_mut().item_spacing = Vec2::splat(t.components.toolbar.gap);
-    section(ui, "Ink and accent", true);
+    cell_title(ui, "Ink and accent");
     swatch_grid(
         ui,
         &[
@@ -860,8 +759,11 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: b
             ("accent_wash", sem.accent_wash),
         ],
     );
+}
 
-    section(ui, "Status", false);
+fn specimen_status(ui: &mut Ui, t: &tokens::Tokens) {
+    let sem = t.semantic;
+    cell_title(ui, "Status");
     swatch_grid(
         ui,
         &[
@@ -873,86 +775,106 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: b
             ("focus_ring", sem.focus_ring),
         ],
     );
-
-    section(ui, "Spectrum", false);
-    let spectrum: Vec<(&str, Color32)> = sem.spectrum.iter().map(|s| (s.name, s.ink)).collect();
-    if compact {
-        // One row of colour chips: the compact preview keeps the spectrum
-        // hues visible without a second four-row swatch grid.
-        row(ui, |ui| {
-            for (name, color) in &spectrum {
-                chip(ui, name, *color);
-            }
-        });
-    } else {
-        swatch_grid(ui, &spectrum);
-
-        section(ui, "Gradient", false);
-        ui.scope(|ui| {
-            ui::gradient_editor(ui, &format!("{salt}-gradient"), &mut state.gradient);
-        });
-    }
 }
 
-fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
-    let tb = spacing(ui);
-    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
-    section(ui, "Badges, pills and keys", true);
-    row(ui, |ui| {
-        ui::badge(ui, ui::Tone::Success, "Done");
-        ui::badge(ui, ui::Tone::Warning, "Paused");
-        ui::badge(ui, ui::Tone::Danger, "Failed");
-        ui::badge(ui, ui::Tone::Info, "Info");
-        if !compact {
-            ui::badge(ui, ui::Tone::Accent, "Active");
-        }
-    });
-    row(ui, |ui| {
-        ui::pill(ui, ui::Tone::Success, "Running", true);
-        if compact {
-            // Two states and the key chips share one short row so the
-            // compact preview stays inside the dense 125 % viewport.
-            ui::pill(ui, ui::Tone::Danger, "Blocked", true);
-            ui::kbd(ui, "Ctrl");
-            ui::kbd(ui, "S");
-        } else {
-            ui::pill(ui, ui::Tone::Warning, "Queued", true);
-            ui::pill(ui, ui::Tone::Danger, "Blocked", true);
-            ui::pill(ui, ui::Tone::Neutral, "Idle", false);
-            ui::kbd(ui, "Ctrl");
-            ui::kbd(ui, "S");
-        }
-    });
+fn specimen_spectrum(ui: &mut Ui, t: &tokens::Tokens) {
+    cell_title(ui, "Spectrum");
+    let spectrum: Vec<(&str, Color32)> = t
+        .semantic
+        .spectrum
+        .iter()
+        .map(|s| (s.name, s.ink))
+        .collect();
+    swatch_grid(ui, &spectrum);
+}
 
-    section(ui, "Text and code", false);
-    let half = ((ui.available_width() - tb.gap) / 2.0).floor();
-    row(ui, |ui| {
-        ui::text_input_sized(ui, &mut state.text, "Node name", half, false);
-        ui::text_input_sized(ui, &mut state.bad_text, "Frame range", half, true);
+fn specimen_gradient(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+    cell_title(ui, "Gradient");
+    ui::gradient_editor(ui, &format!("{salt}-gradient"), &mut state.gradient);
+}
+
+fn specimen_colour_field(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+    let t = theme::tokens_for(ui);
+    cell_title(ui, "Colour field");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = t.components.toolbar.gap;
+        if ui::color_field(ui, &format!("{salt}-colour"), &mut state.colour) {
+            state.toasts.info("Colour", &ui::rgb_hex(state.colour));
+        }
+        ui.label(
+            type_scale::rich(TypeRole::Micro, ui::rgb_hex(state.colour))
+                .color(t.semantic.ink_muted),
+        );
     });
+}
+
+fn role_row(ui: &mut Ui, t: &tokens::Tokens, role: TypeRole) {
+    let tb = t.components.toolbar;
+    let sem = t.semantic;
+    let rt = t.type_scale.role(role);
+    let row_h = rt.line_height.max(tb.row);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let info = format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height);
+            let info_w = ui
+                .painter()
+                .layout_no_wrap(
+                    info.clone(),
+                    type_scale::font(TypeRole::Micro),
+                    sem.ink_muted,
+                )
+                .size()
+                .x;
+            let gap = tb.gap;
+            let sample_w = (ui.available_width() - info_w - gap * 2.0).max(0.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(sample_w, row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        Label::new(type_scale::rich(role, "Pack my box 0123").color(sem.ink))
+                            .truncate(),
+                    );
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(type_scale::rich(TypeRole::Micro, info).color(sem.ink_muted));
+            });
+        },
+    );
+}
+
+fn specimen_roles(ui: &mut Ui, t: &tokens::Tokens, title: &str, roles: &[TypeRole]) {
+    cell_title(ui, title);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = tokens::space::S0;
+        for &role in roles {
+            role_row(ui, t, role);
+        }
+    });
+}
+
+fn specimen_text(ui: &mut Ui, state: &mut WorkbenchState, width: f32) {
+    cell_title(ui, "Text");
+    ui::text_input_sized(ui, &mut state.text, "Node name", width, false);
+    ui::text_input_sized(ui, &mut state.bad_text, "Frame range", width, true);
     ui::property_note(ui, "Frame range must be numbers.", true);
-    ui::code_editor(ui, &mut state.code, 2, "VEX");
-    if compact {
-        // The compact preview keeps the overlay buttons in this column; the
-        // Workbench shows the full toast row, path and status line below the
-        // table instead.
-        section(ui, "Overlays and toasts", false);
-        row(ui, |ui| {
-            if ui.add(Button::new("Drawer")).clicked() {
-                state.drawer_open = true;
-            }
-            if ui.add(Button::new("Dialog")).clicked() {
-                state.dialog_open = true;
-            }
-            if ui.add(Button::new("Confirm")).clicked() {
-                state.confirm_open = true;
-            }
-        });
-        return;
-    }
-    ui::prose_editor(ui, &mut state.prose, 2, "Note");
+}
 
-    section(ui, "Selection", false);
+fn specimen_code(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "Code");
+    ui::code_editor(ui, &mut state.code, 2, "VEX");
+}
+
+fn specimen_note(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "Note");
+    ui::prose_editor(ui, &mut state.prose, 2, "Note");
+}
+
+fn specimen_selection(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+    cell_title(ui, "Selection");
     ui::property_grid(ui, |ui| {
         ui::property_row(ui, "Type", |ui| {
             ui::select(
@@ -972,6 +894,12 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact:
         ui::property_row(ui, "Mix", |ui| {
             ui::slider_value(ui, "", &mut state.slider, 0.0..=1.0, 0.01, 2);
         });
+    });
+}
+
+fn specimen_flags(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "Flags");
+    ui::property_grid(ui, |ui| {
         ui::property_row(ui, "Flags", |ui| {
             ui.horizontal(|ui| {
                 ui::check(ui, &mut state.check, "Visible");
@@ -984,63 +912,72 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact:
         ui::property_row(ui, "Step", |ui| {
             ui::segmented(ui, &mut state.segment, &["Dense", "Comfortable"]);
         });
+        ui::property_row(ui, "Locked", |ui| {
+            ui.add_enabled_ui(false, |ui| {
+                ui::check(ui, &mut state.disabled_check, "Disabled check");
+            });
+        });
     });
 }
 
-fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: bool) {
-    let tb = spacing(ui);
-    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
-    section(ui, "Buttons", true);
+fn specimen_buttons(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "Buttons");
     row(ui, |ui| {
-        if ui.add(Button::primary("Apply")).clicked() {
+        if ui::action_button(ui, ui::ActionKind::Primary, "Apply").clicked() {
             state.toasts.success("Apply", "Primary action fired.");
         }
-        if ui.add(Button::subtle("Reset")).clicked() {
-            state.toasts.info("Reset", "Subtle action fired.");
+        if ui::action_button(ui, ui::ActionKind::Secondary, "Reset").clicked() {
+            state.toasts.info("Reset", "Secondary action fired.");
         }
-        if ui.add(Button::destructive("Delete")).clicked() {
+    });
+    row(ui, |ui| {
+        if ui::action_button(ui, ui::ActionKind::Destructive, "Delete").clicked() {
             state.toasts.danger("Delete", "Destructive action fired.");
         }
-        ui.add_enabled(false, Button::subtle("Disabled"));
+        ui.add_enabled_ui(false, |ui| {
+            ui::action_button(ui, ui::ActionKind::Ghost, "Disabled");
+        });
     });
+}
 
-    section(ui, "Property grid", false);
+fn specimen_property_grid(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+    cell_title(ui, "Property grid");
     ui::property_grid(ui, |ui| {
         ui::property_row(ui, "Name", |ui| {
             ui::text_input(ui, &mut state.prop_name, "Node name");
         });
         ui::property_row(ui, "Colour", |ui| {
-            if ui::color_field(ui, &format!("{salt}-colour"), &mut state.colour) {
+            if ui::color_field(ui, &format!("{salt}-prop-colour"), &mut state.colour) {
                 state.toasts.info("Colour", &ui::rgb_hex(state.colour));
             }
         });
         ui::property_row(ui, "Mix", |ui| {
             ui::slider_value(ui, "", &mut state.prop_mix, 0.0..=1.0, 0.01, 2);
         });
-        if !compact {
-            ui::property_row(ui, "Mode", |ui| {
-                ui::select(
-                    ui,
-                    &format!("{salt}-prop-mode"),
-                    &mut state.prop_mode,
-                    &["Average", "Add", "Max"],
-                    110.0,
-                );
-            });
-            ui::property_row(ui, "Loop", |ui| {
-                ui::switch(ui, &mut state.prop_loop, "Repeat");
-            });
-            ui::property_note(ui, "Rows stack when the pane is narrow.", false);
-        }
+        ui::property_row(ui, "Mode", |ui| {
+            ui::select(
+                ui,
+                &format!("{salt}-prop-mode"),
+                &mut state.prop_mode,
+                &["Average", "Add", "Max"],
+                110.0,
+            );
+        });
+        ui::property_row(ui, "Loop", |ui| {
+            ui::switch(ui, &mut state.prop_loop, "Repeat");
+        });
+        ui::property_note(ui, "Rows stack when the pane is narrow.", false);
     });
+}
 
-    section(ui, "Table", false);
+fn specimen_table(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
+    cell_title(ui, "Table");
     let columns = [
         ui::Column::new("Node", 120.0),
         ui::Column::new("Type", 84.0),
         ui::Column::new("Cook", 68.0).right(),
     ];
-    let mut rows = vec![
+    let rows = vec![
         vec![
             "geo1".to_string(),
             "Sphere".to_string(),
@@ -1049,9 +986,6 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: boo
         vec!["grid1".to_string(), "Grid".to_string(), "8 ms".to_string()],
         vec!["ramp1".to_string(), "Ramp".to_string(), "21 ms".to_string()],
     ];
-    if compact {
-        rows.pop();
-    }
     let out = ui::table(
         ui,
         &format!("{salt}-table"),
@@ -1065,41 +999,10 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: boo
             .toasts
             .info("Table", "Row activated with the keyboard.");
     }
+}
 
-    if compact {
-        return;
-    }
-    section(ui, "Overlays and toasts", false);
-    row(ui, |ui| {
-        if ui.add(Button::new("Drawer")).clicked() {
-            state.drawer_open = true;
-        }
-        let flyout_button = ui.add(Button::new("Flyout"));
-        if flyout_button.clicked() {
-            state.flyout_open = true;
-            state.flyout_anchor = Some(flyout_button.rect);
-        }
-        if ui.add(Button::new("Dialog")).clicked() {
-            state.dialog_open = true;
-        }
-        if ui.add(Button::new("Confirm")).clicked() {
-            state.confirm_open = true;
-        }
-    });
-    row(ui, |ui| {
-        if ui.add(Button::subtle("Info")).clicked() {
-            state.toasts.info("Info", "Cook finished in 0.42 s.");
-        }
-        if ui.add(Button::subtle("Success")).clicked() {
-            state.toasts.success("Saved", "Scene written to disk.");
-        }
-        if ui.add(Button::subtle("Warning")).clicked() {
-            state.toasts.warning("Slow cook", "geo_sphere took 1.8 s.");
-        }
-        if ui.add(Button::subtle("Danger")).clicked() {
-            state.toasts.danger("Cook failed", "Missing input file.");
-        }
-    });
+fn specimen_path(ui: &mut Ui) {
+    cell_title(ui, "Path and status");
     ui::path_label(ui, "/projects/shot_010/geo_cache/v003/sphere.bgeo.sc", 40);
     ui::status_line(
         ui,
@@ -1110,85 +1013,180 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str, compact: boo
     );
 }
 
+fn specimen_states(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "States");
+    let action = ui::empty_state(
+        ui,
+        "No operator selected",
+        "Pick a node to edit its parameters.",
+        Some("Select node"),
+    );
+    if action {
+        state.toasts.info("Empty state", "Action button clicked.");
+    }
+    ui::loading_state(ui, "Cooking");
+}
+
+fn specimen_tags(ui: &mut Ui) {
+    cell_title(ui, "Badges, pills and keys");
+    row(ui, |ui| {
+        ui::badge(ui, ui::Tone::Success, "Done");
+        ui::badge(ui, ui::Tone::Warning, "Paused");
+        ui::badge(ui, ui::Tone::Danger, "Failed");
+        ui::badge(ui, ui::Tone::Info, "Info");
+        ui::badge(ui, ui::Tone::Accent, "Active");
+    });
+    row(ui, |ui| {
+        ui::pill(ui, ui::Tone::Success, "Running", true);
+        ui::pill(ui, ui::Tone::Warning, "Queued", true);
+        ui::pill(ui, ui::Tone::Danger, "Blocked", true);
+        ui::pill(ui, ui::Tone::Neutral, "Idle", false);
+    });
+    row(ui, |ui| {
+        ui::kbd(ui, "Ctrl");
+        ui::kbd(ui, "S");
+    });
+}
+
+fn specimen_overlays(ui: &mut Ui, state: &mut WorkbenchState) {
+    cell_title(ui, "Overlays and toasts");
+    row(ui, |ui| {
+        if ui::action_button(ui, ui::ActionKind::Secondary, "Drawer").clicked() {
+            state.drawer_open = true;
+        }
+        let flyout = ui::action_button(ui, ui::ActionKind::Secondary, "Flyout");
+        if flyout.clicked() {
+            state.flyout_open = true;
+            state.flyout_anchor = Some(flyout.rect);
+        }
+        if ui::action_button(ui, ui::ActionKind::Secondary, "Dialog").clicked() {
+            state.dialog_open = true;
+        }
+        if ui::action_button(ui, ui::ActionKind::Secondary, "Confirm").clicked() {
+            state.confirm_open = true;
+        }
+    });
+    row(ui, |ui| {
+        if ui::action_button(ui, ui::ActionKind::Ghost, "Info").clicked() {
+            state.toasts.info("Info", "Cook finished in 0.42 s.");
+        }
+        if ui::action_button(ui, ui::ActionKind::Ghost, "Success").clicked() {
+            state.toasts.success("Saved", "Scene written to disk.");
+        }
+        if ui::action_button(ui, ui::ActionKind::Ghost, "Warning").clicked() {
+            state.toasts.warning("Slow cook", "geo_sphere took 1.8 s.");
+        }
+        if ui::action_button(ui, ui::ActionKind::Ghost, "Danger").clicked() {
+            state.toasts.danger("Cook failed", "Missing input file.");
+        }
+    });
+}
+
+/// Draw one Workbench group's grid: three even cells per row, the same cell
+/// width in every group, one gutter token between cells.
+fn draw_group(ui: &mut Ui, index: usize, state: &mut WorkbenchState, salt: &str) {
+    let t = theme::tokens_for(ui);
+    let gutter = gutter_for(&t);
+    let width = cell_width(ui, &t);
+    match index {
+        0 => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_surfaces(ui, &t));
+                cell(ui, width, |ui| specimen_ink(ui, &t));
+                cell(ui, width, |ui| specimen_status(ui, &t));
+            });
+            ui.add_space(gutter);
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_spectrum(ui, &t));
+                cell(ui, width, |ui| specimen_gradient(ui, state, salt));
+                cell(ui, width, |ui| specimen_colour_field(ui, state, salt));
+            });
+        }
+        1 => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| {
+                    specimen_roles(ui, &t, "Display to Section", &TypeRole::ALL[0..4]);
+                });
+                cell(ui, width, |ui| {
+                    specimen_roles(ui, &t, "Overline to Caption", &TypeRole::ALL[4..8]);
+                });
+                cell(ui, width, |ui| {
+                    specimen_roles(ui, &t, "Micro to Code", &TypeRole::ALL[8..12]);
+                });
+            });
+        }
+        2 => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_text(ui, state, width));
+                cell(ui, width, |ui| specimen_code(ui, state));
+                cell(ui, width, |ui| specimen_note(ui, state));
+            });
+        }
+        3 => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_selection(ui, state, salt));
+                cell(ui, width, |ui| specimen_flags(ui, state));
+                cell(ui, width, |ui| specimen_buttons(ui, state));
+            });
+        }
+        4 => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_property_grid(ui, state, salt));
+                cell(ui, width, |ui| specimen_table(ui, state, salt));
+                cell(ui, width, |ui| specimen_path(ui));
+            });
+        }
+        _ => {
+            grid_row(ui, &t, |ui| {
+                cell(ui, width, |ui| specimen_states(ui, state));
+                cell(ui, width, |ui| specimen_tags(ui));
+                cell(ui, width, |ui| specimen_overlays(ui, state));
+            });
+        }
+    }
+}
+
+// ---- Workbench view -----------------------------------------------------------
+
 fn workbench_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
     let t = theme::tokens_for(ui);
     let tb = t.components.toolbar;
-    let dark = theme::dark_for(ui);
-    let density = theme::density_for(ui);
     let mut request_open = false;
-    egui::Frame::new()
-        .inner_margin(Margin::same(tb.pad.round() as i8))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
-            let header_h = theme::segmented_height(t.semantic.scale);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), header_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tb.gap;
-                    ui.label(
-                        type_scale::rich(TypeRole::Heading, "Workbench").color(t.semantic.ink),
-                    );
-                    ui.add_space(tb.gap);
-                    ui.label(
-                        type_scale::rich(TypeRole::Body, "Live specimen of the primitive layer")
-                            .color(t.semantic.ink_muted),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(Button::new("Settings"))
-                            .on_hover_text("Open the Settings screen")
-                            .clicked()
-                        {
-                            request_open = true;
-                        }
-                        let theme_label = if dark { "Dark" } else { "Light" };
-                        if ui
-                            .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
-                            .on_hover_text("Toggle light and dark")
-                            .clicked()
-                        {
-                            let _ = settings::toggle_theme(ui.ctx());
-                        }
-                        let mut selected = if density == tokens::Density::Comfortable {
-                            1
-                        } else {
-                            0
-                        };
-                        if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
-                            let _ = settings::set_density(
-                                ui.ctx(),
-                                if selected == 1 {
-                                    tokens::Density::Comfortable
-                                } else {
-                                    tokens::Density::Dense
-                                },
-                            );
-                        }
-                        ui.label(
-                            type_scale::rich(
-                                TypeRole::Micro,
-                                format!("{:.0} px controls", t.semantic.scale.control),
-                            )
-                            .color(t.semantic.ink_muted),
-                        );
-                    });
-                },
-            );
-            rule(ui);
-            let _ = ScrollArea::vertical()
-                .id_salt(format!("{salt}-scroll"))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
-                    ui.columns(4, |cols| {
-                        column_type(&mut cols[0], state, false);
-                        column_colour(&mut cols[1], state, salt, false);
-                        column_controls(&mut cols[2], state, salt, false);
-                        column_data(&mut cols[3], state, salt, false);
-                    });
-                });
+    egui::Frame::new().fill(t.semantic.surface).show(ui, |ui| {
+        let full = ui.available_size();
+        ui.set_min_size(full);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        slim_header(ui, "Workbench", |ui| {
+            if ui
+                .add(Button::new("Settings"))
+                .on_hover_text("Open the Settings screen")
+                .clicked()
+            {
+                request_open = true;
+            }
         });
+        let gutter = tb.gap * 2.0;
+        let scroll = ScrollArea::vertical()
+            .id_salt(format!("{salt}-scroll"))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::same(tb.pad.round() as i8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = gutter;
+                        for (index, title) in GROUPS.iter().enumerate() {
+                            let mut open = state.groups_open[index];
+                            section_header(ui, title, &mut open);
+                            state.groups_open[index] = open;
+                            if open {
+                                draw_group(ui, index, state, salt);
+                                ui.add_space(gutter);
+                            }
+                        }
+                    });
+            });
+        let _ = scroll;
+    });
     request_open
 }
 
@@ -2168,217 +2166,106 @@ mod tests {
         assert!(labels.iter().any(|(text, _)| text == "Live preview"));
     }
 
-    /// The rendered pane: equal pad on every side, the four columns on one
-    /// pitch, one gap token between chips and buttons, one centre line for the
-    /// header controls, and one row pitch for the typography and swatch lists.
+    /// The Workbench groups sit in the same three-column grid: every group
+    /// header starts at the pane pad and every row of cells has three equal
+    /// columns on one gutter, with no heavy boxes around the cells.
     #[test]
-    fn workbench_padding_gaps_and_lists_are_even_in_every_theme_and_density() {
-        const WIDTH: f32 = 1440.0;
+    fn workbench_groups_share_one_even_grid() {
         for mode in [Mode::Dark, Mode::Light] {
             for density in Density::ALL {
                 let tag = format!("{mode:?} {density:?}");
+                let width = 1440.0;
                 let t = tokens::tokens(mode, density);
                 let tb = t.components.toolbar;
-                let scale = density.scale();
-                let shapes = render(View::Workbench, mode, density, WIDTH, 1200.0);
+                let gutter = tb.gap * 2.0;
+                let shapes = render(View::Workbench, mode, density, width, 3000.0);
                 let labels = texts(&shapes);
-                let rects: Vec<egui::Rect> = shapes
-                    .iter()
-                    .filter_map(|clipped| match &clipped.shape {
-                        egui::Shape::Rect(rect) => Some(rect.rect),
-                        _ => None,
-                    })
-                    .collect();
 
-                // Equal padding on all sides: the title and first column start
-                // at the pad token; the theme button ends at the right pad.
                 let title = find(&labels, "Workbench");
                 assert_near(title.left(), tb.pad, &format!("{tag}: title left"));
-                let theme_label = if mode == Mode::Dark {
-                    "Theme: Dark"
-                } else {
-                    "Theme: Light"
-                };
-                let settings_button = find(&labels, "Settings");
+                let settings = find(&labels, "Settings");
                 assert_near(
-                    settings_button.right() + scale.pad_x,
-                    WIDTH - tb.pad,
+                    settings.right() + t.components.button.pad_x,
+                    width - tb.pad,
                     &format!("{tag}: Settings button right"),
                 );
-                let theme_button = find(&labels, theme_label);
-                assert_near(
-                    (theme_button.right() + scale.pad_x) + tb.gap + scale.pad_x,
-                    settings_button.left(),
-                    &format!("{tag}: gap between Theme and Settings buttons"),
-                );
 
-                // Header controls share one centre line (segmented bar,
-                // button and the control-size readout).
-                let centres = [
-                    find(&labels, "Dense").center().y,
-                    find(&labels, "Comfortable").center().y,
-                    theme_button.center().y,
-                    settings_button.center().y,
-                    find(&labels, &format!("{:.0} px controls", scale.control))
-                        .center()
-                        .y,
-                ];
-                let top = centres.iter().copied().fold(f32::INFINITY, f32::min);
-                let bottom = centres.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                assert!(
-                    bottom - top <= 1.0,
-                    "{tag}: header controls are not on one centre line ({centres:?})"
-                );
+                // Every group header is left aligned at the pad token and the
+                // groups stack in order.
+                let mut last_top = title.bottom();
+                let header_text = tb.pad + density.scale().icon + tb.gap;
+                for group in GROUPS {
+                    let rect = find(&labels, group);
+                    assert_near(
+                        rect.left(),
+                        header_text,
+                        &format!("{tag}: {group} header left"),
+                    );
+                    assert!(
+                        rect.top() > last_top,
+                        "{tag}: group {group} is out of order"
+                    );
+                    last_top = rect.top();
+                }
 
-                // The four columns start on one top line and one pitch, with
-                // the same gutter token, and the last column ends at the pad.
-                let titles = [
-                    "SURFACES",
-                    "INK AND ACCENT",
-                    "BADGES, PILLS AND KEYS",
-                    "BUTTONS",
-                ];
-                let xs: Vec<f32> = titles
+                // The first grid row of the Colour group: three cell titles on
+                // one line, one cell width apart plus the gutter.
+                let titles = ["Surfaces", "Ink and accent", "Status"];
+                let lefts: Vec<f32> = titles
                     .iter()
                     .map(|name| find(&labels, name).left())
                     .collect();
-                let ys: Vec<f32> = titles
+                let tops: Vec<f32> = titles
                     .iter()
                     .map(|name| find(&labels, name).top())
                     .collect();
-                assert_near(xs[0], tb.pad, &format!("{tag}: first column left"));
-                let pitch = xs[1] - xs[0];
-                assert_near(xs[2] - xs[1], pitch, &format!("{tag}: column 3 pitch"));
-                assert_near(xs[3] - xs[2], pitch, &format!("{tag}: column 4 pitch"));
-                for y in &ys[1..] {
-                    assert_near(*y, ys[0], &format!("{tag}: column header top"));
-                }
-                let column_width = pitch - tb.gap * 2.0;
-                assert_near(
-                    xs[3] + column_width,
-                    WIDTH - tb.pad,
-                    &format!("{tag}: last column right"),
+                let inner = width - tb.pad * 2.0;
+                let cell_w = ((inner - gutter * 2.0) / 3.0).floor();
+                let pitch = lefts[1] - lefts[0];
+                assert_near(lefts[0], tb.pad, &format!("{tag}: first cell left"));
+                assert_near(lefts[2] - lefts[1], pitch, &format!("{tag}: cell 3 pitch"));
+                // The grid fills the viewport width; the scrollbar reserve is
+                // at most one control height wider than the gutter maths.
+                let observed_w = pitch - gutter;
+                assert!(
+                    (observed_w - cell_w).abs() <= density.scale().control,
+                    "{tag}: cell width {observed_w:.1} off the even grid {cell_w:.1}"
                 );
-
-                // The surface chips: eight chips, the same gap token between
-                // each pair, starting at the pane pad.
-                let surfaces_bottom = find(&labels, "SURFACES").bottom();
-                let typography_top = find(&labels, "TYPOGRAPHY").top();
-                let mut chips: Vec<egui::Rect> = rects
-                    .iter()
-                    .copied()
-                    .filter(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 16.0).abs() < 0.01)
-                    .filter(|r| {
-                        r.left() < xs[1]
-                            && r.top() >= surfaces_bottom - 1.0
-                            && r.bottom() <= typography_top + 1.0
-                    })
-                    .collect();
-                chips.sort_by(|a, b| {
-                    a.left()
-                        .total_cmp(&b.left())
-                        .then(a.top().total_cmp(&b.top()))
-                });
-                // Each chip paints a fill and a stroke around the same rect.
-                chips.dedup_by(|a, b| {
-                    (a.left() - b.left()).abs() < 0.5 && (a.top() - b.top()).abs() < 0.5
-                });
-                assert_eq!(chips.len(), 8, "{tag}: surface chip count");
-                assert_near(chips[0].left(), tb.pad, &format!("{tag}: first chip left"));
-                for pair in chips.windows(2) {
-                    assert_near(
-                        pair[1].left() - pair[0].right(),
-                        tb.gap,
-                        &format!("{tag}: surface chip gap"),
-                    );
+                assert!(
+                    lefts[2] + observed_w <= width - tb.pad + 1.0
+                        && lefts[2] + observed_w >= width - tb.pad - density.scale().control,
+                    "{tag}: last cell right edge is off the content edge"
+                );
+                for top in &tops[1..] {
+                    assert_near(*top, tops[0], &format!("{tag}: cell title top"));
                 }
 
-                // The first swatch grid (Ink and accent): four rows on the
-                // shared list row token.
-                let mut rows: Vec<f32> = rects
+                // Typography: four roles per cell, three cells in one row, so
+                // the twelve roles sit on the same row pitch.
+                let samples: Vec<&(String, Rect)> = labels
                     .iter()
-                    .filter(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 16.0).abs() < 0.01)
-                    .filter(|r| r.left() >= xs[1] - 1.0 && r.left() < xs[2] - 1.0)
-                    .map(|r| r.top())
-                    .collect();
-                rows.sort_by(f32::total_cmp);
-                rows.dedup_by(|a, b| (*a - *b).abs() < 0.5);
-                assert!(rows.len() >= 4, "{tag}: swatch rows {}", rows.len());
-                for pair in rows[..4].windows(2) {
-                    assert_near(
-                        pair[1] - pair[0],
-                        tb.row,
-                        &format!("{tag}: swatch row pitch"),
-                    );
-                }
-
-                // The typography list: every row is centred in a list row
-                // that is at least as tall as its role line box.
-                let mut type_rows: Vec<egui::Rect> = labels
-                    .iter()
-                    // The overline role uppercases its sample text.
                     .filter(|(text, _)| text == "Pack my box 0123" || text == "PACK MY BOX 0123")
-                    .map(|(_, rect)| *rect)
                     .collect();
-                type_rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
-                assert_eq!(type_rows.len(), TypeRole::ALL.len(), "{tag}: type rows");
-                let row_heights: Vec<f32> = TypeRole::ALL
-                    .iter()
-                    .map(|role| t.type_scale.role(*role).line_height.max(tb.row))
-                    .collect();
-                for (i, pair) in type_rows.windows(2).enumerate() {
-                    let expected = (row_heights[i] + row_heights[i + 1]) * 0.5;
-                    assert_near(
-                        pair[1].center().y - pair[0].center().y,
-                        expected,
-                        &format!("{tag}: typography row pitch"),
-                    );
-                }
-
-                // Every button row: the gap between button bodies is the
-                // toolbar gap token (each kit button pads its label by pad_x).
-                for anchor in ["Apply", "Drawer", "Success"] {
-                    let row_y = find(&labels, anchor).center().y;
-                    let mut buttons: Vec<egui::Rect> = labels
-                        .iter()
-                        // Only the fourth column holds these button rows.
-                        .filter(|(_, rect)| rect.left() >= xs[3] - 1.0)
-                        .filter(|(_, rect)| (rect.center().y - row_y).abs() <= 1.0)
-                        .filter(|(text, _)| {
-                            matches!(
-                                text.as_str(),
-                                "Apply"
-                                    | "Reset"
-                                    | "Delete"
-                                    | "Disabled"
-                                    | "Drawer"
-                                    | "Flyout"
-                                    | "Dialog"
-                                    | "Confirm"
-                                    | "Info"
-                                    | "Success"
-                                    | "Warning"
-                                    | "Danger"
-                            )
-                        })
-                        .map(|(_, rect)| *rect)
-                        .collect();
-                    buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                    assert!(
-                        buttons.len() >= 4,
-                        "{tag}: button row {anchor:?} has {} labels",
-                        buttons.len()
-                    );
-                    for pair in buttons.windows(2) {
-                        let gap = (pair[1].left() - scale.pad_x) - (pair[0].right() + scale.pad_x);
-                        assert_near(gap, tb.gap, &format!("{tag}: {anchor} row button gap"));
+                assert_eq!(samples.len(), TypeRole::ALL.len(), "{tag}: type rows");
+                let mut per_column = [0usize; GRID_COLUMNS];
+                for (_, rect) in &samples {
+                    let mut placed = false;
+                    for (column, left) in lefts.iter().enumerate() {
+                        if rect.left() >= *left - 1.0 && rect.left() < left + observed_w {
+                            per_column[column] += 1;
+                            placed = true;
+                        }
                     }
+                    assert!(
+                        placed,
+                        "{tag}: type sample at {:.1} is outside the three cells",
+                        rect.left()
+                    );
                 }
-                // The first button row starts at the fourth column's edge.
-                assert_near(
-                    find(&labels, "Apply").left(),
-                    xs[3] + scale.pad_x,
-                    &format!("{tag}: Apply text left"),
+                assert_eq!(
+                    per_column,
+                    [4, 4, 4],
+                    "{tag}: type roles are not split four per cell"
                 );
             }
         }

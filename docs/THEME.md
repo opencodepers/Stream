@@ -63,6 +63,13 @@ control edge keeps 3:1 on every surface in light and dark.
 Reduced motion snaps hover and state changes to zero through the kit's
 `reduced_motion` flag.
 
+`Tokens.border` is the live hairline width: `Overrides.border_weight` clamps it
+to 1–3 px (default `stroke::HAIRLINE`). Stream-drawn strokes read it — rules,
+badges, pills, chips, inputs, table rules, overlay outlines, colour swatches,
+the token action buttons (`ui::action_button`), and the Workbench and Settings
+rules. Kit widgets keep the kit's own stroke widths; the kit's public API is
+unchanged in this batch.
+
 ### Density
 
 Two densities, both on integer pixels. Dense is the default editor rhythm;
@@ -114,6 +121,12 @@ edits every setting live, with Reset to defaults in the header:
 | Row height | `Semantic.scale.row` and `table_row` | `toolbar.row`, `table.row` and `property.row` |
 | Control height | `Semantic.scale.control` | Button, input, select, segmented, check, radio, switch, slider and colour swatch heights; kit metrics `control` |
 | Corner radius | Tier 3 radius fields | Base radius for buttons, inputs, selects, steppers, segmented bars, tabs, colour fields, gradients, badges and checkboxes; kit controls read `components.kit.control` (= base) and kit overlays (modals, popup frames, egui windows) read `components.kit.overlay` (= base + 2); flyouts, tooltips and toasts add 2; drawers and dialogs add 4; pills, switches and progress bars stay fully rounded; egui visuals follow |
+| Border weight (1–3 px, step 0.5) | `Tokens.border` | Every Stream-drawn hairline and outline: rules, badges, pills, chips, inputs, table rules, drawer, flyout, toast and dialog outlines, colour swatches and the token action buttons (`ui::action_button`); kit widgets keep kit strokes |
+| Success, Warning, Danger, Info (`#RRGGBB`) | One status ramp in Tier 2 | The picked colour becomes `line`; `wash` mixes it into the surface (`mix(base, surface, 0.78)` dark, `mix(base, raised, 0.86)` light); `ink` stays the pick when it reads at 4.5:1 on every surface and on its own wash, else it steps towards white (dark) or black (light) until it does. Badges, pills, status swatches, toasts and nodes read the derived ramp |
+| Button style (Solid / Outline / Soft) | Primary `ButtonTokens` | Solid (default) keeps the accent fill; Outline uses `raised` / `hover` / `pressed` with `accent_text` ink and draws an outline in `t.border`; Soft uses `accent_wash` with `accent_text` ink and mixed hover and pressed fills. Secondary, destructive and ghost buttons do not change |
+| Toggle style (Switch / Checkbox) | `ui::switch` | Switch (default) draws the kit `Toggle`; Checkbox draws the kit `Checkbox`. Property rows, the Settings preview and the Workbench use the chosen form |
+| Tag style (Soft / Solid / Outline) | `components.badge` and `components.pill` | Soft (default) keeps each tone's wash, line and ink; Solid fills the tone with its ink and prints `canvas` ink on it; Outline paints the plain `surface` with the tone ink and line. Pills restyle with badges |
+| Panel header style (Bar / Rule / Plain) | `components.header` | Bar (default) fills the slim Settings and Workbench header with `sunken` and draws a `border_subtle` rule; Rule keeps the rule and drops the fill; Plain drops both |
 | Accent colour | The accent family in Tier 2 | `accent`, `accent_hover`, `accent_pressed`, `accent_wash`, `selection`, `focus_ring`, `accent_text`, `on_accent` |
 | Font scale | The `TypeScale` roles | All twelve roles (sizes snap to 0.5 px, line heights to whole pixels, never less than size + 2 px), the kit text and icon metrics, the raw `theme::regular` / `medium` / `semibold` / `mono` sizes, icons (`DensityScale.icon`), badge and pill heights/pad/dot, and the chrome bar heights (`components.bars`: menu, shelf tabs, shelf cell and icon, pane toolbar, status, timeline and its transport row). Each metric clamps against the content it holds (control height, icon, text line) so nothing clips at 75 % or 150 % |
 
@@ -130,7 +143,12 @@ button label stays white on the fixed danger fill.
 `src/settings.rs` stores the choices as version 1 JSON:
 `{"version":1,"theme":"dark","density":"dense"}` plus only the overrides in
 use (`toolbar_gap`, `toolbar_pad`, `row_height`, `control_height`,
-`corner_radius`, `accent` as `#RRGGBB`, `font_scale`). Desktop writes
+`corner_radius`, `accent`, `success`, `warning`, `danger` and `info` as
+`#RRGGBB`, `font_scale`, `border_weight`, `button_style`, `toggle_style`,
+`tag_style`, `panel_header_style`). Every new key is optional and a default
+style is skipped, so the default file is still
+`{"version":1,"theme":"dark","density":"dense"}` and old files load unchanged.
+Desktop writes
 `STREAM_SETTINGS_DIR/settings.json`, else `~/.stream/settings.json`, through a
 temp file and a rename; the browser writes the same JSON to `localStorage`
 under `stream.settings`. `settings::load_startup` runs before the first frame
@@ -170,30 +188,51 @@ to `control - 6` (16 px in a 22 px dense control, 22 px in a 28 px comfortable
 control), badges clamp to the micro line + 6 px (18 -> 27 px, 14 px at 75 %)
 and pills likewise (20 -> 30 px, 15 px at 75 %).
 
-Settings layout: the header, the two-row settings band and the preview are
-separated by one hairline with an S1 space on each side (the separator brings
-its own pad), and the Settings pane draws a compact preview instead of the
-full Workbench specimen: six type roles (display, title, heading, body,
-caption, code), the loading and disabled states without the empty-state
-block, a one-row spectrum chip strip, two badge and pill rows with the key
-chips, a two-line VEX editor without the prose editor, the overlay buttons
-under Text and code, a three-row property grid (Name, Colour, Mix) and a
-two-row table. `workbench::settings_fit` records the preview content and
-viewport sizes each frame; `tests/settings.rs` renders the pane at the height
-the app chrome leaves (`window - menu - shelf tabs - shelf - dock tab bar -
-status - timeline`) and asserts `content.y <= viewport.y` plus every setting
-and section inside the pane at dense 1280x800 and comfortable 1440x900 with
-the type at 100 % and 125 %. Measured content / viewport: dense 100 % 259 /
-406 (pane 562), dense 125 % 274 / 345 (pane 501), comfortable 100 % 319 / 434
-(pane 630), comfortable 125 % 335 / 365 (pane 561). The Settings preview keeps
-its vertical `ScrollArea`, so at 150 % or with larger custom gap, row or
-control overrides it scrolls instead of clipping. The Workbench screen keeps
-the full four-column specimen and still scrolls at comfortable density.
+Settings layout: the screen follows a workstation Project Settings reference.
+A slim title bar holds "Stream Settings" on the left and Reset to defaults on
+the right, filled and ruled by `components.header`. A narrow sidebar (2.25 ×
+`scale.label_col`) lists the five single-line categories (Appearance, Colour,
+Shape, Spacing, Components) with a `selection` highlight on the active item.
+The right column starts with the search field, which filters both the sidebar
+categories and the rows below, then the selected category heading and its rows
+in the shared collapsible section header (chevron plus heading, one thin rule,
+open by default), then the Live preview section. Every row has its label and
+one short caption help line on the left and its control in the shared control
+column (2.5 × `scale.label_col`) on the right; all controls end on the same
+right edge, and the control block pins right while laying its children left to
+right so steppers keep their `- value +` order. The right column owns the only
+`ScrollArea`; the title bar and sidebar stay fixed and the window frame never
+scrolls (`workbench::settings_fit` records the right pane content and viewport
+size). `tests/settings.rs::settings_frame_stays_fixed_while_the_right_pane_scrolls`
+checks the title bar and sidebar at dense 1280x800 and comfortable 1440x900 at
+100 % and 125 % type, and proves the right pane scrolls on its own in a short
+pane while the title and sidebar stay at the top.
+`changed_settings_reach_the_rendered_settings_pane_and_survive_a_restart`
+checks that every changed setting (pad, gap, row, control, radius, border
+weight, accent and status colours, button, tag and header styles, theme, font
+scale) reaches painted shapes; `workbench::tests` covers sidebar switching,
+collapsing a category and the preview, search filtering, the shared control
+edge and the fixed title bar. The Live preview section shows real components
+for the current tokens in the same three-column grid: buttons, a field with
+toggle and check and select, tags and keys, colour swatches, three type roles
+and a sample panel header.
+
+The Workbench gallery uses the same collapsible section header and one even
+three-column grid per group (cell width = (available width − 2 × gutter) / 3,
+gutter = 2 × `toolbar.gap`): Colour (surfaces, ink and accent, status,
+spectrum, gradient, colour field), Typography (four roles per cell), Inputs
+(text, code, note), Controls (selection, flags, buttons), Data (property grid,
+table, path and status) and Feedback (states, badges/pills/keys, overlays and
+toasts). Cells separate by spacing and one thin rule per section instead of
+boxes. The slim header keeps only the title and the Settings button.
 
 Limits: no CSS export, and no high-contrast mode beyond the light and dark
 palettes. Size overrides other than font scale (toolbar gap, pad, row and
 control height) do not multiply with the font factor; the font scale grows
-the bars that hold those controls and clamps so content stays inside.
+the bars that hold those controls and clamps so content stays inside. Border
+weight and the button, toggle, tag and panel-header styles reach Stream tokens
+and token-drawn widgets; kit widgets keep the kit's own strokes, borders and
+button drawing (the kit public API is unchanged).
 
 ### Semantic ramps
 
@@ -472,20 +511,23 @@ table row click and keyboard navigation, stepper typed clamping and stepping,
 slider plus value box sync, colour flyout hex entry and closing, and gradient
 editor keyboard editing.
 
-The workbench specimen (`src/workbench.rs`: Windows → Workbench, the
-`workbench` shot, or `?pane=workbench` in the browser) shows every primitive
-and state in light and dark at both density steps. Its spacing reads
+The workbench gallery (`src/workbench.rs`: Windows → Workbench, the
+`workbench` / `workbench-gallery` shots, or `?pane=workbench` in the browser)
+groups every primitive and state under six collapsible sections (Colour,
+Typography, Inputs, Controls, Data, Feedback) in one even three-column grid
+per group, in light and dark at both density steps. Its spacing reads
 `components.toolbar`: one gap in every toolbar and button row, one pad on all
-sides of the pane and its control groups, and the table row height for the
-type and swatch lists. Its audit is in
-`docs/AUDIT.md`; the working guide is `docs/DESIGN_SYSTEM.md`. Shots:
-`docs/shots/visual-system/workbench-{dark,light}-{1440x900,1280x800}.png`,
-`workbench-comfortable-{dark,light}-1440x900.png` and
+sides of the pane, one gutter between cells and the table row height for the
+type and swatch lists. Its audit is in `docs/AUDIT.md`; the working guide is
+`docs/DESIGN_SYSTEM.md`. Shots:
+`docs/shots/visual-system/workbench-{dark,light}-{1440x900,1280x800}.png` and
 `workbench-browser-{dark,light}-{1440x900,1280x800}.png`. The Settings screen
-(`src/workbench.rs` `show_settings` with `src/settings.rs` and the live
-overrides above) shares the same specimens; shots:
-`docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png` and
-`settings-browser-{dark,light}-1440x900.png`.
+(`src/workbench.rs` `settings_view` with `src/settings.rs` and the live
+overrides above) shows the same token-driven primitives in its Live preview;
+shots: `docs/shots/visual-system/settings-<state>-{dark,light}-{1440x900,1280x800}.png`
+and `settings-<state>-browser-{dark,light}-{1440x900,1280x800}.png` where
+`<state>` is `appearance`, `colour`, `shape`, `spacing`, `components`,
+`search`, `collapsed` or `font125`.
 
 ## Contrast and accessibility rules
 

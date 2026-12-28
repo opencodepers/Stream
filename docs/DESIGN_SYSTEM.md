@@ -203,89 +203,121 @@ snap.
 The component workbench is a real pane (Windows → Workbench) and a docs shot:
 
 ```
-stream --ui-shot workbench docs/shots/visual-system/workbench-dark-1440x900.png \
+stream --ui-shot workbench-gallery docs/shots/visual-system/workbench-dark-1440x900.png \
   --size 1440x900 --theme dark
-stream --ui-shot workbench workbench-comfortable-dark-1440x900.png \
-  --size 1440x900 --theme dark --density comfortable
+stream --ui-shot workbench gallery-window.png \
+  --size 1440x900 --theme dark
 ```
 
-In the browser, `index.html?pane=workbench` opens the same specimen. The
-workbench header switches theme (Dark/Light) and density (Dense/Comfortable);
-every control in it is live. It shows the twelve type roles, surface chips, ink
-and accent swatches with hex values, status and spectrum swatches, buttons,
-badges, pills and key chips, single-line, error, code and prose editors, the
-select, number, stepper, slider, check, switch, radio, segmented and disabled
-states, the property grid, the table, the gradient editor, the drawer, flyout,
-dialog, confirm dialog and toast triggers, the colour field, and the empty,
-loading and status states. Its spacing comes from `components.toolbar`: `gap`
-between items in every toolbar and button row, `pad` on all sides of the pane
-and its control groups, and `row` for the type and swatch lists so they match
-the table rows; a guard test refuses numeric spacing literals in
-`src/workbench.rs`. Its audit is in `docs/AUDIT.md`.
+`--ui-shot workbench` still renders the full workspace window with the
+Workbench pane docked; `--ui-shot workbench-gallery` renders the pane alone,
+which is how the docs gallery shots are made. In the browser,
+`index.html?pane=workbench` opens the same pane.
+
+The pane has the same slim header as Settings: the title "Workbench" and one
+Settings button. Nothing else belongs in that header: theme, density, control
+size and component styles are edited in Settings, not duplicated here. The
+gallery groups every specimen under shared collapsible section headers (chevron
+plus heading, one thin rule, open by default; click the header to fold it):
+
+- **Colour** — Surfaces chips; Ink and accent swatches; Status swatches;
+  Spectrum swatches; the gradient editor; the colour field.
+- **Typography** — all twelve roles, four per cell.
+- **Inputs** — text and error inputs with the error note; VEX code editor;
+  prose note editor.
+- **Controls** — selection property grid (select, number, stepper, slider);
+  flags (check, switch, radio, segmented, disabled check); token action
+  buttons (Apply, Reset, Delete, Disabled).
+- **Data** — property grid; table; path label and status line.
+- **Feedback** — empty and loading states; badges, pills and key chips;
+  overlay triggers (drawer, flyout, dialog, confirm) and toast triggers.
+
+Each group is one even three-column grid: every cell has the same width,
+`(available width − 2 × gutter) / 3`, with one gutter token (two
+`components.toolbar.gap`) between cells and between rows. Cells separate by
+spacing and the section rule; there are no boxes or outlines around them.
+Colours, sizes and radii come only from the Full Spectrum tokens, and a guard
+test refuses numeric spacing literals in `src/workbench.rs`. The action
+buttons are drawn by `ui::action_button` from `components.button`, `t.border`,
+`semantic.accent_text` and the active button style, so a Settings change to
+control height, radius, border weight, accent or button style shows here.
 
 ## Settings screen
 
 The Settings screen (`Pane::Settings`: File → Settings…, Windows → Settings,
 the Settings button in the Workbench header, `--ui-shot settings`, browser
-`?pane=settings`) shows a live two-row settings band above a compact preview
-of the component workbench. The band edits the settings live:
+`?pane=settings`) follows the layout of a workstation Project Settings dialog:
 
-- **Workspace:** Theme (System / Light / Dark), Density (Dense / Comfortable),
-  Font scale (75–150 %, step 5) and Accent colour (the shared colour field:
-  hex, RGB and the Full Spectrum presets).
-- **Components:** Gap (1–12), Pad (2–16), Row (18–40, step 2), Control
-  (18–40, step 2) and Radius (0–16).
+- **Title bar:** slim, with "Stream Settings" on the left and Reset to
+  defaults on the right. Fill and rule come from `components.header` (the
+  Panel header style setting).
+- **Sidebar:** narrow, single-line categories, active item highlighted with
+  `semantic.selection`: Appearance, Colour, Shape, Spacing, Components.
+- **Right column:** search field at the top (filters the sidebar categories
+  and the rows below), the selected category as a collapsible heading, its
+  rows, then the Live preview section (also collapsible). Only this column
+  scrolls; the title bar and sidebar stay fixed and the window frame never
+  scrolls.
+- **Rows:** label and one short help line on the left, control on the right
+  in the shared control column, so every control ends on the same right edge.
+  One help line only where it helps; a row without a control has no job and
+  is removed.
 
-Every control writes the token overrides (`components.toolbar`, the density
-scale, Tier 3 radii, the derived accent family and the type scale), saves, and
-reinstalls the theme at once; Reset to defaults clears every override and
-returns to dark, dense. The accent derives its own hover, pressed, wash,
-`on_accent` and `accent_text` shades with WCAG AA on every surface. Desktop
+| Category | Rows |
+| --- | --- |
+| Appearance | Theme (System / Light / Dark), Density (Dense / Comfortable), Font scale (75–150 %, step 5) |
+| Colour | Accent, Success, Warning, Danger, Info (the shared colour field: hex, RGB and Full Spectrum presets, with the resolved hex shown beside it) |
+| Shape | Corner radius (0–16), Border weight (1–3 px, step 0.5) |
+| Spacing | Toolbar gap (1–12), Toolbar pad (2–16), Row height (18–40, step 2), Control height (18–40, step 2) |
+| Components | Button (Solid / Outline / Soft), Toggle (Switch / Checkbox), Tag (Soft / Solid / Outline), Panel header (Bar / Rule / Plain) |
+
+Every control writes the token overrides, saves, and reinstalls the theme at
+once; Reset to defaults clears every override and returns to dark, dense. A
+custom accent derives its hover, pressed, wash, `on_accent` and `accent_text`
+shades, and a custom status colour derives its legible ink and wash while
+keeping the picked hue as the line, all with WCAG AA on every surface. Desktop
 saves version 1 JSON to `STREAM_SETTINGS_DIR/settings.json`, else
 `~/.stream/settings.json`; the browser saves the same JSON in `localStorage`
-under `stream.settings`. An older, newer, broken or out-of-range file falls
-back to the defaults with a message in the status bar and in the Settings band.
-Do not add a one-off setting in a pane: add the override to `tokens::Overrides`
-and a control to the band so the tokens stay the source of truth. Keep the
-band to two rows and every setting visible; tighten the spacing around it
-(the hairline uses an S1 space on each side) rather than dropping a control.
-The Settings preview is the compact form of the Workbench specimen so the
-whole screen fits without a scroll at dense 1280x800 and comfortable
-1440x900 at 100 % and 125 % type: Surfaces, six type roles (display, title,
-heading, body, caption, code), States (loading and disabled check), Ink and
-accent, Status, a one-row Spectrum strip, Badges, pills and keys (Done,
-Paused, Failed, Info; Running, Blocked; Ctrl and S keys), Text and code (two
-inputs, error note, two-line VEX editor), Overlays and toasts (Drawer, Dialog,
-Confirm), Buttons, a three-row Property grid and a two-row Table. The full
-specimen (twelve type roles, empty state, gradient editor, prose editor,
-Selection block, three-row table, full overlay rows with path and status
-line) stays on the Workbench screen. Corner
-radius reaches every kit widget too: Stream vendors the pinned kit
-(`vendor/opencodepers-ui`, patched from `6c3377b`) and installs it with the
-Tier 3 control radius and the derived overlay radius (base + 2), so buttons,
-inputs, selects, checkboxes, segmented bars, modals and other kit widgets
-reshape with the slider; radius 0 gives square controls, radius 16 rounds
-them, and key chips stay at 2 px. Font scale reaches everything that carries
-text: the twelve type roles, kit text and icon metrics, the raw font helpers,
-icons, badge and pill geometry, and the chrome bar heights
-(`components.bars`); each metric is clamped against the control height and
-text line so nothing clips at 75 % or 150 %. Limits of the theme layer: no
-CSS export, and no high-contrast mode beyond the light and dark palettes.
-Shots: `docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png`,
-`settings-browser-{dark,light}-{1440x900,1280x800}.png`,
-`settings-comfortable[-browser]-{dark,light}-1440x900.png`,
-`settings-dense125[-browser]-{dark,light}-1280x800.png`,
-`settings-comfortable125[-browser]-{dark,light}-1440x900.png`,
-`settings-radius{0,16}[-browser]-{dark,light}-{1440x900,1280x800}.png` and
-`settings-font{75,150}[-browser]-{dark,light}-{1440x900,1280x800}.png`. Tests: `settings::tests` (JSON
-round trip, ranges, old/broken fallback, atomic file save),
-`tokens::tests` (`default_overrides_equal_the_plain_tokens`,
-`overrides_write_tier_two_and_tier_three_values`,
-`custom_accents_stay_legible_in_both_themes`) and `tests/settings.rs` (the
-rendered pane proves every changed setting reaches the painted shapes, and
-`settings_fits_without_a_scroll_at_dense_1280x800_and_comfortable_1440x900`
-measures the preview content, viewport and every setting and section at the
-four size, density and type combinations).
+under `stream.settings`. Default values are left out of the file (the default
+JSON is still `{"version":1,"theme":"dark","density":"dense"}`) and old files
+load unchanged. An older, newer, broken or out-of-range file falls back to the
+defaults with a message in the status bar and in the Settings status row at
+the top of the right column.
+
+Do not add a one-off setting in a pane, and do not add a label or a control
+without a job: add the override to `tokens::Overrides`, a row to the category
+that owns it, and a real component to the Live preview when the change needs
+to be visible there. Keep all controls on the shared right edge and the
+layout free of scattered decoration. Corner radius reaches every kit widget
+too: Stream vendors the pinned kit (`vendor/opencodepers-ui`, patched from
+`6c3377b`) and installs it with the Tier 3 control radius and the derived
+overlay radius (base + 2), so buttons, inputs, selects, checkboxes, segmented
+bars, modals and other kit widgets reshape with the setting; radius 0 gives
+square controls, radius 16 rounds them, and key chips stay at 2 px. Border
+weight and the button, toggle, tag and panel-header styles reach Stream tokens
+and token-drawn widgets (`ui::action_button`, `ui::switch`, badges, pills and
+the slim header); the kit public API is unchanged. Font scale reaches
+everything that carries text: the twelve type roles, kit text and icon
+metrics, the raw font helpers, icons, badge and pill geometry, and the chrome
+bar heights (`components.bars`); each metric is clamped against the control
+height and text line so nothing clips at 75 % or 150 %. Limits of the theme
+layer: no CSS export, and no high-contrast mode beyond the light and dark
+palettes.
+
+Shots: `docs/shots/visual-system/settings-<state>-<theme>-<WxH>.png` and
+`settings-<state>-browser-<theme>-<WxH>.png` for `state` in `appearance`,
+`colour`, `shape`, `spacing`, `components`, `search`, `collapsed` and
+`font125` (`font125` is saved settings with `font_scale: 1.25`), at
+`1440x900` and `1280x800` in `dark` and `light`. Workbench:
+`workbench-{dark,light}-{1440x900,1280x800}.png` and
+`workbench-browser-{dark,light}-{1440x900,1280x800}.png`. Tests:
+`settings::tests` (JSON round trip, ranges, old/broken fallback, atomic file
+save), `tokens::tests` and `tokens::style_tests` (default overrides equal the
+plain tokens, status derivation legibility, button, tag and header styles,
+border clamp), `workbench::tests` (sidebar switching, collapsing, search
+filtering, the shared control edge, the even gallery grid, the spacing guard)
+and `tests/settings.rs` (`changed_settings_reach_the_rendered_settings_pane_and_survive_a_restart`,
+`settings_frame_stays_fixed_while_the_right_pane_scrolls`).
 
 ## VOP compiled source panel
 
