@@ -145,6 +145,7 @@ pub fn icon_button_sized(
     active: bool,
     tooltip: &str,
 ) -> Response {
+    let t = theme::tokens_for(ui);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -161,7 +162,10 @@ pub fn icon_button_sized(
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(theme::SHAPE_S), fill);
     }
-    let icon_side = (size * 0.68).clamp(12.0, 20.0);
+    // The glyph scales with the font factor and never leaves a 3 px inset.
+    let icon_side = (size * 0.68 * t.font_scale)
+        .round()
+        .clamp(9.0, (size - 6.0).max(9.0));
     paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(icon_side)),
@@ -179,9 +183,11 @@ pub fn icon_button_sized(
         .on_hover_text(tooltip)
 }
 
-/// Height of one shelf tool cell: a 20 px icon above an 11 px caption.
-pub const TOOL_CELL_HEIGHT: f32 = 40.0;
-const TOOL_ICON_SIZE: f32 = 20.0;
+/// Height of one dense shelf tool cell: a 20 px icon above an 11 px caption.
+/// The installed cell and icon sizes are `components.bars.shelf_cell` and
+/// `shelf_icon`, which scale with the font factor.
+#[allow(dead_code)]
+pub const TOOL_CELL_HEIGHT: f32 = crate::tokens::BAR_DENSE.shelf_cell;
 const TOOL_LABEL_SIZE: f32 = 11.0;
 
 /// The caption is painted on one line at 11 px, never smaller. A long name
@@ -231,9 +237,11 @@ pub fn tool_button(
     tooltip: &str,
     max_label_width: f32,
 ) -> Response {
+    let bars = theme::tokens_for(ui).components.bars;
     let galley = tool_caption(ui.painter(), label, max_label_width);
     let width = tool_cell_width(ui, label, max_label_width);
-    let height = TOOL_CELL_HEIGHT;
+    let height = bars.shelf_cell;
+    let icon_side = bars.shelf_icon;
     let sense = if enabled {
         // Click creates the node; the shelf also starts a drag payload so the
         // tool can be dropped on the network at a chosen position.
@@ -267,8 +275,11 @@ pub fn tool_button(
     paint(
         ui.painter(),
         Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.top() + crate::tokens::space::S5),
-            Vec2::splat(TOOL_ICON_SIZE),
+            egui::pos2(
+                rect.center().x,
+                rect.top() + crate::tokens::space::S1 + icon_side * 0.5,
+            ),
+            Vec2::splat(icon_side),
         ),
         icon,
         if active {

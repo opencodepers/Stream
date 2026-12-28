@@ -188,7 +188,38 @@ fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
 fn swatch(ui: &mut Ui, name: &str, color: Color32, width: f32) {
     let t = theme::tokens_for(ui);
     let tb = t.components.toolbar;
-    let shown = type_scale::elide_end(name, 11);
+    let chip_w = 22.0;
+    let text = hex(color);
+    let hex_font = type_scale::font(TypeRole::Micro);
+    let name_font = type_scale::font(TypeRole::Caption);
+    let measure = |text: &str, font: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), t.semantic.ink_secondary)
+            .size()
+            .x
+    };
+    let hex_w = measure(&text, &hex_font);
+    let gaps = tb.gap * 3.0;
+    let full = (width - chip_w - gaps).max(0.0);
+    // Elide the name to the room left beside the hex value, so a larger font
+    // scale shortens the name instead of printing it over the value.
+    let elide = |budget: f32| {
+        let limit = name.chars().count().min(11);
+        for chars in (1..=limit).rev() {
+            let shown = type_scale::elide_end(name, chars);
+            if measure(&shown, &name_font) <= budget {
+                return Some(shown);
+            }
+        }
+        None
+    };
+    let (shown, show_hex) = match elide(full - hex_w) {
+        Some(shown) => (shown, true),
+        None => (
+            elide(full).unwrap_or_else(|| type_scale::elide_end(name, 1)),
+            false,
+        ),
+    };
     ui.allocate_ui_with_layout(
         Vec2::new(width, tb.row),
         Layout::left_to_right(Align::Center),
@@ -201,9 +232,11 @@ fn swatch(ui: &mut Ui, name: &str, color: Color32, width: f32) {
                 )
                 .truncate(),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(type_scale::rich(TypeRole::Micro, hex(color)).color(t.semantic.ink_muted));
-            });
+            if show_hex {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(type_scale::rich(TypeRole::Micro, text).color(t.semantic.ink_muted));
+                });
+            }
         },
     );
 }
@@ -259,15 +292,27 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
                 Vec2::new(ui.available_width(), row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.label(type_scale::rich(role, "Pack my box 0123").color(sem.ink));
+                    let info = format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height);
+                    // The sample truncates to the room left beside the role
+                    // readout, so a large font scale never prints over it.
+                    let info_w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            info.clone(),
+                            type_scale::font(TypeRole::Micro),
+                            sem.ink_muted,
+                        )
+                        .size()
+                        .x;
+                    let gap = t.components.toolbar.gap;
+                    let sample_w = (ui.available_width() - info_w - gap * 2.0).max(0.0);
+                    ui.add_sized(
+                        [sample_w, row_h],
+                        Label::new(type_scale::rich(role, "Pack my box 0123").color(sem.ink))
+                            .truncate(),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            type_scale::rich(
-                                TypeRole::Micro,
-                                format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height),
-                            )
-                            .color(sem.ink_muted),
-                        );
+                        ui.label(type_scale::rich(TypeRole::Micro, info).color(sem.ink_muted));
                     });
                 },
             );
@@ -922,7 +967,6 @@ fn show_view(ui: &mut Ui, view: View) -> bool {
                 ui::separator(ui);
                 ui.add_space(tb.gap);
             }
-
             ScrollArea::vertical()
                 .id_salt(format!("{salt}-scroll"))
                 .auto_shrink([false, false])

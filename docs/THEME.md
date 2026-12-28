@@ -115,7 +115,7 @@ edits every setting live, with Reset to defaults in the header:
 | Control height | `Semantic.scale.control` | Button, input, select, segmented, check, radio, switch, slider and colour swatch heights; kit metrics `control` |
 | Corner radius | Tier 3 radius fields | Base radius for buttons, inputs, selects, steppers, segmented bars, tabs, colour fields, gradients, badges and checkboxes; kit controls read `components.kit.control` (= base) and kit overlays (modals, popup frames, egui windows) read `components.kit.overlay` (= base + 2); flyouts, tooltips and toasts add 2; drawers and dialogs add 4; pills, switches and progress bars stay fully rounded; egui visuals follow |
 | Accent colour | The accent family in Tier 2 | `accent`, `accent_hover`, `accent_pressed`, `accent_wash`, `selection`, `focus_ring`, `accent_text`, `on_accent` |
-| Font scale | The `TypeScale` roles | All twelve roles (sizes snap to 0.5 px, line heights to whole pixels, never less than size + 2 px) and the kit text metrics |
+| Font scale | The `TypeScale` roles | All twelve roles (sizes snap to 0.5 px, line heights to whole pixels, never less than size + 2 px), the kit text and icon metrics, the raw `theme::regular` / `medium` / `semibold` / `mono` sizes, icons (`DensityScale.icon`), badge and pill heights/pad/dot, and the chrome bar heights (`components.bars`: menu, shelf tabs, shelf cell and icon, pane toolbar, status, timeline and its transport row). Each metric clamps against the content it holds (control height, icon, text line) so nothing clips at 75 % or 150 % |
 
 `src/tokens.rs` keeps the defaults: `tokens_with(mode, density, &Overrides)`
 applies an `Overrides` record on top, and `Overrides::default()` gives exactly
@@ -156,8 +156,24 @@ other overlays use the derived overlay token (base + 2), so they are 2 px at
 radius 0 and 18 px at radius 16. Key chips (`ui::kbd`) stay at 2 px
 (`radius::XS`).
 
-Limits: font scale scales text roles and kit text, not fixed-size icons,
-badges or bar heights.
+The chrome bar heights live in Tier 3 as `components.bars` (`BarTokens`):
+the dense base plus the density control delta (menu 34, shelf tabs 26, shelf
+44, pane toolbar 28, status 24, timeline 84, shelf cell 40, shelf icon 20,
+timeline transport row 32 at dense 100 %), scaled by the font factor and
+clamped so each bar holds its tallest content: the kit segmented workspace
+switch in the menu bar, control-height tab and toolbar buttons, a shelf tool
+cell, the caption line in the status bar, and the transport row plus ruler in
+the timeline. At 150 % the bars grow by about 1.5x (menu 51, shelf tabs 39,
+shelf 66, toolbar 42, status 36, timeline 126 at dense); at 75 % they clamp
+to the content floor instead of shrinking under their buttons. Icons clamp
+to `control - 6` (16 px in a 22 px dense control, 22 px in a 28 px comfortable
+control), badges clamp to the micro line + 6 px (18 -> 27 px, 14 px at 75 %)
+and pills likewise (20 -> 30 px, 15 px at 75 %).
+
+Limits: no CSS export, and no high-contrast mode beyond the light and dark
+palettes. Size overrides other than font scale (toolbar gap, pad, row and
+control height) do not multiply with the font factor; the font scale grows
+the bars that hold those controls and clamps so content stays inside.
 
 ### Semantic ramps
 
@@ -252,6 +268,7 @@ Every primitive in the list below has a `*Tokens` group in `Components`:
 | Progress | `progress` | height, track, fill, ink, full radius, gap |
 | Toolbar and workbench spacing | `toolbar` | gap (between controls in a toolbar or button row), pad (equal on all sides), row (list row height) |
 | Kit radius | `kit` | control (buttons, inputs, selects, checkboxes, segmented bars, tabs; the base radius) and overlay (modals, popup frames, egui windows; base + 2) |
+| Chrome bars | `bars` | menu, shelf_tabs, shelf, shelf_cell, shelf_icon, toolbar, status, timeline, timeline_top (density delta plus font scale, clamped against content) |
 
 `ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
 kit's `scope` function changes them along with the kit widgets.

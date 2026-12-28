@@ -245,11 +245,22 @@ saves version 1 JSON to `STREAM_SETTINGS_DIR/settings.json`, else
 under `stream.settings`. An older, newer, broken or out-of-range file falls
 back to the defaults with a message in the status bar and in the Settings band.
 Do not add a one-off setting in a pane: add the override to `tokens::Overrides`
-and a control to the band so the tokens stay the source of truth. Limits: kit
-drawn controls keep the kit's 4 px radius (6 px overlays); font scale scales
-text roles and kit text, not icons or fixed bar heights. Shots:
-`docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png` and
-`settings-browser-{dark,light}-1440x900.png`. Tests: `settings::tests` (JSON
+and a control to the band so the tokens stay the source of truth. Corner
+radius reaches every kit widget too: Stream vendors the pinned kit
+(`vendor/opencodepers-ui`, patched from `6c3377b`) and installs it with the
+Tier 3 control radius and the derived overlay radius (base + 2), so buttons,
+inputs, selects, checkboxes, segmented bars, modals and other kit widgets
+reshape with the slider; radius 0 gives square controls, radius 16 rounds
+them, and key chips stay at 2 px. Font scale reaches everything that carries
+text: the twelve type roles, kit text and icon metrics, the raw font helpers,
+icons, badge and pill geometry, and the chrome bar heights
+(`components.bars`); each metric is clamped against the control height and
+text line so nothing clips at 75 % or 150 %. Limits of the theme layer: no
+CSS export, and no high-contrast mode beyond the light and dark palettes.
+Shots: `docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png`,
+`settings-browser-{dark,light}-{1440x900,1280x800}.png`,
+`settings-radius{0,16}[-browser]-{dark,light}-{1440x900,1280x800}.png` and
+`settings-font{75,150}[-browser]-{dark,light}-{1440x900,1280x800}.png`. Tests: `settings::tests` (JSON
 round trip, ranges, old/broken fallback, atomic file save),
 `tokens::tests` (`default_overrides_equal_the_plain_tokens`,
 `overrides_write_tier_two_and_tier_three_values`,

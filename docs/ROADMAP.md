@@ -450,6 +450,7 @@ The original roadmap's early foundation milestones remain historical completed w
 - [x] **Primitives wired through panels:** inputs, selects, comboboxes, checkboxes, radios, switches, sliders, steppers, colour controls, segmented controls, tabs, tables, property grids, split panes, drawers, badges, pills, tooltips, toasts and dialogs.
 - [x] **Workbench, audit and docs:** live Workbench specimen, theme/density switches, audit findings and fixes, design-system guide, README updates and desktop/browser screenshots (src/workbench.rs, docs/AUDIT.md, docs/DESIGN_SYSTEM.md).
 - [x] **Settings screen:** theme, density, font scale, accent, spacing and sizing controls; versioned persistence on desktop and browser; reset and fallback behavior; tests that verify settings affect rendered shapes.
+- [x] **Font scale everywhere:** icons, kit icon metrics, raw font helpers, badges, pills and the fixed chrome bar heights scale with the font factor and clamp against their content; `tests/font_scale.rs` checks a badge, an icon button, a pill and each bar at 75 %, 100 %, 125 % and 150 %; desktop and browser shots at 75 % and 150 %.
 - [x] **Kit radius tokens:** the vendored kit reads the Tier 3 control radius and the derived overlay radius (base + 2) from its theme, so buttons, inputs, selects, checkboxes, segmented bars, tabs, menus and modals reshape with Settings; radius 0 is square and radius 16 is round; key chips stay 2 px (vendor/opencodepers-ui, tests/kit_radius.rs).
 
 ## Existing HDA and extensibility work — preserve and deepen

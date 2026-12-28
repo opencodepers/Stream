@@ -1625,8 +1625,9 @@ impl PaneViewer<'_> {
             .rect_filled(body, CornerRadius::same(0), theme::bg_surface());
         ui.allocate_rect(body, Sense::hover());
 
+        let toolbar_height = theme::tokens_for(ui).components.bars.toolbar;
         let toolbar_rect =
-            egui::Rect::from_min_size(body.min, Vec2::new(body.width(), theme::TOOLBAR_HEIGHT));
+            egui::Rect::from_min_size(body.min, Vec2::new(body.width(), toolbar_height));
         ui.painter()
             .rect_filled(toolbar_rect, CornerRadius::same(0), theme::bg_surface());
         ui.painter().hline(
@@ -10860,7 +10861,8 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
     let t = theme::tokens_for(ui);
     let tb = t.components.toolbar;
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, theme::TOOLBAR_HEIGHT), Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(width, t.components.bars.toolbar), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
     ui.painter().hline(
@@ -10870,7 +10872,7 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
     );
     // The toolbar keeps the pane pad on both sides and centres the density
     // control height vertically.
-    let inset_y = ((theme::TOOLBAR_HEIGHT - t.semantic.scale.control) * 0.5).max(0.0);
+    let inset_y = ((t.components.bars.toolbar - t.semantic.scale.control) * 0.5).max(0.0);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(tb.pad, inset_y)))

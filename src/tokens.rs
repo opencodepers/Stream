@@ -1232,6 +1232,44 @@ pub struct ToolbarTokens {
     pub row: f32,
 }
 
+/// Fixed workstation chrome bar heights, derived from the density control
+/// height and the font scale. `shelf_cell` and `shelf_icon` size the shelf
+/// tool cells; `timeline_top` is the transport row above the ruler.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarTokens {
+    /// Top menu bar.
+    pub menu: f32,
+    /// Shelf tab strip and dock tab bar.
+    pub shelf_tabs: f32,
+    /// Shelf tools row.
+    pub shelf: f32,
+    /// Pane toolbar row.
+    pub toolbar: f32,
+    /// Status bar.
+    pub status: f32,
+    /// Global timeline bar.
+    pub timeline: f32,
+    /// One shelf tool cell (icon above caption).
+    pub shelf_cell: f32,
+    /// Shelf tool icon square.
+    pub shelf_icon: f32,
+    /// Timeline transport row above the ruler.
+    pub timeline_top: f32,
+}
+
+/// Dense chrome bar heights before any override or font scale.
+pub const BAR_DENSE: BarTokens = BarTokens {
+    menu: 24.0,
+    shelf_tabs: 26.0,
+    shelf: 44.0,
+    toolbar: 28.0,
+    status: 24.0,
+    timeline: 84.0,
+    shelf_cell: 40.0,
+    shelf_icon: 20.0,
+    timeline_top: 32.0,
+};
+
 /// Tier 3: one token group per primitive. Every field comes from [`Semantic`]
 /// and its density scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1260,6 +1298,7 @@ pub struct Components {
     pub gradient: GradientTokens,
     pub progress: ProgressTokens,
     pub toolbar: ToolbarTokens,
+    pub bars: BarTokens,
     pub kit: KitTokens,
 }
 
@@ -1633,6 +1672,23 @@ pub fn components(sem: &Semantic) -> Components {
         row: s.row,
     };
 
+    let extra = (control - DENSE.control).max(0.0);
+    let segmented_h = control + 2.0 * (pad * 0.6).round();
+    let bars = BarTokens {
+        // The menu bar holds the kit segmented workspace switch and icon
+        // buttons; the tab strip and toolbar keep a small inset around the
+        // control-height buttons; the shelf holds one tool cell.
+        menu: (BAR_DENSE.menu + extra).max(segmented_h + 2.0),
+        shelf_tabs: (BAR_DENSE.shelf_tabs + extra).max(control + 4.0),
+        shelf: (BAR_DENSE.shelf + extra).max(BAR_DENSE.shelf_cell + extra + 4.0),
+        toolbar: BAR_DENSE.toolbar + extra,
+        status: BAR_DENSE.status + extra,
+        timeline: BAR_DENSE.timeline,
+        shelf_cell: BAR_DENSE.shelf_cell + extra,
+        shelf_icon: BAR_DENSE.shelf_icon,
+        timeline_top: BAR_DENSE.timeline_top,
+    };
+
     let kit = KitTokens {
         control: radius,
         overlay: radius::MD,
@@ -1663,6 +1719,7 @@ pub fn components(sem: &Semantic) -> Components {
         gradient,
         progress,
         toolbar,
+        bars,
         kit,
     }
 }
@@ -1673,6 +1730,8 @@ pub struct Tokens {
     pub semantic: Semantic,
     pub components: Components,
     pub type_scale: TypeScale,
+    /// Active font-scale factor (1.0 by default, clamped 0.75 to 1.5).
+    pub font_scale: f32,
 }
 
 /// Resolve all three tiers for `mode` and `density`.
@@ -1742,16 +1801,66 @@ pub fn tokens_with(mode: Mode, density: Density, overrides: &Overrides) -> Token
         apply_radius(&mut components, base.min(16));
     }
     let mut type_scale = type_scale(density);
-    if let Some(scale) = overrides.font_scale
-        && (scale - 1.0).abs() > 0.001
-    {
-        scale_type(&mut type_scale, scale.clamp(0.75, 1.5));
+    let font_scale = overrides
+        .font_scale
+        .map(|scale| scale.clamp(0.75, 1.5))
+        .unwrap_or(1.0);
+    if (font_scale - 1.0).abs() > 0.001 {
+        scale_type(&mut type_scale, font_scale);
+        scale_metrics(&mut semantic, &mut components, &type_scale, font_scale);
     }
     Tokens {
         semantic,
         components,
         type_scale,
+        font_scale,
     }
+}
+
+/// Scale the non-text metrics with the font factor: icons, badges, pills and
+/// the chrome bar heights. Every value is clamped against the content it must
+/// hold (control height, icon, lines) so nothing clips at 75 % or 150 %.
+fn scale_metrics(
+    semantic: &mut Semantic,
+    components: &mut Components,
+    type_scale: &TypeScale,
+    factor: f32,
+) {
+    let round = |v: f32| (v * factor).round();
+    let control = semantic.scale.control;
+    semantic.scale.icon = (semantic.scale.icon * factor)
+        .round()
+        .clamp(8.0, (control - 6.0).max(8.0));
+    let icon = semantic.scale.icon;
+    let micro = &type_scale.micro;
+    let cap = &type_scale.caption;
+
+    let badge = &mut components.badge;
+    badge.height = round(badge.height).max(micro.size + 6.0).min(40.0);
+    badge.pad_x = round(badge.pad_x).max(3.0);
+    badge.gap = round(badge.gap).max(2.0);
+    badge.dot = round(badge.dot).max(4.0);
+
+    let pill = &mut components.pill;
+    pill.height = round(pill.height).max(micro.size + 6.0).min(44.0);
+    pill.pad_x = round(pill.pad_x).max(4.0);
+    pill.gap = round(pill.gap).max(2.0);
+    pill.dot = round(pill.dot).max(4.0);
+
+    let base = components.bars;
+    let bars = &mut components.bars;
+    let segmented = control + 2.0 * (semantic.scale.pad_x * 0.6).round();
+    bars.menu = round(base.menu).max(segmented + 2.0);
+    bars.shelf_tabs = round(base.shelf_tabs).max(control + 4.0);
+    bars.shelf_icon = round(base.shelf_icon).clamp(10.0, 40.0);
+    let cell_floor = space::S1 * 2.0 + bars.shelf_icon + (cap.line_height - 1.0);
+    bars.shelf_cell = round(base.shelf_cell).max(cell_floor).min(96.0);
+    bars.shelf = round(base.shelf).max(bars.shelf_cell + space::S1 * 2.0);
+    bars.toolbar = round(base.toolbar).max(control + 6.0);
+    bars.status = round(base.status).max(control.max(cap.line_height).max(icon + 4.0) + 2.0);
+    bars.timeline_top = round(base.timeline_top).max(control + 4.0);
+    let ruler_floor = (micro.line_height + 12.0).max(24.0);
+    bars.timeline = round(base.timeline).max(bars.timeline_top + 5.0 + ruler_floor);
 }
 
 /// Rebuild the accent family around a custom fill. Hover and pressed shade the

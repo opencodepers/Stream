@@ -206,17 +206,15 @@ struct Reading {
 }
 
 fn read(frame: &Frame) -> Reading {
-    let pad = tokens::tokens_with(
+    let tokens_now = tokens::tokens_with(
         match settings::current().theme {
             ThemeChoice::Light => Mode::Light,
             _ => Mode::Dark,
         },
         settings::current().density,
         &settings::current().overrides(),
-    )
-    .components
-    .toolbar
-    .pad;
+    );
+    let pad = tokens_now.components.toolbar.pad;
 
     let title = frame.find("Settings");
     near(title.left(), pad, "title left uses the toolbar pad");
@@ -257,11 +255,13 @@ fn read(frame: &Frame) -> Reading {
         })
         .expect("Apply button body");
     let done = frame.find("Done");
-    // The Done badge paints one rect (fill + stroke) on the badge row.
+    // The Done badge paints one rect (fill + stroke) on the badge row; its
+    // height follows the badge token, which scales with the font scale.
+    let badge_h = tokens_now.components.badge.height;
     let badge = frame
         .rects
         .iter()
-        .filter(|r| (r.rect.height() - 18.0).abs() <= 1.0)
+        .filter(|r| (r.rect.height() - badge_h).abs() <= 1.0)
         .filter(|r| r.rect.contains(done.center()))
         .min_by(|a, b| {
             (a.rect.width() * a.rect.height()).total_cmp(&(b.rect.width() * b.rect.height()))
@@ -270,14 +270,6 @@ fn read(frame: &Frame) -> Reading {
 
     // Semantic accent chip: the 22 x 16 chip in the swatch grid whose fill is
     // the accent fill of the active tokens; the hex readout sits beside it.
-    let tokens_now = tokens::tokens_with(
-        match settings::current().theme {
-            ThemeChoice::Light => Mode::Light,
-            _ => Mode::Dark,
-        },
-        settings::current().density,
-        &settings::current().overrides(),
-    );
     let accent = tokens_now.semantic.accent;
     let accent_chip = grid.iter().any(|r| {
         frame

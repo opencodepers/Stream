@@ -109,11 +109,14 @@ pub fn tokens_for(ui: &egui::Ui) -> tokens::Tokens {
         KitMode::Dark => Mode::Dark,
         KitMode::Light => Mode::Light,
     };
-    tokens::tokens_with(
-        mode,
-        stream_density(theme.density),
-        &crate::settings::overrides(),
-    )
+    // `apply_with_overrides` stores the overrides it installed on the context;
+    // a context painted with explicit tokens keeps them even when the saved
+    // settings differ (tests and shots).
+    let overrides = ui
+        .ctx()
+        .data(|data| data.get_temp::<tokens::Overrides>(egui::Id::new("stream.theme-overrides")))
+        .unwrap_or_else(crate::settings::overrides);
+    tokens::tokens_with(mode, stream_density(theme.density), &overrides)
 }
 
 /// The kit palette built from Stream's Tier 2 semantic roles.
@@ -177,6 +180,9 @@ fn kit_theme_from(
     theme.metrics.pad = scale.pad_x;
     theme.metrics.gap = scale.gap;
     theme.metrics.panel_pad = scale.panel_pad;
+    // Icons follow the font scale (clamped inside the control height) so kit
+    // icon buttons, list rows, steppers and banners match Stream's own icons.
+    theme.metrics.icon = scale.icon;
     theme.metrics.font *= font_scale;
     theme.metrics.font_small *= font_scale;
     let kit = resolved.components.kit;
@@ -337,13 +343,21 @@ pub const PARAMS_WIDTH: f32 = 300.0;
 /// Width of the docs detail pane (DOP, COP, VOP, ...) in the dock.
 pub const DETAIL_WIDTH: f32 = 380.0;
 
-/// Rows of workstation chrome.
-pub const MENU_HEIGHT: f32 = 24.0;
-pub const SHELF_TABS_HEIGHT: f32 = 26.0;
-pub const SHELF_HEIGHT: f32 = 44.0;
-pub const TOOLBAR_HEIGHT: f32 = 28.0;
-pub const STATUS_HEIGHT: f32 = 24.0;
-pub const TIMELINE_HEIGHT: f32 = 84.0;
+/// Rows of workstation chrome at dense density, before the font scale. The
+/// installed heights are `components.bars` (density delta plus font scale,
+/// clamped against content).
+#[allow(dead_code)]
+pub const MENU_HEIGHT: f32 = tokens::BAR_DENSE.menu;
+#[allow(dead_code)]
+pub const SHELF_TABS_HEIGHT: f32 = tokens::BAR_DENSE.shelf_tabs;
+#[allow(dead_code)]
+pub const SHELF_HEIGHT: f32 = tokens::BAR_DENSE.shelf;
+#[allow(dead_code)]
+pub const TOOLBAR_HEIGHT: f32 = tokens::BAR_DENSE.toolbar;
+#[allow(dead_code)]
+pub const STATUS_HEIGHT: f32 = tokens::BAR_DENSE.status;
+#[allow(dead_code)]
+pub const TIMELINE_HEIGHT: f32 = tokens::BAR_DENSE.timeline;
 
 /// Dense and comfortable control heights from the token scale.
 pub const ROW_DENSE: f32 = tokens::DENSE.control;
@@ -365,19 +379,34 @@ fn family(family: TypeFamily) -> FontFamily {
     FontFamily::Name(type_scale::family_name(family).into())
 }
 
+/// Font scale installed by the last `apply_with_overrides` call, as f32 bits.
+/// The raw `regular`/`medium`/`semibold`/`mono` helpers read it so text that
+/// does not use a type role (menu labels, shelf tabs, tool captions, canvas
+/// code) follows the same font-scale setting as the roles.
+static RAW_FONT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+fn raw_size(size: f32) -> f32 {
+    let factor = f32::from_bits(RAW_FONT.load(Ordering::Relaxed)).clamp(0.75, 1.5);
+    if (factor - 1.0).abs() < 0.001 {
+        size
+    } else {
+        ((size * factor) * 2.0).round() / 2.0
+    }
+}
+
 /// Source Sans 3 Regular at a caller-chosen size (scaled scene text, icons).
 pub fn regular(size: f32) -> FontId {
-    FontId::new(size, family(TypeFamily::Sans))
+    FontId::new(raw_size(size), family(TypeFamily::Sans))
 }
 
 /// Source Sans 3 Medium at a caller-chosen size.
 pub fn medium(size: f32) -> FontId {
-    FontId::new(size, family(TypeFamily::SansMedium))
+    FontId::new(raw_size(size), family(TypeFamily::SansMedium))
 }
 
 /// Source Sans 3 Semibold at a caller-chosen size.
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, family(TypeFamily::SansSemibold))
+    FontId::new(raw_size(size), family(TypeFamily::SansSemibold))
 }
 
 /// Stream bundles Regular, Medium and Semibold Source Sans 3 faces; bold maps
@@ -389,7 +418,7 @@ pub fn bold(size: f32) -> FontId {
 /// Code and path face: JetBrains Mono at a caller-chosen size. For numbers
 /// use `data()`; for prose use `regular()`.
 pub fn mono(size: f32) -> FontId {
-    FontId::new(size, family(TypeFamily::Mono))
+    FontId::new(raw_size(size), family(TypeFamily::Mono))
 }
 
 /// Role font from the type scale at the active density.
@@ -501,6 +530,10 @@ pub fn apply_with_overrides(
 ) {
     let resolved = tokens::tokens_with(mode, density, overrides);
     let theme = kit_theme_from(mode, density, &resolved, overrides);
+    RAW_FONT.store(resolved.font_scale.to_bits(), Ordering::Relaxed);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("stream.theme-overrides"), *overrides);
+    });
     opencodepers_ui::install(ctx, &theme);
     // The kit installs its own faces once; install Stream's bundled Source
     // Sans 3, tabular Inter and JetBrains Mono after it so they take over.
@@ -784,9 +817,12 @@ pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::
         );
     }
 
+    let glyph = (size * 0.6 * t.font_scale)
+        .round()
+        .clamp(8.0, (size - 6.0).max(8.0));
     crate::icons::paint(
         &painter,
-        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.6)),
+        Rect::from_center_size(rect.center(), Vec2::splat(glyph)),
         icon.icon(),
         if filled {
             c.primary.ink

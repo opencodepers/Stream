@@ -2173,7 +2173,10 @@ impl App {
         // bar: clamp it to the area below the menu bar so File, Edit and
         // Render stay readable and clickable while it is open.
         .constrain_to(egui::Rect::from_min_max(
-            egui::pos2(ctx.content_rect().left(), theme::MENU_HEIGHT),
+            egui::pos2(
+                ctx.content_rect().left(),
+                theme::tokens().components.bars.menu,
+            ),
             ctx.content_rect().max,
         ))
         .frame(
@@ -2788,7 +2791,7 @@ impl App {
         let inner = rect.shrink2(Vec2::new(tb.pad, 0.0));
         let top = egui::Rect::from_min_max(
             inner.min,
-            egui::pos2(inner.right(), inner.top() + tokens::space::S9),
+            egui::pos2(inner.right(), inner.top() + t.components.bars.timeline_top),
         );
         let ruler_area = egui::Rect::from_min_max(
             egui::pos2(inner.left(), top.bottom()),
@@ -2855,7 +2858,7 @@ impl App {
                         ui.close();
                     }
                 });
-                vertical_rule(ui, tokens::space::S6);
+                vertical_rule(ui, (tokens::space::S6 * t.font_scale).round());
                 timeline_label(ui, "In");
                 if frame_field(ui, &mut timeline.start, 46.0) {
                     timeline.clamp();
@@ -4069,6 +4072,7 @@ fn tab_divider(ui: &mut egui::Ui) {
 fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) {
     let t = theme::tokens_for(ui);
     let scale = t.semantic.scale;
+    let width = (width * t.font_scale).round();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scale.control), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
@@ -4149,7 +4153,7 @@ fn timeline_ruler(
         egui::StrokeKind::Inside,
     );
     let plot = rect.shrink2(Vec2::new(14.0, 0.0));
-    let rail_y = rect.top() + 24.0;
+    let rail_y = rect.top() + (rect.height() * 0.5).clamp(14.0, 48.0);
     painter.hline(plot.x_range(), rail_y, Stroke::new(1.0, theme::bg_hover()));
 
     let span = (timeline.end - timeline.start).max(1.0);
@@ -4213,10 +4217,11 @@ fn timeline_ruler(
 
     let label = format!("{:.0}", timeline.frame);
     let galley = painter.layout_no_wrap(label, theme::readout(), theme::on_accent());
+    let lift = (rect.height() * 0.22).clamp(8.0, 20.0);
     let bubble = egui::Rect::from_center_size(
         egui::pos2(
             head_x.clamp(rect.left() + 24.0, rect.right() - 24.0),
-            rect.top() + 10.0,
+            rect.top() + lift,
         ),
         galley.size() + Vec2::new(14.0, 6.0),
     );
@@ -4243,6 +4248,9 @@ fn number_field(
     decimals: usize,
 ) -> bool {
     let mut shown = f64::from(*value);
+    let t = theme::tokens_for(ui);
+    // The field grows with the font so its digits stay inside the box.
+    let width = (width * t.font_scale).round();
     let response = ui.add(
         NumberInput::new(&mut shown)
             .range(f64::from(min)..=f64::from(max))
@@ -4274,7 +4282,9 @@ fn vertical_rule(ui: &mut egui::Ui, height: f32) {
 }
 
 fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) -> bool {
-    let control = theme::tokens_for(ui).semantic.scale.control;
+    let t = theme::tokens_for(ui);
+    let control = t.semantic.scale.control;
+    let width = (width * t.font_scale).round();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, control), Sense::click());
     let mut changed = false;
     if response.clicked() {
@@ -4322,6 +4332,7 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
 fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool {
     let t = theme::tokens_for(ui);
     let scale = t.semantic.scale;
+    let width = (width * t.font_scale).round();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scale.control), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
@@ -4621,11 +4632,10 @@ fn set_dock_widths(dock: &mut DockState<Pane>, total: f32) {
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let t = theme::tokens();
     let tb = t.components.toolbar;
-    let extra = (t.semantic.scale.control - tokens::DENSE.control).max(0.0);
     let mut dock = egui_dock::Style::from_egui(style);
     dock.dock_area_padding = None;
     dock.tab_bar.bg_fill = theme::bg_raised();
-    dock.tab_bar.height = theme::SHELF_TABS_HEIGHT + extra;
+    dock.tab_bar.height = t.components.bars.shelf_tabs;
     dock.tab_bar.hline_color = theme::border_subtle();
     dock.tab_bar.corner_radius = CornerRadius::same(0);
     dock.tab_bar.inner_margin = Margin::symmetric(tb.pad.round() as i8, 0);
@@ -7688,17 +7698,18 @@ impl App {
         mutated |= self.dropped_files(&ctx);
 
         let mut action = None;
-        // Fixed-height bars grow by the density's control delta (0 dense,
-        // 6 comfortable) and share the pane pad on both sides, so the kit
-        // controls sit inside them with the same inset on every edge.
+        // Bar heights come from `components.bars`: the dense base plus the
+        // density control delta and the font scale, clamped against content.
+        // Each bar shares the pane pad on both sides, so the kit controls sit
+        // inside them with the same inset on every edge.
         let t = theme::tokens_for(ui);
         let tb = t.components.toolbar;
+        let bars = t.components.bars;
         let pad_x = tb.pad.round() as i8;
-        let extra = (t.semantic.scale.control - tokens::DENSE.control).max(0.0);
         let bar_pad_y = tokens::stroke::HAIRLINE.round() as i8;
         let tab_pad_y = tokens::space::S1.round() as i8;
         egui::Panel::top("menu-bar")
-            .exact_size(theme::MENU_HEIGHT + extra)
+            .exact_size(bars.menu)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
@@ -7712,7 +7723,7 @@ impl App {
         }
 
         egui::Panel::top("shelf-tabs")
-            .exact_size(theme::SHELF_TABS_HEIGHT + extra)
+            .exact_size(bars.shelf_tabs)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_raised())
@@ -7723,7 +7734,7 @@ impl App {
             });
 
         egui::Panel::top("shelf-tools")
-            .exact_size(theme::SHELF_HEIGHT + extra)
+            .exact_size(bars.shelf)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
@@ -7734,7 +7745,7 @@ impl App {
             });
 
         egui::Panel::bottom("key-controls")
-            .exact_size(theme::STATUS_HEIGHT + extra)
+            .exact_size(bars.status)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
@@ -7746,7 +7757,7 @@ impl App {
 
         let mut key_all = false;
         egui::Panel::bottom("global-timeline")
-            .exact_size(theme::TIMELINE_HEIGHT)
+            .exact_size(bars.timeline)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
