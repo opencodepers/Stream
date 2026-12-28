@@ -7,9 +7,14 @@
 //! (drawer, flyout, dialog, confirm, toasts) and the empty, loading and status
 //! states. The header switches theme and density; `--density comfortable`
 //! starts the shot on the comfortable step.
+//!
+//! Spacing reads the Tier 3 `toolbar` token: one gap between items in every
+//! toolbar and button row, one pad on all sides of the pane, and one list row
+//! height that matches the table rows.
 
 use egui::{
-    Align, Color32, CornerRadius, Label, Layout, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, Label, Layout, Margin, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use opencodepers_ui::Button;
 
@@ -98,15 +103,36 @@ impl Default for WorkbenchState {
 }
 
 fn state_id() -> egui::Id {
-    egui::Id::new(("stream-workbench", "state"))
+    egui::Id::new((("stream-workbench"), "state"))
+}
+
+/// The spacing tokens for the pane's active density.
+fn spacing(ui: &Ui) -> tokens::ToolbarTokens {
+    theme::tokens_for(ui).components.toolbar
+}
+
+/// One control row: every item keeps the same toolbar gap token.
+fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let gap = spacing(ui).gap;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        ui.horizontal_wrapped(add);
+    });
+}
+
+/// Section header: the overline role, with one extra gap token above it so
+/// every group of controls sits with the same padding on both sides.
+fn section(ui: &mut Ui, title: &str, first: bool) {
+    let t = theme::tokens_for(ui);
+    let gap = t.components.toolbar.gap;
+    if !first {
+        ui.add_space(gap);
+    }
+    ui.label(type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted));
 }
 
 fn hex(color: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
-}
-
-fn section(ui: &mut Ui, title: &str) {
-    theme::overline(ui, title);
 }
 
 fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
@@ -122,16 +148,19 @@ fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
     response.on_hover_text(format!("{name}  {}", hex(color)))
 }
 
-/// One labelled swatch: colour chip, token name, and the resolved hex.
+/// One labelled swatch: colour chip, token name, and the resolved hex. The
+/// row uses the shared list row token so the swatch grid and the typography
+/// list stack on the same pitch as the table rows.
 fn swatch(ui: &mut Ui, name: &str, color: Color32, width: f32) {
     let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
     let shown = type_scale::elide_end(name, 11);
     ui.allocate_ui_with_layout(
-        Vec2::new(width, 18.0),
+        Vec2::new(width, tb.row),
         Layout::left_to_right(Align::Center),
         |ui| {
+            ui.spacing_mut().item_spacing.x = tb.gap;
             chip(ui, name, color);
-            ui.add_space(1.0);
             ui.add(
                 Label::new(
                     type_scale::rich(TypeRole::Caption, shown).color(t.semantic.ink_secondary),
@@ -146,23 +175,28 @@ fn swatch(ui: &mut Ui, name: &str, color: Color32, width: f32) {
 }
 
 fn swatch_grid(ui: &mut Ui, items: &[(&str, Color32)]) {
-    let width = ((ui.available_width() - 8.0) / 2.0).floor();
-    ui.spacing_mut().item_spacing.y = 1.0;
-    for pair in items.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (name, color) in pair {
-                swatch(ui, name, *color, width);
-            }
-        });
-    }
+    let tb = spacing(ui);
+    let width = ((ui.available_width() - tb.gap) / 2.0).floor();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(tb.gap, tokens::space::S0);
+        for pair in items.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tb.gap;
+                for (name, color) in pair {
+                    swatch(ui, name, *color, width);
+                }
+            });
+        }
+    });
 }
 
 fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
-    let sem = theme::tokens_for(ui).semantic;
-    section(ui, "Surfaces");
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+    let sem = t.semantic;
+    section(ui, "Surfaces", true);
+    row(ui, |ui| {
         for (name, color) in [
             ("canvas", sem.canvas),
             ("sunken", sem.sunken),
@@ -177,27 +211,33 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
         }
     });
 
-    section(ui, "Typography");
-    let t = theme::tokens_for(ui);
-    ui.spacing_mut().item_spacing.y = 1.0;
-    for role in TypeRole::ALL {
-        let rt = t.type_scale.role(role);
-        ui.horizontal(|ui| {
-            ui.label(type_scale::rich(role, "Pack my box 0123").color(t.semantic.ink));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    type_scale::rich(
-                        TypeRole::Micro,
-                        format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height),
-                    )
-                    .color(t.semantic.ink_muted),
-                );
-            });
-        });
-    }
-    ui.spacing_mut().item_spacing.y = 3.0;
+    section(ui, "Typography", false);
+    // A list: rows stack edge to edge like table rows on the shared row token.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = tokens::space::S0;
+        for role in TypeRole::ALL {
+            let rt = t.type_scale.role(role);
+            let row_h = rt.line_height.max(tb.row);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(type_scale::rich(role, "Pack my box 0123").color(sem.ink));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            type_scale::rich(
+                                TypeRole::Micro,
+                                format!("{}  {:.1}/{:.0}", role.name(), rt.size, rt.line_height),
+                            )
+                            .color(sem.ink_muted),
+                        );
+                    });
+                },
+            );
+        }
+    });
 
-    section(ui, "States");
+    section(ui, "States", false);
     let action = ui::empty_state(
         ui,
         "No operator selected",
@@ -207,7 +247,7 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
     if action {
         state.toasts.info("Empty state", "Action button clicked.");
     }
-    ui.horizontal(|ui| {
+    row(ui, |ui| {
         ui::loading_state(ui, "Cooking");
         ui.add_enabled_ui(false, |ui| {
             ui::check(ui, &mut state.disabled_check, "Disabled check");
@@ -216,8 +256,10 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
 }
 
 fn column_colour(ui: &mut Ui, state: &mut WorkbenchState) {
-    let sem = theme::tokens_for(ui).semantic;
-    section(ui, "Ink and accent");
+    let t = theme::tokens_for(ui);
+    let sem = t.semantic;
+    ui.spacing_mut().item_spacing = Vec2::splat(t.components.toolbar.gap);
+    section(ui, "Ink and accent", true);
     swatch_grid(
         ui,
         &[
@@ -232,7 +274,7 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState) {
         ],
     );
 
-    section(ui, "Status");
+    section(ui, "Status", false);
     swatch_grid(
         ui,
         &[
@@ -245,24 +287,28 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState) {
         ],
     );
 
-    section(ui, "Spectrum");
+    section(ui, "Spectrum", false);
     let spectrum: Vec<(&str, Color32)> = sem.spectrum.iter().map(|s| (s.name, s.ink)).collect();
     swatch_grid(ui, &spectrum);
 
-    section(ui, "Gradient");
-    ui::gradient_editor(ui, "wb-gradient", &mut state.gradient);
+    section(ui, "Gradient", false);
+    ui.scope(|ui| {
+        ui::gradient_editor(ui, "wb-gradient", &mut state.gradient);
+    });
 }
 
 fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
-    section(ui, "Badges, pills and keys");
-    ui.horizontal_wrapped(|ui| {
+    let tb = spacing(ui);
+    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+    section(ui, "Badges, pills and keys", true);
+    row(ui, |ui| {
         ui::badge(ui, ui::Tone::Success, "Done");
         ui::badge(ui, ui::Tone::Warning, "Paused");
         ui::badge(ui, ui::Tone::Danger, "Failed");
         ui::badge(ui, ui::Tone::Info, "Info");
         ui::badge(ui, ui::Tone::Accent, "Active");
     });
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         ui::pill(ui, ui::Tone::Success, "Running", true);
         ui::pill(ui, ui::Tone::Warning, "Queued", true);
         ui::pill(ui, ui::Tone::Danger, "Blocked", true);
@@ -271,9 +317,9 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
         ui::kbd(ui, "S");
     });
 
-    section(ui, "Text and code");
-    let half = ((ui.available_width() - 6.0) / 2.0).floor();
-    ui.horizontal(|ui| {
+    section(ui, "Text and code", false);
+    let half = ((ui.available_width() - tb.gap) / 2.0).floor();
+    row(ui, |ui| {
         ui::text_input_sized(ui, &mut state.text, "Node name", half, false);
         ui::text_input_sized(ui, &mut state.bad_text, "Frame range", half, true);
     });
@@ -281,7 +327,7 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
     ui::code_editor(ui, &mut state.code, 2, "VEX");
     ui::prose_editor(ui, &mut state.prose, 2, "Note");
 
-    section(ui, "Selection");
+    section(ui, "Selection", false);
     ui::property_grid(ui, |ui| {
         ui::property_row(ui, "Type", |ui| {
             ui::select(
@@ -317,8 +363,10 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
 }
 
 fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
-    section(ui, "Buttons");
-    ui.horizontal_wrapped(|ui| {
+    let tb = spacing(ui);
+    ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+    section(ui, "Buttons", true);
+    row(ui, |ui| {
         if ui.add(Button::primary("Apply")).clicked() {
             state.toasts.success("Apply", "Primary action fired.");
         }
@@ -331,7 +379,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.add_enabled(false, Button::subtle("Disabled"));
     });
 
-    section(ui, "Property grid");
+    section(ui, "Property grid", false);
     ui::property_grid(ui, |ui| {
         ui::property_row(ui, "Name", |ui| {
             ui::text_input(ui, &mut state.prop_name, "Node name");
@@ -359,7 +407,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
         ui::property_note(ui, "Rows stack when the pane is narrow.", false);
     });
 
-    section(ui, "Table");
+    section(ui, "Table", false);
     let columns = [
         ui::Column::new("Node", 120.0),
         ui::Column::new("Type", 84.0),
@@ -388,8 +436,8 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
             .info("Table", "Row activated with the keyboard.");
     }
 
-    section(ui, "Overlays and toasts");
-    ui.horizontal_wrapped(|ui| {
+    section(ui, "Overlays and toasts", false);
+    row(ui, |ui| {
         if ui.add(Button::new("Drawer")).clicked() {
             state.drawer_open = true;
         }
@@ -405,7 +453,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
             state.confirm_open = true;
         }
     });
-    ui.horizontal_wrapped(|ui| {
+    row(ui, |ui| {
         if ui.add(Button::subtle("Info")).clicked() {
             state.toasts.info("Info", "Cook finished in 0.42 s.");
         }
@@ -438,58 +486,83 @@ pub fn show(ui: &mut Ui) {
         .unwrap_or_default();
 
     let t = theme::tokens_for(ui);
-    ui.horizontal(|ui| {
-        ui.label(type_scale::rich(TypeRole::Heading, "Workbench").color(t.semantic.ink));
-        ui.add_space(4.0);
-        ui.label(
-            type_scale::rich(TypeRole::Body, "Live specimen of the primitive layer")
-                .color(t.semantic.ink_muted),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let theme_label = if theme::dark() { "Dark" } else { "Light" };
-            if ui
-                .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
-                .on_hover_text("Toggle light and dark")
-                .clicked()
-            {
-                theme::toggle();
-                theme::apply(ui.ctx());
-            }
-            let mut density = if theme::density() == tokens::Density::Comfortable {
-                1
-            } else {
-                0
-            };
-            if ui::segmented(ui, &mut density, &["Dense", "Comfortable"]) {
-                theme::set_density(if density == 1 {
-                    tokens::Density::Comfortable
-                } else {
-                    tokens::Density::Dense
-                });
-                theme::apply(ui.ctx());
-            }
-            ui.label(
-                type_scale::rich(
-                    TypeRole::Micro,
-                    format!("{:.0} px controls", t.semantic.scale.control),
-                )
-                .color(t.semantic.ink_muted),
-            );
-        });
-    });
-    ui::separator(ui);
-    ui.add_space(4.0);
-
-    ScrollArea::vertical()
-        .id_salt("wb-scroll")
-        .auto_shrink([false, false])
+    let tb = t.components.toolbar;
+    let dark = theme::dark_for(ui);
+    let density = theme::density_for(ui);
+    // Equal padding on all four sides of the pane: the header, the four
+    // columns and every list share the same inset from the pane edge.
+    egui::Frame::new()
+        .inner_margin(Margin::same(tb.pad.round() as i8))
         .show(ui, |ui| {
-            ui.columns(4, |cols| {
-                column_type(&mut cols[0], &mut state);
-                column_colour(&mut cols[1], &mut state);
-                column_controls(&mut cols[2], &mut state);
-                column_data(&mut cols[3], &mut state);
-            });
+            ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
+            // One row height for the whole header: the segmented bar is the
+            // tallest control, so the title, buttons and readout all centre
+            // on the same line.
+            let header_h = theme::segmented_height(t.semantic.scale);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), header_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = tb.gap;
+                    ui.label(
+                        type_scale::rich(TypeRole::Heading, "Workbench").color(t.semantic.ink),
+                    );
+                    ui.add_space(tb.gap);
+                    ui.label(
+                        type_scale::rich(TypeRole::Body, "Live specimen of the primitive layer")
+                            .color(t.semantic.ink_muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let theme_label = if dark { "Dark" } else { "Light" };
+                        if ui
+                            .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
+                            .on_hover_text("Toggle light and dark")
+                            .clicked()
+                        {
+                            theme::toggle();
+                            theme::apply(ui.ctx());
+                        }
+                        let mut selected = if density == tokens::Density::Comfortable {
+                            1
+                        } else {
+                            0
+                        };
+                        if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
+                            theme::set_density(if selected == 1 {
+                                tokens::Density::Comfortable
+                            } else {
+                                tokens::Density::Dense
+                            });
+                            theme::apply(ui.ctx());
+                        }
+                        ui.label(
+                            type_scale::rich(
+                                TypeRole::Micro,
+                                format!("{:.0} px controls", t.semantic.scale.control),
+                            )
+                            .color(t.semantic.ink_muted),
+                        );
+                    });
+                },
+            );
+            ui.add_space(tb.gap);
+            ui::separator(ui);
+            ui.add_space(tb.gap);
+
+            ScrollArea::vertical()
+                .id_salt("wb-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Column gutters use the same token as section gaps so the
+                    // four panes read as one even grid.
+                    ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
+                    ui.columns(4, |cols| {
+                        column_type(&mut cols[0], &mut state);
+                        column_colour(&mut cols[1], &mut state);
+                        column_controls(&mut cols[2], &mut state);
+                        column_data(&mut cols[3], &mut state);
+                    });
+                });
         });
 
     // Overlay hosts, drawn above the columns.
@@ -582,4 +655,304 @@ pub fn show(ui: &mut Ui) {
     state.toasts.show(&ctx, dt);
 
     ctx.data_mut(|data| data.insert_temp(id, state));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokens::{Density, Mode, TypeRole};
+
+    /// True when the code line holds a number literal (identifiers such as
+    /// `S0` do not count).
+    fn has_number_literal(code: &str) -> bool {
+        let bytes = code.as_bytes();
+        (0..bytes.len()).any(|i| {
+            bytes[i].is_ascii_digit()
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        })
+    }
+
+    /// Guard: the workbench reads every gap, pad and row height from tokens.
+    /// A one-off `add_space(4.0)` or `item_spacing.x = 3.0` fails here.
+    #[test]
+    fn workbench_spacing_has_no_one_off_numbers() {
+        let source = include_str!("workbench.rs");
+        let mut defects = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let touches_spacing = code.contains("add_space(")
+                || code.contains("item_spacing")
+                || code.contains("Margin::same(")
+                || code.contains("Margin::symmetric(");
+            if touches_spacing && has_number_literal(code) {
+                defects.push(format!("src/workbench.rs:{}: {}", index + 1, code.trim()));
+            }
+        }
+        assert!(
+            defects.is_empty(),
+            "workbench spacing must use tokens, not one-off numbers:\n{}",
+            defects.join("\n")
+        );
+    }
+
+    fn render(mode: Mode, density: Density) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        theme::apply_for(&ctx, mode, density);
+        ctx.set_pixels_per_point(1.0);
+        let mut initial = WorkbenchState::default();
+        initial.toasts.clear();
+        ctx.data_mut(|data| data.insert_temp(state_id(), initial));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 1200.0),
+            )),
+            time: Some(0.25),
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| show(ui));
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        shapes
+    }
+
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn find<'a>(labels: &'a [(String, egui::Rect)], label: &str) -> &'a egui::Rect {
+        labels
+            .iter()
+            .find(|(text, _)| text == label)
+            .map(|(_, rect)| rect)
+            .unwrap_or_else(|| panic!("the workbench did not draw {label:?}"))
+    }
+
+    fn assert_near(actual: f32, expected: f32, what: &str) {
+        assert!(
+            (actual - expected).abs() <= 1.0,
+            "{what}: expected {expected:.1}, got {actual:.1}"
+        );
+    }
+
+    /// The rendered pane: equal pad on every side, the four columns on one
+    /// pitch, one gap token between chips and buttons, one centre line for the
+    /// header controls, and one row pitch for the typography and swatch lists.
+    #[test]
+    fn workbench_padding_gaps_and_lists_are_even_in_every_theme_and_density() {
+        const WIDTH: f32 = 1440.0;
+        for mode in [Mode::Dark, Mode::Light] {
+            for density in Density::ALL {
+                let tag = format!("{mode:?} {density:?}");
+                let t = tokens::tokens(mode, density);
+                let tb = t.components.toolbar;
+                let scale = density.scale();
+                let shapes = render(mode, density);
+                let labels = texts(&shapes);
+                let rects: Vec<egui::Rect> = shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) => Some(rect.rect),
+                        _ => None,
+                    })
+                    .collect();
+
+                // Equal padding on all sides: the title and first column start
+                // at the pad token; the theme button ends at the right pad.
+                let title = find(&labels, "Workbench");
+                assert_near(title.left(), tb.pad, &format!("{tag}: title left"));
+                let theme_label = if mode == Mode::Dark {
+                    "Theme: Dark"
+                } else {
+                    "Theme: Light"
+                };
+                let theme_button = find(&labels, theme_label);
+                assert_near(
+                    theme_button.right() + scale.pad_x,
+                    WIDTH - tb.pad,
+                    &format!("{tag}: theme button right"),
+                );
+
+                // Header controls share one centre line (segmented bar,
+                // button and the control-size readout).
+                let centres = [
+                    find(&labels, "Dense").center().y,
+                    find(&labels, "Comfortable").center().y,
+                    theme_button.center().y,
+                    find(&labels, &format!("{:.0} px controls", scale.control))
+                        .center()
+                        .y,
+                ];
+                let top = centres.iter().copied().fold(f32::INFINITY, f32::min);
+                let bottom = centres.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    bottom - top <= 1.0,
+                    "{tag}: header controls are not on one centre line ({centres:?})"
+                );
+
+                // The four columns start on one top line and one pitch, with
+                // the same gutter token, and the last column ends at the pad.
+                let titles = [
+                    "SURFACES",
+                    "INK AND ACCENT",
+                    "BADGES, PILLS AND KEYS",
+                    "BUTTONS",
+                ];
+                let xs: Vec<f32> = titles
+                    .iter()
+                    .map(|name| find(&labels, name).left())
+                    .collect();
+                let ys: Vec<f32> = titles
+                    .iter()
+                    .map(|name| find(&labels, name).top())
+                    .collect();
+                assert_near(xs[0], tb.pad, &format!("{tag}: first column left"));
+                let pitch = xs[1] - xs[0];
+                assert_near(xs[2] - xs[1], pitch, &format!("{tag}: column 3 pitch"));
+                assert_near(xs[3] - xs[2], pitch, &format!("{tag}: column 4 pitch"));
+                for y in &ys[1..] {
+                    assert_near(*y, ys[0], &format!("{tag}: column header top"));
+                }
+                let column_width = pitch - tb.gap * 2.0;
+                assert_near(
+                    xs[3] + column_width,
+                    WIDTH - tb.pad,
+                    &format!("{tag}: last column right"),
+                );
+
+                // The surface chips: eight chips, the same gap token between
+                // each pair, starting at the pane pad.
+                let surfaces_bottom = find(&labels, "SURFACES").bottom();
+                let typography_top = find(&labels, "TYPOGRAPHY").top();
+                let mut chips: Vec<egui::Rect> = rects
+                    .iter()
+                    .copied()
+                    .filter(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 16.0).abs() < 0.01)
+                    .filter(|r| {
+                        r.left() < xs[1]
+                            && r.top() >= surfaces_bottom - 1.0
+                            && r.bottom() <= typography_top + 1.0
+                    })
+                    .collect();
+                chips.sort_by(|a, b| {
+                    a.left()
+                        .total_cmp(&b.left())
+                        .then(a.top().total_cmp(&b.top()))
+                });
+                // Each chip paints a fill and a stroke around the same rect.
+                chips.dedup_by(|a, b| {
+                    (a.left() - b.left()).abs() < 0.5 && (a.top() - b.top()).abs() < 0.5
+                });
+                assert_eq!(chips.len(), 8, "{tag}: surface chip count");
+                assert_near(chips[0].left(), tb.pad, &format!("{tag}: first chip left"));
+                for pair in chips.windows(2) {
+                    assert_near(
+                        pair[1].left() - pair[0].right(),
+                        tb.gap,
+                        &format!("{tag}: surface chip gap"),
+                    );
+                }
+
+                // The first swatch grid (Ink and accent): four rows on the
+                // shared list row token.
+                let mut rows: Vec<f32> = rects
+                    .iter()
+                    .filter(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 16.0).abs() < 0.01)
+                    .filter(|r| r.left() >= xs[1] - 1.0 && r.left() < xs[2] - 1.0)
+                    .map(|r| r.top())
+                    .collect();
+                rows.sort_by(f32::total_cmp);
+                rows.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+                assert!(rows.len() >= 4, "{tag}: swatch rows {}", rows.len());
+                for pair in rows[..4].windows(2) {
+                    assert_near(
+                        pair[1] - pair[0],
+                        tb.row,
+                        &format!("{tag}: swatch row pitch"),
+                    );
+                }
+
+                // The typography list: every row is centred in a list row
+                // that is at least as tall as its role line box.
+                let mut type_rows: Vec<egui::Rect> = labels
+                    .iter()
+                    // The overline role uppercases its sample text.
+                    .filter(|(text, _)| text == "Pack my box 0123" || text == "PACK MY BOX 0123")
+                    .map(|(_, rect)| *rect)
+                    .collect();
+                type_rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                assert_eq!(type_rows.len(), TypeRole::ALL.len(), "{tag}: type rows");
+                let row_heights: Vec<f32> = TypeRole::ALL
+                    .iter()
+                    .map(|role| t.type_scale.role(*role).line_height.max(tb.row))
+                    .collect();
+                for (i, pair) in type_rows.windows(2).enumerate() {
+                    let expected = (row_heights[i] + row_heights[i + 1]) * 0.5;
+                    assert_near(
+                        pair[1].center().y - pair[0].center().y,
+                        expected,
+                        &format!("{tag}: typography row pitch"),
+                    );
+                }
+
+                // Every button row: the gap between button bodies is the
+                // toolbar gap token (each kit button pads its label by pad_x).
+                for anchor in ["Apply", "Drawer", "Success"] {
+                    let row_y = find(&labels, anchor).center().y;
+                    let mut buttons: Vec<egui::Rect> = labels
+                        .iter()
+                        // Only the fourth column holds these button rows.
+                        .filter(|(_, rect)| rect.left() >= xs[3] - 1.0)
+                        .filter(|(_, rect)| (rect.center().y - row_y).abs() <= 1.0)
+                        .filter(|(text, _)| {
+                            matches!(
+                                text.as_str(),
+                                "Apply"
+                                    | "Reset"
+                                    | "Delete"
+                                    | "Disabled"
+                                    | "Drawer"
+                                    | "Flyout"
+                                    | "Dialog"
+                                    | "Confirm"
+                                    | "Info"
+                                    | "Success"
+                                    | "Warning"
+                                    | "Danger"
+                            )
+                        })
+                        .map(|(_, rect)| *rect)
+                        .collect();
+                    buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                    assert!(
+                        buttons.len() >= 4,
+                        "{tag}: button row {anchor:?} has {} labels",
+                        buttons.len()
+                    );
+                    for pair in buttons.windows(2) {
+                        let gap = (pair[1].left() - scale.pad_x) - (pair[0].right() + scale.pad_x);
+                        assert_near(gap, tb.gap, &format!("{tag}: {anchor} row button gap"));
+                    }
+                }
+                // The first button row starts at the fourth column's edge.
+                assert_near(
+                    find(&labels, "Apply").left(),
+                    xs[3] + scale.pad_x,
+                    &format!("{tag}: Apply text left"),
+                );
+            }
+        }
+    }
 }

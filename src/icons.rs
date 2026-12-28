@@ -131,9 +131,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
-/// Square icon button, 22 px by default.
+/// Square icon button at the density control height (22 px dense, 28 px
+/// comfortable), so it lines up with buttons, fields and the segmented bar.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool, tooltip: &str) -> Response {
-    icon_button_sized(ui, icon, 22.0, active, tooltip)
+    let size = theme::tokens_for(ui).semantic.scale.control;
+    icon_button_sized(ui, icon, size, active, tooltip)
 }
 
 pub fn icon_button_sized(
@@ -214,7 +216,9 @@ fn tool_caption(
 /// Width of one shelf tool cell, so the row can fit whole tools only.
 pub fn tool_cell_width(ui: &egui::Ui, label: &str, max_label_width: f32) -> f32 {
     let galley = tool_caption(ui.painter(), label, max_label_width);
-    (galley.size().x + 12.0).clamp(36.0, 150.0).ceil()
+    (galley.size().x + crate::tokens::space::S5)
+        .clamp(36.0, 150.0)
+        .ceil()
 }
 
 /// Shelf tool cell: Lucide mark above a single-line label.
@@ -263,7 +267,7 @@ pub fn tool_button(
     paint(
         ui.painter(),
         Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.top() + 12.0),
+            egui::pos2(rect.center().x, rect.top() + crate::tokens::space::S5),
             Vec2::splat(TOOL_ICON_SIZE),
         ),
         icon,
@@ -280,7 +284,7 @@ pub fn tool_button(
     ui.painter().galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,
-            rect.bottom() - 2.0 - galley.size().y,
+            rect.bottom() - crate::tokens::space::S1 - galley.size().y,
         ),
         galley,
         if active {

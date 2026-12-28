@@ -81,6 +81,25 @@ pub fn tokens() -> tokens::Tokens {
     tokens::tokens(mode(), density())
 }
 
+/// Height of the kit segmented bar at a density: the kit pads its control
+/// height by 0.6 of the horizontal pad on the top and the bottom.
+pub fn segmented_height(scale: tokens::DensityScale) -> f32 {
+    scale.control + 2.0 * (scale.pad_x * 0.6).round()
+}
+
+/// True when the mode installed on the spot's egui context is dark. A kit
+/// theme scope can differ from the process-wide switch.
+pub fn dark_for(ui: &egui::Ui) -> bool {
+    let theme = <egui::Context as opencodepers_ui::ThemeExt>::theme(ui.ctx());
+    matches!(theme.mode, KitMode::Dark)
+}
+
+/// The density installed on the spot's egui context.
+pub fn density_for(ui: &egui::Ui) -> Density {
+    let theme = <egui::Context as opencodepers_ui::ThemeExt>::theme(ui.ctx());
+    stream_density(theme.density)
+}
+
 /// Tokens for the mode and density installed on the spot's egui context. A
 /// density scope from the kit changes both for our primitives as well.
 pub fn tokens_for(ui: &egui::Ui) -> tokens::Tokens {
@@ -428,13 +447,20 @@ pub fn elevation3() -> Shadow {
 /// Installs the kit theme with Stream's palette and fonts, then applies the
 /// editor-only style geometry the kit does not own.
 pub fn apply(ctx: &egui::Context) {
-    let theme = kit_theme();
+    apply_for(ctx, mode(), density());
+}
+
+/// Installs the Stream theme for an explicit mode and density, without
+/// touching the process-wide switch. Offscreen tests and shots use it to
+/// render every combination side by side.
+pub fn apply_for(ctx: &egui::Context, mode: Mode, density: Density) {
+    let theme = kit_theme_for(mode, density);
     opencodepers_ui::install(ctx, &theme);
     // The kit installs its own faces once; install Stream's bundled Source
     // Sans 3, tabular Inter and JetBrains Mono after it so they take over.
     type_scale::install(ctx);
     let semantic = theme.palette;
-    let elevated = tokens().semantic;
+    let elevated = tokens::tokens(mode, density).semantic;
     // Raw egui text (labels, tooltips, popups, plots) follows the role scale.
     ctx.all_styles_mut(|style| {
         style
@@ -454,8 +480,8 @@ pub fn apply(ctx: &egui::Context) {
             .insert(TextStyle::Monospace, role(TypeRole::Code));
         style.spacing.combo_width = 130.0;
         style.spacing.slider_width = 120.0;
-        style.spacing.indent = 12.0;
-        style.spacing.menu_margin = Margin::same(4);
+        style.spacing.indent = tokens::space::S5;
+        style.spacing.menu_margin = Margin::same(tokens::space::S2.round() as i8);
         // Keep egui's own visuals on the same semantic roles as the kit so no
         // popup, tooltip or menu falls back to an unstyled default.
         let visuals = &mut style.visuals;
@@ -593,7 +619,7 @@ pub fn menu_surface<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) 
         .fill(f.fill)
         .stroke(Stroke::new(tokens::stroke::HAIRLINE, f.border))
         .corner_radius(CornerRadius::same(f.radius))
-        .inner_margin(Margin::same(4))
+        .inner_margin(Margin::same(tokens::space::S2.round() as i8))
         .shadow(f.shadow)
         .show(ui, add)
         .inner

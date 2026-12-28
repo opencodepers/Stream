@@ -90,6 +90,13 @@ at commit `6c3377b`): Stream's dense step installs the kit's Compact metrics
 and its comfortable step the kit's Comfortable metrics. A test checks every
 shared metric so the two products cannot drift apart.
 
+`components.toolbar` maps the shared spacing values for the workspace chrome
+and the workbench: `gap` is the gap between controls (4 / 6), `pad` is the
+equal padding on all sides of a pane, header or control group (7 / 10), and
+`row` is the list row height (24 / 30), the same height the table uses.
+`theme::apply_for(ctx, mode, density)` installs one mode and density for
+offscreen renders and tests.
+
 ### Semantic ramps
 
 Each hue is one ramp with a tuned dark trio and light trio (`ink`, `wash`,
@@ -181,6 +188,7 @@ Every primitive in the list below has a `*Tokens` group in `Components`:
 | Colour editor | `color` | swatch size, radius, checker colours, popup width, track height, hex width, gap, label ink, stop border |
 | Gradient editor | `gradient` | bar height, stop size, radius, stop/track borders, add ink, 2–8 stops |
 | Progress | `progress` | height, track, fill, ink, full radius, gap |
+| Toolbar and workbench spacing | `toolbar` | gap (between controls in a toolbar or button row), pad (equal on all sides), row (list row height) |
 
 `ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
 kit's `scope` function changes them along with the kit widgets.
@@ -355,7 +363,10 @@ editor keyboard editing.
 
 The workbench specimen (`src/workbench.rs`: Windows → Workbench, the
 `workbench` shot, or `?pane=workbench` in the browser) shows every primitive
-and state in light and dark at both density steps. Its audit is in
+and state in light and dark at both density steps. Its spacing reads
+`components.toolbar`: one gap in every toolbar and button row, one pad on all
+sides of the pane and its control groups, and the table row height for the
+type and swatch lists. Its audit is in
 `docs/AUDIT.md`; the working guide is `docs/DESIGN_SYSTEM.md`. Shots:
 `docs/shots/visual-system/workbench-{dark,light}-{1440x900,1280x800}.png`,
 `workbench-comfortable-{dark,light}-1440x900.png` and

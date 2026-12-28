@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Workbench spacing polish
+
+- **Toolbar token:** `Components.toolbar` (`ToolbarTokens`) is a new Tier 3 spacing group: `gap` (4 px dense, 6 px comfortable), `pad` (7 / 10) and `row` (24 / 30), filled from the density scale. `theme::apply_for(ctx, mode, density)` installs one mode and density without the process switch; `theme::dark_for`, `theme::density_for` and `theme::segmented_height` support it.
+- **Workbench pane:** the pane keeps `Margin::same(pad)` on all four sides; the header title, subtitle, control-size readout, density switch and theme button share one centre line; the four columns use one gap token and a two-gap gutter; button, badge, pill, key, input and overlay rows use the same gap; the twelve type rows and the swatch grid stack on the shared `row` height, matching table rows; chips, inputs, gradient, drawer, dialog, confirm, colour fields and toasts read spacing tokens.
+- **Workspace chrome:** the top bar, shelf tabs, shelf tools, timeline, status bar, pane toolbars and dock tab bar use the same `gap` and `pad`, density-scaled icon buttons, tab heights and rows, and fixed bars grow by the comfortable delta (+6 px) so 28 px controls fit; shelf tab and tool cell padding and icon centres read spacing tokens.
+- **Docs and shots:** README, `docs/THEME.md`, `docs/DESIGN_SYSTEM.md` and `docs/AUDIT.md` (defect 8; defects 5 and 6 reworded) updated. Re-rendered `workbench-{dark,light}-{1440x900,1280x800}.png`, `workbench-comfortable-{dark,light}-1440x900.png` and the browser workbench shots.
+- **Tests:** `tokens::tests::toolbar_spacing_matches_the_density_and_the_theme_does_not_change_it`, `workbench::tests::workbench_spacing_has_no_one_off_numbers` (a guard against numeric literals in workbench spacing) and `workbench::tests::workbench_padding_gaps_and_lists_are_even_in_every_theme_and_density` (renders the pane at 1440 px in dark and light, dense and comfortable and checks pane pad, column pitch, chip and button gaps, header centre line and list row pitch).
+
 ### Houdini add-ons 5: docs, screenshots and trial asset
 
 - **Docs:** new `docs/ADDONS.md` gives the scope, a section-by-section table of what is read and what is not, the CLI and MCP commands, the store layout, operator definitions and parameter templates, the Add-ons pane, network menu, add-on nodes, scene files, the browser build, every Python section (what runs, what is reported not run, the HOM calls added), the trial asset's parameters, the third-party assets checked, the limits, the test coverage and a suggested reply line for issue #45. `README.md` gains a "Houdini add-ons" section with the commands, the trial asset and the screenshots; the limits sentence now names the Python sections that run and the reports for the handlers that do not.

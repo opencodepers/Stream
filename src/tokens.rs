@@ -1208,6 +1208,17 @@ pub struct ProgressTokens {
     pub gap: f32,
 }
 
+/// Spacing shared by the workspace chrome and the workbench screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarTokens {
+    /// Gap between icon buttons and controls in a toolbar or button row.
+    pub gap: f32,
+    /// Equal padding on all sides of a pane, its header and a control group.
+    pub pad: f32,
+    /// Height of one list row; the table row uses the same density height.
+    pub row: f32,
+}
+
 /// Tier 3: one token group per primitive. Every field comes from [`Semantic`]
 /// and its density scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1235,6 +1246,7 @@ pub struct Components {
     pub color: ColorTokens,
     pub gradient: GradientTokens,
     pub progress: ProgressTokens,
+    pub toolbar: ToolbarTokens,
 }
 
 /// Resolve every Tier 3 component token from Tier 2 and the density scale.
@@ -1601,6 +1613,12 @@ pub fn components(sem: &Semantic) -> Components {
         gap: space::S3,
     };
 
+    let toolbar = ToolbarTokens {
+        gap: s.gap,
+        pad: s.panel_pad,
+        row: s.row,
+    };
+
     Components {
         button,
         input,
@@ -1625,6 +1643,7 @@ pub fn components(sem: &Semantic) -> Components {
         color,
         gradient,
         progress,
+        toolbar,
     }
 }
 
@@ -2283,12 +2302,42 @@ mod tests {
             assert_eq!(c.badge.success, s.success);
             assert_eq!(c.table.row_selected, s.selection);
             assert_eq!(c.color.checker_light, NEUTRAL[11]);
+            assert_eq!(c.toolbar.gap, scale.gap);
+            assert_eq!(c.toolbar.pad, scale.panel_pad);
+            assert_eq!(c.toolbar.row, scale.row);
         }
         let dense = tokens(Mode::Dark, Density::Dense);
         let comfy = tokens(Mode::Dark, Density::Comfortable);
         assert!(dense.components.table.row < comfy.components.table.row);
         assert!(dense.components.tabs.height < comfy.components.tabs.height);
         assert_eq!(dense.components.drawer.width, comfy.components.drawer.width);
+    }
+
+    /// The workbench screen and the workspace chrome keep one gap token for
+    /// every toolbar and button row, equal padding on all sides of a pane and
+    /// one list row height that matches the table rows.
+    #[test]
+    fn toolbar_spacing_matches_the_density_and_the_theme_does_not_change_it() {
+        for density in Density::ALL {
+            let dark = tokens(Mode::Dark, density).components.toolbar;
+            let light = tokens(Mode::Light, density).components.toolbar;
+            let scale = density.scale();
+            assert_eq!(dark, light, "spacing never differs by theme");
+            assert_eq!(dark.gap, scale.gap);
+            assert_eq!(dark.pad, scale.panel_pad);
+            assert_eq!(dark.row, scale.row);
+            assert!(
+                space::SCALE.contains(&dark.gap),
+                "the toolbar gap is a spacing token"
+            );
+            // The pad is large enough to hold the gap on both sides.
+            assert!(dark.pad >= dark.gap);
+        }
+        let dense = tokens(Mode::Dark, Density::Dense).components.toolbar;
+        let comfortable = tokens(Mode::Dark, Density::Comfortable).components.toolbar;
+        assert!(dense.gap < comfortable.gap);
+        assert!(dense.pad < comfortable.pad);
+        assert!(dense.row < comfortable.row);
     }
 
     /// The guard: widget modules must not hard-code colours. Only this token

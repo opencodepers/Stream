@@ -129,7 +129,10 @@ context menus, icon buttons) keep their behaviour and read the Stream palette.
 ## Layout patterns
 
 - **Panel header:** `Heading` title on the left, `Body` muted subtitle, dense
-  controls on the right; then `ui::separator`.
+  controls on the right; then `ui::separator`. The pane keeps
+  `components.toolbar.pad` on all four sides, and the title, subtitle and
+  right-hand controls share one centre line (the segmented bar sets the row
+  height through `theme::segmented_height`).
 - **Property form:** `ui::property_grid` with `ui::property_row` per setting.
   Rows stack the label above the control when the pane is narrower than
   `label_col + control_min` (92 + 140 px at dense).
@@ -138,7 +141,9 @@ context menus, icon buttons) keep their behaviour and read the Stream palette.
   scrolls inside a fixed `max_height`.
 - **Toolbar:** `ui::pill` for state, `ui::badge` for chunk or item state,
   `Button::primary` for the one main action, `Button::subtle` for the rest,
-  `Button::destructive` only for delete or cancel that loses work.
+  `Button::destructive` only for delete or cancel that loses work. Every
+  toolbar and button row uses `components.toolbar.gap` between items; no
+  one-off gaps.
 - **Empty, loading, error:** show `ui::empty_state` when there is nothing to
   list; `ui::loading_state` while work runs; `ui::property_note(.., true)` under
   the failing field. A failed action pushes a Danger toast.
@@ -211,4 +216,8 @@ badges, pills and key chips, single-line, error, code and prose editors, the
 select, number, stepper, slider, check, switch, radio, segmented and disabled
 states, the property grid, the table, the gradient editor, the drawer, flyout,
 dialog, confirm dialog and toast triggers, the colour field, and the empty,
-loading and status states. Its audit is in `docs/AUDIT.md`.
+loading and status states. Its spacing comes from `components.toolbar`: `gap`
+between items in every toolbar and button row, `pad` on all sides of the pane
+and its control groups, and `row` for the type and swatch lists so they match
+the table rows; a guard test refuses numeric spacing literals in
+`src/workbench.rs`. Its audit is in `docs/AUDIT.md`.

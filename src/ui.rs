@@ -164,7 +164,10 @@ pub fn kbd(ui: &mut Ui, text: &str) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, sem.ink_secondary);
-    let size = Vec2::new(galley.size().x + 8.0, galley.size().y + 3.0);
+    let size = Vec2::new(
+        galley.size().x + tokens::space::S2 * 2.0,
+        galley.size().y + tokens::space::S2,
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter().rect(
@@ -175,7 +178,10 @@ pub fn kbd(ui: &mut Ui, text: &str) -> Response {
             StrokeKind::Inside,
         );
         ui.painter().galley(
-            Pos2::new(rect.left() + 4.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(
+                rect.left() + tokens::space::S2,
+                rect.center().y - galley.size().y * 0.5,
+            ),
             galley,
             sem.ink_secondary,
         );
@@ -187,7 +193,10 @@ pub fn kbd(ui: &mut Ui, text: &str) -> Response {
 pub fn separator(ui: &mut Ui) -> Response {
     let color = theme::tokens_for(ui).semantic.border_subtle;
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 9.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, tokens::space::S4 + tokens::stroke::HAIRLINE),
+        Sense::hover(),
+    );
     let y = type_scale::snap_baseline(rect.center().y, ui.ctx().pixels_per_point());
     ui.painter().rect_filled(
         Rect::from_min_max(
@@ -203,12 +212,18 @@ pub fn separator(ui: &mut Ui) -> Response {
 /// Vertical hairline separator.
 pub fn separator_vertical(ui: &mut Ui, height: f32) {
     let color = theme::tokens_for(ui).semantic.border_subtle;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(7.0, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(tokens::space::S3 + tokens::stroke::HAIRLINE, height),
+        Sense::hover(),
+    );
     let x = type_scale::snap_baseline(rect.center().x, ui.ctx().pixels_per_point());
     ui.painter().rect_filled(
         Rect::from_min_max(
-            Pos2::new(x, rect.top() + 2.0),
-            Pos2::new(x + tokens::stroke::HAIRLINE, rect.bottom() - 2.0),
+            Pos2::new(x, rect.top() + tokens::space::S1),
+            Pos2::new(
+                x + tokens::stroke::HAIRLINE,
+                rect.bottom() - tokens::space::S1,
+            ),
         ),
         CornerRadius::same(0),
         color,
@@ -250,7 +265,10 @@ pub fn code_editor(ui: &mut Ui, value: &mut String, rows: usize, hint: &str) -> 
         .fill(inp.fill)
         .stroke(Stroke::new(tokens::stroke::HAIRLINE, inp.border))
         .corner_radius(CornerRadius::same(inp.radius))
-        .inner_margin(Margin::symmetric(inp.pad_x.round() as i8, 4));
+        .inner_margin(Margin::symmetric(
+            inp.pad_x.round() as i8,
+            tokens::space::S2.round() as i8,
+        ));
     let inner = frame
         .show(ui, |ui| {
             ui.add(
@@ -286,7 +304,10 @@ pub fn prose_editor(ui: &mut Ui, value: &mut String, rows: usize, hint: &str) ->
         .fill(inp.fill)
         .stroke(Stroke::new(tokens::stroke::HAIRLINE, inp.border))
         .corner_radius(CornerRadius::same(inp.radius))
-        .inner_margin(Margin::symmetric(inp.pad_x.round() as i8, 4));
+        .inner_margin(Margin::symmetric(
+            inp.pad_x.round() as i8,
+            tokens::space::S2.round() as i8,
+        ));
     let inner = frame
         .show(ui, |ui| {
             ui.add(
@@ -569,7 +590,7 @@ pub fn property_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R)
     let stacked = ui.available_width() < p.label_col + p.control_min;
     if stacked {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = tokens::space::S1;
             ui.add(
                 egui::Label::new(type_scale::rich(Role::Label, label).color(p.label_ink))
                     .truncate(),
@@ -1034,9 +1055,9 @@ pub fn drawer<R>(
                             }
                         });
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(tokens::space::S2);
                     separator(ui);
-                    ui.add_space(4.0);
+                    ui.add_space(tokens::space::S2);
                     let body_h = (screen.height() - dr.header_height - dr.pad * 2.0).max(80.0);
                     let inner = Scroll::vertical()
                         .id_salt((id_salt, "body"))
@@ -1231,7 +1252,7 @@ pub fn confirm_dialog(
                 )
                 .wrap(),
             );
-            ui.add_space(4.0);
+            ui.add_space(tokens::space::S2);
             choice = dialog_buttons(ui, confirm_label, danger, "Cancel");
         });
     if choice == DialogChoice::None && out.should_close {
@@ -1425,11 +1446,14 @@ impl Toasts {
                             let mut close = false;
                             ui.horizontal(|ui| {
                                 ui.painter().circle_filled(
-                                    Pos2::new(ui.cursor().left() + 4.0, ui.cursor().top() + 8.0),
+                                    Pos2::new(
+                                        ui.cursor().left() + tokens::space::S2,
+                                        ui.cursor().top() + tokens::space::S4,
+                                    ),
                                     tt.gap * 0.75,
                                     status.ink,
                                 );
-                                ui.add_space(tt.gap + 5.0);
+                                ui.add_space(tt.gap + tokens::space::S2 + tokens::stroke::HAIRLINE);
                                 ui.add(
                                     egui::Label::new(
                                         type_scale::rich(Role::Label, &item.title)
@@ -1456,7 +1480,7 @@ impl Toasts {
                                 );
                             }
                             if let Some(action) = &item.action {
-                                ui.add_space(2.0);
+                                ui.add_space(tokens::space::S1);
                                 if ui.add(ocp::Button::subtle(action)).clicked() {
                                     events.action = Some(item.id);
                                 }
@@ -1629,7 +1653,7 @@ fn colour_controls(ui: &mut Ui, id_salt: &str, rgb: &mut [f32; 3]) -> bool {
     }
     // Full Spectrum presets: one full row of twelve in a wide column, or two
     // full rows of six in the narrow popup, so no swatch is ever orphaned.
-    let gap = 4.0;
+    let gap = tokens::space::S2;
     let inner = ui.available_width();
     let per_row = if inner >= 300.0 { 12 } else { 6 };
     let preset_size = ((inner - gap * (per_row - 1) as f32) / per_row as f32)
@@ -1733,9 +1757,9 @@ pub fn color_field(ui: &mut Ui, id_salt: &str, rgb: &mut [f32; 3]) -> bool {
                 ))
                 .corner_radius(CornerRadius::same(tokens::radius::MD))
                 .shadow(t.semantic.elevations.flyout)
-                .inner_margin(Margin::same(8))
+                .inner_margin(Margin::same(tokens::space::S4.round() as i8))
                 .show(ui, |ui| {
-                    ui.set_width(popup_w - 16.0);
+                    ui.set_width(popup_w - tokens::space::S4 * 2.0);
                     if colour_controls(ui, id_salt, rgb) {
                         changed = true;
                     }
@@ -1909,11 +1933,14 @@ pub fn gradient_editor(ui: &mut Ui, id_salt: &str, gradient: &mut Gradient) -> b
         .unwrap_or(0)
         .min(gradient.stops.len().saturating_sub(1));
     let width = ui.available_width().max(120.0);
-    let bar_w = (width - g.stop_size - 4.0).max(60.0);
-    let total_h = g.bar_height + g.stop_size + 4.0;
+    let bar_w = (width - g.stop_size - tokens::space::S2).max(60.0);
+    let total_h = g.bar_height + g.stop_size + tokens::space::S2;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::hover());
     let bar = Rect::from_min_size(
-        Pos2::new(rect.left() + g.stop_size * 0.5 + 2.0, rect.top() + 2.0),
+        Pos2::new(
+            rect.left() + g.stop_size * 0.5 + tokens::space::S1,
+            rect.top() + tokens::space::S1,
+        ),
         Vec2::new(bar_w, g.bar_height),
     );
     // Preview mesh.
@@ -1979,7 +2006,7 @@ pub fn gradient_editor(ui: &mut Ui, id_salt: &str, gradient: &mut Gradient) -> b
         .enumerate()
         .map(|(i, stop)| {
             let cx = bar.left() + stop.position * bar.width();
-            let y = bar.bottom() + 2.0;
+            let y = bar.bottom() + tokens::space::S1;
             (
                 i,
                 Rect::from_min_size(
@@ -1993,7 +2020,11 @@ pub fn gradient_editor(ui: &mut Ui, id_salt: &str, gradient: &mut Gradient) -> b
     for (i, hr) in &handle_rects {
         let stop = gradient.stops[*i];
         let id = key(id_salt, &format!("stop-{i}"));
-        let resp = ui.interact(hr.expand2(Vec2::new(2.0, 2.0)), id, Sense::click_and_drag());
+        let resp = ui.interact(
+            hr.expand2(Vec2::splat(tokens::space::S1)),
+            id,
+            Sense::click_and_drag(),
+        );
         if enabled && resp.clicked() {
             selected = *i;
             resp.request_focus();
@@ -2088,7 +2119,7 @@ pub fn gradient_editor(ui: &mut Ui, id_salt: &str, gradient: &mut Gradient) -> b
     }
     // Add / remove buttons beside the handles.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = tokens::space::S1;
         let can_add = gradient.stops.len() < g.max_stops && enabled;
         let can_remove = gradient.stops.len() > g.min_stops && enabled;
         if step_button(ui, "+", can_add)

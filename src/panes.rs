@@ -10848,6 +10848,8 @@ fn chunk_tone(state: crate::farm::ChunkState) -> ui::Tone {
 }
 
 fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, theme::TOOLBAR_HEIGHT), Sense::hover());
     ui.painter()
@@ -10857,12 +10859,15 @@ fn pane_toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
         rect.bottom() - 0.5,
         Stroke::new(1.0, theme::border_subtle()),
     );
+    // The toolbar keeps the pane pad on both sides and centres the density
+    // control height vertically.
+    let inset_y = ((theme::TOOLBAR_HEIGHT - t.semantic.scale.control) * 0.5).max(0.0);
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
+            .max_rect(rect.shrink2(Vec2::new(tb.pad, inset_y)))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = tb.gap;
             add(ui)
         },
     )
@@ -10907,10 +10912,11 @@ fn toolbar_text(ui: &mut egui::Ui, summary: &str, meta: Option<&str>) {
 }
 
 pub(crate) fn disabled_icon(ui: &mut egui::Ui, icon: Icon, tooltip: &str) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+    let scale = theme::tokens_for(ui).semantic.scale;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(scale.control), Sense::hover());
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(scale.icon)),
         icon,
         theme::text_muted().gamma_multiply(0.34),
     );

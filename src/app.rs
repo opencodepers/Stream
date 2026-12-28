@@ -18,6 +18,7 @@ use crate::network::NetworkEditor;
 use crate::nodes::{self, NodeKind, Value, Values};
 use crate::shelf::{self, ShelfTab, ShelfTool};
 use crate::theme;
+use crate::tokens;
 use crate::viewport::{ComponentMode, Msaa, View, Viewport, ViewportResources};
 
 pub struct ShotRequest {
@@ -2314,25 +2315,29 @@ impl App {
             .map(|(_, tab)| tab.clone())
             .collect();
         let width = ui.available_width();
+        let t = theme::tokens_for(ui);
+        let tb = t.components.toolbar;
         ui.horizontal(|ui| {
             ui.set_min_width(width);
-            ui.set_max_height(20.0);
-            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.set_max_height(t.semantic.scale.control);
+            ui.spacing_mut().item_spacing.x = tb.gap;
 
-            ui.add_space(1.0);
-            let (mark, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(tokens::space::S6), Sense::hover());
             crate::logo::paint(ui.painter(), mark, crate::logo::BLUE);
-            ui.add_space(4.0);
             ui.label(
                 RichText::new("Stream")
                     .font(theme::semibold(12.0))
                     .color(theme::text_primary()),
             );
-            ui.add_space(5.0);
-            let (brand_rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+            let (brand_rule, _) = ui.allocate_exact_size(
+                Vec2::new(
+                    tokens::stroke::HAIRLINE,
+                    tokens::space::S5 + tokens::space::S1,
+                ),
+                Sense::hover(),
+            );
             ui.painter()
                 .rect_filled(brand_rule, CornerRadius::same(0), theme::border_subtle());
-            ui.add_space(4.0);
 
             top_menu(ui, "File", |ui| {
                 if theme::menu_item_shortcut(ui, "New Scene", "") {
@@ -2539,7 +2544,6 @@ impl App {
             });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(2.0);
                 let help = icons::icon_button(ui, Icon::Help, false, "Help");
                 let mut help_popup = egui::Popup::menu(&help);
                 if self.about_shot {
@@ -2549,7 +2553,6 @@ impl App {
                     ui.set_width(340.0);
                     help_contents(ui);
                 });
-                ui.add_space(2.0);
                 let layout = icons::icon_button(ui, Icon::Layout, false, "Workspace layout");
                 egui::Popup::menu(&layout).show(|ui| {
                     ui.set_width(190.0);
@@ -2558,7 +2561,7 @@ impl App {
                             .font(theme::label_small())
                             .color(theme::text_muted()),
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(tokens::space::S1);
                     pane_menu_entries(ui, &open_panes, &mut action);
                     theme::divider(ui);
                     if theme::menu_item(ui, "Reset Layout") {
@@ -2566,7 +2569,6 @@ impl App {
                         ui.close();
                     }
                 });
-                ui.add_space(8.0);
                 let mut workspace = match self.workspace_tab {
                     WorkspaceTab::Build => 0usize,
                     WorkspaceTab::Main => 1usize,
@@ -2604,16 +2606,20 @@ impl App {
                 true,
             ));
         }
-        let total: f32 = widths.iter().sum::<f32>() + TAB_DIVIDER + 24.0;
+        let t = theme::tokens_for(ui);
+        let tb = t.components.toolbar;
+        let control = t.semantic.scale.control;
+        let divider = tab_divider_width(tb);
+        let total: f32 = widths.iter().sum::<f32>() + divider + control;
         let overflow = total > available;
         let mut show = widths.len();
         if overflow {
             // The divider is counted when the row crosses into the contexts.
-            let budget = (available - 26.0).max(0.0);
+            let budget = (available - control - tb.gap).max(0.0);
             let mut used = 0.0;
             show = 0;
             for (index, width) in widths.iter().enumerate() {
-                let extra = if index == primary { TAB_DIVIDER } else { 0.0 };
+                let extra = if index == primary { divider } else { 0.0 };
                 if used + extra + *width > budget {
                     break;
                 }
@@ -2622,7 +2628,7 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().item_spacing.x = tokens::space::S0;
             for (index, tab) in shelf::PRIMARY_TABS.iter().enumerate() {
                 if index >= show {
                     break;
@@ -2636,7 +2642,7 @@ impl App {
                 }
             }
             if !overflow {
-                let plus = icons::icon_button_sized(ui, Icon::Plus, 22.0, false, "Shelf tabs");
+                let plus = icons::icon_button(ui, Icon::Plus, false, "Shelf tabs");
                 egui::Popup::menu(&plus).show(|ui| {
                     ui.set_width(170.0);
                     for tab in shelf::PRIMARY_TABS {
@@ -2664,8 +2670,7 @@ impl App {
                 }
             }
             if !overflow {
-                let plus =
-                    icons::icon_button_sized(ui, Icon::Plus, 22.0, false, "Network contexts");
+                let plus = icons::icon_button(ui, Icon::Plus, false, "Network contexts");
                 egui::Popup::menu(&plus).show(|ui| {
                     ui.set_width(160.0);
                     ui.label(
@@ -2683,13 +2688,8 @@ impl App {
                     }
                 });
             } else {
-                let more = icons::icon_button_sized(
-                    ui,
-                    Icon::ChevronRight,
-                    22.0,
-                    false,
-                    "More shelves and contexts",
-                );
+                let more =
+                    icons::icon_button(ui, Icon::ChevronRight, false, "More shelves and contexts");
                 egui::Popup::menu(&more).show(|ui| {
                     ui.set_width(180.0);
                     ui.label(
@@ -2761,10 +2761,14 @@ impl App {
             Stroke::new(1.0, theme::border_subtle()),
         );
 
+        let t = theme::tokens_for(ui);
+        let tb = t.components.toolbar;
         let key_frames = self.key_frames();
-        let inner = rect.shrink2(Vec2::new(8.0, 0.0));
-        let top =
-            egui::Rect::from_min_max(inner.min, egui::pos2(inner.right(), inner.top() + 32.0));
+        let inner = rect.shrink2(Vec2::new(tb.pad, 0.0));
+        let top = egui::Rect::from_min_max(
+            inner.min,
+            egui::pos2(inner.right(), inner.top() + tokens::space::S9),
+        );
         let ruler_area = egui::Rect::from_min_max(
             egui::pos2(inner.left(), top.bottom()),
             egui::pos2(inner.right(), inner.bottom() - 5.0),
@@ -2782,7 +2786,7 @@ impl App {
                 .max_rect(top)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = tb.gap;
                 if theme::transport(ui, theme::TransportIcon::ToStart, false).clicked() {
                     timeline.frame = timeline.start;
                     frame_changed = true;
@@ -2812,24 +2816,14 @@ impl App {
                     timeline.frame = timeline.end;
                     frame_changed = true;
                 }
-                ui.add_space(8.0);
                 timeline_label(ui, "Frame");
                 if frame_field(ui, &mut timeline.frame, 54.0) {
                     frame_changed = true;
                 }
-                ui.add_space(4.0);
-                if icons::icon_button_sized(
-                    ui,
-                    Icon::Loop,
-                    22.0,
-                    self.loop_playback,
-                    "Loop playback",
-                )
-                .clicked()
+                if icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback").clicked()
                 {
                     self.loop_playback = !self.loop_playback;
                 }
-                ui.add_space(3.0);
                 pill_menu(ui, "Playback", 74.0, |ui| {
                     if theme::menu_item(ui, "Play once") {
                         self.loop_playback = false;
@@ -2840,30 +2834,26 @@ impl App {
                         ui.close();
                     }
                 });
-                vertical_rule(ui, 16.0);
+                vertical_rule(ui, tokens::space::S6);
                 timeline_label(ui, "In");
                 if frame_field(ui, &mut timeline.start, 46.0) {
                     timeline.clamp();
                     frame_changed = true;
                 }
-                ui.add_space(6.0);
                 timeline_label(ui, "Out");
                 if frame_field(ui, &mut timeline.end, 46.0) {
                     timeline.clamp();
                     frame_changed = true;
                 }
-                ui.add_space(6.0);
                 timeline_label(ui, "FPS");
                 let mut fps = timeline.fps;
                 if number_field(ui, &mut fps, 1.0, 1.0, 240.0, 40.0, 0) {
                     timeline.fps = fps.clamp(1.0, 240.0);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(2.0);
                     if status_button(ui, "Key All Channels", Icon::Key, 112.0) {
                         key_all = true;
                     }
-                    ui.add_space(6.0);
                     ui.label(
                         RichText::new(format!(
                             "{keys} key{} · {channels}/{total} channels",
@@ -2935,16 +2925,16 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        let tb = theme::tokens_for(ui).components.toolbar;
         ui.painter().hline(
             rect.x_range(),
             rect.top(),
-            Stroke::new(1.0, theme::border_subtle()),
+            Stroke::new(tokens::stroke::HAIRLINE, theme::border_subtle()),
         );
-        ui.add_space(1.0);
+        ui.add_space(tokens::stroke::HAIRLINE);
         ui.horizontal(|ui| {
             ui.set_min_width(rect.width());
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = tb.gap;
             if let Some(warning) = self.startup_warnings.last().cloned() {
                 ui.add(
                     egui::Label::new(
@@ -2955,7 +2945,6 @@ impl App {
                     .truncate(),
                 )
                 .on_hover_text(warning.traceback);
-                ui.add_space(8.0);
             }
             ui.add(
                 egui::Label::new(
@@ -2966,14 +2955,12 @@ impl App {
                 .truncate(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
                 ui.label(
                     RichText::new(crate::python::short_status())
                         .font(theme::body_small())
                         .color(theme::text_muted()),
                 )
                 .on_hover_text(crate::python::status_text());
-                ui.add_space(8.0);
                 if let Some((count, noun)) = self.viewport.selection_summary() {
                     ui.label(
                         RichText::new(format!(
@@ -2985,22 +2972,15 @@ impl App {
                         .font(theme::body_small())
                         .color(theme::accent()),
                     );
-                    ui.add_space(4.0);
                 }
                 compact_toggle(ui, &mut self.auto_update, "Auto Update", 92.0);
-                ui.add_space(4.0);
                 crate::panes::disabled_icon(
                     ui,
                     Icon::Speaker,
                     "Audio is not available in this build",
                 );
-                let loop_response = icons::icon_button_sized(
-                    ui,
-                    Icon::Loop,
-                    22.0,
-                    self.loop_playback,
-                    "Loop playback",
-                );
+                let loop_response =
+                    icons::icon_button(ui, Icon::Loop, self.loop_playback, "Loop playback");
                 if loop_response.clicked() {
                     self.loop_playback = !self.loop_playback;
                 }
@@ -3975,9 +3955,15 @@ fn top_menu<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -
     .inner
 }
 
-/// Height and padding of the shelf tab row (26 px row, 22 px hit area).
-const SHELF_TAB_HEIGHT: f32 = 22.0;
-const TAB_DIVIDER: f32 = 13.0;
+/// Padding on each side of a shelf tab label. The tab height follows the
+/// density control height, so tabs line up with the icon buttons beside them.
+fn shelf_tab_padding(compact: bool) -> f32 {
+    if compact {
+        tokens::space::S4
+    } else {
+        tokens::space::S4 + tokens::space::S1
+    }
+}
 
 fn shelf_tab_font(active: bool) -> egui::FontId {
     if active {
@@ -3993,7 +3979,7 @@ fn shelf_tab_width(ui: &egui::Ui, label: &str, active: bool, compact: bool) -> f
         shelf_tab_font(active),
         theme::text_muted(),
     );
-    galley.size().x + if compact { 16.0 } else { 20.0 }
+    galley.size().x + shelf_tab_padding(compact) * 2.0
 }
 
 fn shelf_tab_button(ui: &mut egui::Ui, label: &str, active: bool, compact: bool) -> egui::Response {
@@ -4006,10 +3992,10 @@ fn shelf_tab_button(ui: &mut egui::Ui, label: &str, active: bool, compact: bool)
             theme::text_muted()
         },
     );
-    let padding = if compact { 8.0 } else { 10.0 };
+    let padding = shelf_tab_padding(compact);
+    let height = theme::tokens_for(ui).semantic.scale.control;
     let width = galley.size().x + padding * 2.0;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, SHELF_TAB_HEIGHT), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let hovered = response.hovered();
     if hovered && !active {
         ui.painter().rect_filled(
@@ -4038,17 +4024,31 @@ fn shelf_tab_button(ui: &mut egui::Ui, label: &str, active: bool, compact: bool)
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Width of the shelf-tab divider with its equal gap token on both sides.
+fn tab_divider_width(tb: tokens::ToolbarTokens) -> f32 {
+    tokens::stroke::HAIRLINE + tb.gap * 2.0
+}
+
 fn tab_divider(ui: &mut egui::Ui) {
-    ui.add_space(6.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+    let gap = theme::tokens_for(ui).components.toolbar.gap;
+    ui.add_space(gap);
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(
+            tokens::stroke::HAIRLINE,
+            tokens::space::S5 + tokens::space::S1,
+        ),
+        Sense::hover(),
+    );
     ui.painter()
         .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
-    ui.add_space(6.0);
+    ui.add_space(gap);
 }
 
 /// A Wanted pill button that opens a menu.
 fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let t = theme::tokens_for(ui);
+    let scale = t.semantic.scale;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scale.control), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
         rect,
@@ -4062,7 +4062,7 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::pos2(rect.left() + scale.pad_x, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         theme::body_small(),
@@ -4071,8 +4071,8 @@ fn pill_menu<R>(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mu
     icons::paint(
         ui.painter(),
         egui::Rect::from_center_size(
-            rect.right_center() - Vec2::new(10.0, 0.0),
-            Vec2::splat(11.0),
+            egui::pos2(rect.right() - scale.pad_x, rect.center().y),
+            Vec2::splat(scale.icon - tokens::space::S1),
         ),
         Icon::ChevronDown,
         theme::text_muted(),
@@ -4243,19 +4243,18 @@ fn timeline_label(ui: &mut egui::Ui, text: &str) {
             .font(theme::label_small())
             .color(theme::text_muted()),
     );
-    ui.add_space(4.0);
 }
 
 fn vertical_rule(ui: &mut egui::Ui, height: f32) {
-    ui.add_space(5.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height), Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(tokens::stroke::HAIRLINE, height), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(0), theme::border_subtle());
-    ui.add_space(5.0);
 }
 
 fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let control = theme::tokens_for(ui).semantic.scale.control;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, control), Sense::click());
     let mut changed = false;
     if response.clicked() {
         *value = !*value;
@@ -4300,7 +4299,9 @@ fn compact_toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, width: f32) 
 }
 
 fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let t = theme::tokens_for(ui);
+    let scale = t.semantic.scale;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scale.control), Sense::click());
     let hovered = response.hovered();
     ui.painter().rect(
         rect,
@@ -4315,7 +4316,13 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
     );
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(rect.left_center() + Vec2::new(11.0, 0.0), Vec2::splat(13.0)),
+        egui::Rect::from_center_size(
+            egui::pos2(
+                rect.left() + scale.pad_x + tokens::space::S1,
+                rect.center().y,
+            ),
+            Vec2::splat(scale.icon),
+        ),
         icon,
         if hovered {
             theme::text_primary()
@@ -4324,7 +4331,10 @@ fn status_button(ui: &mut egui::Ui, text: &str, icon: Icon, width: f32) -> bool 
         },
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::pos2(
+            rect.left() + scale.pad_x + tokens::space::S5,
+            rect.center().y,
+        ),
         Align2::LEFT_CENTER,
         text,
         theme::label_medium(),
@@ -4367,15 +4377,16 @@ pub(crate) fn shelf_tool_row(
         #[cfg(test)]
         rects: Vec::new(),
     };
-    let spacing = 1.0;
-    let more_width = 24.0;
+    let t = theme::tokens_for(ui);
+    let spacing = t.components.toolbar.gap;
+    let more_width = t.semantic.scale.control;
     let header = context.map(shelf::context_header);
     let header_width = header.as_deref().map_or(0.0, |text| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), theme::micro(), theme::text_muted())
             .size()
             .x
-            + 7.0
+            + spacing * 2.0
     });
     let widths: Vec<f32> = tools
         .iter()
@@ -4385,7 +4396,7 @@ pub(crate) fn shelf_tool_row(
         header_width + widths.iter().sum::<f32>() + spacing * tools.len().saturating_sub(1) as f32;
     let mut show = tools.len();
     if full > available {
-        let budget = (available - more_width - spacing).max(8.0);
+        let budget = (available - more_width - spacing).max(tokens::space::S4);
         let mut used = header_width;
         show = 0;
         for (index, width) in widths.iter().enumerate() {
@@ -4407,7 +4418,6 @@ pub(crate) fn shelf_tool_row(
                     .font(theme::micro())
                     .color(theme::text_muted().gamma_multiply(0.65)),
             );
-            ui.add_space(2.0);
         }
         for tool in &tools[..show] {
             let (_response, gesture) = tool.gesture(ui, max_label_width);
@@ -4421,7 +4431,7 @@ pub(crate) fn shelf_tool_row(
             }
         }
         if show < tools.len() {
-            let more = icons::icon_button_sized(ui, Icon::ChevronRight, 22.0, false, "More tools");
+            let more = icons::icon_button(ui, Icon::ChevronRight, false, "More tools");
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_width(190.0);
                 ui.label(
@@ -4588,16 +4598,19 @@ fn set_dock_widths(dock: &mut DockState<Pane>, total: f32) {
 }
 
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
+    let t = theme::tokens();
+    let tb = t.components.toolbar;
+    let extra = (t.semantic.scale.control - tokens::DENSE.control).max(0.0);
     let mut dock = egui_dock::Style::from_egui(style);
     dock.dock_area_padding = None;
     dock.tab_bar.bg_fill = theme::bg_raised();
-    dock.tab_bar.height = 26.0;
+    dock.tab_bar.height = theme::SHELF_TABS_HEIGHT + extra;
     dock.tab_bar.hline_color = theme::border_subtle();
     dock.tab_bar.corner_radius = CornerRadius::same(0);
-    dock.tab_bar.inner_margin = Margin::symmetric(6, 0);
+    dock.tab_bar.inner_margin = Margin::symmetric(tb.pad.round() as i8, 0);
 
     dock.tab.hline_below_active_tab_name = false;
-    dock.tab.spacing = 2.0;
+    dock.tab.spacing = tokens::space::S1;
     dock.tab.minimum_width = Some(0.0);
     let active_radius = CornerRadius {
         nw: 6,
@@ -7638,12 +7651,21 @@ impl App {
         mutated |= self.dropped_files(&ctx);
 
         let mut action = None;
+        // Fixed-height bars grow by the density's control delta (0 dense,
+        // 6 comfortable) and share the pane pad on both sides, so the kit
+        // controls sit inside them with the same inset on every edge.
+        let t = theme::tokens_for(ui);
+        let tb = t.components.toolbar;
+        let pad_x = tb.pad.round() as i8;
+        let extra = (t.semantic.scale.control - tokens::DENSE.control).max(0.0);
+        let bar_pad_y = tokens::stroke::HAIRLINE.round() as i8;
+        let tab_pad_y = tokens::space::S1.round() as i8;
         egui::Panel::top("menu-bar")
-            .exact_size(theme::MENU_HEIGHT)
+            .exact_size(theme::MENU_HEIGHT + extra)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(8, 1)),
+                    .inner_margin(Margin::symmetric(pad_x, bar_pad_y)),
             )
             .show(ui, |ui| {
                 action = self.top_bar(ui);
@@ -7653,33 +7675,33 @@ impl App {
         }
 
         egui::Panel::top("shelf-tabs")
-            .exact_size(theme::SHELF_TABS_HEIGHT)
+            .exact_size(theme::SHELF_TABS_HEIGHT + extra)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_raised())
-                    .inner_margin(Margin::symmetric(8, 2)),
+                    .inner_margin(Margin::symmetric(pad_x, tab_pad_y)),
             )
             .show(ui, |ui| {
                 self.shelf_tabs(ui);
             });
 
         egui::Panel::top("shelf-tools")
-            .exact_size(theme::SHELF_HEIGHT)
+            .exact_size(theme::SHELF_HEIGHT + extra)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(8, 2)),
+                    .inner_margin(Margin::symmetric(pad_x, tab_pad_y)),
             )
             .show(ui, |ui| {
                 mutated |= self.shelf_tools(&ctx, ui);
             });
 
         egui::Panel::bottom("key-controls")
-            .exact_size(theme::STATUS_HEIGHT)
+            .exact_size(theme::STATUS_HEIGHT + extra)
             .frame(
                 egui::Frame::new()
                     .fill(theme::bg_surface())
-                    .inner_margin(Margin::symmetric(8, 0)),
+                    .inner_margin(Margin::symmetric(pad_x, 0)),
             )
             .show(ui, |ui| {
                 self.status_bar(ui);
