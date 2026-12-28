@@ -205,7 +205,7 @@ The **Workbench** pane (Windows → Workbench) is a live specimen of every primi
 
 ## What it cannot do yet
 
-No farm scheduler, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus a VOP Network with file textures, UV sets and normal maps, a VEX Surface, Displacement, Light and Shadow snippets, and MaterialX export but no MaterialX import. The Scene View CPU overlay draws textured VOP/VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. Houdini `.hda` / `.otl` add-ons are read section by section (`stream addons sections <file>`: INDX indexes and gzip/cpio archives, including inflating `Contents.gz`) and their readable DialogScript and Contents sections become operator definitions with parameter templates (`stream addons params <file>`); binary `HouLC` contents, dynamic menus, baseparms and multiparms are reported, not executed. Readable assets install with `stream addons install <file>` (also MCP), list in the Add-ons pane and create nodes from the network Add menu; an add-on node passes its first input geometry through because its Contents child network is not cooked. The asset's Python runs in the shared Python sandbox: `PythonModule`, `OnCreated`, parameter `script_callback` scripts and `OnParmChanged` run, and every section that is not run (`OnInputChanged`, HScript handlers, other handlers, all sections in the browser) is listed on the node. The browser keeps installed assets in memory for the page session and says so in the pane. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
+No farm scheduler, no PDG Python, no binary USD, no GPU COP, no Houdini Engine, no plugin SDK. Python has a HOM subset with an interactive hython REPL, scene building and save/load in Stream scene JSON, vector and matrix maths, Python SOP, parameter expressions, startup scripts and custom Python panels (`stream.panels`), but no viewer states or `.hip` files. The viewport shot is the CPU view, not the GPU view. Materials are a 17 node shading graph plus a VOP Network with file textures, UV sets and normal maps, a VEX Surface, Displacement, Light and Shadow snippets, and MaterialX export but no MaterialX import. The Scene View CPU overlay draws textured VOP/VEX materials and VEX lights; the GPU viewport still uses fixed shading. FEM does not fracture. Heightfield work is CPU side and has no interactive sculpt brush. Cloth has no self-collision and fluid has no whitewater or foam. Houdini `.hda` / `.otl` add-ons are read section by section (`stream addons sections <file>`: INDX indexes and gzip/cpio archives, including inflating `Contents.gz`) and their readable DialogScript and Contents sections become operator definitions with parameter templates (`stream addons params <file>`); binary `HouLC` contents, dynamic menus, baseparms and multiparms are reported, not executed. Readable assets install with `stream addons install <file>` (also MCP), list in the Add-ons pane and create nodes from the network Add menu; an add-on node passes its first input geometry through because its Contents child network is not cooked. The asset's Python runs in the same embedded Python runner as the Python SOP: `PythonModule`, `OnCreated`, parameter `script_callback` scripts and `OnParmChanged` run, and every section that is not run (`OnInputChanged`, HScript handlers, other handlers, all sections in the browser) is listed on the node. The browser keeps installed assets in memory for the page session and says so in the pane. HScript is a working subset (commands, expressions, blocks, loops, `exread`), not every Houdini textport command.
 
 ## Install and run
 
@@ -385,6 +385,68 @@ desktop CLI features.
 ![The HScript Console pane with commands and output beside the Scene View](docs/shots/hscript/1440x900.png)
 
 ![The HScript Console pane at 1280x800](docs/shots/hscript/1280x800.png)
+
+### Houdini add-ons
+
+Stream reads real Houdini `.hda` and `.otl` add-on files, installs them and
+turns the readable operator definitions into nodes with template-driven
+controls.
+
+```sh
+stream addons sections examples/addons/stream_trial.hda
+stream addons params examples/addons/stream_trial.hda
+stream addons install examples/addons/stream_trial.hda
+stream addons list
+stream addons remove stream::trial::1.0
+```
+
+`install` keeps the original file byte for byte in `~/.stream/addons` (set
+`STREAM_ADDONS_DIR` to use another folder). `list` shows installed assets,
+operators, promoted parameters and read issues; `remove` takes an id, file
+name or operator type. The MCP server exposes the same three operations as
+`stream_addons_install`, `stream_addons_list` and `stream_addons_remove`.
+
+Open **Windows → Add-ons** (or `?pane=addons` in the browser) to see installed
+assets and their operators. **Create node** in that pane, or the **Add-ons**
+section of the network **Add** menu, makes a node from an installed operator:
+it snapshots the operator definition, draws the parameter templates in the
+Parameters pane (tabs, folders, sliders, steppers, toggles, menus, text,
+vectors, a ramp preview and buttons), marks promoted parameters, and saves and
+loads in the scene file. The Contents child network is not cooked, so the node
+passes its first input geometry through.
+
+The asset's Python runs in Stream's Python runner: `PythonModule` loads once
+per operator, `OnCreated` runs when a node is made, and a parameter's
+`script_callback` plus the operator's `OnParmChanged` section run on parameter
+changes. `hdaModule()` / `hm()`, `setColor(hou.Color(...))` and `Parm.set()`
+work. Every handler that is not run (`OnInputChanged`, HScript handlers, other
+event sections and every section in the browser) is listed in the node's
+**Python on this node** report, as is each error.
+
+The browser build lists installed assets and shows their parameters from the
+same templates; installed assets live in memory for the page session, and the
+pane says that Python does not run in the browser. Binary `HouLC` contents,
+dynamic menus, base parameters and multiparams are reported, not read or
+executed. `examples/addons/stream_trial.hda` is a trial asset that installs as
+`stream::trial::1.0` "Trial Operator" with 11 parameters, three promoted, a
+menu, a ramp, a vector, a button and Python callbacks. The full scope, limits,
+tables and a suggested issue #45 reply are in [docs/ADDONS.md](docs/ADDONS.md).
+
+![The Add-ons pane, the Trial Operator parameters and the add-on node in the network, dark theme](docs/shots/addons/desktop-dark-1440x900.png)
+
+![The Add-ons pane, the Trial Operator parameters and the add-on node in the network, light theme](docs/shots/addons/desktop-light-1440x900.png)
+
+![The Add-ons pane at 1280x800 in the dark theme](docs/shots/addons/desktop-dark-1280x800.png)
+
+![The Add-ons pane at 1280x800 in the light theme](docs/shots/addons/desktop-light-1280x800.png)
+
+![The Add-ons pane in the browser build at 1440x900, dark theme](docs/shots/addons/browser-dark-1440x900.png)
+
+![The Add-ons pane in the browser build at 1440x900, light theme](docs/shots/addons/browser-light-1440x900.png)
+
+![The Add-ons pane in the browser build at 1280x800, dark theme](docs/shots/addons/browser-dark-1280x800.png)
+
+![The Add-ons pane in the browser build at 1280x800, light theme](docs/shots/addons/browser-light-1280x800.png)
 
 ### VOP canvas editing
 

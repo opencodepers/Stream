@@ -11162,7 +11162,7 @@ impl PaneViewer<'_> {
                         #[cfg(target_arch = "wasm32")]
                         let limits = "This browser build keeps installed assets in memory for this session only; a page reload clears them. Python sections in an asset do not run in the browser. The asset's Contents child network is not cooked: an add-on node passes its first input geometry through.";
                         #[cfg(not(target_arch = "wasm32"))]
-                        let limits = "Stream reads the readable sections and keeps the original file in the store. The asset's Contents child network is not cooked: an add-on node passes its first input geometry through. Python sections run in the Python sandbox; handler results are listed on the node's Parameters pane.";
+                        let limits = "Stream reads the readable sections and keeps the original file in the store. The asset's Contents child network is not cooked: an add-on node passes its first input geometry through. Python sections run in the same embedded Python runner as the Python SOP; handler results are listed on the node's Parameters pane.";
                         ui.add(
                             egui::Label::new(
                                 RichText::new(limits)

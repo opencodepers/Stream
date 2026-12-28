@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Houdini add-ons 5: docs, screenshots and trial asset
+
+- **Docs:** new `docs/ADDONS.md` gives the scope, a section-by-section table of what is read and what is not, the CLI and MCP commands, the store layout, operator definitions and parameter templates, the Add-ons pane, network menu, add-on nodes, scene files, the browser build, every Python section (what runs, what is reported not run, the HOM calls added), the trial asset's parameters, the third-party assets checked, the limits, the test coverage and a suggested reply line for issue #45. `README.md` gains a "Houdini add-ons" section with the commands, the trial asset and the screenshots; the limits sentence now names the Python sections that run and the reports for the handlers that do not.
+- **Screenshots:** eight new shots under `docs/shots/addons/`: `desktop-{dark,light}-{1440x900,1280x800}.png` (the Add-ons pane, the Trial Operator Parameters pane with its Python report and the Box → Trial Operator network) and `browser-{dark,light}-{1440x900,1280x800}.png` (the Add-ons pane in the wasm build at `?pane=addons`, with the seeded trial asset, its parameters and the browser limits text).
+- **Trial asset:** `examples/addons/stream_trial.hda` is linked from the README section and documented parameter by parameter in `docs/ADDONS.md`; `stream addons install examples/addons/stream_trial.hda` installs it.
+
 ### Houdini add-ons 4: Python in assets
 
 - **Asset Python:** the readable Python sections of an add-on now run in the shared embedded Python runner (`python::run_addon_module` and `python::run_addon_handler`, same lock, interpreter and HOM `hou` subset as the Python SOP and startup scripts). `PythonModule` loads once per operator in a session; `OnCreated` runs when a node is created; a parameter's `script_callback` and the operator's `OnParmChanged` section run when a parameter value changes in the Parameters pane (and on Reset). The node's `hdaModule()` / `hm()` reaches the module's functions, `hou.Node.setColor(hou.Color(...))` sets the node colour, and `hou.Parm.set()` writes back to the node's parameter values.
