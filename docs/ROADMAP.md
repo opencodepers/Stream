@@ -33,7 +33,7 @@ percentage is re-measured when it lands, not promised in advance.
 | Viewport | grid, wireframe, ortho, four views, quad layout, transform tools | ~15% |
 | Network editor | add menu, wiring, flags, undo, copy/paste, layout | ~30% |
 | HDK/HDA/Engine | saved Subnet assets (`.streamhda`) with promoted parameters, types, defaults, ranges and child bindings; no asset manager or Houdini Engine | ~45% |
-| Visual system | three-tier token engine (core scales, semantic roles, component tokens), Full Spectrum light and dark palette, 22 px dense / 28 px comfortable scale, CSS-independent egui/kbar kit adapter; typography roles, expanded primitives and workbench still to come in this batch | token layer done |
+| Visual system | three-tier token engine (core scales, semantic roles, component tokens), Full Spectrum light and dark palette, 22 px dense / 28 px comfortable scale, CSS-independent egui/kbar kit adapter, typography roles, primitive layer wired through the panels; workbench still to come in this batch | tokens, typography and primitives done |
 | **Overall** | | **Audited in [PARITY.md](PARITY.md); no score** |
 
 ## Milestones
@@ -66,7 +66,7 @@ The owner's visual-system batch runs before more feature code:
 
 - [x] **Three-tier tokens:** Tier 1 core scales, Tier 2 semantic roles with WCAG AA pairs in light and dark, Tier 3 component tokens per primitive, contrast tests in both themes and a guard test that no widget module hard-codes a colour (`src/tokens.rs`, `docs/THEME.md`).
 - [x] **Typography:** twelve roles on bundled Source Sans 3, Inter 4.1 with tabular digits for numbers, micro-UI and data, JetBrains Mono for code and paths, explicit whole-pixel line heights, measured and character truncation rules, pixel-snapped baselines, tests (`src/type_scale.rs`, `tools/tabular-inter.py`, `docs/THEME.md`).
-- [ ] **Primitives wired through real panels:** Spectrum-grade inputs, selects, comboboxes, checkboxes, radios, switches, sliders with value boxes, steppers, colour and gradient, segmented controls, tabs, tables, property grids, split panes, drawers, flying panels, badges, pills, tooltips, toasts and dialogs; replace the raw egui controls in Stream's panels, using the shared kit where it fits.
+- [x] **Primitives wired through real panels:** Spectrum-grade inputs, selects, comboboxes, checkboxes, radios, switches, sliders with value boxes, steppers, colour and gradient, segmented controls, tabs, tables, property grids, split panes, drawers, flying panels, badges, pills, tooltips, toasts and dialogs; replace the raw egui controls in Stream's panels, using the shared kit where it fits.
 - [ ] **Workbench, audit and docs:** specimen view covering every primitive and state in light/dark and dense/comfortable, `docs/AUDIT.md` with every defect found and fixed in tokens or primitives, `docs/DESIGN_SYSTEM.md`, README section and shots.
 
 Remaining after the batch: more feature code (SOPs, contexts, renderer, farm integrations) resumes once the visual system is signed off.

@@ -801,12 +801,13 @@ impl NetworkEditor {
 
             if body.width() > 20.0 && body.height() > 10.0 {
                 let note = &mut graph.notes[index];
-                let editor = egui::TextEdit::multiline(&mut note.text)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(body.width())
-                    .font(theme::body_small())
-                    .text_color(theme::text_primary());
-                let response = ui.put(body, editor);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                let rows = ((body.height() / 18.0).floor() as usize).max(1);
+                let response = crate::ui::prose_editor(&mut child, &mut note.text, rows, "Note");
                 if response.contains_pointer() || response.has_focus() {
                     *hovered_note = true;
                 }

@@ -278,6 +278,81 @@ ordering, families/weights/tracking, comfortable growth, baseline snapping at
 bundled Inter faces (via `ttf-parser` on `hmtx`) and equal egui layout widths
 for `1111`, `0000`, `8888` in every Inter role plus fixed advance in mono.
 
+## Primitives
+
+`src/ui.rs` is Stream's primitive layer. It sits on top of the kit and the
+tokens; panels call these helpers, never raw `egui::ComboBox`, `DragValue`,
+`TextEdit`, `checkbox` or `selectable_value`.
+
+Kit adapters (kit behaviour, Stream metrics):
+
+| Helper | Control |
+| --- | --- |
+| `text_input`, `text_input_sized` | single-line kit `TextInput`, optional error state |
+| `code_editor`, `prose_editor` | token-framed multiline editor, mono for code, body for notes, focus ring |
+| `number_f64`, `number_f32` | kit `NumberInput` with decimals, step and width |
+| `select` | kit `Dropdown` over strings; searchable above seven options |
+| `check`, `switch` | kit `Checkbox` and `Toggle` |
+| `radio_group`, `segmented` | kit `RadioGroup` and `Segmented` |
+| `slider_value` | label, kit `Slider` and kit `NumberInput` value box, clamped together |
+| `stepper` | minus button, kit `NumberInput`, plus button; typed values clamp |
+
+Stream-owned primitives (kit has no equivalent):
+
+- **Status and marks:** `badge`, `pill` (optional dot) in six semantic tones,
+  `kbd`, `separator`, `separator_vertical`.
+- **Property grid:** `property_row` (label column, stacks under
+  `label_col + control_min`), `property_note`, `property_grid`.
+- **Table:** `table` with `Column` (right-align for numbers), zebra rows,
+  hover, selection bar, focus ring, header sort marks, empty state, elided
+  tabular cells with tooltips. Keyboard: Tab/click focuses a row, Up/Down/Home/
+  End move, Enter or Space activate. `column_widths` splits the available width.
+- **Drawer:** `drawer` slides from the right over a scrim with title, close
+  button and a scrolling body; Escape, backdrop click or close clears `open`.
+- **Flying panel:** `flyout` anchors under a rect, clamps to the screen, closes
+  on Escape or an outside click.
+- **Dialog:** `dialog` wraps the kit `Modal` at the dialog tokens; `dialog_buttons`
+  and `confirm_dialog` give the standard right-aligned footer (Enter/Space on
+  the focused button, Escape cancels, backdrop or close returns `false`).
+- **Toasts:** `Toasts` stack (newest first, four visible, hover pauses timers,
+  focusable Dismiss, optional action, Danger 8 s / Warning 6 s / other 4 s).
+- **Colour and gradient:** `color_field` is a swatch button that opens a
+  flyout with hex entry (accepts `#RGB` and `#RRGGBB`), R/G/B slider rows and
+  the twelve Full Spectrum presets; `gradient_editor` draws a preview bar,
+  draggable stop handles, add/remove buttons and the selected stop's colour
+  controls. Keyboard on the bar: Left/Right move 1 % (Shift 5 %), Home/End jump
+  to the ends, Insert/Enter adds after the selected stop, Delete/Backspace
+  removes it; stops stay sorted and never cross (2 to 8 stops).
+- **States:** `empty_state`, `loading_state`, `path_label` (middle elision),
+  `status_line`.
+
+Where the panels use them:
+
+- `nodes.rs` parameter inspector: Python/CVEX/VEX/light/material snippets use
+  `code_editor`; light type uses `select`; enum values use `segmented`; float
+  parameters use `slider_value`; integer parameters use `stepper`; colour
+  parameters use `color_field`.
+- `panes.rs`: every former combo box is `select`, text field is
+  `text_input`/`text_input_sized`, drag value is `number_*`/`stepper`, checkbox
+  is `check`/`switch`, separator is `separator`. Farm jobs show a `pill` with
+  state and chunks show `badge`s. The POP particle list and DOP object list are
+  `table`s. The COP Ramp node edits its two colours with `gradient_editor`.
+- `app.rs`: Display options is a `drawer` (checks, AA `radio_group`, range/FPS
+  `stepper`, kit buttons); file/render prompts are `dialog`s with
+  `dialog_buttons`; the timeline frame/range/FPS fields are kit `NumberInput`s;
+  notifications (`notify`) push to `Toasts`; shortcuts show `kbd` chips.
+- `panels.rs`: Python panel `separator`, `slider`, `float_field`, `int_field`,
+  `text_field`, `toggle` and `dropdown` widgets use the helpers above.
+- `network.rs`: network notes use `prose_editor`.
+
+Tests: `tokens::tests` keeps the no-colour-literal guard over every widget
+module, including `src/ui.rs`. `ui::tests` drives the primitives through
+`egui_kittest`: hex round trips, gradient stop add/move/remove/sample, toast
+expiry/pause/dismiss, drawer Escape, confirm dialog Cancel/Escape/Confirm,
+table row click and keyboard navigation, stepper typed clamping and stepping,
+slider plus value box sync, colour flyout hex entry and closing, and gradient
+editor keyboard editing.
+
 ## Contrast and accessibility rules
 
 The rule set, proved by `tokens::tests::contrast_pairs_meet_wcag_aa_in_both_themes`:

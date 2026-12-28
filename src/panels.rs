@@ -358,7 +358,7 @@ fn draw_widgets(
             }
             "separator" => {
                 ui.add_space(1.0);
-                ui.separator();
+                crate::ui::separator(ui);
             }
             "log" => {
                 egui::Frame::new()
@@ -391,33 +391,24 @@ fn draw_widgets(
                     .as_f64()
                     .unwrap_or(minimum)
                     .clamp(minimum, maximum);
-                ui.label(
-                    RichText::new(&spec.label)
-                        .font(theme::body_small())
-                        .color(theme::text_muted()),
-                );
-                let mut slider = egui::Slider::new(&mut value, minimum..=maximum)
-                    .show_value(true)
-                    .max_decimals(3);
-                if let Some(step) = spec.step {
-                    slider = slider.step_by(step.max(0.0001));
-                }
-                if ui.add(slider).changed() {
+                let step = spec.step.unwrap_or(0.01).max(0.0001);
+                if crate::ui::slider_value(ui, &spec.label, &mut value, minimum..=maximum, step, 3)
+                {
                     events.push((spec.key.clone(), serde_json::json!(value)));
                 }
             }
             "float_field" => {
                 let mut value = spec.value.as_f64().unwrap_or(0.0);
-                let mut drag = egui::DragValue::new(&mut value)
-                    .speed(spec.step.unwrap_or(0.01).max(0.0001))
-                    .max_decimals(3);
-                if let Some(bounds) = number_bounds(spec.min, spec.max) {
-                    drag = drag.range(bounds);
-                }
+                let bounds = number_bounds(spec.min, spec.max);
+                let step = spec.step.unwrap_or(0.01).max(0.0001);
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     field_label(ui, &spec.label);
-                    changed = ui.add(drag).changed();
+                    let response = crate::ui::number_f64(ui, &mut value, 3, step, 150.0);
+                    if let Some(bounds) = &bounds {
+                        value = value.clamp(*bounds.start(), *bounds.end());
+                    }
+                    changed = response.changed();
                 });
                 if changed {
                     events.push((spec.key.clone(), serde_json::json!(value)));
@@ -425,14 +416,17 @@ fn draw_widgets(
             }
             "int_field" => {
                 let mut value = spec.value.as_i64().unwrap_or(0);
-                let mut drag = egui::DragValue::new(&mut value).speed(1.0);
-                if let Some(bounds) = int_bounds(spec.min, spec.max) {
-                    drag = drag.range(bounds);
-                }
+                let bounds = int_bounds(spec.min, spec.max)
+                    .map(|range| *range.start() as f64..=*range.end() as f64)
+                    .unwrap_or(-1.0e9..=1.0e9);
+                let mut shown = value as f64;
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     field_label(ui, &spec.label);
-                    changed = ui.add(drag).changed();
+                    if crate::ui::stepper(ui, &mut shown, bounds, 1.0, 0, 60.0) {
+                        value = shown.round() as i64;
+                        changed = true;
+                    }
                 });
                 if changed {
                     events.push((spec.key.clone(), serde_json::json!(value)));
@@ -443,11 +437,7 @@ fn draw_widgets(
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     field_label(ui, &spec.label);
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut value)
-                            .desired_width(150.0)
-                            .font(theme::body_small()),
-                    );
+                    let response = crate::ui::text_input_sized(ui, &mut value, "", 150.0, false);
                     changed = response.changed();
                 });
                 if changed {
@@ -456,13 +446,7 @@ fn draw_widgets(
             }
             "toggle" => {
                 let mut value = spec.value.as_bool().unwrap_or(false);
-                let response = ui.checkbox(
-                    &mut value,
-                    RichText::new(&spec.label)
-                        .font(theme::body_small())
-                        .color(theme::text_primary()),
-                );
-                if response.changed() {
+                if crate::ui::check(ui, &mut value, &spec.label) {
                     events.push((spec.key.clone(), serde_json::json!(value)));
                 }
             }
@@ -477,22 +461,16 @@ fn draw_widgets(
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     field_label(ui, &spec.label);
-                    egui::ComboBox::from_id_salt((
-                        "python-panel-dropdown",
-                        panel,
-                        spec.key.as_str(),
-                    ))
-                    .selected_text(chosen.clone())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for option in &options {
-                            if ui.selectable_label(chosen == *option, option).clicked() {
-                                chosen = option.clone();
-                                changed = true;
-                                ui.close();
-                            }
-                        }
-                    });
+                    let labels: Vec<&str> = options.iter().map(String::as_str).collect();
+                    let mut index = options
+                        .iter()
+                        .position(|option| *option == current)
+                        .unwrap_or(0);
+                    let salt = format!("python-panel-dropdown-{panel}-{}", spec.key);
+                    if crate::ui::select(ui, &salt, &mut index, &labels, 150.0) {
+                        chosen = options[index].clone();
+                        changed = true;
+                    }
                 });
                 if changed {
                     events.push((spec.key.clone(), serde_json::json!(chosen)));

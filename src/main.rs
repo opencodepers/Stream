@@ -96,6 +96,7 @@ mod theme;
 mod tokens;
 mod top;
 mod type_scale;
+mod ui;
 mod uishot;
 mod vex;
 mod viewport;

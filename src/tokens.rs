@@ -251,6 +251,24 @@ pub const SPECTRUM_NAMES: [&str; 8] = [
 /// The single accent fill. White text on it is at least 4.5:1 in both modes.
 pub const ACCENT_FILL: Color32 = rgb(0x5C5CE0);
 
+/// Colour-picker presets: the eight Full Spectrum hues at mid lightness, plus
+/// white, mid grey, near-black and the accent hue. These are data colours
+/// (0..1 sRGB), drawn through `tokens::srgb`; they are not UI chrome.
+pub const PICKER_SWATCHES: [[f32; 3]; 12] = [
+    [0.42, 0.38, 0.90],
+    [0.24, 0.52, 0.92],
+    [0.15, 0.68, 0.80],
+    [0.22, 0.68, 0.42],
+    [0.90, 0.66, 0.20],
+    [0.92, 0.50, 0.20],
+    [0.90, 0.38, 0.52],
+    [0.76, 0.38, 0.88],
+    [1.0, 1.0, 1.0],
+    [0.5, 0.5, 0.5],
+    [0.05, 0.05, 0.06],
+    [0.36, 0.36, 0.88],
+];
+
 /// Filled destructive red for the kit's destructive button; white on it
 /// reaches 4.5:1 in both modes.
 pub const DANGER_FILL: Color32 = rgb(0xC9353F);

@@ -49,3 +49,4 @@ strip = true
 
 [dev-dependencies]
 naga = { version = "31", features = ["wgsl-in"] }
+egui_kittest = "0.38"

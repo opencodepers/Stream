@@ -193,7 +193,9 @@ A contrast test checks every text, status, spectrum and component pair against W
 
 ![Stream workspace in the light theme](docs/shots/visual-system/tokens-main-light-1440x900.png)
 
-Not yet in this commit: the expanded primitive library and its wiring through every panel, and the component workbench. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+Primitives are tokenised and wired through the panels. `src/ui.rs` is Stream's primitive layer over the kit: text and code editors, number boxes, selects, checks, switches, radios, segmented controls, sliders with value boxes, steppers, badges, pills, property grids, a keyboard-navigable table, a drawer, flyouts, dialogs, toasts, a colour field with hex/RGB/Ful Spectrum presets, and a gradient editor with keyboard stop editing. The node inspector, Queue, POP and DOP tables, COP Ramp, Display options drawer, file and render dialogs, Python panels and network notes use them; raw egui combo boxes, drag values, text edits, checkboxes and selectable values are gone from the panels (see [docs/THEME.md](docs/THEME.md)). Tests drive the primitive layer through `egui_kittest` (table keys, stepper clamping, slider/value box sync, colour flyout, gradient keys, drawer, dialog, toasts).
+
+Not yet in this commit: the component workbench specimen and its audit, and `docs/DESIGN_SYSTEM.md`. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it cannot do yet
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Primitive layer wired through the panels
+
+- **Primitive layer:** new `src/ui.rs` sits on the kit and the tokens. Kit adapters cover single-line and code/notes editors, number fields, select, check, switch, radio, segmented, slider with an editable value box, and a stepper with minus/plus buttons. Stream-owned primitives cover status badges and pills, key chips, separators, the property grid, a keyboard-navigable table with sort marks and tooltips, a right-side drawer, screen-clamped flyouts, dialogs and a destructive confirm dialog, a stacked toast host with timers and actions, a colour field (hex, RGB sliders, Full Spectrum presets) and a gradient editor with draggable and keyboard-editable stops. All read Tier 3 component tokens and follow density.
+- **Panels:** every raw `egui::ComboBox`, `DragValue`, `TextEdit`, `checkbox` and `selectable_value` in `nodes.rs`, `panes.rs`, `app.rs`, `panels.rs` and `network.rs` is replaced. The node inspector uses code editors, selects, segmented controls, slider-plus-value-box, steppers and the colour field; Queue shows job state as pills and chunk state as badges; POP particles and DOP objects are tables; the COP Ramp node uses the gradient editor; Display options is a drawer with radio-group anti-aliasing and steppers; file and render prompts are dialogs; timeline numeric fields use the kit number input; `notify` pushes toasts; Python panel widgets use the shared controls; network notes use the prose editor.
+- **Tests and docs:** `tokens::tests` keeps the no-colour-literal guard over `src/ui.rs`. `ui::tests` (ten tests via `egui_kittest`) covers hex parsing, gradient operations, toasts, drawer Escape, confirm dialog answers, table keyboard and click selection, stepper clamping, slider/value-box sync, colour flyout hex entry and gradient keyboard editing. `docs/THEME.md` gains a Primitives section; README and `docs/ROADMAP.md` are updated.
+
 ### Typography roles on bundled Source Sans 3, tabular Inter and JetBrains Mono
 
 - **Type tokens and roles:** `src/tokens.rs` adds the Tier 1 typography scales (`TYPE_DENSE`, `TYPE_COMFORTABLE`) and twelve Tier 2 roles: Display, Title, Heading, Section, Overline, Label, Body, Caption, Micro, Data, Data strong and Code. Every role has an explicit whole-pixel line height; sizes sit on a 0.5 px step and grow by 0.5–2 px from dense to comfortable. `src/type_scale.rs` resolves roles to fonts and holds the truncation and baseline helpers.

@@ -29,8 +29,116 @@ use crate::shader;
 use crate::shelf;
 use crate::theme;
 use crate::top;
+use crate::ui;
 use crate::viewport::View;
 use crate::vop;
+
+/// Integer box backed by the kit number field (clamped to `range`).
+fn number_i32(
+    ui: &mut egui::Ui,
+    value: &mut i32,
+    range: std::ops::RangeInclusive<i32>,
+    speed: f64,
+    width: f32,
+) -> bool {
+    let mut shown = f64::from(*value);
+    let response = ui::number_f64(ui, &mut shown, 0, speed * 4.0, width);
+    if response.changed() {
+        *value = (shown.round() as i32).clamp(*range.start(), *range.end());
+        true
+    } else {
+        false
+    }
+}
+
+/// Unsigned integer box backed by the kit number field (clamped to `range`).
+fn number_u32(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    speed: f64,
+    width: f32,
+) -> bool {
+    let mut shown = f64::from(*value);
+    let response = ui::number_f64(ui, &mut shown, 0, speed * 4.0, width);
+    if response.changed() {
+        *value = (shown.round().max(0.0) as u32).clamp(*range.start(), *range.end());
+        true
+    } else {
+        false
+    }
+}
+
+/// Float box backed by the kit number field (clamped to `range`).
+fn number_f32_range(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    speed: f64,
+    decimals: usize,
+    width: f32,
+) -> bool {
+    let mut shown = f64::from(*value);
+    let response = ui::number_f64(ui, &mut shown, decimals, speed * 4.0, width);
+    if response.changed() {
+        *value = (shown as f32).clamp(*range.start(), *range.end());
+        true
+    } else {
+        false
+    }
+}
+
+/// Node-source picker for a wire slot: "—" (no source) plus every candidate.
+fn source_select(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    candidates: &[(u32, String)],
+    current: Option<u32>,
+    width: f32,
+) -> Option<Option<u32>> {
+    let mut labels: Vec<String> = Vec::with_capacity(candidates.len() + 1);
+    labels.push("—".to_string());
+    for (id, label) in candidates {
+        labels.push(format!("{id} {label}"));
+    }
+    let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let mut chosen = match current {
+        Some(source) => candidates
+            .iter()
+            .position(|(id, _)| *id == source)
+            .map(|index| index + 1)
+            .unwrap_or(0),
+        None => 0,
+    };
+    if ui::select(ui, id_salt, &mut chosen, &options, width) {
+        Some(if chosen == 0 {
+            None
+        } else {
+            Some(candidates[chosen - 1].0)
+        })
+    } else {
+        None
+    }
+}
+
+/// Choice picker for a numeric parameter that shows named options.
+fn choice_select(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    options: &[&str],
+    current: usize,
+    width: f32,
+) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    let mut chosen = current.min(options.len() - 1);
+    if ui::select(ui, id_salt, &mut chosen, options, width) {
+        Some(chosen)
+    } else {
+        None
+    }
+}
 
 /// The promoted parameter interface of a Subnet asset. Returns true when the
 /// interface or one of its values changed. The child graph is a clone, because
@@ -130,13 +238,7 @@ pub(crate) fn hda_editor(
     let mut remove: Option<usize> = None;
     for (index, parameter) in interface.params.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            changed |= ui
-                .add(
-                    egui::TextEdit::singleline(&mut parameter.label)
-                        .desired_width(96.0)
-                        .font(theme::body_small()),
-                )
-                .changed();
+            changed |= ui::text_input_sized(ui, &mut parameter.label, "", 96.0, false).changed();
             ui.label(
                 RichText::new(parameter.type_label())
                     .font(theme::label_small())
@@ -233,13 +335,14 @@ fn hda_value_row(
                 .get(&channel)
                 .and_then(|curve| curve.value(frame))
                 .unwrap_or(*number);
-            let edited = ui
-                .add(
-                    egui::DragValue::new(&mut shown)
-                        .speed(parameter.step.max(0.001))
-                        .range(parameter.min..=parameter.max),
-                )
-                .changed();
+            let edited = number_f32_range(
+                ui,
+                &mut shown,
+                parameter.min..=parameter.max,
+                f64::from(parameter.step.max(0.001)),
+                3,
+                62.0,
+            );
             let keyed = nodes::key_editor(ui, anim, channel, frame, shown);
             if edited {
                 *number = shown;
@@ -263,13 +366,13 @@ fn hda_value_row(
                 .and_then(|curve| curve.value(frame))
                 .map(|value| value.round() as i32)
                 .unwrap_or(*number);
-            let edited = ui
-                .add(
-                    egui::DragValue::new(&mut shown)
-                        .speed(1.0)
-                        .range(parameter.min as i32..=parameter.max as i32),
-                )
-                .changed();
+            let edited = number_i32(
+                ui,
+                &mut shown,
+                parameter.min as i32..=parameter.max as i32,
+                1.0,
+                58.0,
+            );
             let keyed = nodes::key_editor(ui, anim, channel, frame, shown as f32);
             if edited {
                 *number = shown;
@@ -299,7 +402,14 @@ fn hda_value_row(
                     .get(&channel)
                     .and_then(|curve| curve.value(frame))
                     .unwrap_or(*slot);
-                let edited = theme::number_field(ui, &mut shown, parameter.step.max(0.001));
+                let edited = number_f32_range(
+                    ui,
+                    &mut shown,
+                    f32::MIN..=f32::MAX,
+                    f64::from(parameter.step.max(0.001)),
+                    3,
+                    54.0,
+                );
                 let keyed = nodes::key_editor(ui, anim, channel, frame, shown);
                 if edited {
                     *slot = shown;
@@ -329,20 +439,21 @@ fn hda_value_row(
 /// Edit one promoted value with a control that matches its type.
 fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> bool {
     match value {
-        Value::Float(number) => ui
-            .add(
-                egui::DragValue::new(number)
-                    .speed(parameter.step.max(0.001))
-                    .range(parameter.min..=parameter.max),
-            )
-            .changed(),
-        Value::Int(number) => ui
-            .add(
-                egui::DragValue::new(number)
-                    .speed(1.0)
-                    .range(parameter.min as i32..=parameter.max as i32),
-            )
-            .changed(),
+        Value::Float(number) => number_f32_range(
+            ui,
+            number,
+            parameter.min..=parameter.max,
+            f64::from(parameter.step.max(0.001)),
+            3,
+            62.0,
+        ),
+        Value::Int(number) => number_i32(
+            ui,
+            number,
+            parameter.min as i32..=parameter.max as i32,
+            1.0,
+            58.0,
+        ),
         Value::Bool(flag) => ui.add(Toggle::new(flag).label("")).changed(),
         Value::Vec3(vector) => {
             let mut changed = false;
@@ -351,7 +462,14 @@ fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> b
                     .into_iter()
                     .zip([&mut vector.x, &mut vector.y, &mut vector.z])
             {
-                changed |= theme::number_field(ui, component, parameter.step.max(0.001));
+                changed |= number_f32_range(
+                    ui,
+                    component,
+                    f32::MIN..=f32::MAX,
+                    f64::from(parameter.step.max(0.001)),
+                    3,
+                    54.0,
+                );
                 ui.label(
                     RichText::new(axis)
                         .font(theme::label_small())
@@ -362,29 +480,27 @@ fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> b
         }
         Value::Color(color) => {
             let mut rgb = [color.x, color.y, color.z];
-            let changed = ui.color_edit_button_rgb(&mut rgb).changed();
+            let changed = ui::color_field(ui, "hda-colour", &mut rgb);
             *color = glam::Vec3::new(rgb[0], rgb[1], rgb[2]);
             changed
         }
         Value::Enum(selected) => {
-            let current = parameter
-                .options
-                .get(*selected)
-                .cloned()
-                .unwrap_or_else(|| selected.to_string());
-            let mut changed = false;
-            egui::ComboBox::from_id_salt(("hda-enum", parameter.name.as_str()))
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (index, option) in parameter.options.iter().enumerate() {
-                        changed |= ui.selectable_value(selected, index, option).changed();
-                    }
-                });
+            let options: Vec<&str> = parameter.options.iter().map(String::as_str).collect();
+            let mut chosen = *selected;
+            let width = (ui.available_width() - 6.0).clamp(80.0, 180.0);
+            let changed = ui::select(
+                ui,
+                &format!("hda-enum-{}", parameter.name),
+                &mut chosen,
+                &options,
+                width,
+            );
+            if changed {
+                *selected = chosen;
+            }
             changed
         }
-        Value::Text(text) => ui
-            .add(egui::TextEdit::singleline(text).desired_width(150.0))
-            .changed(),
+        Value::Text(text) => ui::text_input_sized(ui, text, "", 150.0, false).changed(),
     }
 }
 
@@ -558,7 +674,7 @@ impl PaneViewer<'_> {
                 if ui.add(Button::subtle("Refresh")).clicked() {
                     refresh = true;
                 }
-                ui.checkbox(&mut farm.auto_refresh, "Auto");
+                ui::check(ui, &mut farm.auto_refresh, "Auto");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(summary)
@@ -588,36 +704,22 @@ impl PaneViewer<'_> {
                                         .width(220.0),
                                 );
                                 ui.label("Frames");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.start)
-                                        .speed(1.0)
-                                        .range(-100000..=100000)
-                                        .prefix("start "),
-                                );
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.end)
-                                        .speed(1.0)
-                                        .range(-100000..=100000)
-                                        .prefix("end "),
-                                );
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.step)
-                                        .speed(1.0)
-                                        .range(1..=1000)
-                                        .prefix("step "),
-                                );
+                                let mut start = f64::from(farm.start);
+                                if ui::stepper(ui, &mut start, -100000.0..=100000.0, 1.0, 0, 54.0) {
+                                    farm.start = start.round() as i32;
+                                }
+                                let mut end = f64::from(farm.end);
+                                if ui::stepper(ui, &mut end, -100000.0..=100000.0, 1.0, 0, 54.0) {
+                                    farm.end = end.round() as i32;
+                                }
+                                let mut step = f64::from(farm.step);
+                                if ui::stepper(ui, &mut step, 1.0..=1000.0, 1.0, 0, 46.0) {
+                                    farm.step = step.round() as i32;
+                                }
                                 ui.label("Chunk");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.chunk_size)
-                                        .speed(1.0)
-                                        .range(1..=1000),
-                                );
+                                number_i32(ui, &mut farm.chunk_size, 1..=1000, 1.0, 52.0);
                                 ui.label("Priority");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.priority)
-                                        .speed(1.0)
-                                        .range(-100..=100),
-                                );
+                                number_i32(ui, &mut farm.priority, -100..=100, 1.0, 52.0);
                             });
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("Depends");
@@ -627,23 +729,11 @@ impl PaneViewer<'_> {
                                         .width(130.0),
                                 );
                                 ui.label("Size");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.width)
-                                        .speed(8.0)
-                                        .range(16..=4096),
-                                );
+                                number_u32(ui, &mut farm.width, 16..=4096, 8.0, 58.0);
                                 ui.label("×");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.height)
-                                        .speed(8.0)
-                                        .range(16..=4096),
-                                );
+                                number_u32(ui, &mut farm.height, 16..=4096, 8.0, 58.0);
                                 ui.label("Samples");
-                                ui.add(
-                                    egui::DragValue::new(&mut farm.samples)
-                                        .speed(1.0)
-                                        .range(1..=64),
-                                );
+                                number_u32(ui, &mut farm.samples, 1..=64, 1.0, 46.0);
                                 ui.add_space(8.0);
                                 if ui.add(Button::primary("Submit Scene")).clicked() {
                                     submit = true;
@@ -705,7 +795,7 @@ impl PaneViewer<'_> {
                             });
                         for job in &snapshot.jobs {
                             let selected = farm.selected == Some(job.id);
-                            let (state_color, state_bg) = farm_state_color(job.state);
+                            let state_tone = job_tone(job.state);
                             let row = egui::Frame::new()
                                 .fill(if selected {
                                     theme::accent_faint()
@@ -724,14 +814,12 @@ impl PaneViewer<'_> {
                                                     .color(theme::text_primary()),
                                             ),
                                         );
-                                        ui.add_sized(
-                                            [78.0, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(job.state.label())
-                                                    .font(theme::label_small())
-                                                    .color(state_color)
-                                                    .background_color(state_bg),
-                                            ),
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(78.0, 20.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui::pill(ui, state_tone, job.state.label(), true);
+                                            },
                                         );
                                         ui.add_sized(
                                             [62.0, 20.0],
@@ -793,7 +881,7 @@ impl PaneViewer<'_> {
                             if row.response.interact(Sense::click()).clicked() {
                                 farm.selected = Some(job.id);
                             }
-                            ui.separator();
+                            ui::separator(ui);
                         }
                         if let Some(job) = snapshot
                             .jobs
@@ -886,7 +974,7 @@ impl PaneViewer<'_> {
                                         .iter()
                                         .filter(|chunk| chunk.job == job.id)
                                     {
-                                        let (chunk_color, _) = farm_chunk_color(chunk.state);
+                                        let chunk_tone = chunk_tone(chunk.state);
                                         let frames = if chunk.frame_start == chunk.frame_end {
                                             format!("{}", chunk.frame_start)
                                         } else {
@@ -916,13 +1004,12 @@ impl PaneViewer<'_> {
                                                         .color(theme::text_secondary()),
                                                 ),
                                             );
-                                            ui.add_sized(
-                                                [74.0, 18.0],
-                                                egui::Label::new(
-                                                    RichText::new(chunk.state.label())
-                                                        .font(theme::label_small())
-                                                        .color(chunk_color),
-                                                ),
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(74.0, 18.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui::badge(ui, chunk_tone, chunk.state.label());
+                                                },
                                             );
                                             ui.add_sized(
                                                 [92.0, 18.0],
@@ -1048,73 +1135,76 @@ impl PaneViewer<'_> {
             theme::overline(ui, "Output");
             ui.horizontal(|ui| {
                 ui.label("Output pattern");
-                ui.add(TextInput::new(&mut self.render_pane.pattern).hint("beauty.$F4.exr"));
+                let width = (ui.available_width() - 6.0).max(120.0);
+                ui::text_input_sized(
+                    ui,
+                    &mut self.render_pane.pattern,
+                    "beauty.$F4.exr",
+                    width,
+                    false,
+                );
             });
             ui.horizontal(|ui| {
                 ui.label("Format");
                 let formats = ["PNG", "EXR", "JPG"];
-                egui::ComboBox::from_id_salt("render_pane_format")
-                    .selected_text(formats[self.render_pane.format.min(2)])
-                    .show_ui(ui, |ui| {
-                        for (index, label) in formats.iter().enumerate() {
-                            ui.selectable_value(&mut self.render_pane.format, index, *label);
-                        }
-                    });
+                let mut format = self.render_pane.format.min(2);
+                if ui::select(ui, "render_pane_format", &mut format, &formats, 82.0) {
+                    self.render_pane.format = format;
+                }
                 ui.add_space(10.0);
                 ui.label("EXR precision");
                 let precisions = ["16-bit half", "32-bit float"];
-                egui::ComboBox::from_id_salt("render_pane_precision")
-                    .selected_text(precisions[self.render_pane.precision.min(1)])
-                    .show_ui(ui, |ui| {
-                        for (index, label) in precisions.iter().enumerate() {
-                            ui.selectable_value(&mut self.render_pane.precision, index, *label);
-                        }
-                    });
+                let mut precision = self.render_pane.precision.min(1);
+                if ui::select(
+                    ui,
+                    "render_pane_precision",
+                    &mut precision,
+                    &precisions,
+                    116.0,
+                ) {
+                    self.render_pane.precision = precision;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Start");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.start)
-                        .speed(1.0)
-                        .range(1..=100000),
-                );
+                let mut start = f64::from(self.render_pane.start);
+                if ui::stepper(ui, &mut start, 1.0..=100000.0, 1.0, 0, 52.0) {
+                    self.render_pane.start = start.round() as i32;
+                }
                 ui.label("End");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.end)
-                        .speed(1.0)
-                        .range(1..=100000),
-                );
+                let mut end = f64::from(self.render_pane.end);
+                if ui::stepper(ui, &mut end, 1.0..=100000.0, 1.0, 0, 52.0) {
+                    self.render_pane.end = end.round() as i32;
+                }
                 ui.label("Step");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.step)
-                        .speed(1.0)
-                        .range(1..=1000),
+                let mut step = f64::from(self.render_pane.step);
+                if ui::stepper(ui, &mut step, 1.0..=1000.0, 1.0, 0, 46.0) {
+                    self.render_pane.step = step.round() as i32;
+                }
+                ui::check(
+                    ui,
+                    &mut self.render_pane.overwrite,
+                    "Overwrite existing frames",
                 );
-                ui.checkbox(&mut self.render_pane.overwrite, "Overwrite existing frames");
             });
             ui.add_space(8.0);
             theme::overline(ui, "AOVs");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.render_pane.aov_normal, "Normal");
-                ui.checkbox(&mut self.render_pane.aov_depth, "Depth (Z)");
-                ui.checkbox(&mut self.render_pane.aov_position, "Position");
+                ui::check(ui, &mut self.render_pane.aov_normal, "Normal");
+                ui::check(ui, &mut self.render_pane.aov_depth, "Depth (Z)");
+                ui::check(ui, &mut self.render_pane.aov_position, "Position");
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.render_pane.aov_object_id, "Object ID");
-                ui.checkbox(&mut self.render_pane.aov_albedo, "Albedo");
+                ui::check(ui, &mut self.render_pane.aov_object_id, "Object ID");
+                ui::check(ui, &mut self.render_pane.aov_albedo, "Albedo");
             });
             ui.horizontal(|ui| {
                 ui.label("AOV output");
                 let modes = ["Same EXR layers", "Own files"];
-                let selected = if self.render_pane.aov_layers { 0 } else { 1 };
-                egui::ComboBox::from_id_salt("render_pane_aov_output")
-                    .selected_text(modes[selected])
-                    .show_ui(ui, |ui| {
-                        let mut layers = self.render_pane.aov_layers;
-                        ui.selectable_value(&mut layers, true, modes[0]);
-                        ui.selectable_value(&mut layers, false, modes[1]);
-                        self.render_pane.aov_layers = layers;
-                    });
+                let mut selected = if self.render_pane.aov_layers { 0 } else { 1 };
+                if ui::segmented(ui, &mut selected, &modes) {
+                    self.render_pane.aov_layers = selected == 0;
+                }
                 let selected = self.render_pane.aovs();
                 ui.label(if selected.is_empty() {
                     "no extra AOVs".to_string()
@@ -1126,67 +1216,44 @@ impl PaneViewer<'_> {
             theme::overline(ui, "Image");
             ui.horizontal(|ui| {
                 ui.label("Width");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.width)
-                        .speed(8.0)
-                        .range(64..=4096),
-                );
+                number_u32(ui, &mut self.render_pane.width, 64..=4096, 8.0, 58.0);
                 ui.label("Height");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.height)
-                        .speed(8.0)
-                        .range(64..=4096),
-                );
+                number_u32(ui, &mut self.render_pane.height, 64..=4096, 8.0, 58.0);
                 ui.label("Samples");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.samples)
-                        .speed(1.0)
-                        .range(1..=64),
-                );
+                number_u32(ui, &mut self.render_pane.samples, 1..=64, 1.0, 46.0);
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.render_pane.path_trace, "Path trace");
+                ui::check(ui, &mut self.render_pane.path_trace, "Path trace");
                 ui.add_enabled_ui(self.render_pane.path_trace, |ui| {
                     ui.label("Bounces");
-                    ui.add(
-                        egui::DragValue::new(&mut self.render_pane.bounces)
-                            .speed(1.0)
-                            .range(1..=16),
-                    );
+                    let mut bounces = f64::from(self.render_pane.bounces);
+                    if ui::stepper(ui, &mut bounces, 1.0..=16.0, 1.0, 0, 42.0) {
+                        self.render_pane.bounces = bounces.round() as u32;
+                    }
                 });
             });
             ui.add_space(8.0);
             theme::overline(ui, "Camera Effects");
             ui.horizontal(|ui| {
                 ui.label("Focus distance");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.focus_distance)
-                        .speed(0.05)
-                        .range(0.0..=1000.0),
-                );
+                let mut focus = f64::from(self.render_pane.focus_distance);
+                if ui::slider_value(ui, "", &mut focus, 0.0..=1000.0, 0.5, 2) {
+                    self.render_pane.focus_distance = focus as f32;
+                }
                 ui.label("F-stop");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.f_stop)
-                        .speed(0.05)
-                        .range(0.0..=64.0),
-                );
+                number_f32_range(ui, &mut self.render_pane.f_stop, 0.0..=64.0, 0.05, 2, 56.0);
             });
             ui.horizontal(|ui| {
                 ui.label("Shutter");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.shutter)
-                        .speed(0.02)
-                        .range(0.0..=4.0),
-                );
+                number_f32_range(ui, &mut self.render_pane.shutter, 0.0..=4.0, 0.02, 2, 56.0);
                 ui.label("Motion samples");
-                ui.add(
-                    egui::DragValue::new(&mut self.render_pane.motion_samples)
-                        .speed(1.0)
-                        .range(1..=32),
-                );
+                let mut samples = f64::from(self.render_pane.motion_samples);
+                if ui::stepper(ui, &mut samples, 1.0..=32.0, 1.0, 0, 42.0) {
+                    self.render_pane.motion_samples = samples.round() as u32;
+                }
             });
             ui.add_space(12.0);
-            if ui.add(egui::Button::new("Render Sequence")).clicked() {
+            if ui.add(Button::primary("Render Sequence")).clicked() {
                 clicked = true;
             }
             if !self.render_pane.message.is_empty() {
@@ -1440,24 +1507,22 @@ impl PaneViewer<'_> {
                         .font(theme::mono(12.0))
                         .color(theme::accent()),
                 );
-                let input_id = egui::Id::new("hscript-console-input");
-                // A single-line TextEdit gives up focus on Enter, so remember
+                // A single-line input gives up focus on Enter, so remember
                 // whether it was focused before this frame handled the key.
-                let was_focused = ui.memory(|memory| memory.has_focus(input_id));
+                let focus_id = egui::Id::unique("hscript-console-focus");
+                let was_focused = ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
                 let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.console.input)
-                        .id(input_id)
-                        .font(theme::mono(12.0))
-                        .desired_width(f32::INFINITY)
-                        .hint_text("HScript command…")
-                        .frame(egui::Frame::NONE)
-                        .margin(Margin::same(0)),
+                    TextInput::new(&mut self.console.input)
+                        .hint("HScript command…")
+                        .width(ui.available_width()),
                 );
                 if self.console.focus_input {
                     response.request_focus();
                     self.console.focus_input = false;
                 }
-                let focused = was_focused || response.has_focus();
+                let has_focus = response.has_focus();
+                let focused = was_focused || has_focus;
+                ui.data_mut(|data| data.insert_temp(focus_id, has_focus));
                 let (up, down, enter) = ui.input(|input| {
                     (
                         input.key_pressed(egui::Key::ArrowUp),
@@ -3404,19 +3469,12 @@ impl PaneViewer<'_> {
                         let mut remove_spare = None;
                         for (index, param) in spare.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut param.name)
-                                            .desired_width(72.0),
-                                    )
+                                if ui::text_input_sized(ui, &mut param.name, "", 72.0, false)
                                     .changed()
                                 {
                                     extra_changed = true;
                                 }
-                                if ui
-                                    .add(egui::DragValue::new(&mut param.value).speed(0.01))
-                                    .changed()
-                                {
+                                if ui::number_f32(ui, &mut param.value, 3, 0.04, 58.0) {
                                     extra_changed = true;
                                 }
                                 if ui.add(Button::subtle("x")).clicked() {
@@ -3444,16 +3502,12 @@ impl PaneViewer<'_> {
                                 .data(|data| data.get_temp::<usize>(id))
                                 .unwrap_or(0)
                                 .min(nodes::def(kind).params.len().saturating_sub(1));
-                            let label = param_label(kind, chosen as u32);
-                            egui::ComboBox::from_id_salt("expr-add-combo")
-                                .selected_text(label)
-                                .width(120.0)
-                                .show_ui(ui, |ui| {
-                                    for (index, param) in nodes::def(kind).params.iter().enumerate()
-                                    {
-                                        ui.selectable_value(&mut chosen, index, param.label);
-                                    }
-                                });
+                            let options: Vec<&str> = nodes::def(kind)
+                                .params
+                                .iter()
+                                .map(|param| param.label)
+                                .collect();
+                            ui::select(ui, "expr-add-combo", &mut chosen, &options, 120.0);
                             ui.data_mut(|data| data.insert_temp(id, chosen));
                             if ui.add(Button::subtle("+ Add")).clicked() {
                                 if let Some(entry) =
@@ -3478,10 +3532,7 @@ impl PaneViewer<'_> {
                                         .font(theme::body_small())
                                         .color(theme::text_muted()),
                                 );
-                                if ui
-                                    .add(egui::TextEdit::singleline(source).desired_width(96.0))
-                                    .changed()
-                                {
+                                if ui::text_input_sized(ui, source, "", 96.0, false).changed() {
                                     extra_changed = true;
                                 }
                                 if ui.add(Button::subtle("x")).clicked() {
@@ -3907,7 +3958,7 @@ impl PaneViewer<'_> {
                         ui.close();
                     }
                     if !self.graph.bookmarks.is_empty() {
-                        ui.separator();
+                        ui::separator(ui);
                         ui.label(
                             RichText::new("Bookmarks")
                                 .font(theme::label_small())
@@ -4557,11 +4608,7 @@ impl PaneViewer<'_> {
                                     .font(theme::body_small())
                                     .color(theme::text_secondary()),
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut state.new_name)
-                                    .desired_width(150.0)
-                                    .hint_text("lights"),
-                            );
+                            ui::text_input_sized(ui, &mut state.new_name, "lights", 150.0, false);
                         });
                         ui.horizontal(|ui| {
                             ui.label(
@@ -4569,10 +4616,12 @@ impl PaneViewer<'_> {
                                     .font(theme::body_small())
                                     .color(theme::text_secondary()),
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut state.new_pattern)
-                                    .desired_width(190.0)
-                                    .hint_text("type:Grid, box*, !Box2"),
+                            ui::text_input_sized(
+                                ui,
+                                &mut state.new_pattern,
+                                "type:Grid, box*, !Box2",
+                                190.0,
+                                false,
                             );
                         });
                         ui.horizontal(|ui| {
@@ -4676,9 +4725,12 @@ impl PaneViewer<'_> {
                                             .font(theme::body_small())
                                             .color(theme::text_secondary()),
                                     );
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut state.edit_pattern)
-                                            .desired_width(170.0),
+                                    ui::text_input_sized(
+                                        ui,
+                                        &mut state.edit_pattern,
+                                        "",
+                                        170.0,
+                                        false,
                                     );
                                     if ui.button("Apply pattern").clicked() {
                                         pattern_action =
@@ -4723,7 +4775,7 @@ impl PaneViewer<'_> {
                                 let _ = member_titles;
                             }
                         });
-                    ui.separator();
+                    ui::separator(ui);
                 }
             });
 
@@ -5388,15 +5440,16 @@ impl PaneViewer<'_> {
         let mut add_node: Option<usize> = None;
         ui.horizontal(|ui| {
             theme::overline(ui, "Add node");
-            egui::ComboBox::from_id_salt("pop-add-node")
-                .selected_text("choose a POP node")
-                .show_ui(ui, |ui| {
-                    for (label, on_param) in pop::LIBRARY {
-                        if ui.selectable_label(false, label).clicked() {
-                            add_node = Some(on_param);
-                        }
-                    }
-                });
+            let options: Vec<&str> = pop::LIBRARY.iter().map(|(label, _)| *label).collect();
+            let id = egui::Id::unique("pop-add-node-sel");
+            let mut chosen = ui
+                .data(|data| data.get_temp::<usize>(id))
+                .unwrap_or(0)
+                .min(options.len().saturating_sub(1));
+            let width = (ui.available_width() - 6.0).clamp(120.0, 220.0);
+            if ui::select(ui, "pop-add-node", &mut chosen, &options, width) {
+                add_node = Some(pop::LIBRARY[chosen].1);
+            }
         });
         if let Some(on_param) = add_node {
             if let Some(node) = selected.and_then(|id| self.graph.node_mut(id)) {
@@ -6776,11 +6829,7 @@ fn vop_properties_ui(
                 .font(theme::label_small())
                 .color(theme::text_muted()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut edited_name)
-                .desired_width(150.0)
-                .font(theme::body_small()),
-        );
+        ui::text_input_sized(ui, &mut edited_name, "", 150.0, false);
     });
     if edited_name != current_name && !edited_name.trim().is_empty() {
         if let Some(node) = graph.node_mut(id) {
@@ -6811,24 +6860,34 @@ fn vop_properties_ui(
                     .font(theme::label_small())
                     .color(theme::text_muted()),
             );
-            egui::ComboBox::from_id_salt(("vop-prop-in", id, slot))
-                .selected_text(match current {
-                    Some(source) => format!("{source}"),
-                    None => "—".to_string(),
-                })
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(current.is_none(), "—").clicked() {
-                        picked = None;
-                    }
-                    for (source, label) in &candidates {
-                        if ui
-                            .selectable_label(current == Some(*source), format!("{source} {label}"))
-                            .clicked()
-                        {
-                            picked = Some(*source);
-                        }
-                    }
-                });
+            let mut labels: Vec<String> = Vec::with_capacity(candidates.len() + 1);
+            labels.push("—".to_string());
+            for (source, label) in &candidates {
+                labels.push(format!("{source} {label}"));
+            }
+            let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let mut chosen = match current {
+                Some(source) => candidates
+                    .iter()
+                    .position(|(s, _)| *s == source)
+                    .map(|index| index + 1)
+                    .unwrap_or(0),
+                None => 0,
+            };
+            let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+            if ui::select(
+                ui,
+                &format!("vop-prop-in-{id}-{slot}"),
+                &mut chosen,
+                &options,
+                width,
+            ) {
+                picked = if chosen == 0 {
+                    None
+                } else {
+                    Some(candidates[chosen - 1].0)
+                };
+            }
         });
         if picked != current {
             graph.connect(id, slot, picked);
@@ -6847,22 +6906,21 @@ fn vop_properties_ui(
             );
             match kind.value_choice(index) {
                 Some(options) => {
-                    let picked = options.get(current as usize).copied().unwrap_or(options[0]);
-                    egui::ComboBox::from_id_salt(("vop-prop-value", id, index))
-                        .selected_text(picked)
-                        .show_ui(ui, |ui| {
-                            for (choice, option) in options.iter().enumerate() {
-                                if ui
-                                    .selectable_label(current as usize == choice, *option)
-                                    .clicked()
-                                {
-                                    value = choice as f32;
-                                }
-                            }
-                        });
+                    let opts: Vec<&str> = options.iter().map(|option| *option).collect();
+                    let mut choice = (current as usize).min(opts.len().saturating_sub(1));
+                    let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                    if ui::select(
+                        ui,
+                        &format!("vop-prop-value-{id}-{index}"),
+                        &mut choice,
+                        &opts,
+                        width,
+                    ) {
+                        value = choice as f32;
+                    }
                 }
                 None => {
-                    theme::number_field(ui, &mut value, 0.01);
+                    ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                 }
             }
         });
@@ -6892,26 +6950,24 @@ fn vop_properties_ui(
             );
             match kind.text_choice(index) {
                 Some(options) => {
-                    let picked_index = options
+                    let opts: Vec<&str> = options.iter().map(|option| *option).collect();
+                    let mut chosen = opts
                         .iter()
                         .position(|option| option.eq_ignore_ascii_case(&text))
                         .unwrap_or(0);
-                    egui::ComboBox::from_id_salt(("vop-prop-text", id, index))
-                        .selected_text(options[picked_index])
-                        .show_ui(ui, |ui| {
-                            for option in options {
-                                if ui.selectable_label(*option == text, *option).clicked() {
-                                    text = (*option).to_string();
-                                }
-                            }
-                        });
+                    let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                    if ui::select(
+                        ui,
+                        &format!("vop-prop-text-{id}-{index}"),
+                        &mut chosen,
+                        &opts,
+                        width,
+                    ) {
+                        text = opts[chosen].to_string();
+                    }
                 }
                 None => {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(120.0)
-                            .font(theme::body_small()),
-                    );
+                    ui::text_input_sized(ui, &mut text, "", 120.0, false);
                 }
             }
         });
@@ -7059,21 +7115,18 @@ impl PaneViewer<'_> {
                         {
                             vop_set_fit(ui, &canvas_key);
                         }
-                        egui::ComboBox::from_id_salt("vop-canvas-add")
-                            .selected_text("+ Add node")
-                            .show_ui(ui, |ui| {
-                                for kind in vop::VopKind::ALL {
-                                    if matches!(
-                                        kind,
-                                        vop::VopKind::SubInput | vop::VopKind::SubOutput
-                                    ) {
-                                        continue;
-                                    }
-                                    if ui.selectable_label(false, kind.name()).clicked() {
-                                        add_kind = Some(kind);
-                                    }
-                                }
-                            });
+                        let kinds: Vec<vop::VopKind> = vop::VopKind::ALL
+                            .iter()
+                            .copied()
+                            .filter(|kind| {
+                                !matches!(kind, vop::VopKind::SubInput | vop::VopKind::SubOutput)
+                            })
+                            .collect();
+                        let options: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+                        let mut chosen = 0usize;
+                        if ui::select(ui, "vop-canvas-add", &mut chosen, &options, 116.0) {
+                            add_kind = kinds.get(chosen).copied();
+                        }
                     });
                 });
                 if !is_vop {
@@ -7334,27 +7387,36 @@ impl PaneViewer<'_> {
                                         .font(theme::label_small())
                                         .color(theme::text_muted()),
                                 );
-                                egui::ComboBox::from_id_salt(("vop-in", selected_id, slot))
-                                    .selected_text(match current {
-                                        Some(source) => format!("{source}"),
-                                        None => "—".to_string(),
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(current.is_none(), "—").clicked() {
-                                            picked = None;
-                                        }
-                                        for (id, label) in &candidates {
-                                            if ui
-                                                .selectable_label(
-                                                    current == Some(*id),
-                                                    format!("{id} {label}"),
-                                                )
-                                                .clicked()
-                                            {
-                                                picked = Some(*id);
-                                            }
-                                        }
-                                    });
+                                let mut labels: Vec<String> =
+                                    Vec::with_capacity(candidates.len() + 1);
+                                labels.push("—".to_string());
+                                for (id, label) in &candidates {
+                                    labels.push(format!("{id} {label}"));
+                                }
+                                let options: Vec<&str> =
+                                    labels.iter().map(String::as_str).collect();
+                                let mut chosen = match current {
+                                    Some(source) => candidates
+                                        .iter()
+                                        .position(|(id, _)| *id == source)
+                                        .map(|index| index + 1)
+                                        .unwrap_or(0),
+                                    None => 0,
+                                };
+                                let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                                if ui::select(
+                                    ui,
+                                    &format!("vop-in-{selected_id}-{slot}"),
+                                    &mut chosen,
+                                    &options,
+                                    width,
+                                ) {
+                                    picked = if chosen == 0 {
+                                        None
+                                    } else {
+                                        Some(candidates[chosen - 1].0)
+                                    };
+                                }
                             });
                             if picked != current {
                                 wires.push((slot, picked));
@@ -7372,35 +7434,24 @@ impl PaneViewer<'_> {
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
-                                        let picked = options
-                                            .get(current as usize)
-                                            .copied()
-                                            .unwrap_or(options[0]);
-                                        egui::ComboBox::from_id_salt((
-                                            "vop-value",
-                                            selected_id,
-                                            index,
-                                        ))
-                                        .selected_text(picked)
-                                        .show_ui(
+                                        let opts: Vec<&str> =
+                                            options.iter().map(|option| *option).collect();
+                                        let mut choice =
+                                            (current as usize).min(opts.len().saturating_sub(1));
+                                        let width =
+                                            (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                        if ui::select(
                                             ui,
-                                            |ui| {
-                                                for (choice, option) in options.iter().enumerate() {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current as usize == choice,
-                                                            *option,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        value = choice as f32;
-                                                    }
-                                                }
-                                            },
-                                        );
+                                            &format!("vop-value-{selected_id}-{index}"),
+                                            &mut choice,
+                                            &opts,
+                                            width,
+                                        ) {
+                                            value = choice as f32;
+                                        }
                                     }
                                     None => {
-                                        theme::number_field(ui, &mut value, 0.01);
+                                        ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                     }
                                 }
                             });
@@ -7460,15 +7511,12 @@ impl PaneViewer<'_> {
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Add node");
                     let mut add: Option<vop::VopKind> = None;
-                    egui::ComboBox::from_id_salt("vop-add")
-                        .selected_text("choose a node")
-                        .show_ui(ui, |ui| {
-                            for kind in vop::VopKind::ALL {
-                                if ui.selectable_label(false, kind.name()).clicked() {
-                                    add = Some(kind);
-                                }
-                            }
-                        });
+                    let options: Vec<&str> =
+                        vop::VopKind::ALL.iter().map(|kind| kind.name()).collect();
+                    let mut chosen = 0usize;
+                    if ui::select(ui, "vop-add", &mut chosen, &options, 116.0) {
+                        add = vop::VopKind::ALL.get(chosen).copied();
+                    }
                     if let Some(kind) = add {
                         vop_push_undo(
                             self.vop_history,
@@ -7506,25 +7554,24 @@ impl PaneViewer<'_> {
                     let mut picked = source;
                     let mut changed_name = false;
                     ui.horizontal(|ui| {
-                        changed_name = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut name)
-                                    .desired_width(110.0)
-                                    .font(theme::body_small()),
-                            )
-                            .changed();
-                        egui::ComboBox::from_id_salt(("vop-out", index))
-                            .selected_text(format!("from {source}"))
-                            .show_ui(ui, |ui| {
-                                for (id, label) in &entries {
-                                    if ui
-                                        .selectable_label(*id == source, format!("{id} {label}"))
-                                        .clicked()
-                                    {
-                                        picked = *id;
-                                    }
-                                }
-                            });
+                        changed_name =
+                            ui::text_input_sized(ui, &mut name, "", 110.0, false).changed();
+                        if !entries.is_empty() {
+                            let labels: Vec<String> = entries
+                                .iter()
+                                .map(|(id, label)| format!("{id} {label}"))
+                                .collect();
+                            let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+                            let mut chosen = entries
+                                .iter()
+                                .position(|(id, _)| *id == source)
+                                .unwrap_or(0)
+                                .min(options.len() - 1);
+                            if ui::select(ui, &format!("vop-out-{index}"), &mut chosen, &options, 116.0)
+                            {
+                                picked = entries[chosen].0;
+                            }
+                        }
                         if ui.small_button("Remove").clicked() {
                             drop_output = Some(index);
                         }
@@ -7979,14 +8026,7 @@ impl PaneViewer<'_> {
                                     .color(theme::text_muted()),
                             );
                             let mut name = node.name.clone();
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut name)
-                                        .desired_width(120.0)
-                                        .font(theme::body_small()),
-                                )
-                                .changed()
-                            {
+                            if ui::text_input_sized(ui, &mut name, "", 120.0, false).changed() {
                                 rename = Some(name);
                             }
                         });
@@ -7998,13 +8038,7 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut text = node.text.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(160.0)
-                                            .hint_text("node.parameter")
-                                            .font(theme::body_small()),
-                                    )
+                                if ui::text_input_sized(ui, &mut text, "node.parameter", 160.0, false)
                                     .changed()
                                 {
                                     keyed = Some(text);
@@ -8019,14 +8053,14 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut text = node.text.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(260.0)
-                                            .hint_text("node.parameter or node.parameter.x")
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
+                                if ui::text_input_sized(
+                                    ui,
+                                    &mut text,
+                                    "node.parameter or node.parameter.x",
+                                    260.0,
+                                    false,
+                                )
+                                .changed()
                                 {
                                     keyed = Some(text);
                                 }
@@ -8045,14 +8079,14 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut text = node.vex.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(600.0)
-                                            .hint_text("wave = wave * 0.6; pulse = pulse * (0.5 + $C / $NC);")
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
+                                if ui::text_input_sized(
+                                    ui,
+                                    &mut text,
+                                    "wave = wave * 0.6; pulse = pulse * (0.5 + $C / $NC);",
+                                    600.0,
+                                    false,
+                                )
+                                .changed()
                                 {
                                     vex_edit = Some(text);
                                 }
@@ -8064,14 +8098,14 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut text = node.channels.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(600.0)
-                                            .hint_text("float out1 = sin($T * 6.2832);")
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
+                                if ui::text_input_sized(
+                                    ui,
+                                    &mut text,
+                                    "float out1 = sin($T * 6.2832);",
+                                    600.0,
+                                    false,
+                                )
+                                .changed()
                                 {
                                     channels_edit = Some(text);
                                 }
@@ -8107,27 +8141,16 @@ impl PaneViewer<'_> {
                                         .font(theme::label_small())
                                         .color(theme::text_muted()),
                                 );
-                                egui::ComboBox::from_id_salt(("chop-in", selected_id, slot))
-                                    .selected_text(match current {
-                                        Some(source) => format!("{source}"),
-                                        None => "—".to_string(),
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(current.is_none(), "—").clicked() {
-                                            picked = None;
-                                        }
-                                        for (id, label) in &candidates {
-                                            if ui
-                                                .selectable_label(
-                                                    current == Some(*id),
-                                                    format!("{id} {label}"),
-                                                )
-                                                .clicked()
-                                            {
-                                                picked = Some(*id);
-                                            }
-                                        }
-                                    });
+                                let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                                if let Some(choice) = source_select(
+                                    ui,
+                                    &format!("chop-in-{selected_id}-{slot}"),
+                                    &candidates,
+                                    current,
+                                    width,
+                                ) {
+                                    picked = choice;
+                                }
                             });
                             if picked != current {
                                 wires.push((slot, picked));
@@ -8144,35 +8167,22 @@ impl PaneViewer<'_> {
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
-                                        let picked = options
-                                            .get(current as usize)
-                                            .copied()
-                                            .unwrap_or(options[0]);
-                                        egui::ComboBox::from_id_salt((
-                                            "chop-value",
-                                            selected_id,
-                                            index,
-                                        ))
-                                        .selected_text(picked)
-                                        .show_ui(
+                                        let opts: Vec<&str> =
+                                            options.iter().map(|option| *option).collect();
+                                        let width =
+                                            (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                        if let Some(choice) = choice_select(
                                             ui,
-                                            |ui| {
-                                                for (choice, option) in options.iter().enumerate() {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current as usize == choice,
-                                                            *option,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        value = choice as f32;
-                                                    }
-                                                }
-                                            },
-                                        );
+                                            &format!("chop-value-{selected_id}-{index}"),
+                                            &opts,
+                                            current as usize,
+                                            width,
+                                        ) {
+                                            value = choice as f32;
+                                        }
                                     }
                                     None => {
-                                        theme::number_field(ui, &mut value, 0.01);
+                                        ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                     }
                                 }
                             });
@@ -8235,15 +8245,12 @@ impl PaneViewer<'_> {
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Add node");
                     let mut add: Option<chop::ChopKind> = None;
-                    egui::ComboBox::from_id_salt("chop-add")
-                        .selected_text("choose a node")
-                        .show_ui(ui, |ui| {
-                            for kind in chop::ChopKind::ALL {
-                                if ui.selectable_label(false, kind.name()).clicked() {
-                                    add = Some(kind);
-                                }
-                            }
-                        });
+                    let options: Vec<&str> =
+                        chop::ChopKind::ALL.iter().map(|kind| kind.name()).collect();
+                    let mut chosen = 0usize;
+                    if ui::select(ui, "chop-add", &mut chosen, &options, 116.0) {
+                        add = chop::ChopKind::ALL.get(chosen).copied();
+                    }
                     if let Some(kind) = add {
                         let id = graph.add(kind);
                         self.chop_selected = id;
@@ -8261,23 +8268,14 @@ impl PaneViewer<'_> {
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
-                let mut picked = current;
-                egui::ComboBox::from_id_salt("chop-output")
-                    .selected_text(format!("{current}"))
-                    .show_ui(ui, |ui| {
-                        for node in &graph.nodes {
-                            if ui
-                                .selectable_label(
-                                    current == node.id,
-                                    format!("{} {}", node.id, node.kind),
-                                )
-                                .clicked()
-                            {
-                                picked = node.id;
-                            }
-                        }
-                    });
-                if picked != current {
+                let entries: Vec<(u32, String)> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| (node.id, node.kind.clone()))
+                    .collect();
+                if let Some(Some(picked)) =
+                    source_select(ui, "chop-output", &entries, Some(current), 150.0)
+                {
                     graph.output = Some(picked);
                     changed = true;
                 }
@@ -8490,26 +8488,9 @@ impl PaneViewer<'_> {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Material");
-                    let mut picked = material_type;
-                    egui::ComboBox::from_id_salt("mat-type")
-                        .selected_text(match material_type {
-                            1 => "VEX Surface",
-                            2 => "VOP Network",
-                            _ => "Graph",
-                        })
-                        .show_ui(ui, |ui| {
-                            for (index, label) in
-                                ["Graph", "VEX Surface", "VOP Network"].iter().enumerate()
-                            {
-                                if ui
-                                    .selectable_label(material_type == index, *label)
-                                    .clicked()
-                                {
-                                    picked = index;
-                                }
-                            }
-                        });
-                    if picked != material_type {
+                    let names = ["Graph", "VEX Surface", "VOP Network"];
+                    if let Some(picked) = choice_select(ui, "mat-type", &names, material_type, 116.0)
+                    {
                         material_values.0[shader::P_TYPE] = Value::Enum(picked);
                     }
                 });
@@ -8527,30 +8508,24 @@ impl PaneViewer<'_> {
                     if let Some(Value::Text(text)) =
                         material_values.0.get_mut(shader::P_VEXPRESSION)
                     {
-                        ui.add(
-                            egui::TextEdit::multiline(text)
-                                .desired_rows(6)
-                                .desired_width(ui.available_width().max(160.0))
-                                .font(theme::body_small())
-                                .hint_text("VEXpression"),
+                        let width = ui.available_width().max(160.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(width, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(width);
+                                ui::code_editor(ui, text, 6, "VEXpression");
+                            },
                         );
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         theme::overline(ui, "Displacement");
                         let displacement = material_values.iv(shader::P_DISPLACE) as usize;
-                        let mut picked = displacement;
-                        egui::ComboBox::from_id_salt("mat-displace")
-                            .selected_text(if displacement == 1 { "VEX" } else { "None" })
-                            .show_ui(ui, |ui| {
-                                for (index, label) in ["None", "VEX"].iter().enumerate() {
-                                    if ui.selectable_label(displacement == index, *label).clicked()
-                                    {
-                                        picked = index;
-                                    }
-                                }
-                            });
-                        if picked != displacement {
+                        let labels = ["None", "VEX"];
+                        if let Some(picked) =
+                            choice_select(ui, "mat-displace", &labels, displacement, 76.0)
+                        {
                             material_values.0[shader::P_DISPLACE] = Value::Enum(picked);
                         }
                     });
@@ -8558,12 +8533,19 @@ impl PaneViewer<'_> {
                         if let Some(Value::Text(text)) =
                             material_values.0.get_mut(shader::P_DISPLACEMENT)
                         {
-                            ui.add(
-                                egui::TextEdit::multiline(text)
-                                    .desired_rows(4)
-                                    .desired_width(ui.available_width().max(160.0))
-                                    .font(theme::body_small())
-                                    .hint_text("Displacement VEXpression: write @P along @N"),
+                            let width = ui.available_width().max(160.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(width, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(width);
+                                    ui::code_editor(
+                                        ui,
+                                        text,
+                                        4,
+                                        "Displacement VEXpression: write @P along @N",
+                                    );
+                                },
                             );
                         }
                         ui.horizontal(|ui| {
@@ -8640,15 +8622,12 @@ impl PaneViewer<'_> {
                         ui.data_mut(|data| data.insert_temp(mat_many_key, mat_many));
                         ui.horizontal(|ui| {
                             let mut add: Option<vop::VopKind> = None;
-                            egui::ComboBox::from_id_salt("mat-vop-add")
-                                .selected_text("add VOP node")
-                                .show_ui(ui, |ui| {
-                                    for kind in vop::VopKind::ALL {
-                                        if ui.selectable_label(false, kind.name()).clicked() {
-                                            add = Some(kind);
-                                        }
-                                    }
-                                });
+                            let options: Vec<&str> =
+                                vop::VopKind::ALL.iter().map(|kind| kind.name()).collect();
+                            let mut chosen = 0usize;
+                            if ui::select(ui, "mat-vop-add", &mut chosen, &options, 116.0) {
+                                add = vop::VopKind::ALL.get(chosen).copied();
+                            }
                             if let Some(kind) = add {
                                 let id = vop_graph.add(kind);
                                 self.mat_selected = id;
@@ -8750,14 +8729,7 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut name = node.name.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut name)
-                                            .desired_width(120.0)
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
-                                {
+                                if ui::text_input_sized(ui, &mut name, "", 120.0, false).changed() {
                                     rename = Some(name);
                                 }
                             });
@@ -8782,28 +8754,16 @@ impl PaneViewer<'_> {
                                             .font(theme::label_small())
                                             .color(theme::text_muted()),
                                     );
-                                    egui::ComboBox::from_id_salt(("mat-in", selected_id, slot))
-                                        .selected_text(match current {
-                                            Some(source) => format!("{source}"),
-                                            None => "—".to_string(),
-                                        })
-                                        .show_ui(ui, |ui| {
-                                            if ui.selectable_label(current.is_none(), "—").clicked()
-                                            {
-                                                picked = None;
-                                            }
-                                            for (id, label) in &candidates {
-                                                if ui
-                                                    .selectable_label(
-                                                        current == Some(*id),
-                                                        format!("{id} {label}"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    picked = Some(*id);
-                                                }
-                                            }
-                                        });
+                                    let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                                    if let Some(choice) = source_select(
+                                        ui,
+                                        &format!("mat-in-{selected_id}-{slot}"),
+                                        &candidates,
+                                        current,
+                                        width,
+                                    ) {
+                                        picked = choice;
+                                    }
                                 });
                                 if picked != current {
                                     wires.push((slot, picked));
@@ -8820,37 +8780,22 @@ impl PaneViewer<'_> {
                                     );
                                     match kind.value_choice(index) {
                                         Some(options) => {
-                                            let picked = options
-                                                .get(current as usize)
-                                                .copied()
-                                                .unwrap_or(options[0]);
-                                            egui::ComboBox::from_id_salt((
-                                                "mat-value",
-                                                selected_id,
-                                                index,
-                                            ))
-                                            .selected_text(picked)
-                                            .show_ui(
+                                            let opts: Vec<&str> =
+                                                options.iter().map(|option| *option).collect();
+                                            let width =
+                                                (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                            if let Some(choice) = choice_select(
                                                 ui,
-                                                |ui| {
-                                                    for (choice, option) in
-                                                        options.iter().enumerate()
-                                                    {
-                                                        if ui
-                                                            .selectable_label(
-                                                                current as usize == choice,
-                                                                *option,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            value = choice as f32;
-                                                        }
-                                                    }
-                                                },
-                                            );
+                                                &format!("mat-value-{selected_id}-{index}"),
+                                                &opts,
+                                                current as usize,
+                                                width,
+                                            ) {
+                                                value = choice as f32;
+                                            }
                                         }
                                         None => {
-                                            theme::number_field(ui, &mut value, 0.01);
+                                            ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                         }
                                     }
                                 });
@@ -8937,15 +8882,12 @@ impl PaneViewer<'_> {
                     ui.horizontal(|ui| {
                         theme::overline(ui, "Add node");
                         let mut add: Option<shader::ShaderKind> = None;
-                        egui::ComboBox::from_id_salt("mat-add")
-                            .selected_text("choose a node")
-                            .show_ui(ui, |ui| {
-                                for kind in shader::ShaderKind::ALL {
-                                    if ui.selectable_label(false, kind.name()).clicked() {
-                                        add = Some(kind);
-                                    }
-                                }
-                            });
+                        let options: Vec<&str> =
+                            shader::ShaderKind::ALL.iter().map(|kind| kind.name()).collect();
+                        let mut chosen = 0usize;
+                        if ui::select(ui, "mat-add", &mut chosen, &options, 116.0) {
+                            add = shader::ShaderKind::ALL.get(chosen).copied();
+                        }
                         if let Some(kind) = add {
                             let id = graph.add(kind);
                             self.mat_selected = id;
@@ -8963,23 +8905,14 @@ impl PaneViewer<'_> {
                         );
                     });
                     let current = graph.output_node().unwrap_or(0);
-                    let mut picked = current;
-                    egui::ComboBox::from_id_salt("mat-output")
-                        .selected_text(format!("{current}"))
-                        .show_ui(ui, |ui| {
-                            for node in &graph.nodes {
-                                if ui
-                                    .selectable_label(
-                                        current == node.id,
-                                        format!("{} {}", node.id, node.kind),
-                                    )
-                                    .clicked()
-                                {
-                                    picked = node.id;
-                                }
-                            }
-                        });
-                    if picked != current {
+                    let entries: Vec<(u32, String)> = graph
+                        .nodes
+                        .iter()
+                        .map(|node| (node.id, node.kind.clone()))
+                        .collect();
+                    if let Some(Some(picked)) =
+                        source_select(ui, "mat-output", &entries, Some(current), 150.0)
+                    {
                         graph.output = Some(picked);
                         changed = true;
                     }
@@ -9080,11 +9013,10 @@ impl PaneViewer<'_> {
                             .font(theme::label_small())
                             .color(theme::text_muted()),
                     );
-                    ui.add(
-                        egui::DragValue::new(&mut self.top_workers)
-                            .range(1..=16)
-                            .speed(1.0),
-                    );
+                    let mut workers_shown = f64::from(self.top_workers);
+                    if ui::stepper(ui, &mut workers_shown, 1.0..=16.0, 1.0, 0, 42.0) {
+                        self.top_workers = workers_shown.round() as u32;
+                    }
                     let workers = self.top_workers.max(1) as usize;
                     if ui.button("Cook").clicked() && is_top {
                         match top::cook(&graph, &top::Options::run(&cache).workers(workers)) {
@@ -9331,12 +9263,7 @@ impl PaneViewer<'_> {
                                     .font(theme::label_small())
                                     .color(theme::text_muted()),
                             );
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut working.name)
-                                        .desired_width(120.0)
-                                        .font(theme::body_small()),
-                                )
+                            if ui::text_input_sized(ui, &mut working.name, "", 120.0, false)
                                 .changed()
                             {
                                 touched = true;
@@ -9363,14 +9290,7 @@ impl PaneViewer<'_> {
                                         .font(theme::label_small())
                                         .color(theme::text_muted()),
                                 );
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(200.0)
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
-                                {
+                                if ui::text_input_sized(ui, &mut text, "", 200.0, false).changed() {
                                     texts.push((role, text.clone()));
                                 }
                             });
@@ -9387,35 +9307,21 @@ impl PaneViewer<'_> {
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
-                                        let picked = options
-                                            .get(current as usize)
-                                            .copied()
-                                            .unwrap_or(options[0]);
-                                        egui::ComboBox::from_id_salt((
-                                            "top-value",
-                                            self.top_node,
-                                            index,
-                                        ))
-                                        .selected_text(picked)
-                                        .show_ui(
+                                        let opts: Vec<&str> =
+                                            options.iter().map(|option| *option).collect();
+                                        let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                        if let Some(choice) = choice_select(
                                             ui,
-                                            |ui| {
-                                                for (choice, option) in options.iter().enumerate() {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current as usize == choice,
-                                                            *option,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        value = choice as f32;
-                                                    }
-                                                }
-                                            },
-                                        );
+                                            &format!("top-value-{}-{index}", self.top_node),
+                                            &opts,
+                                            current as usize,
+                                            width,
+                                        ) {
+                                            value = choice as f32;
+                                        }
                                     }
                                     None => {
-                                        theme::number_field(ui, &mut value, 0.01);
+                                        ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                     }
                                 }
                             });
@@ -9456,20 +9362,21 @@ impl PaneViewer<'_> {
                     }
                 }
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("top-add-node")
-                        .selected_text("Add node")
-                        .show_ui(ui, |ui| {
-                            for kind in top::TopKind::ALL {
-                                if ui.selectable_label(false, kind.name()).clicked() {
-                                    let id = graph.add_node(kind, [0.0, 0.0]);
-                                    if let Some(output) = graph.output {
-                                        let _ = graph.connect(output, id, 0);
-                                    }
-                                    graph.output = Some(id);
-                                    changed = true;
-                                }
+                    let options: Vec<&str> =
+                        top::TopKind::ALL.iter().map(|kind| kind.name()).collect();
+                    if !options.is_empty() {
+                        let mut chosen = 0usize;
+                        if ui::select(ui, "top-add-node", &mut chosen, &options, 116.0)
+                            && let Some(kind) = top::TopKind::ALL.get(chosen).copied()
+                        {
+                            let id = graph.add_node(kind, [0.0, 0.0]);
+                            if let Some(output) = graph.output {
+                                let _ = graph.connect(output, id, 0);
                             }
-                        });
+                            graph.output = Some(id);
+                            changed = true;
+                        }
+                    }
                 });
             });
 
@@ -9651,11 +9558,7 @@ impl PaneViewer<'_> {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Output PNG");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.cop_out_path)
-                            .desired_width(150.0)
-                            .font(theme::body_small()),
-                    );
+                    ui::text_input_sized(ui, &mut self.cop_out_path, "", 150.0, false);
                     if ui.button("Write PNG").clicked() {
                         let out_path = self.cop_out_path.trim().to_string();
                         match &settings {
@@ -9822,14 +9725,7 @@ impl PaneViewer<'_> {
                                     .color(theme::text_muted()),
                             );
                             let mut name = node.name.clone();
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut name)
-                                        .desired_width(120.0)
-                                        .font(theme::body_small()),
-                                )
-                                .changed()
-                            {
+                            if ui::text_input_sized(ui, &mut name, "", 120.0, false).changed() {
                                 rename = Some(name);
                             }
                         });
@@ -9854,13 +9750,8 @@ impl PaneViewer<'_> {
                                 } else {
                                     "a .png path"
                                 };
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut current)
-                                            .desired_width(if vex { 660.0 } else { 200.0 })
-                                            .hint_text(hint)
-                                            .font(theme::body_small()),
-                                    )
+                                let width = if vex { 660.0 } else { 200.0 };
+                                if ui::text_input_sized(ui, &mut current, hint, width, false)
                                     .changed()
                                 {
                                     text = Some(current);
@@ -9898,33 +9789,71 @@ impl PaneViewer<'_> {
                                         .font(theme::label_small())
                                         .color(theme::text_muted()),
                                 );
-                                egui::ComboBox::from_id_salt(("cop-in", selected_id, slot))
-                                    .selected_text(match current {
-                                        Some(source) => format!("{source}"),
-                                        None => "—".to_string(),
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(current.is_none(), "—").clicked() {
-                                            picked = None;
-                                        }
-                                        for (id, label) in &candidates {
-                                            if ui
-                                                .selectable_label(
-                                                    current == Some(*id),
-                                                    format!("{id} {label}"),
-                                                )
-                                                .clicked()
-                                            {
-                                                picked = Some(*id);
-                                            }
-                                        }
-                                    });
+                                let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                                if let Some(choice) = source_select(
+                                    ui,
+                                    &format!("cop-in-{selected_id}-{slot}"),
+                                    &candidates,
+                                    current,
+                                    width,
+                                ) {
+                                    picked = choice;
+                                }
                             });
                             if picked != current {
                                 wires.push((slot, picked));
                             }
                         }
+                        let mut ramp_gradient = if kind == cop::CopKind::Ramp {
+                            let channel = |index: usize| {
+                                node.values
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or(0.0)
+                                    .clamp(0.0, 1.0)
+                            };
+                            Some(ui::Gradient {
+                                stops: vec![
+                                    ui::GradientStop {
+                                        position: 0.0,
+                                        color: [channel(2), channel(3), channel(4)],
+                                    },
+                                    ui::GradientStop {
+                                        position: 1.0,
+                                        color: [channel(5), channel(6), channel(7)],
+                                    },
+                                ],
+                            })
+                        } else {
+                            None
+                        };
                         for (index, label) in kind.value_labels().iter().enumerate() {
+                            if kind == cop::CopKind::Ramp && (2..=7).contains(&index) {
+                                if index == 2 {
+                                    if let Some(gradient) = &mut ramp_gradient {
+                                        ui.label(
+                                            RichText::new("Ramp colours")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        );
+                                        if ui::gradient_editor(
+                                            ui,
+                                            &format!("cop-ramp-{selected_id}"),
+                                            gradient,
+                                        ) {
+                                            let from = gradient.sample(0.0);
+                                            let to = gradient.sample(1.0);
+                                            values.push((2, from[0]));
+                                            values.push((3, from[1]));
+                                            values.push((4, from[2]));
+                                            values.push((5, to[0]));
+                                            values.push((6, to[1]));
+                                            values.push((7, to[2]));
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
                             let current = node.values.get(index).copied().unwrap_or(0.0);
                             let mut value = current;
                             ui.horizontal(|ui| {
@@ -9935,35 +9864,21 @@ impl PaneViewer<'_> {
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
-                                        let picked = options
-                                            .get(current as usize)
-                                            .copied()
-                                            .unwrap_or(options[0]);
-                                        egui::ComboBox::from_id_salt((
-                                            "cop-value",
-                                            selected_id,
-                                            index,
-                                        ))
-                                        .selected_text(picked)
-                                        .show_ui(
+                                        let opts: Vec<&str> =
+                                            options.iter().map(|option| *option).collect();
+                                        let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                        if let Some(choice) = choice_select(
                                             ui,
-                                            |ui| {
-                                                for (choice, option) in options.iter().enumerate() {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current as usize == choice,
-                                                            *option,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        value = choice as f32;
-                                                    }
-                                                }
-                                            },
-                                        );
+                                            &format!("cop-value-{selected_id}-{index}"),
+                                            &opts,
+                                            current as usize,
+                                            width,
+                                        ) {
+                                            value = choice as f32;
+                                        }
                                     }
                                     None => {
-                                        theme::number_field(ui, &mut value, 0.01);
+                                        ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                     }
                                 }
                             });
@@ -10019,15 +9934,12 @@ impl PaneViewer<'_> {
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Add node");
                     let mut add: Option<cop::CopKind> = None;
-                    egui::ComboBox::from_id_salt("cop-add")
-                        .selected_text("choose a node")
-                        .show_ui(ui, |ui| {
-                            for kind in cop::CopKind::ALL {
-                                if ui.selectable_label(false, kind.name()).clicked() {
-                                    add = Some(kind);
-                                }
-                            }
-                        });
+                    let options: Vec<&str> =
+                        cop::CopKind::ALL.iter().map(|kind| kind.name()).collect();
+                    let mut chosen = 0usize;
+                    if ui::select(ui, "cop-add", &mut chosen, &options, 116.0) {
+                        add = cop::CopKind::ALL.get(chosen).copied();
+                    }
                     if let Some(kind) = add {
                         let id = graph.add(kind);
                         self.cop_selected = id;
@@ -10045,23 +9957,14 @@ impl PaneViewer<'_> {
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
-                let mut picked = current;
-                egui::ComboBox::from_id_salt("cop-output")
-                    .selected_text(format!("{current}"))
-                    .show_ui(ui, |ui| {
-                        for node in &graph.nodes {
-                            if ui
-                                .selectable_label(
-                                    current == node.id,
-                                    format!("{} {}", node.id, node.kind),
-                                )
-                                .clicked()
-                            {
-                                picked = node.id;
-                            }
-                        }
-                    });
-                if picked != current {
+                let entries: Vec<(u32, String)> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| (node.id, node.kind.clone()))
+                    .collect();
+                if let Some(Some(picked)) =
+                    source_select(ui, "cop-output", &entries, Some(current), 150.0)
+                {
                     graph.output = Some(picked);
                     changed = true;
                 }
@@ -10296,25 +10199,25 @@ impl PaneViewer<'_> {
                                         "Xform", "Scope", "Mesh", "Cube", "Sphere", "Material",
                                         "Shader",
                                     ];
-                                    let mut picked = current.clone();
-                                    egui::ComboBox::from_id_salt(("lop-type", selected_id))
-                                        .selected_text(if current.is_empty() {
-                                            "Xform"
-                                        } else {
-                                            current.as_str()
-                                        })
-                                        .show_ui(ui, |ui| {
-                                            for option in options {
-                                                if ui
-                                                    .selectable_label(current == option, option)
-                                                    .clicked()
-                                                {
-                                                    picked = option.to_string();
-                                                }
-                                            }
-                                        });
-                                    if picked != current {
-                                        fields.push((slot, picked));
+                                    let names = [
+                                        "Xform", "Scope", "Mesh", "Cube", "Sphere", "Material",
+                                        "Shader",
+                                    ];
+                                    let chosen = names
+                                        .iter()
+                                        .position(|name| *name == current.as_str())
+                                        .unwrap_or(0);
+                                    if let Some(choice) = choice_select(
+                                        ui,
+                                        &format!("lop-type-{selected_id}"),
+                                        &names,
+                                        chosen,
+                                        104.0,
+                                    ) {
+                                        let picked = names[choice].to_string();
+                                        if picked != current {
+                                            fields.push((slot, picked));
+                                        }
                                     }
                                 } else if kind == lop::LopKind::Subnet && slot == 1 {
                                     ui.label(
@@ -10328,16 +10231,8 @@ impl PaneViewer<'_> {
                                     );
                                 } else {
                                     let mut text = current.clone();
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut text)
-                                                .desired_width(if slot == 1 {
-                                                    200.0
-                                                } else {
-                                                    150.0
-                                                })
-                                                .font(theme::body_small()),
-                                        )
+                                    let width = if slot == 1 { 200.0 } else { 150.0 };
+                                    if ui::text_input_sized(ui, &mut text, "", width, false)
                                         .changed()
                                     {
                                         fields.push((slot, text));
@@ -10353,14 +10248,7 @@ impl PaneViewer<'_> {
                                         .color(theme::text_muted()),
                                 );
                                 let mut text = node.value.clone();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .desired_width(150.0)
-                                            .font(theme::body_small()),
-                                    )
-                                    .changed()
-                                {
+                                if ui::text_input_sized(ui, &mut text, "", 150.0, false).changed() {
                                     fields.push((3, text));
                                 }
                             });
@@ -10386,27 +10274,16 @@ impl PaneViewer<'_> {
                                         .font(theme::label_small())
                                         .color(theme::text_muted()),
                                 );
-                                egui::ComboBox::from_id_salt(("lop-in", selected_id, slot))
-                                    .selected_text(match current {
-                                        Some(source) => format!("{source}"),
-                                        None => "—".to_string(),
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(current.is_none(), "—").clicked() {
-                                            picked = None;
-                                        }
-                                        for (id, label) in &candidates {
-                                            if ui
-                                                .selectable_label(
-                                                    current == Some(*id),
-                                                    format!("{id} {label}"),
-                                                )
-                                                .clicked()
-                                            {
-                                                picked = Some(*id);
-                                            }
-                                        }
-                                    });
+                                let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                                if let Some(choice) = source_select(
+                                    ui,
+                                    &format!("lop-in-{selected_id}-{slot}"),
+                                    &candidates,
+                                    current,
+                                    width,
+                                ) {
+                                    picked = choice;
+                                }
                             });
                             if picked != current {
                                 wires.push((slot, picked));
@@ -10423,35 +10300,21 @@ impl PaneViewer<'_> {
                                 );
                                 match kind.value_choice(index) {
                                     Some(options) => {
-                                        let picked = options
-                                            .get(current as usize)
-                                            .copied()
-                                            .unwrap_or(options[0]);
-                                        egui::ComboBox::from_id_salt((
-                                            "lop-value",
-                                            selected_id,
-                                            index,
-                                        ))
-                                        .selected_text(picked)
-                                        .show_ui(
+                                        let opts: Vec<&str> =
+                                            options.iter().map(|option| *option).collect();
+                                        let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                                        if let Some(choice) = choice_select(
                                             ui,
-                                            |ui| {
-                                                for (choice, option) in options.iter().enumerate() {
-                                                    if ui
-                                                        .selectable_label(
-                                                            current as usize == choice,
-                                                            *option,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        value = choice as f32;
-                                                    }
-                                                }
-                                            },
-                                        );
+                                            &format!("lop-value-{selected_id}-{index}"),
+                                            &opts,
+                                            current as usize,
+                                            width,
+                                        ) {
+                                            value = choice as f32;
+                                        }
                                     }
                                     None => {
-                                        theme::number_field(ui, &mut value, 0.01);
+                                        ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                                     }
                                 }
                             });
@@ -10507,15 +10370,12 @@ impl PaneViewer<'_> {
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Add node");
                     let mut add: Option<lop::LopKind> = None;
-                    egui::ComboBox::from_id_salt("lop-add")
-                        .selected_text("choose a node")
-                        .show_ui(ui, |ui| {
-                            for kind in lop::LopKind::ALL {
-                                if ui.selectable_label(false, kind.name()).clicked() {
-                                    add = Some(kind);
-                                }
-                            }
-                        });
+                    let options: Vec<&str> =
+                        lop::LopKind::ALL.iter().map(|kind| kind.name()).collect();
+                    let mut chosen = 0usize;
+                    if ui::select(ui, "lop-add", &mut chosen, &options, 116.0) {
+                        add = lop::LopKind::ALL.get(chosen).copied();
+                    }
                     if let Some(kind) = add {
                         let id = graph.add(kind);
                         self.lop_selected = id;
@@ -10533,23 +10393,14 @@ impl PaneViewer<'_> {
                     );
                 });
                 let current = graph.output_node().unwrap_or(0);
-                let mut picked = current;
-                egui::ComboBox::from_id_salt("lop-output")
-                    .selected_text(format!("{current}"))
-                    .show_ui(ui, |ui| {
-                        for node in &graph.nodes {
-                            if ui
-                                .selectable_label(
-                                    current == node.id,
-                                    format!("{} {}", node.id, node.kind),
-                                )
-                                .clicked()
-                            {
-                                picked = node.id;
-                            }
-                        }
-                    });
-                if picked != current {
+                let entries: Vec<(u32, String)> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| (node.id, node.kind.clone()))
+                    .collect();
+                if let Some(Some(picked)) =
+                    source_select(ui, "lop-output", &entries, Some(current), 150.0)
+                {
                     graph.output = Some(picked);
                     changed = true;
                 }
@@ -10631,45 +10482,43 @@ fn tet_table(ui: &mut egui::Ui, state: &fem::FemState) {
 }
 
 fn particle_table(ui: &mut egui::Ui, state: &pop::PopState) {
-    egui::ScrollArea::vertical()
-        .id_salt("pop-particles-scroll")
-        .max_height(210.0)
-        .show(ui, |ui| {
-            egui::Grid::new("pop-particles")
-                .num_columns(6)
-                .striped(true)
-                .spacing([14.0, 3.0])
-                .show(ui, |ui| {
-                    for header in ["ID", "Group", "Age", "Life", "Speed", "Position"] {
-                        ui.label(
-                            RichText::new(header)
-                                .font(theme::label_small())
-                                .color(theme::text_muted()),
-                        );
-                    }
-                    ui.end_row();
-                    for particle in state.particles.iter().take(300) {
-                        for cell in [
-                            format!("{}", particle.id),
-                            format!("{}", particle.group),
-                            format!("{:.2}", particle.age),
-                            format!("{:.2}", particle.life),
-                            format!("{:.2}", particle.velocity.length()),
-                            format!(
-                                "{:.2}, {:.2}, {:.2}",
-                                particle.position.x, particle.position.y, particle.position.z
-                            ),
-                        ] {
-                            ui.label(
-                                RichText::new(cell)
-                                    .font(theme::body_small())
-                                    .color(theme::text_primary()),
-                            );
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+    let widths = ui::column_widths(
+        ui.available_width().max(260.0),
+        &[1.0, 1.0, 1.1, 1.1, 1.3, 3.2],
+    );
+    let columns = [
+        ui::Column::new("ID", widths[0]).right(),
+        ui::Column::new("Group", widths[1]).right(),
+        ui::Column::new("Age", widths[2]).right(),
+        ui::Column::new("Life", widths[3]).right(),
+        ui::Column::new("Speed", widths[4]).right(),
+        ui::Column::new("Position", widths[5]),
+    ];
+    let rows: Vec<Vec<String>> = state
+        .particles
+        .iter()
+        .take(300)
+        .map(|particle| {
+            vec![
+                format!("{}", particle.id),
+                format!("{}", particle.group),
+                format!("{:.2}", particle.age),
+                format!("{:.2}", particle.life),
+                format!("{:.2}", particle.velocity.length()),
+                format!(
+                    "{:.2}, {:.2}, {:.2}",
+                    particle.position.x, particle.position.y, particle.position.z
+                ),
+            ]
+        })
+        .collect();
+    let mut selected: Option<usize> = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::new(("pop-particles-selected", ui.id()))));
+    ui::table(ui, "pop-particles", &columns, &rows, &mut selected, 210.0);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::new(("pop-particles-selected", ui.id())), selected);
+    });
 }
 
 /// The VOP network editor inside the POP pane: the node list with wires, the
@@ -10790,24 +10639,16 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
                             .font(theme::label_small())
                             .color(theme::text_muted()),
                     );
-                    egui::ComboBox::from_id_salt(("pop-vop-in", selected_id, slot))
-                        .selected_text(match current {
-                            Some(source) => format!("{source}"),
-                            None => "—".to_string(),
-                        })
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(current.is_none(), "—").clicked() {
-                                picked = None;
-                            }
-                            for (id, label) in &candidates {
-                                if ui
-                                    .selectable_label(current == Some(*id), format!("{id} {label}"))
-                                    .clicked()
-                                {
-                                    picked = Some(*id);
-                                }
-                            }
-                        });
+                    let width = (ui.available_width() - 6.0).clamp(100.0, 220.0);
+                    if let Some(choice) = source_select(
+                        ui,
+                        &format!("pop-vop-in-{selected_id}-{slot}"),
+                        &candidates,
+                        current,
+                        width,
+                    ) {
+                        picked = choice;
+                    }
                 });
                 if picked != current {
                     wires.push((slot, picked));
@@ -10825,23 +10666,20 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
                     );
                     match kind.value_choice(index) {
                         Some(options) => {
-                            let picked =
-                                options.get(current as usize).copied().unwrap_or(options[0]);
-                            egui::ComboBox::from_id_salt(("pop-vop-value", selected_id, index))
-                                .selected_text(picked)
-                                .show_ui(ui, |ui| {
-                                    for (choice, option) in options.iter().enumerate() {
-                                        if ui
-                                            .selectable_label(current as usize == choice, *option)
-                                            .clicked()
-                                        {
-                                            value = choice as f32;
-                                        }
-                                    }
-                                });
+                            let opts: Vec<&str> = options.iter().map(|option| *option).collect();
+                            let width = (ui.available_width() - 6.0).clamp(90.0, 200.0);
+                            if let Some(choice) = choice_select(
+                                ui,
+                                &format!("pop-vop-value-{selected_id}-{index}"),
+                                &opts,
+                                current as usize,
+                                width,
+                            ) {
+                                value = choice as f32;
+                            }
                         }
                         None => {
-                            theme::number_field(ui, &mut value, 0.01);
+                            ui::number_f32(ui, &mut value, 3, 0.04, 58.0);
                         }
                     }
                 });
@@ -10880,15 +10718,11 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
     ui.horizontal(|ui| {
         theme::overline(ui, "Add VOP node");
         let mut add: Option<Kind> = None;
-        egui::ComboBox::from_id_salt("pop-vop-add")
-            .selected_text("choose a node")
-            .show_ui(ui, |ui| {
-                for kind in Kind::ALL {
-                    if ui.selectable_label(false, kind.label()).clicked() {
-                        add = Some(kind);
-                    }
-                }
-            });
+        let options: Vec<&str> = Kind::ALL.iter().map(|kind| kind.label()).collect();
+        let mut chosen = 0usize;
+        if ui::select(ui, "pop-vop-add", &mut chosen, &options, 116.0) {
+            add = Kind::ALL.get(chosen).copied();
+        }
         if let Some(kind) = add {
             *selected = graph.add(kind);
         }
@@ -10936,69 +10770,73 @@ fn pop_vop_editor(ui: &mut egui::Ui, graph: &mut pop_vop::Graph, selected: &mut 
 }
 
 fn object_table(ui: &mut egui::Ui, state: &dop::DopState) {
-    egui::Grid::new("dop-objects")
-        .num_columns(7)
-        .striped(true)
-        .spacing([14.0, 3.0])
-        .show(ui, |ui| {
-            for header in ["ID", "Object", "Kind", "Mass", "Speed", "Life", "Position"] {
-                ui.label(
-                    RichText::new(header)
-                        .font(theme::label_small())
-                        .color(theme::text_muted()),
-                );
-            }
-            ui.end_row();
-            for object in state.objects.iter().take(500) {
-                let life = match object.lifetime {
-                    Some(seconds) => format!("{seconds:.2}s"),
-                    None => "—".to_string(),
-                };
-                for cell in [
-                    format!("{}", object.id),
-                    object.name.clone(),
-                    object.kind.label().to_string(),
-                    format!("{:.2}", object.mass),
-                    format!("{:.2}", object.velocity.length()),
-                    life,
-                    format!(
-                        "{:.2}, {:.2}, {:.2}",
-                        object.position.x, object.position.y, object.position.z
-                    ),
-                ] {
-                    ui.label(
-                        RichText::new(cell)
-                            .font(theme::body_small())
-                            .color(theme::text_primary()),
-                    );
-                }
-                ui.end_row();
-            }
-        });
+    let widths = ui::column_widths(
+        ui.available_width().max(300.0),
+        &[0.8, 1.6, 1.3, 1.0, 1.1, 0.9, 3.0],
+    );
+    let columns = [
+        ui::Column::new("ID", widths[0]).right(),
+        ui::Column::new("Object", widths[1]),
+        ui::Column::new("Kind", widths[2]),
+        ui::Column::new("Mass", widths[3]).right(),
+        ui::Column::new("Speed", widths[4]).right(),
+        ui::Column::new("Life", widths[5]).right(),
+        ui::Column::new("Position", widths[6]),
+    ];
+    let rows: Vec<Vec<String>> = state
+        .objects
+        .iter()
+        .take(500)
+        .map(|object| {
+            let life = match object.lifetime {
+                Some(seconds) => format!("{seconds:.2}s"),
+                None => "—".to_string(),
+            };
+            vec![
+                format!("{}", object.id),
+                object.name.clone(),
+                object.kind.label().to_string(),
+                format!("{:.2}", object.mass),
+                format!("{:.2}", object.velocity.length()),
+                life,
+                format!(
+                    "{:.2}, {:.2}, {:.2}",
+                    object.position.x, object.position.y, object.position.z
+                ),
+            ]
+        })
+        .collect();
+    let mut selected: Option<usize> = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::new(("dop-objects-selected", ui.id()))));
+    ui::table(ui, "dop-objects", &columns, &rows, &mut selected, 320.0);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::new(("dop-objects-selected", ui.id())), selected);
+    });
 }
 
 // ---- pane helpers ----------------------------------------------------------
 
-fn farm_state_color(state: crate::farm::JobState) -> (Color32, Color32) {
+/// Status tone for a farm job badge.
+fn job_tone(state: crate::farm::JobState) -> ui::Tone {
     use crate::farm::JobState;
     match state {
-        JobState::Done => (theme::up(), theme::up_faint()),
-        JobState::Failed => (theme::down(), theme::down_faint()),
-        JobState::Running => (theme::info(), theme::info_faint()),
-        JobState::Paused | JobState::Blocked => (theme::warning(), theme::warning_faint()),
-        JobState::Cancelled => (theme::text_muted(), theme::bg_pressed()),
-        JobState::Queued => (theme::text_secondary(), theme::bg_raised()),
+        JobState::Done => ui::Tone::Success,
+        JobState::Failed | JobState::Cancelled => ui::Tone::Danger,
+        JobState::Running => ui::Tone::Info,
+        JobState::Paused | JobState::Blocked => ui::Tone::Warning,
+        JobState::Queued => ui::Tone::Neutral,
     }
 }
 
-fn farm_chunk_color(state: crate::farm::ChunkState) -> (Color32, Color32) {
+/// Status tone for a farm chunk badge.
+fn chunk_tone(state: crate::farm::ChunkState) -> ui::Tone {
     use crate::farm::ChunkState;
     match state {
-        ChunkState::Done => (theme::up(), theme::up_faint()),
-        ChunkState::Failed => (theme::down(), theme::down_faint()),
-        ChunkState::Running => (theme::info(), theme::info_faint()),
-        ChunkState::Pending => (theme::text_secondary(), theme::bg_raised()),
-        ChunkState::Cancelled => (theme::text_muted(), theme::bg_pressed()),
+        ChunkState::Done => ui::Tone::Success,
+        ChunkState::Failed | ChunkState::Cancelled => ui::Tone::Danger,
+        ChunkState::Running => ui::Tone::Info,
+        ChunkState::Pending => ui::Tone::Neutral,
     }
 }
 
@@ -11172,12 +11010,7 @@ fn node_finder(ui: &mut egui::Ui, graph: &mut Graph, selected: &mut Option<NodeI
             .color(theme::text_muted()),
     );
     ui.add_space(2.0);
-    ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text("Search operators")
-            .font(theme::body_small())
-            .desired_width(f32::INFINITY),
-    );
+    ui::text_input(ui, &mut query, "Search operators");
     ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
     ui.add_space(3.0);
     let needle = query.trim().to_lowercase();

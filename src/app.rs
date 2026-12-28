@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath};
-use opencodepers_ui::{Button, Segment, Segmented, TextInput};
+use opencodepers_ui::{Button, NumberInput, Segment, Segmented, TextInput};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::anim::{Anim, Channel, Playback};
@@ -657,6 +657,8 @@ pub struct App {
     farm: crate::farm::FarmPaneState,
     hint: String,
     snackbar: Option<(String, f64)>,
+    /// Transient notification stack drawn in the top-right corner.
+    toasts: crate::ui::Toasts,
     timeline: Playback,
     playing: bool,
     space_down: bool,
@@ -937,6 +939,7 @@ impl App {
             farm: crate::farm::FarmPaneState::default(),
             hint: "Shift+RMB to toggle full range".to_string(),
             snackbar: None,
+            toasts: crate::ui::Toasts::new(),
             timeline: Playback::default(),
             playing: false,
             space_down: false,
@@ -1113,7 +1116,9 @@ impl App {
     }
 
     fn notify(&mut self, ctx: &egui::Context, message: impl Into<String>) {
-        self.snackbar = Some((message.into(), ctx.input(|input| input.time) + 4.0));
+        let text = message.into();
+        self.snackbar = Some((text.clone(), ctx.input(|input| input.time) + 4.0));
+        self.toasts.push(crate::ui::Tone::Info, &text, "");
     }
 
     fn record(&mut self, graph: Graph, selected: Option<NodeId>, timeline: Playback) {
@@ -2047,87 +2052,64 @@ impl App {
         if !self.display_options {
             return;
         }
-        let mut open = true;
-        egui::Window::new(
-            RichText::new("Display options")
-                .font(theme::headline_small())
-                .color(theme::text_primary()),
-        )
-        .id(egui::Id::unique("display-options"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(260.0)
-        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 56.0))
-        .frame(
-            egui::Frame::new()
-                .fill(theme::bg_overlay())
-                .corner_radius(egui::CornerRadius::same(theme::SHAPE_XL))
-                .inner_margin(egui::Margin::same(16)),
-        )
-        .show(ctx, |ui| {
-            ui.label(
-                RichText::new("View")
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.checkbox(&mut self.viewport.wireframe, "Wireframe");
-            ui.checkbox(&mut self.viewport.grid, "Ground grid");
-            ui.checkbox(&mut self.viewport.camera.ortho, "Orthographic");
-            ui.horizontal(|ui| {
-                ui.label("Anti-aliasing");
-                egui::ComboBox::from_id_salt("viewport-msaa")
-                    .selected_text(self.viewport.msaa.label())
-                    .show_ui(ui, |ui| {
-                        for msaa in [Msaa::Off, Msaa::X2, Msaa::X4] {
-                            ui.selectable_value(&mut self.viewport.msaa, msaa, msaa.label());
-                        }
-                    });
-            });
-            ui.separator();
-            ui.label(
-                RichText::new("Playback")
-                    .font(theme::label_small())
-                    .color(theme::text_muted()),
-            );
-            ui.checkbox(&mut self.loop_playback, "Loop playback");
-            ui.horizontal(|ui| {
-                ui.label("Range");
-                ui.add(
-                    egui::DragValue::new(&mut self.timeline.start)
-                        .speed(1.0)
-                        .range(0.0..=1e6),
-                );
-                ui.label("to");
-                ui.add(
-                    egui::DragValue::new(&mut self.timeline.end)
-                        .speed(1.0)
-                        .range(1.0..=1e6),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("FPS");
-                ui.add(
-                    egui::DragValue::new(&mut self.timeline.fps)
-                        .speed(1.0)
-                        .range(1.0..=240.0),
-                );
-            });
-            self.timeline.clamp();
-            self.graph.set_frame(self.timeline.frame);
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Frame all").clicked() {
-                    self.reframe();
+        let mut open = self.display_options;
+        crate::ui::drawer(
+            ctx,
+            "display-options",
+            "Display options",
+            &mut open,
+            300.0,
+            |ui| {
+                theme::overline(ui, "View");
+                crate::ui::check(ui, &mut self.viewport.wireframe, "Wireframe");
+                crate::ui::check(ui, &mut self.viewport.grid, "Ground grid");
+                crate::ui::check(ui, &mut self.viewport.camera.ortho, "Orthographic");
+                theme::overline(ui, "Anti-aliasing");
+                let modes = [Msaa::Off, Msaa::X2, Msaa::X4];
+                let labels: Vec<&str> = modes.iter().map(|msaa| msaa.label()).collect();
+                let mut current = modes
+                    .iter()
+                    .position(|msaa| *msaa == self.viewport.msaa)
+                    .unwrap_or(0);
+                if crate::ui::radio_group(ui, &mut current, &labels, true) {
+                    self.viewport.msaa = modes[current];
                 }
-                if ui.button("Home view").clicked() {
-                    self.home_camera();
-                }
-            });
-        });
-        if !open {
-            self.display_options = false;
-        }
+                crate::ui::separator(ui);
+                theme::overline(ui, "Playback");
+                crate::ui::check(ui, &mut self.loop_playback, "Loop playback");
+                ui.horizontal(|ui| {
+                    ui.label("Range");
+                    let mut start = f64::from(self.timeline.start);
+                    if crate::ui::stepper(ui, &mut start, 0.0..=1_000_000.0, 1.0, 0, 54.0) {
+                        self.timeline.start = start as f32;
+                    }
+                    ui.label("to");
+                    let mut end = f64::from(self.timeline.end);
+                    if crate::ui::stepper(ui, &mut end, 1.0..=1_000_000.0, 1.0, 0, 54.0) {
+                        self.timeline.end = end as f32;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("FPS");
+                    let mut fps = f64::from(self.timeline.fps);
+                    if crate::ui::stepper(ui, &mut fps, 1.0..=240.0, 1.0, 0, 44.0) {
+                        self.timeline.fps = fps as f32;
+                    }
+                });
+                self.timeline.clamp();
+                self.graph.set_frame(self.timeline.frame);
+                crate::ui::separator(ui);
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new("Frame all")).clicked() {
+                        self.reframe();
+                    }
+                    if ui.add(Button::new("Home view")).clicked() {
+                        self.home_camera();
+                    }
+                });
+            },
+        );
+        self.display_options = open;
     }
 
     /// Houdini's P pane: the selected operator's parameters in a window that
@@ -3011,24 +2993,9 @@ impl App {
         let mut open = self.prompt.open;
         let mut confirm = false;
         let mut cancel = false;
-
-        egui::Window::new(
-            RichText::new(self.prompt.mode.title())
-                .font(theme::headline_small())
-                .color(theme::text_primary()),
-        )
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::bg_overlay())
-                .corner_radius(CornerRadius::same(theme::SHAPE_XL))
-                .inner_margin(Margin::same(24))
-                .shadow(theme::elevation3()),
-        )
-        .open(&mut open)
-        .show(ctx, |ui| {
+        let mut choice = crate::ui::DialogChoice::None;
+        let title = self.prompt.mode.title();
+        crate::ui::dialog(ctx, "prompt", &title, &mut open, 440.0, |ui| {
             ui.set_min_width(400.0);
             ui.label(
                 RichText::new(if self.prompt.mode == PromptMode::Import {
@@ -3042,43 +3009,39 @@ impl App {
                 .color(theme::text_muted()),
             );
             ui.add_space(8.0);
-            ui.add(TextInput::new(&mut self.prompt.path).hint(self.prompt.mode.hint()));
+            crate::ui::text_input(ui, &mut self.prompt.path, self.prompt.mode.hint());
             if self.prompt.mode == PromptMode::Render {
                 ui.add_space(10.0);
                 theme::overline(ui, "Render Settings");
                 ui.horizontal(|ui| {
                     ui.label("Width");
-                    ui.add(
-                        egui::DragValue::new(&mut self.prompt.render_width)
-                            .speed(8.0)
-                            .range(64..=4096),
-                    );
+                    let mut width = f64::from(self.prompt.render_width);
+                    if crate::ui::stepper(ui, &mut width, 64.0..=4096.0, 8.0, 0, 54.0) {
+                        self.prompt.render_width = width.round() as u32;
+                    }
                     ui.label("Height");
-                    ui.add(
-                        egui::DragValue::new(&mut self.prompt.render_height)
-                            .speed(8.0)
-                            .range(64..=4096),
-                    );
+                    let mut height = f64::from(self.prompt.render_height);
+                    if crate::ui::stepper(ui, &mut height, 64.0..=4096.0, 8.0, 0, 54.0) {
+                        self.prompt.render_height = height.round() as u32;
+                    }
                     ui.label("Samples");
-                    ui.add(
-                        egui::DragValue::new(&mut self.prompt.render_samples)
-                            .speed(1.0)
-                            .range(1..=64),
-                    );
+                    let mut samples = f64::from(self.prompt.render_samples);
+                    if crate::ui::stepper(ui, &mut samples, 1.0..=64.0, 1.0, 0, 42.0) {
+                        self.prompt.render_samples = samples.round() as u32;
+                    }
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.prompt.render_denoise, "Denoise");
-                    ui.checkbox(&mut self.prompt.render_aovs, "Write AOVs");
+                    crate::ui::check(ui, &mut self.prompt.render_denoise, "Denoise");
+                    crate::ui::check(ui, &mut self.prompt.render_aovs, "Write AOVs");
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.prompt.render_path_trace, "Path trace");
+                    crate::ui::switch(ui, &mut self.prompt.render_path_trace, "Path trace");
                     ui.add_enabled_ui(self.prompt.render_path_trace, |ui| {
                         ui.label("Bounces");
-                        ui.add(
-                            egui::DragValue::new(&mut self.prompt.render_bounces)
-                                .speed(1.0)
-                                .range(1..=16),
-                        );
+                        let mut bounces = f64::from(self.prompt.render_bounces);
+                        if crate::ui::stepper(ui, &mut bounces, 1.0..=16.0, 1.0, 0, 40.0) {
+                            self.prompt.render_bounces = bounces.round() as u32;
+                        }
                     });
                     if self.prompt.render_path_trace {
                         ui.label(
@@ -3090,10 +3053,12 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Texture");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.prompt.texture)
-                            .hint_text("none · or a PNG/PPM path")
-                            .desired_width(240.0),
+                    crate::ui::text_input_sized(
+                        ui,
+                        &mut self.prompt.texture,
+                        "none · or a PNG/PPM path",
+                        240.0,
+                        false,
                     );
                     ui.menu_button("Choose…", |ui| {
                         if ui.button("None").clicked() {
@@ -3143,19 +3108,16 @@ impl App {
                         .color(theme::down()),
                 );
             }
-            ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(Button::primary(self.prompt.mode.confirm_label()))
-                    .clicked()
-                {
-                    confirm = true;
-                }
-                if ui.add(Button::new("Cancel")).clicked() {
-                    cancel = true;
-                }
-            });
+            ui.add_space(8.0);
+            choice =
+                crate::ui::dialog_buttons(ui, self.prompt.mode.confirm_label(), false, "Cancel");
         });
+        if choice == crate::ui::DialogChoice::Confirm {
+            confirm = true;
+        }
+        if choice == crate::ui::DialogChoice::Cancel {
+            cancel = true;
+        }
 
         if cancel {
             self.prompt.open = false;
@@ -3841,41 +3803,14 @@ impl App {
     }
 
     fn snackbar(&mut self, ctx: &egui::Context) {
-        let Some((text, until)) = self.snackbar.clone() else {
-            return;
-        };
         let now = ctx.input(|input| input.time);
-        if now >= until {
-            self.snackbar = None;
-            return;
+        if let Some((_, until)) = &self.snackbar {
+            if now >= *until {
+                self.snackbar = None;
+            }
         }
-        egui::Area::new(egui::Id::unique("snackbar"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -118.0))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(theme::bg_overlay())
-                    .stroke(Stroke::new(1.0, theme::border_subtle()))
-                    .corner_radius(CornerRadius::same(theme::SHAPE_M))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .shadow(theme::elevation2())
-                    .show(ui, |ui| {
-                        ui.set_min_width(220.0);
-                        ui.set_max_width(540.0);
-                        ui.horizontal(|ui| {
-                            let (mark, _) =
-                                ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
-                            ui.painter()
-                                .rect_filled(mark, CornerRadius::same(2), theme::accent());
-                            ui.label(
-                                RichText::new(text)
-                                    .font(theme::body_small())
-                                    .color(theme::text_primary()),
-                            );
-                        });
-                    });
-            });
-        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+        self.toasts.show(ctx, dt);
     }
 
     fn capture(&mut self, ctx: &egui::Context) {
@@ -4264,34 +4199,20 @@ fn number_field(
     width: f32,
     decimals: usize,
 ) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(theme::SHAPE_S),
-        theme::bg_sunken(),
-        Stroke::new(1.0, theme::border_subtle()),
-        egui::StrokeKind::Inside,
+    let mut shown = f64::from(*value);
+    let response = ui.add(
+        NumberInput::new(&mut shown)
+            .range(f64::from(min)..=f64::from(max))
+            .step(f64::from(speed))
+            .decimals(decimals)
+            .width(width),
     );
-    let mut inner = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(6.0, 1.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    inner.style_mut().override_font_id = Some(theme::data());
-    inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
-    inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
-    inner.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-    inner.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
-    inner
-        .add_sized(
-            [width - 12.0, 20.0],
-            egui::DragValue::new(value)
-                .speed(speed)
-                .range(min..=max)
-                .custom_formatter(move |value, _| format!("{value:.decimals$}")),
-        )
-        .changed()
+    if response.changed() {
+        *value = shown as f32;
+        true
+    } else {
+        false
+    }
 }
 
 fn timeline_label(ui: &mut egui::Ui, text: &str) {

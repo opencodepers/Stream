@@ -22,6 +22,7 @@ use crate::sop_ops;
 use crate::sop_presets;
 use crate::text;
 use crate::theme;
+use crate::ui;
 
 // ---- node kinds ---------------------------------------------------------------
 
@@ -6779,14 +6780,7 @@ pub fn params_ui_subset(
         if kind == NodeKind::PythonSop && index == 0 {
             if let Value::Text(value) = &mut values.0[index] {
                 value_changed = param_row(ui, schema.label, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(value)
-                            .desired_rows(6)
-                            .desired_width((ui.available_width() - 4.0).max(120.0))
-                            .font(theme::body_small())
-                            .hint_text("Python"),
-                    )
-                    .changed()
+                    ui::code_editor(ui, value, 6, "Python").changed()
                 });
             }
             changed |= value_changed;
@@ -6806,14 +6800,7 @@ pub fn params_ui_subset(
         if matches!(kind, NodeKind::Cvex | NodeKind::CvexFur) && index == 0 {
             if let Value::Text(value) = &mut values.0[index] {
                 value_changed = param_row(ui, schema.label, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(value)
-                            .desired_rows(4)
-                            .desired_width((ui.available_width() - 4.0).max(120.0))
-                            .font(theme::body_small())
-                            .hint_text("VEXpression"),
-                    )
-                    .changed()
+                    ui::code_editor(ui, value, 4, "VEXpression").changed()
                 });
                 let (status, color) = match crate::cvex::last_error() {
                     Some(error) => (error, theme::down()),
@@ -6836,15 +6823,14 @@ pub fn params_ui_subset(
             let selected = values.ev(0).min(options.len().saturating_sub(1));
             value_changed = param_row(ui, schema.label, |ui| {
                 let mut chosen = selected;
-                egui::ComboBox::from_id_salt(("light-type", index))
-                    .selected_text(options.get(selected).copied().unwrap_or(""))
-                    .width((ui.available_width() - 6.0).clamp(80.0, 150.0))
-                    .show_ui(ui, |ui| {
-                        for (option, label) in options.iter().enumerate() {
-                            ui.selectable_value(&mut chosen, option, *label);
-                        }
-                    });
-                if chosen != selected {
+                let width = (ui.available_width() - 6.0).clamp(80.0, 150.0);
+                if ui::select(
+                    ui,
+                    &format!("light-type-{index}"),
+                    &mut chosen,
+                    options,
+                    width,
+                ) {
                     if let Value::Enum(value) = &mut values.0[index] {
                         *value = chosen;
                     }
@@ -6879,14 +6865,8 @@ pub fn params_ui_subset(
             if index == vex_index || index == shadow_vex_index {
                 if let Value::Text(value) = &mut values.0[index] {
                     value_changed = param_row(ui, schema.label, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(value)
-                                .desired_rows(if index == vex_index { 5 } else { 3 })
-                                .desired_width((ui.available_width() - 4.0).max(120.0))
-                                .font(theme::body_small())
-                                .hint_text("VEXpression"),
-                        )
-                        .changed()
+                        let rows = if index == vex_index { 5 } else { 3 };
+                        ui::code_editor(ui, value, rows, "VEXpression").changed()
                     });
                 }
                 let selected = if index == vex_index {
@@ -6924,18 +6904,12 @@ pub fn params_ui_subset(
         {
             if let Value::Text(value) = &mut values.0[index] {
                 value_changed = param_row(ui, schema.label, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(value)
-                            .desired_rows(if index == crate::shader::P_VEXPRESSION {
-                                5
-                            } else {
-                                4
-                            })
-                            .desired_width((ui.available_width() - 4.0).max(120.0))
-                            .font(theme::body_small())
-                            .hint_text("VEXpression"),
-                    )
-                    .changed()
+                    let rows = if index == crate::shader::P_VEXPRESSION {
+                        5
+                    } else {
+                        4
+                    };
+                    ui::code_editor(ui, value, rows, "VEXpression").changed()
                 });
             }
             if index == crate::shader::P_VEXPRESSION {
@@ -6967,14 +6941,12 @@ pub fn params_ui_subset(
                     .and_then(|curve| curve.value(frame))
                     .unwrap_or(*value);
                 let (edited, keyed) = param_row(ui, schema.label, |ui| {
-                    let width = (ui.available_width() - 72.0).max(40.0);
-                    let edited = theme::value_slider_sized(
-                        ui,
-                        &mut shown,
-                        schema.min..=schema.max,
-                        width,
-                        animated,
-                    );
+                    let lo = f64::from(schema.min);
+                    let hi = f64::from(schema.max);
+                    let step = ((hi - lo) / 100.0).clamp(0.001, 1.0);
+                    let mut shown64 = f64::from(shown);
+                    let edited = ui::slider_value(ui, "", &mut shown64, lo..=hi, step, 2);
+                    shown = shown64 as f32;
                     let keyed = key_editor(ui, anim, base, frame, shown);
                     (edited, keyed)
                 });
@@ -7002,13 +6974,11 @@ pub fn params_ui_subset(
                     .map(|value| value.round() as i32)
                     .unwrap_or(*value);
                 let (edited, keyed) = param_row(ui, schema.label, |ui| {
-                    let edited = ui
-                        .add(
-                            egui::DragValue::new(&mut shown)
-                                .speed(schema.step.max(0.2))
-                                .range(schema.min as i32..=schema.max as i32),
-                        )
-                        .changed();
+                    let mut shown64 = f64::from(shown);
+                    let lo = f64::from(schema.min);
+                    let hi = f64::from(schema.max);
+                    let edited = ui::stepper(ui, &mut shown64, lo..=hi, 1.0, 0, 78.0);
+                    shown = shown64.round() as i32;
                     let keyed = key_editor(ui, anim, base, frame, shown as f32);
                     (edited, keyed)
                 });
@@ -7050,7 +7020,9 @@ pub fn params_ui_subset(
                 });
             }
             Value::Color(value) => {
-                value_changed = param_row(ui, schema.label, |ui| color_editor(ui, value));
+                value_changed = param_row(ui, schema.label, |ui| {
+                    color_editor(ui, &format!("node-colour-{index}"), value)
+                });
             }
             Value::Text(value) => {
                 value_changed = param_row(ui, schema.label, |ui| {
@@ -7316,9 +7288,9 @@ pub(crate) fn key_editor(
     changed
 }
 
-fn color_editor(ui: &mut egui::Ui, color: &mut Vec3) -> bool {
+fn color_editor(ui: &mut egui::Ui, id_salt: &str, color: &mut Vec3) -> bool {
     let mut rgb = [color.x, color.y, color.z];
-    let changed = ui.color_edit_button_rgb(&mut rgb).changed();
+    let changed = crate::ui::color_field(ui, id_salt, &mut rgb);
     if changed {
         *color = Vec3::new(rgb[0], rgb[1], rgb[2]);
     }
