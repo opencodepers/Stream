@@ -14,6 +14,9 @@ itself.
 - Rendered the workbench (`--ui-shot workbench`, browser `?pane=workbench`) at
   1440x900 and 1280x800, in the dark and light themes, at the dense and
   comfortable density steps (`--density comfortable`).
+- Rendered the Settings screen (`--ui-shot settings`, browser `?pane=settings`)
+  at the same sizes and themes, and checked the live edits in the browser build
+  (settings change, the page is reloaded, and the saved choices come back).
 - Opened every overlay in both themes: drawer, flyout, dialog, destructive
   confirm dialog, colour flyout and toasts. Overlay shots were taken with the
   workbench state opened for the audit; the committed shots show the closed
@@ -38,6 +41,7 @@ itself.
 | 6 | Workbench swatch grids (Ink and accent, Status, Spectrum) | The second swatch in each row printed its hex over the next column; long names such as `ink_secondary` and `accent_hover` collided with their hex value. | Each swatch computed its width from the remaining space in the row, so the second tile was sized smaller than the first and its right-aligned hex overflowed. | The tile width is computed once per row from half the column minus the toolbar gap token; names are elided with `type_scale::elide_end` (11 characters) and the grid stacks on the shared list-row token (24 px dense, 30 px comfortable) with no extra row gap (`src/workbench.rs`). | 3x zoomed crops of the swatch grids in dark dense, light dense and comfortable show no overlap in any row. |
 | 7 | `tokens-main-browser-light-*.png` and `type-main-browser-light-*.png` (from items 1 and 2) | The browser shots named light had been rendered in the dark theme; the light browser shots were only sampled too late in the batch. | The early screenshot step switched theme with Ctrl+Shift+T. A browser tab reserves that chord (reopen closed tab), so the key can fail to reach the page. | Browser light shots are now taken through the UI: Display → Switch to light theme for the workspace, and the Workbench header's Theme button for the specimen. The four tokens and typography browser light shots were re-rendered in real light; the primitives and Workbench browser light shots follow the same menu route. README and `docs/THEME.md` note that Ctrl+Shift+T works on desktop and that the browser uses the menu or the Theme button. | Mean pixel value of the old tokens browser shot was (17, 19, 25) and is now (199, 202, 213); every light browser shot was re-opened and shows light surfaces, light ink and the "Light theme" toast (workspace) or "Theme: Light" button (workbench). |
 | 8 | Workbench screen (header, four columns) and workspace chrome (top bar, shelf tabs, shelf tools, timeline, status bar, pane toolbars, dock tab bar) at dense and comfortable density | Gaps between icon buttons and controls were uneven: the top bar and shelf used 1 px item spacing with mixed `add_space(1/2/3/4/5/8)` values, the timeline used 2 px spacing with `add_space(3/4/5/6/8)` values, and the status bar used 6 px with 4 and 8 px gaps. The workbench body sat flush against the pane edge with 1–4 px gaps; type and swatch rows were 18–21 px against 24 px table rows; readable names in the swatch grid collided with hex values at comfortable density; comfortable swatch rows stayed 18 px, shelf tabs and icon buttons stayed 22 px, and the 24 px top bar clipped the 28 px kit controls. | One-off numbers instead of the token scale, and fixed heights that did not follow the density scale. | Added `Components.toolbar` (`gap` 4/6, `pad` 7/10, `row` 24/30) and read it everywhere: the workbench pane uses `Margin::same(pad)`, a shared header height (`theme::segmented_height`), one gap per column and a two-gap gutter, one gap in every control row, and the shared `row` for the type and swatch lists; column gutters and section gaps use the same tokens. The shell uses `gap`, `pad`, the density `control`/`pad_x`/`icon` values and the comfort delta (+6 px) on the fixed bars; shelf tab and tool cell padding and icon centres use spacing tokens. `theme::apply_for`, `theme::dark_for` and `theme::density_for` keep offscreen renders on one mode and density. | `tokens::tests::toolbar_spacing_matches_the_density_and_the_theme_does_not_change_it`, `workbench::tests::workbench_spacing_has_no_one_off_numbers` and `workbench::tests::workbench_padding_gaps_and_lists_are_even_in_every_theme_and_density` pass. Re-rendered `workbench-{dark,light}-{1440x900,1280x800}.png`, `workbench-comfortable-{dark,light}-1440x900.png` and the browser workbench shots; zoomed crops show one pad on all sides, the four columns on one pitch, equal chip and button gaps, one header centre line and even list pitches. |
+| 9 | Settings screen, first render (settings band above the workbench specimen) | The group overlines ran into the first setting label (`WORKSPACETHEME`, `COMPONENTSGAP`); with a custom 34 px control height the 30 px swatch rows grew to a 32 px pitch. | The group label was drawn in an inner layout that shrank to the text width instead of holding the label column, and egui `ui.horizontal` starts rows at `interact_size.y` (the kit metrics control height), so a taller custom control overrode the row token. | The group label allocates the label column exactly (`allocate_exact_size` + `scope_builder`); band rows use two gap tokens between settings; the swatch grid sets `interact_size.y = toolbar.row` inside its scope so the row token wins. The spacing guard still passes. | Rendered the Settings screen at 1440x900 and 1280x800 in dark and light; `tests/settings.rs` draws the real pane and checks pad 13, gap 9, row pitch 30, control height 34, badge radius 10, accent `#E8B84B`, light theme and font scale 15.5/23 all reach the painted shapes, and that a saved file restores them. |
 
 ## Checked and clean
 
@@ -83,6 +87,19 @@ itself.
 - At comfortable density the specimen is taller than the pane at 1440x900 and
   1280x800 (30 px list rows and 10 px pads) and scrolls; the scroll bar is the
   expected affordance there. Dense fits fully at both sizes.
+- On the Settings screen the live settings band takes two control rows above
+the workbench columns, so at dense 1280x800 the columns scroll by about one
+section (the band, all settings and the upper specimen rows stay in view).
+All settings stay visible at every size.
+- Corner radius moves Stream's Tier 3 radius fields, the overlays, popups and
+egui visuals. The shared kit paints its own buttons, inputs, selects,
+checkboxes, segmented bars and modals with hard-coded 4 px (controls) and 6 px
+(overlays) radii, so those kit-drawn widgets keep the kit's corners until the
+kit exposes a radius metric. Key chips keep their 2 px radius.
+- Font scale scales the twelve type roles and the kit text metrics; icons,
+badges, pills and fixed bar heights keep their density sizes. The Settings
+band itself is 1:1 with the UI, so a large scale can wrap the longest tooltip
+text instead of resizing it.
 
 ## Shots
 
@@ -93,6 +110,9 @@ itself.
   replaced with real light renders in this item (defect 7).
 - Desktop, comfortable:
   `docs/shots/visual-system/workbench-comfortable-{dark,light}-1440x900.png`.
+- Settings screen: desktop `docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png`
+  and browser `settings-browser-{dark,light}-1440x900.png` (the same four-column
+  workbench below the live settings band, with Reset to defaults).
 
 The earlier items in this batch (tokens, typography, primitives) kept their own
 shots under `docs/shots/visual-system/`: `tokens-main-*`, `type-main-*` and

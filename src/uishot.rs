@@ -87,7 +87,9 @@ pub fn shot(app: &mut App, what: &str, width: u32, height: u32) -> Result<Shot, 
     let width = width.clamp(320, 4096);
     let height = height.clamp(240, 4096);
     let ctx = egui::Context::default();
-    theme::apply(&ctx);
+    // Docs shots render the default tokens for the requested theme and density,
+    // never the user's saved settings overrides.
+    theme::apply_for(&ctx, theme::mode(), theme::density());
     ctx.set_pixels_per_point(1.0);
 
     // Two passes: the first sizes the containers, the second draws them at the
@@ -478,6 +480,7 @@ mod tests {
             "hscript",
             "viewport",
             "workbench",
+            "settings",
             "addons",
             "main",
         ];

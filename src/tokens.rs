@@ -18,6 +18,7 @@
 
 use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius};
+use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
 // helpers (the only place that builds colours from numbers)
@@ -93,7 +94,8 @@ impl Mode {
 
 /// The two workstation densities. Dense is the default editor rhythm; the
 /// comfortable scale is for dialogs, forms and the specimen's comparison row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Density {
     Dense,
     Comfortable,
@@ -1657,13 +1659,177 @@ pub struct Tokens {
 
 /// Resolve all three tiers for `mode` and `density`.
 pub fn tokens(mode: Mode, density: Density) -> Tokens {
-    let semantic = Semantic::new(mode, density);
-    let components = components(&semantic);
+    tokens_with(mode, density, &Overrides::default())
+}
+
+/// Live overrides written by the Settings screen. `None` keeps the token
+/// default for the active mode and density. Overrides change Tier 2 values
+/// (the density scale and the accent family) and Tier 3 component tokens;
+/// widgets still read only tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overrides {
+    /// Gap between controls in toolbars and button rows (`toolbar.gap`).
+    pub toolbar_gap: Option<f32>,
+    /// Equal inset around panes and their headers (`toolbar.pad`).
+    pub toolbar_pad: Option<f32>,
+    /// List and table row height (`toolbar.row`, `table.row`, `property.row`).
+    pub row_height: Option<f32>,
+    /// Height of buttons, inputs, selects, checks, radios, switches and sliders.
+    pub control_height: Option<f32>,
+    /// Base corner radius: controls, tabs, colour fields and badges; overlays
+    /// add 2 px, dialogs and drawers add 4 px.
+    pub corner_radius: Option<u8>,
+    /// Accent fill as sRGB bytes (`#5C5CE0` is the default).
+    pub accent: Option<[u8; 3]>,
+    /// Multiplier for all twelve typography roles (1.0 is the default).
+    pub font_scale: Option<f32>,
+}
+
+/// Resolve all three tiers for `mode` and `density`, then apply live
+/// overrides on top. With `Overrides::default()` this equals [`tokens`].
+///
+/// The defaults still come from the tables above: the Settings screen writes
+/// Tier 2 sizes and the accent family, and the Tier 3 values are rebuilt from
+/// them, so every widget that reads a token follows with no one-off numbers.
+pub fn tokens_with(mode: Mode, density: Density, overrides: &Overrides) -> Tokens {
+    let mut semantic = Semantic::new(mode, density);
+    if let Some(control) = overrides.control_height {
+        semantic.scale.control = control.clamp(18.0, 40.0);
+    }
+    if let Some(gap) = overrides.toolbar_gap {
+        semantic.scale.gap = gap.clamp(1.0, 12.0);
+    }
+    if let Some(pad) = overrides.toolbar_pad {
+        semantic.scale.panel_pad = pad.clamp(2.0, 16.0);
+    }
+    if let Some(row) = overrides.row_height {
+        let row = row.clamp(18.0, 40.0);
+        semantic.scale.row = row;
+        semantic.scale.table_row = row;
+    }
+    let mut custom_accent = false;
+    if let Some(rgb) = overrides.accent
+        && rgb != [ACCENT_FILL.r(), ACCENT_FILL.g(), ACCENT_FILL.b()]
+    {
+        apply_accent(&mut semantic, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+        custom_accent = true;
+    }
+    let mut components = components(&semantic);
+    if custom_accent {
+        // The destructive fill is a fixed dark red, so its label stays white
+        // even when a light accent switches `on_accent` to black.
+        components.button.destructive.ink = Color32::WHITE;
+    }
+    if let Some(base) = overrides.corner_radius {
+        apply_radius(&mut components, base.min(16));
+    }
+    let mut type_scale = type_scale(density);
+    if let Some(scale) = overrides.font_scale
+        && (scale - 1.0).abs() > 0.001
+    {
+        scale_type(&mut type_scale, scale.clamp(0.75, 1.5));
+    }
     Tokens {
         semantic,
         components,
-        type_scale: type_scale(density),
+        type_scale,
     }
+}
+
+/// Rebuild the accent family around a custom fill. Hover and pressed shade the
+/// fill; text on the filled accent picks black or white, whichever reads
+/// better; the accent text steps towards white (dark mode) or black (light
+/// mode) until it reaches WCAG AA on every surface and on its own wash.
+fn apply_accent(sem: &mut Semantic, accent: Color32) {
+    sem.accent = accent;
+    sem.accent_hover = shade(accent, 0.12);
+    sem.accent_pressed = shade(accent, 0.24);
+    sem.on_accent = if contrast(Color32::WHITE, accent) >= contrast(Color32::BLACK, accent) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    sem.accent_wash = match sem.mode {
+        Mode::Dark => mix(accent, sem.surface, 0.78),
+        Mode::Light => mix(accent, sem.raised, 0.86),
+    };
+    let target = match sem.mode {
+        Mode::Dark => Color32::WHITE,
+        Mode::Light => Color32::BLACK,
+    };
+    let surfaces = [
+        sem.canvas,
+        sem.sunken,
+        sem.surface,
+        sem.raised,
+        sem.overlay,
+        sem.hover,
+        sem.pressed,
+        sem.accent_wash,
+    ];
+    let legible = |color: Color32| surfaces.iter().all(|bg| contrast(color, *bg) >= 4.5);
+    sem.accent_text = if legible(accent) {
+        accent
+    } else {
+        let mut found = target;
+        for step in 1..=200 {
+            let candidate = mix(accent, target, step as f32 / 200.0);
+            if legible(candidate) {
+                found = candidate;
+                break;
+            }
+        }
+        found
+    };
+    sem.selection = sem.accent_wash;
+    sem.focus_ring = sem.accent_text;
+}
+
+/// Apply a base corner radius to the Tier 3 radius fields: controls, tabs,
+/// colour fields, gradients and badges take the base; flyouts, tooltips and
+/// toasts add 2 px; dialogs and drawers add 4 px; checkboxes sit 1 px tighter.
+/// Pills, switches and progress bars stay fully rounded.
+fn apply_radius(components: &mut Components, base: u8) {
+    let overlay = base.saturating_add(2);
+    let dialog = base.saturating_add(4);
+    components.button.radius = base;
+    components.input.radius = base;
+    components.select.radius = base;
+    components.stepper.radius = base;
+    components.segmented.radius = base;
+    components.tabs.radius = base;
+    components.color.radius = base;
+    components.gradient.radius = base;
+    components.badge.radius = base;
+    components.checkbox.radius = base.saturating_sub(1);
+    components.tooltip.radius = overlay;
+    components.toast.radius = overlay;
+    components.flyout.radius = overlay;
+    components.drawer.radius = dialog;
+    components.dialog.radius = dialog;
+}
+
+/// Scale every typography role by `factor`: sizes snap to half a point and
+/// line heights to whole pixels, never closer than 2 px above the size.
+fn scale_type(scale: &mut TypeScale, factor: f32) {
+    let role = |r: &mut TypeRoleTokens| {
+        let size = (r.size * factor * 2.0).round() / 2.0;
+        let line = (r.line_height * factor).round().max(size + 2.0);
+        r.size = size;
+        r.line_height = line;
+    };
+    role(&mut scale.display);
+    role(&mut scale.title);
+    role(&mut scale.heading);
+    role(&mut scale.section);
+    role(&mut scale.overline);
+    role(&mut scale.label);
+    role(&mut scale.body);
+    role(&mut scale.caption);
+    role(&mut scale.micro);
+    role(&mut scale.data);
+    role(&mut scale.data_strong);
+    role(&mut scale.code);
 }
 
 /// Corner radius helper for icon buttons and other square controls.
@@ -2435,5 +2601,189 @@ mod tests {
             "hard-coded colours in widget modules (use tokens.rs):\n{}",
             defects.join("\n")
         );
+    }
+
+    #[test]
+    fn default_overrides_equal_the_plain_tokens() {
+        for mode in Mode::ALL {
+            for density in Density::ALL {
+                assert_eq!(
+                    tokens_with(mode, density, &Overrides::default()),
+                    tokens(mode, density)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overrides_write_tier_two_and_tier_three_values() {
+        for mode in Mode::ALL {
+            for density in Density::ALL {
+                let base = tokens(mode, density);
+                let overrides = Overrides {
+                    toolbar_gap: Some(9.0),
+                    toolbar_pad: Some(15.0),
+                    row_height: Some(32.0),
+                    control_height: Some(34.0),
+                    corner_radius: Some(10),
+                    accent: Some([0xFF, 0xC8, 0x00]),
+                    font_scale: Some(1.25),
+                };
+                let t = tokens_with(mode, density, &overrides);
+                let tb = t.components.toolbar;
+                // Toolbar gap and pad.
+                assert_eq!(tb.gap, 9.0);
+                assert_eq!(tb.pad, 15.0);
+                assert_eq!(t.semantic.scale.gap, 9.0);
+                assert_eq!(t.semantic.scale.panel_pad, 15.0);
+                // Row height reaches every row token.
+                assert_eq!(tb.row, 32.0);
+                assert_eq!(t.components.table.row, 32.0);
+                assert_eq!(t.components.property.row, 32.0);
+                // Control height reaches every control height.
+                assert_eq!(t.semantic.scale.control, 34.0);
+                assert_eq!(t.components.button.height, 34.0);
+                assert_eq!(t.components.input.height, 34.0);
+                assert_eq!(t.components.select.height, 34.0);
+                assert_eq!(t.components.segmented.height, 34.0);
+                assert_eq!(t.components.checkbox.hit, 34.0);
+                assert_eq!(t.components.radio.hit, 34.0);
+                assert_eq!(t.components.switch.hit_h, 34.0);
+                assert_eq!(t.components.slider.height, 34.0);
+                assert_eq!(t.components.color.swatch, 34.0);
+                // Corner radius: base, base + 2 for overlays, base + 4 for dialogs.
+                assert_eq!(t.components.button.radius, 10);
+                assert_eq!(t.components.input.radius, 10);
+                assert_eq!(t.components.select.radius, 10);
+                assert_eq!(t.components.segmented.radius, 10);
+                assert_eq!(t.components.tabs.radius, 10);
+                assert_eq!(t.components.color.radius, 10);
+                assert_eq!(t.components.gradient.radius, 10);
+                assert_eq!(t.components.badge.radius, 10);
+                assert_eq!(t.components.checkbox.radius, 9);
+                assert_eq!(t.components.flyout.radius, 12);
+                assert_eq!(t.components.tooltip.radius, 12);
+                assert_eq!(t.components.toast.radius, 12);
+                assert_eq!(t.components.dialog.radius, 14);
+                assert_eq!(t.components.drawer.radius, 14);
+                assert_eq!(t.components.pill.radius, radius::FULL);
+                assert_eq!(t.components.switch.radius, radius::FULL);
+                assert_eq!(t.components.progress.radius, radius::FULL);
+                // Accent family rebuilt from the chosen fill.
+                assert_eq!(t.semantic.accent, rgb(0xFFC800));
+                assert_eq!(t.semantic.selection, t.semantic.accent_wash);
+                assert_eq!(t.semantic.focus_ring, t.semantic.accent_text);
+                assert_eq!(t.components.button.primary.rest, rgb(0xFFC800));
+                assert_ne!(t.semantic.accent_text, base.semantic.accent_text);
+                // Font scale reaches every typography role.
+                for role in TypeRole::ALL {
+                    let before = base.type_scale.role(role);
+                    let after = t.type_scale.role(role);
+                    assert!(
+                        after.size > before.size,
+                        "{mode:?} {density:?} {role:?}: {} -> {}",
+                        before.size,
+                        after.size
+                    );
+                    assert!(after.line_height > before.line_height);
+                    assert!(after.line_height >= after.size + 2.0);
+                    assert_eq!(after.family, before.family);
+                    assert_eq!(after.tracking, before.tracking);
+                }
+                // Untouched tokens are not disturbed.
+                assert_eq!(t.semantic.canvas, base.semantic.canvas);
+                assert_eq!(t.semantic.ink, base.semantic.ink);
+                assert_eq!(
+                    t.components.table.header_height,
+                    base.components.table.header_height
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_override_leaves_the_other_tokens_alone() {
+        let base = tokens(Mode::Dark, Density::Dense);
+        let gap = tokens_with(
+            Mode::Dark,
+            Density::Dense,
+            &Overrides {
+                toolbar_gap: Some(8.0),
+                ..Overrides::default()
+            },
+        );
+        assert_eq!(gap.components.toolbar.gap, 8.0);
+        assert_eq!(gap.components.toolbar.pad, base.components.toolbar.pad);
+        assert_eq!(gap.components.toolbar.row, base.components.toolbar.row);
+        assert_eq!(gap.semantic.accent, base.semantic.accent);
+        assert_eq!(gap.components.button.radius, base.components.button.radius);
+        assert_eq!(gap.type_scale, base.type_scale);
+
+        // The default accent skips the derivation and keeps the hand-tuned family.
+        let same = tokens_with(
+            Mode::Light,
+            Density::Comfortable,
+            &Overrides {
+                accent: Some([ACCENT_FILL.r(), ACCENT_FILL.g(), ACCENT_FILL.b()]),
+                ..Overrides::default()
+            },
+        );
+        assert_eq!(same, tokens(Mode::Light, Density::Comfortable));
+    }
+
+    #[test]
+    fn custom_accents_stay_legible_in_both_themes() {
+        let accents: [[u8; 3]; 12] = [
+            [0xFF, 0xC8, 0x00], // amber
+            [0xFF, 0xFF, 0xFF], // white
+            [0x00, 0x00, 0x00], // black
+            [0x80, 0x80, 0x80], // mid grey
+            [0x2E, 0x8B, 0x57], // green
+            [0x00, 0x80, 0x80], // teal
+            [0x1E, 0x90, 0xFF], // dodger blue
+            [0xC9, 0x35, 0x3F], // red
+            [0x8E, 0x44, 0xAD], // purple
+            [0xFF, 0x69, 0xB4], // pink
+            [0x7F, 0x7F, 0x00], // olive
+            [0x5C, 0x5C, 0xE0], // the default
+        ];
+        for mode in Mode::ALL {
+            for accent in accents {
+                let t = tokens_with(
+                    mode,
+                    Density::Dense,
+                    &Overrides {
+                        accent: Some(accent),
+                        ..Overrides::default()
+                    },
+                );
+                let s = &t.semantic;
+                let tag = format!("{mode:?} {accent:?}");
+                assert_eq!(s.accent, Color32::from_rgb(accent[0], accent[1], accent[2]));
+                for (name, bg) in [
+                    ("canvas", s.canvas),
+                    ("sunken", s.sunken),
+                    ("surface", s.surface),
+                    ("raised", s.raised),
+                    ("overlay", s.overlay),
+                    ("hover", s.hover),
+                    ("pressed", s.pressed),
+                    ("wash", s.accent_wash),
+                ] {
+                    let ratio = contrast(s.accent_text, bg);
+                    assert!(ratio >= 4.5, "{tag}: accent_text on {name} is {ratio:.2}:1");
+                }
+                let on_fill = contrast(s.on_accent, s.accent);
+                assert!(
+                    on_fill >= 4.5,
+                    "{tag}: on_accent on the fill is {on_fill:.2}:1"
+                );
+                let destructive = contrast(t.components.button.destructive.ink, DANGER_FILL);
+                assert!(
+                    destructive >= 4.5,
+                    "{tag}: destructive ink on DANGER_FILL is {destructive:.2}:1"
+                );
+            }
+        }
     }
 }

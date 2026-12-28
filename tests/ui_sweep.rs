@@ -134,6 +134,8 @@ mod python;
 mod render;
 #[path = "../src/rigid.rs"]
 mod rigid;
+#[path = "../src/settings.rs"]
+mod settings;
 #[path = "../src/shader.rs"]
 mod shader;
 #[path = "../src/shelf.rs"]

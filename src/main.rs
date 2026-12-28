@@ -74,6 +74,7 @@ mod python;
 mod python;
 mod render;
 mod rigid;
+mod settings;
 mod shader;
 mod shader_export;
 mod shelf;
@@ -786,6 +787,10 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+
+    // Load saved settings before the first window frame; a broken or older
+    // file falls back to defaults and App::new shows the notice.
+    settings::load_startup();
 
     let shot = shot_path.map(|path| app::ShotRequest {
         path,

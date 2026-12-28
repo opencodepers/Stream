@@ -221,3 +221,37 @@ between items in every toolbar and button row, `pad` on all sides of the pane
 and its control groups, and `row` for the type and swatch lists so they match
 the table rows; a guard test refuses numeric spacing literals in
 `src/workbench.rs`. Its audit is in `docs/AUDIT.md`.
+
+## Settings screen
+
+The Settings screen (`Pane::Settings`: File → Settings…, Windows → Settings,
+the Settings button in the Workbench header, `--ui-shot settings`, browser
+`?pane=settings`) is the whole workbench as the settings view. A two-row band
+above the same four specimen columns edits the settings live:
+
+- **Workspace:** Theme (System / Light / Dark), Density (Dense / Comfortable),
+  Font scale (75–150 %, step 5) and Accent colour (the shared colour field:
+  hex, RGB and the Full Spectrum presets).
+- **Components:** Gap (1–12), Pad (2–16), Row (18–40, step 2), Control
+  (18–40, step 2) and Radius (0–16).
+
+Every control writes the token overrides (`components.toolbar`, the density
+scale, Tier 3 radii, the derived accent family and the type scale), saves, and
+reinstalls the theme at once; Reset to defaults clears every override and
+returns to dark, dense. The accent derives its own hover, pressed, wash,
+`on_accent` and `accent_text` shades with WCAG AA on every surface. Desktop
+saves version 1 JSON to `STREAM_SETTINGS_DIR/settings.json`, else
+`~/.stream/settings.json`; the browser saves the same JSON in `localStorage`
+under `stream.settings`. An older, newer, broken or out-of-range file falls
+back to the defaults with a message in the status bar and in the Settings band.
+Do not add a one-off setting in a pane: add the override to `tokens::Overrides`
+and a control to the band so the tokens stay the source of truth. Limits: kit
+drawn controls keep the kit's 4 px radius (6 px overlays); font scale scales
+text roles and kit text, not icons or fixed bar heights. Shots:
+`docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png` and
+`settings-browser-{dark,light}-1440x900.png`. Tests: `settings::tests` (JSON
+round trip, ranges, old/broken fallback, atomic file save),
+`tokens::tests` (`default_overrides_equal_the_plain_tokens`,
+`overrides_write_tier_two_and_tier_three_values`,
+`custom_accents_stay_legible_in_both_themes`) and `tests/settings.rs` (the
+rendered pane proves every changed setting reaches the painted shapes).

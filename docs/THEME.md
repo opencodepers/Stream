@@ -97,6 +97,62 @@ equal padding on all sides of a pane, header or control group (7 / 10), and
 `theme::apply_for(ctx, mode, density)` installs one mode and density for
 offscreen renders and tests.
 
+### Live settings (the Settings screen)
+
+The Settings screen (`Pane::Settings`: File → Settings…, Windows → Settings,
+the Settings button in the Workbench header, the `settings` shot, or
+`?pane=settings` in the browser) shows the whole component workbench as the
+settings view. A two-row settings band above the same four specimen columns
+edits every setting live, with Reset to defaults in the header:
+
+| Setting | Writes | Reaches |
+| --- | --- | --- |
+| Theme (System / Light / Dark) | `ThemeChoice`; System resolves through egui's `system_theme()` (OS scheme on desktop, `prefers-color-scheme` in the browser) and is rechecked each frame | The mode of every token tier, the kit theme and egui visuals |
+| Density (Dense / Comfortable) | `tokens::Density` | The density scale, type scale and kit metrics |
+| Toolbar gap | `Semantic.scale.gap` | `components.toolbar.gap` and the kit metrics `gap` |
+| Toolbar pad | `Semantic.scale.panel_pad` | `components.toolbar.pad` and the kit metrics `panel_pad` |
+| Row height | `Semantic.scale.row` and `table_row` | `toolbar.row`, `table.row` and `property.row` |
+| Control height | `Semantic.scale.control` | Button, input, select, segmented, check, radio, switch, slider and colour swatch heights; kit metrics `control` |
+| Corner radius | Tier 3 radius fields | Base radius for buttons, inputs, selects, steppers, segmented bars, tabs, colour fields, gradients and badges; checkboxes take base − 1; flyouts, tooltips and toasts add 2; drawers and dialogs add 4; pills, switches and progress bars stay fully rounded; egui visuals follow |
+| Accent colour | The accent family in Tier 2 | `accent`, `accent_hover`, `accent_pressed`, `accent_wash`, `selection`, `focus_ring`, `accent_text`, `on_accent` |
+| Font scale | The `TypeScale` roles | All twelve roles (sizes snap to 0.5 px, line heights to whole pixels, never less than size + 2 px) and the kit text metrics |
+
+`src/tokens.rs` keeps the defaults: `tokens_with(mode, density, &Overrides)`
+applies an `Overrides` record on top, and `Overrides::default()` gives exactly
+the same tokens as `tokens(mode, density)`. Overrides never touch widget code;
+they write Tier 2 sizes and rebuild Tier 3 from them. A custom accent derives
+hover and pressed shades, a wash mixed from the accent and the surface, an
+`on_accent` that picks black or white (whichever reads better on the fill) and
+an `accent_text` that steps towards white in dark mode or black in light mode
+until it reaches 4.5:1 on every surface and on its own wash; the destructive
+button label stays white on the fixed danger fill.
+
+`src/settings.rs` stores the choices as version 1 JSON:
+`{"version":1,"theme":"dark","density":"dense"}` plus only the overrides in
+use (`toolbar_gap`, `toolbar_pad`, `row_height`, `control_height`,
+`corner_radius`, `accent` as `#RRGGBB`, `font_scale`). Desktop writes
+`STREAM_SETTINGS_DIR/settings.json`, else `~/.stream/settings.json`, through a
+temp file and a rename; the browser writes the same JSON to `localStorage`
+under `stream.settings`. `settings::load_startup` runs before the first frame
+(desktop `main.rs`, browser `web.rs`); a missing file is the defaults with no
+message. A file with no version, another version, invalid JSON, a damaged
+shape or an out-of-range value falls back to the defaults and carries a clear
+message shown as a status-bar warning and in a banner at the top of the
+Settings band until the next successful save. A value equal to the active
+density's default is stored as no override, so it follows the density again;
+Reset clears every override, returns to dark and dense, saves, and applies.
+`theme::tokens()`, `theme::tokens_for(ui)`, `kit_theme_for` and `apply_for`
+read the active overrides, so the kit theme, egui styles and every Stream
+primitive follow in the next frame. The workbench Theme button, the Display
+menu and Ctrl+Shift+T flip to the opposite explicit theme and persist it.
+
+Limits: the shared kit paints its own buttons, inputs, selects, checkboxes,
+segmented bars and modals with hard-coded 4 px (controls) and 6 px (overlays)
+radii, so corner radius does not reshape those widgets until the kit exposes a
+radius metric; key chips and other direct `radius::XS` users stay at 2 px.
+Font scale scales text roles and kit text, not fixed-size icons, badges or bar
+heights.
+
 ### Semantic ramps
 
 Each hue is one ramp with a tuned dark trio and light trio (`ink`, `wash`,
@@ -370,7 +426,11 @@ type and swatch lists. Its audit is in
 `docs/AUDIT.md`; the working guide is `docs/DESIGN_SYSTEM.md`. Shots:
 `docs/shots/visual-system/workbench-{dark,light}-{1440x900,1280x800}.png`,
 `workbench-comfortable-{dark,light}-1440x900.png` and
-`workbench-browser-{dark,light}-{1440x900,1280x800}.png`.
+`workbench-browser-{dark,light}-{1440x900,1280x800}.png`. The Settings screen
+(`src/workbench.rs` `show_settings` with `src/settings.rs` and the live
+overrides above) shares the same specimens; shots:
+`docs/shots/visual-system/settings-{dark,light}-{1440x900,1280x800}.png` and
+`settings-browser-{dark,light}-1440x900.png`.
 
 ## Contrast and accessibility rules
 
@@ -409,8 +469,10 @@ of a colour. Scene-data colours pass through `tokens::srgb`.
 ## Light, dark and the shared kit
 
 `src/theme.rs` keeps the runtime switch (`theme::set_dark`, `theme::toggle`,
-`theme::dark`, `theme::set_density`), resolves the tokens and installs the
-shared kit theme with Stream's palette:
+`theme::dark`, `theme::set_density`), resolves the tokens with the live
+settings overrides and installs the shared kit theme with Stream's palette.
+The Settings screen is the normal way to change the theme; `theme::apply`
+follows the mode, density and overrides the settings module installed:
 
 | Kit palette field | Stream role |
 | --- | --- |
@@ -420,7 +482,7 @@ shared kit theme with Stream's palette:
 | `text`, `text_muted`, `text_faint` | `ink`, `ink_secondary`, `ink_muted` |
 | `accent`, `accent_hover`, `accent_active` | `accent`, `accent_hover`, `accent_pressed` |
 | `on_accent`, `accent_soft`, `accent_text` | `on_accent`, `accent_wash`, `accent_text` |
-| `danger`, `danger_hover`, `danger_active`, `on_danger` | `#C9353F` darkened 0 / 12 / 24 %, `on_accent` |
+| `danger`, `danger_hover`, `danger_active`, `on_danger` | `#C9353F` darkened 0 / 12 / 24 %, white (fixed, so a light accent never puts dark text on the danger fill) |
 
 Kit widgets (button, text input, number input, slider, toggle, dropdown, tabs,
 section header, checkbox, radio, segmented, badge, progress, spinner, banner,
@@ -432,7 +494,10 @@ workbench specimen.
 
 In both builds Display → "Switch to light theme" toggles the theme. Desktop also
 answers Ctrl+Shift+T; browser tabs reserve that chord, so use the menu there,
-or the Theme button in the Workbench header.
+or the Theme button in the Workbench header. The Settings screen has a Theme
+segmented control with System, Light and Dark; System follows the OS/browser
+scheme live. Every route saves the choice in the settings file or
+`localStorage`.
 
 Rules for adding a screen or a primitive:
 

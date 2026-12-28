@@ -615,7 +615,16 @@ impl PaneViewer<'_> {
             Pane::Bundles => self.bundles_pane(ui),
             Pane::Render => self.render_pane(ui),
             Pane::Queue => self.queue_pane(ui),
-            Pane::Workbench => crate::workbench::show(ui),
+            Pane::Workbench => {
+                if crate::workbench::show(ui) {
+                    self.pending_pane = Some((NodePath::MAIN_ROOT, Pane::Settings));
+                }
+            }
+            Pane::Settings => {
+                if crate::workbench::show_settings(ui) {
+                    self.pending_pane = Some((NodePath::MAIN_ROOT, Pane::Workbench));
+                }
+            }
             Pane::Addons => self.addons_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }

@@ -38,10 +38,15 @@ pub fn start() -> Result<(), JsValue> {
                 options,
                 Box::new(move |cc| {
                     REPAINT.with(|slot| *slot.borrow_mut() = Some(cc.egui_ctx.clone()));
+                    // Settings live in localStorage in the browser build; load
+                    // them before the first frame so the theme starts right.
+                    crate::settings::load_startup();
                     let mut app = crate::app::App::new(cc, None, None);
-                    // `?pane=workbench` opens the component workbench alone and
+                    // `?pane=workbench` opens the component workbench alone,
+                    // `?pane=settings` opens the Settings screen alone and
                     // `?pane=addons` opens the Add-ons pane alone, the same
-                    // views as the `workbench` and `addons` docs shots.
+                    // views as the `workbench`, `settings` and `addons` docs
+                    // shots.
                     let search = window
                         .location()
                         .search()
@@ -49,6 +54,8 @@ pub fn start() -> Result<(), JsValue> {
                         .unwrap_or_default();
                     if search.contains("pane=workbench") {
                         app.open_workbench();
+                    } else if search.contains("pane=settings") {
+                        app.open_settings();
                     } else if search.contains("pane=addons") {
                         app.open_addons();
                     }

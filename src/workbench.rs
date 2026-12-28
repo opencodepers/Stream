@@ -18,6 +18,7 @@ use egui::{
 };
 use opencodepers_ui::Button;
 
+use crate::settings;
 use crate::theme;
 use crate::tokens::{self, TypeRole};
 use crate::type_scale;
@@ -61,8 +62,16 @@ struct WorkbenchState {
 
 impl Default for WorkbenchState {
     fn default() -> Self {
-        let mut toasts = ui::Toasts::new().with_salt("wb-toast");
-        toasts.info("Workbench", "Every primitive and state in one pane.");
+        Self::fresh("wb")
+    }
+}
+
+impl WorkbenchState {
+    fn fresh(salt: &'static str) -> Self {
+        let mut toasts = ui::Toasts::new().with_salt(salt);
+        if salt == "wb" {
+            toasts.info("Workbench", "Every primitive and state in one pane.");
+        }
         Self {
             text: "geo_sphere".to_string(),
             bad_text: "not a number".to_string(),
@@ -104,6 +113,30 @@ impl Default for WorkbenchState {
 
 fn state_id() -> egui::Id {
     egui::Id::new((("stream-workbench"), "state"))
+}
+
+/// Which screen the shared workbench draws: the plain specimen pane, or the
+/// Settings screen with the live settings band above the same specimen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Workbench,
+    Settings,
+}
+
+impl View {
+    fn salt(self) -> &'static str {
+        match self {
+            View::Workbench => "wb",
+            View::Settings => "st",
+        }
+    }
+
+    fn state_id(self) -> egui::Id {
+        match self {
+            View::Workbench => state_id(),
+            View::Settings => egui::Id::new((("stream-settings"), "state")),
+        }
+    }
 }
 
 /// The spacing tokens for the pane's active density.
@@ -179,6 +212,9 @@ fn swatch_grid(ui: &mut Ui, items: &[(&str, Color32)]) {
     let width = ((ui.available_width() - tb.gap) / 2.0).floor();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(tb.gap, tokens::space::S0);
+        // egui's `horizontal` starts rows at `interact_size.y`; the list row
+        // token must win even when a custom control height is taller.
+        ui.spacing_mut().interact_size.y = tb.row;
         for pair in items.chunks(2) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = tb.gap;
@@ -255,7 +291,7 @@ fn column_type(ui: &mut Ui, state: &mut WorkbenchState) {
     });
 }
 
-fn column_colour(ui: &mut Ui, state: &mut WorkbenchState) {
+fn column_colour(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
     let t = theme::tokens_for(ui);
     let sem = t.semantic;
     ui.spacing_mut().item_spacing = Vec2::splat(t.components.toolbar.gap);
@@ -293,11 +329,11 @@ fn column_colour(ui: &mut Ui, state: &mut WorkbenchState) {
 
     section(ui, "Gradient", false);
     ui.scope(|ui| {
-        ui::gradient_editor(ui, "wb-gradient", &mut state.gradient);
+        ui::gradient_editor(ui, &format!("{salt}-gradient"), &mut state.gradient);
     });
 }
 
-fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
+fn column_controls(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
     let tb = spacing(ui);
     ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
     section(ui, "Badges, pills and keys", true);
@@ -332,7 +368,7 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
         ui::property_row(ui, "Type", |ui| {
             ui::select(
                 ui,
-                "wb-select",
+                &format!("{salt}-select"),
                 &mut state.pick,
                 &["Sphere", "Grid", "Tube"],
                 120.0,
@@ -362,7 +398,7 @@ fn column_controls(ui: &mut Ui, state: &mut WorkbenchState) {
     });
 }
 
-fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
+fn column_data(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) {
     let tb = spacing(ui);
     ui.spacing_mut().item_spacing = Vec2::splat(tb.gap);
     section(ui, "Buttons", true);
@@ -385,7 +421,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
             ui::text_input(ui, &mut state.prop_name, "Node name");
         });
         ui::property_row(ui, "Colour", |ui| {
-            if ui::color_field(ui, "wb-colour", &mut state.colour) {
+            if ui::color_field(ui, &format!("{salt}-colour"), &mut state.colour) {
                 state.toasts.info("Colour", &ui::rgb_hex(state.colour));
             }
         });
@@ -395,7 +431,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
         ui::property_row(ui, "Mode", |ui| {
             ui::select(
                 ui,
-                "wb-prop-mode",
+                &format!("{salt}-prop-mode"),
                 &mut state.prop_mode,
                 &["Average", "Add", "Max"],
                 110.0,
@@ -424,7 +460,7 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
     ];
     let out = ui::table(
         ui,
-        "wb-table",
+        &format!("{salt}-table"),
         &columns,
         &rows,
         &mut state.table_selected,
@@ -477,18 +513,288 @@ fn column_data(ui: &mut Ui, state: &mut WorkbenchState) {
     );
 }
 
-/// Draw the workbench pane body.
-pub fn show(ui: &mut Ui) {
-    let id = state_id();
+/// Draw the workbench pane body. Returns true when its Settings button was
+/// clicked, so the host can open the Settings pane.
+pub fn show(ui: &mut Ui) -> bool {
+    show_view(ui, View::Workbench)
+}
+
+/// Draw the Settings screen: the live settings band above the same component
+/// workbench. Returns true when its Workbench button was clicked.
+pub fn show_settings(ui: &mut Ui) -> bool {
+    show_view(ui, View::Settings)
+}
+
+fn setting_label(ui: &mut Ui, text: &str, tip: &str) {
+    let t = theme::tokens_for(ui);
+    ui.label(type_scale::rich(TypeRole::Caption, text).color(t.semantic.ink_secondary))
+        .on_hover_text(tip);
+}
+
+/// One settings row: the group name sits in the label column, then the row's
+/// controls follow with one toolbar gap between them. Every row is as tall as
+/// the header bar so labels, steppers and segmented bars share one line.
+fn group_row(ui: &mut Ui, title: &str, label_w: f32, add: impl FnOnce(&mut Ui)) {
+    let t = theme::tokens_for(ui);
+    let gap = t.components.toolbar.gap;
+    let row_h = theme::segmented_height(t.semantic.scale);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = gap + gap;
+            let (label_rect, _) = ui.allocate_exact_size(Vec2::new(label_w, row_h), Sense::hover());
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(label_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.label(
+                        type_scale::rich(TypeRole::Overline, title).color(t.semantic.ink_muted),
+                    );
+                },
+            );
+            add(ui);
+        },
+    );
+}
+
+fn notice_row(ui: &mut Ui, tone: ui::Tone, tag: &str, message: &str, ink: Color32) {
+    let t = theme::tokens_for(ui);
+    let row_h = theme::segmented_height(t.semantic.scale);
+    let gap = t.components.toolbar.gap;
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = gap + gap;
+            ui::badge(ui, tone, tag);
+            ui.label(type_scale::rich(TypeRole::Caption, message).color(ink));
+        },
+    );
+}
+
+/// The live settings band: every setting the workbench specimens respond to.
+/// Each control writes the settings store, saves it, and reinstalls the theme
+/// on the context, so the whole app follows in the next frame.
+fn settings_band(ui: &mut Ui, state: &mut WorkbenchState) {
+    let t = theme::tokens_for(ui);
+    let tb = t.components.toolbar;
+    let scale = t.semantic.scale;
+    let mut current = settings::current();
+    let mut changed = false;
+
+    if let Some(message) = settings::load_message() {
+        notice_row(
+            ui,
+            ui::Tone::Warning,
+            "Defaults loaded",
+            &message,
+            t.semantic.warning.ink,
+        );
+    }
+    if let Some(error) = settings::save_error() {
+        notice_row(
+            ui,
+            ui::Tone::Danger,
+            "Not saved",
+            &error,
+            t.semantic.danger.ink,
+        );
+    }
+
+    group_row(ui, "Workspace", scale.label_col, |ui| {
+        setting_label(
+            ui,
+            "Theme",
+            "System follows the OS or browser colour scheme. Light and Dark force one.",
+        );
+        let mut theme_index = current.theme.index();
+        if ui::segmented(ui, &mut theme_index, &["System", "Light", "Dark"]) {
+            current.theme = settings::ThemeChoice::from_index(theme_index);
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Density",
+            "Dense for workstation chrome, Comfortable for larger controls and rows. Defaults follow the density; custom values stay on top.",
+        );
+        let mut density_index = match current.density {
+            tokens::Density::Dense => 0,
+            tokens::Density::Comfortable => 1,
+        };
+        if ui::segmented(ui, &mut density_index, &["Dense", "Comfortable"]) {
+            current.density = if density_index == 1 {
+                tokens::Density::Comfortable
+            } else {
+                tokens::Density::Dense
+            };
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Font scale",
+            "Scales all twelve typography roles: display, titles, body, captions, data and code.",
+        );
+        let mut font = f64::from(current.font_scale.unwrap_or(1.0) * 100.0).round();
+        if ui::stepper(
+            ui,
+            &mut font,
+            f64::from(settings::FONT_RANGE.0 * 100.0)..=f64::from(settings::FONT_RANGE.1 * 100.0),
+            5.0,
+            0,
+            scale.label_col,
+        ) {
+            current.font_scale = Some((font / 100.0) as f32);
+            changed = true;
+        }
+        ui.label(type_scale::rich(TypeRole::Caption, "%").color(t.semantic.ink_muted));
+
+        setting_label(
+            ui,
+            "Accent",
+            "Accent colour for focus, selection, active mode and the primary action. Hover, pressed, wash and text shades are derived for WCAG AA.",
+        );
+        let mut rgb = settings::rgb_to_f32(
+            current
+                .accent_rgb()
+                .unwrap_or_else(settings::default_accent_rgb),
+        );
+        if ui::color_field(ui, "st-accent", &mut rgb) {
+            let bytes = settings::rgb_from_f32(rgb);
+            current.accent = if bytes == settings::default_accent_rgb() {
+                None
+            } else {
+                Some(settings::hex_rgb(bytes))
+            };
+            changed = true;
+        }
+        ui.label(
+            type_scale::rich(
+                TypeRole::Micro,
+                settings::hex_rgb(settings::rgb_from_f32(rgb)),
+            )
+            .color(t.semantic.ink_muted),
+        );
+    });
+
+    group_row(ui, "Components", scale.label_col, |ui| {
+        setting_label(
+            ui,
+            "Gap",
+            "Toolbar gap: space between controls in every toolbar and button row: buttons, badges, pills, keys, inputs and overlays.",
+        );
+        let mut gap = f64::from(t.components.toolbar.gap);
+        if ui::stepper(
+            ui,
+            &mut gap,
+            f64::from(settings::GAP_RANGE.0)..=f64::from(settings::GAP_RANGE.1),
+            1.0,
+            0,
+            scale.label_col,
+        ) {
+            current.toolbar_gap = Some(gap as f32);
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Pad",
+            "Toolbar pad: equal inset on all four sides of panes, headers and control groups.",
+        );
+        let mut pad = f64::from(t.components.toolbar.pad);
+        if ui::stepper(
+            ui,
+            &mut pad,
+            f64::from(settings::PAD_RANGE.0)..=f64::from(settings::PAD_RANGE.1),
+            1.0,
+            0,
+            scale.label_col,
+        ) {
+            current.toolbar_pad = Some(pad as f32);
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Row",
+            "Row height: the shared list and table row pitch: typography, swatch grid, table rows and property rows.",
+        );
+        let mut row = f64::from(t.components.toolbar.row);
+        if ui::stepper(
+            ui,
+            &mut row,
+            f64::from(settings::ROW_RANGE.0)..=f64::from(settings::ROW_RANGE.1),
+            2.0,
+            0,
+            scale.label_col,
+        ) {
+            current.row_height = Some(row as f32);
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Control",
+            "Control height: height of buttons, inputs, selects, checks, radios, switches, sliders and colour swatches.",
+        );
+        let mut control = f64::from(t.semantic.scale.control);
+        if ui::stepper(
+            ui,
+            &mut control,
+            f64::from(settings::CONTROL_RANGE.0)..=f64::from(settings::CONTROL_RANGE.1),
+            2.0,
+            0,
+            scale.label_col,
+        ) {
+            current.control_height = Some(control as f32);
+            changed = true;
+        }
+
+        setting_label(
+            ui,
+            "Radius",
+            "Corner radius: base radius for controls, tabs, colour fields, gradients and badges; overlays add 2 px, dialogs and drawers add 4 px.",
+        );
+        let mut radius = f64::from(t.components.button.radius);
+        if ui::stepper(
+            ui,
+            &mut radius,
+            f64::from(settings::RADIUS_RANGE.0)..=f64::from(settings::RADIUS_RANGE.1),
+            1.0,
+            0,
+            scale.label_col,
+        ) {
+            current.corner_radius = Some(radius.round() as u8);
+            changed = true;
+        }
+    });
+
+    if changed {
+        if let Err(error) = settings::update(ui.ctx(), current) {
+            state.toasts.danger("Settings not saved", &error);
+        }
+        ui.ctx().request_repaint();
+    }
+    let _ = tb;
+}
+
+fn show_view(ui: &mut Ui, view: View) -> bool {
+    let id = view.state_id();
+    let salt = view.salt();
     let mut state = ui
         .ctx()
         .data(|data| data.get_temp::<WorkbenchState>(id))
-        .unwrap_or_default();
+        .unwrap_or_else(|| WorkbenchState::fresh(salt));
 
     let t = theme::tokens_for(ui);
     let tb = t.components.toolbar;
     let dark = theme::dark_for(ui);
     let density = theme::density_for(ui);
+    let mut request_open = false;
+    let mut reset_clicked = false;
     // Equal padding on all four sides of the pane: the header, the four
     // columns and every list share the same inset from the pane edge.
     egui::Frame::new()
@@ -504,53 +810,120 @@ pub fn show(ui: &mut Ui) {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = tb.gap;
-                    ui.label(
-                        type_scale::rich(TypeRole::Heading, "Workbench").color(t.semantic.ink),
-                    );
-                    ui.add_space(tb.gap);
-                    ui.label(
-                        type_scale::rich(TypeRole::Body, "Live specimen of the primitive layer")
-                            .color(t.semantic.ink_muted),
-                    );
+                    match view {
+                        View::Workbench => {
+                            ui.label(
+                                type_scale::rich(TypeRole::Heading, "Workbench")
+                                    .color(t.semantic.ink),
+                            );
+                            ui.add_space(tb.gap);
+                            ui.label(
+                                type_scale::rich(
+                                    TypeRole::Body,
+                                    "Live specimen of the primitive layer",
+                                )
+                                .color(t.semantic.ink_muted),
+                            );
+                        }
+                        View::Settings => {
+                            ui.label(
+                                type_scale::rich(TypeRole::Heading, "Settings")
+                                    .color(t.semantic.ink),
+                            );
+                            ui.add_space(tb.gap);
+                            let saved = format!(
+                                "Live component settings · saved to {}",
+                                settings::storage_label()
+                            );
+                            ui.label(
+                                type_scale::rich(TypeRole::Body, saved)
+                                    .color(t.semantic.ink_muted),
+                            );
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let theme_label = if dark { "Dark" } else { "Light" };
-                        if ui
-                            .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
-                            .on_hover_text("Toggle light and dark")
-                            .clicked()
-                        {
-                            theme::toggle();
-                            theme::apply(ui.ctx());
+                        match view {
+                            View::Workbench => {
+                                if ui
+                                    .add(Button::new("Settings"))
+                                    .on_hover_text("Open the Settings screen")
+                                    .clicked()
+                                {
+                                    request_open = true;
+                                }
+                                let theme_label = if dark { "Dark" } else { "Light" };
+                                if ui
+                                    .add(Button::subtle(format!("Theme: {theme_label}").as_str()))
+                                    .on_hover_text("Toggle light and dark")
+                                    .clicked()
+                                {
+                                    let _ = settings::toggle_theme(ui.ctx());
+                                }
+                                let mut selected = if density == tokens::Density::Comfortable {
+                                    1
+                                } else {
+                                    0
+                                };
+                                if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
+                                    let _ = settings::set_density(
+                                        ui.ctx(),
+                                        if selected == 1 {
+                                            tokens::Density::Comfortable
+                                        } else {
+                                            tokens::Density::Dense
+                                        },
+                                    );
+                                }
+                                ui.label(
+                                    type_scale::rich(
+                                        TypeRole::Micro,
+                                        format!("{:.0} px controls", t.semantic.scale.control),
+                                    )
+                                    .color(t.semantic.ink_muted),
+                                );
+                            }
+                            View::Settings => {
+                                if ui
+                                    .add(Button::new("Reset to defaults"))
+                                    .on_hover_text(
+                                        "Clear every override and return to the default theme and density",
+                                    )
+                                    .clicked()
+                                {
+                                    reset_clicked = true;
+                                }
+                                if ui
+                                    .add(Button::subtle("Workbench"))
+                                    .on_hover_text("Open the Workbench specimen")
+                                    .clicked()
+                                {
+                                    request_open = true;
+                                }
+                            }
                         }
-                        let mut selected = if density == tokens::Density::Comfortable {
-                            1
-                        } else {
-                            0
-                        };
-                        if ui::segmented(ui, &mut selected, &["Dense", "Comfortable"]) {
-                            theme::set_density(if selected == 1 {
-                                tokens::Density::Comfortable
-                            } else {
-                                tokens::Density::Dense
-                            });
-                            theme::apply(ui.ctx());
-                        }
-                        ui.label(
-                            type_scale::rich(
-                                TypeRole::Micro,
-                                format!("{:.0} px controls", t.semantic.scale.control),
-                            )
-                            .color(t.semantic.ink_muted),
-                        );
                     });
                 },
             );
+            if reset_clicked {
+                if let Err(error) = settings::reset(ui.ctx()) {
+                    state.toasts.danger("Settings not saved", &error);
+                } else {
+                    state.toasts.info("Settings", "Reset to defaults.");
+                }
+                ui.ctx().request_repaint();
+            }
             ui.add_space(tb.gap);
             ui::separator(ui);
             ui.add_space(tb.gap);
+            if view == View::Settings {
+                settings_band(ui, &mut state);
+                ui.add_space(tb.gap);
+                ui::separator(ui);
+                ui.add_space(tb.gap);
+            }
 
             ScrollArea::vertical()
-                .id_salt("wb-scroll")
+                .id_salt(format!("{salt}-scroll"))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // Column gutters use the same token as section gaps so the
@@ -558,9 +931,9 @@ pub fn show(ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.x = tb.gap + tb.gap;
                     ui.columns(4, |cols| {
                         column_type(&mut cols[0], &mut state);
-                        column_colour(&mut cols[1], &mut state);
-                        column_controls(&mut cols[2], &mut state);
-                        column_data(&mut cols[3], &mut state);
+                        column_colour(&mut cols[1], &mut state, salt);
+                        column_controls(&mut cols[2], &mut state, salt);
+                        column_data(&mut cols[3], &mut state, salt);
                     });
                 });
         });
@@ -570,7 +943,7 @@ pub fn show(ui: &mut Ui) {
     let mut drawer_open = state.drawer_open;
     let out = ui::drawer(
         &ctx,
-        "wb-drawer",
+        &format!("{salt}-drawer"),
         "Display options",
         &mut drawer_open,
         300.0,
@@ -596,13 +969,20 @@ pub fn show(ui: &mut Ui) {
 
     let mut flyout_open = state.flyout_open;
     if let Some(anchor) = state.flyout_anchor {
-        let out = ui::flyout(&ctx, "wb-flyout", anchor, 240.0, &mut flyout_open, |ui| {
-            ui.label(
-                type_scale::rich(TypeRole::Label, "Snap options").color(theme::text_primary()),
-            );
-            ui::check(ui, &mut state.snap, "Snap to grid");
-            ui::property_note(ui, "Anchored to the button that opened it.", false);
-        });
+        let out = ui::flyout(
+            &ctx,
+            &format!("{salt}-flyout"),
+            anchor,
+            240.0,
+            &mut flyout_open,
+            |ui| {
+                ui.label(
+                    type_scale::rich(TypeRole::Label, "Snap options").color(theme::text_primary()),
+                );
+                ui::check(ui, &mut state.snap, "Snap to grid");
+                ui::property_note(ui, "Anchored to the button that opened it.", false);
+            },
+        );
         if out.map(|out| out.closed).unwrap_or(false) {
             flyout_open = false;
         }
@@ -612,7 +992,7 @@ pub fn show(ui: &mut Ui) {
     let mut dialog_open = state.dialog_open;
     let dialog = ui::dialog(
         &ctx,
-        "wb-dialog",
+        &format!("{salt}-dialog"),
         "Render settings",
         &mut dialog_open,
         420.0,
@@ -638,7 +1018,7 @@ pub fn show(ui: &mut Ui) {
     let mut confirm_open = state.confirm_open;
     if let Some(confirmed) = ui::confirm_dialog(
         &ctx,
-        "wb-confirm",
+        &format!("{salt}-confirm"),
         "Delete node",
         "Delete geo_sphere and its children? This cannot be undone.",
         "Delete",
@@ -655,6 +1035,7 @@ pub fn show(ui: &mut Ui) {
     state.toasts.show(&ctx, dt);
 
     ctx.data_mut(|data| data.insert_temp(id, state));
+    request_open
 }
 
 #[cfg(test)]
@@ -712,7 +1093,9 @@ mod tests {
         };
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut output = ctx.run_ui(input.clone(), |ui| show(ui));
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                let _ = show(ui);
+            });
             output.textures_delta.clear();
             shapes = output.shapes;
         }
@@ -778,11 +1161,17 @@ mod tests {
                 } else {
                     "Theme: Light"
                 };
+                let settings_button = find(&labels, "Settings");
+                assert_near(
+                    settings_button.right() + scale.pad_x,
+                    WIDTH - tb.pad,
+                    &format!("{tag}: Settings button right"),
+                );
                 let theme_button = find(&labels, theme_label);
                 assert_near(
-                    theme_button.right() + scale.pad_x,
-                    WIDTH - tb.pad,
-                    &format!("{tag}: theme button right"),
+                    (theme_button.right() + scale.pad_x) + tb.gap + scale.pad_x,
+                    settings_button.left(),
+                    &format!("{tag}: gap between Theme and Settings buttons"),
                 );
 
                 // Header controls share one centre line (segmented bar,
@@ -791,6 +1180,7 @@ mod tests {
                     find(&labels, "Dense").center().y,
                     find(&labels, "Comfortable").center().y,
                     theme_button.center().y,
+                    settings_button.center().y,
                     find(&labels, &format!("{:.0} px controls", scale.control))
                         .center()
                         .y,

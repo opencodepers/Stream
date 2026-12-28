@@ -76,9 +76,9 @@ pub fn stream_density(density: KitDensity) -> Density {
     }
 }
 
-/// All three token tiers for the active mode and density.
+/// All three token tiers for the active mode, density and live settings.
 pub fn tokens() -> tokens::Tokens {
-    tokens::tokens(mode(), density())
+    tokens::tokens_with(mode(), density(), &crate::settings::overrides())
 }
 
 /// Height of the kit segmented bar at a density: the kit pads its control
@@ -101,14 +101,19 @@ pub fn density_for(ui: &egui::Ui) -> Density {
 }
 
 /// Tokens for the mode and density installed on the spot's egui context. A
-/// density scope from the kit changes both for our primitives as well.
+/// density scope from the kit changes both for our primitives as well. Live
+/// settings overrides apply on top.
 pub fn tokens_for(ui: &egui::Ui) -> tokens::Tokens {
     let theme = <egui::Context as opencodepers_ui::ThemeExt>::theme(ui.ctx());
     let mode = match theme.mode {
         KitMode::Dark => Mode::Dark,
         KitMode::Light => Mode::Light,
     };
-    tokens::tokens(mode, stream_density(theme.density))
+    tokens::tokens_with(
+        mode,
+        stream_density(theme.density),
+        &crate::settings::overrides(),
+    )
 }
 
 /// The kit palette built from Stream's Tier 2 semantic roles.
@@ -130,7 +135,9 @@ pub fn kit_palette(semantic: &tokens::Semantic) -> Palette {
         accent: s.accent,
         accent_hover: s.accent_hover,
         accent_active: s.accent_pressed,
-        on_danger: s.on_accent,
+        // The destructive fill is a fixed dark red, so its label stays white
+        // for every accent choice (a light accent turns `on_accent` black).
+        on_danger: tokens::rgb(0xFFFFFF),
         on_accent: s.on_accent,
         accent_soft: s.accent_wash,
         accent_text: s.accent_text,
@@ -140,14 +147,26 @@ pub fn kit_palette(semantic: &tokens::Semantic) -> Palette {
     }
 }
 
-/// The kit theme for a mode and Stream density, carrying Stream's palette.
+/// The kit theme for a mode and Stream density, carrying Stream's palette
+/// and the live settings: control height, pad, gap, panel pad and font scale
+/// move the kit metrics; the accent and radius family come from the tokens.
 pub fn kit_theme_for(mode: Mode, density: Density) -> Theme {
     let kit_mode = match mode {
         Mode::Dark => KitMode::Dark,
         Mode::Light => KitMode::Light,
     };
+    let overrides = crate::settings::overrides();
+    let resolved = tokens::tokens_with(mode, density, &overrides);
     let mut theme = Theme::new(STREAM, kit_mode, kit_density(density));
-    theme.palette = kit_palette(&tokens::Semantic::new(mode, density));
+    theme.palette = kit_palette(&resolved.semantic);
+    let scale = resolved.semantic.scale;
+    let font_scale = overrides.font_scale.unwrap_or(1.0).clamp(0.75, 1.5);
+    theme.metrics.control = scale.control;
+    theme.metrics.pad = scale.pad_x;
+    theme.metrics.gap = scale.gap;
+    theme.metrics.panel_pad = scale.panel_pad;
+    theme.metrics.font *= font_scale;
+    theme.metrics.font_small *= font_scale;
     theme
 }
 
@@ -454,13 +473,17 @@ pub fn apply(ctx: &egui::Context) {
 /// touching the process-wide switch. Offscreen tests and shots use it to
 /// render every combination side by side.
 pub fn apply_for(ctx: &egui::Context, mode: Mode, density: Density) {
+    let overrides = crate::settings::overrides();
+    let resolved = tokens::tokens_with(mode, density, &overrides);
     let theme = kit_theme_for(mode, density);
     opencodepers_ui::install(ctx, &theme);
     // The kit installs its own faces once; install Stream's bundled Source
     // Sans 3, tabular Inter and JetBrains Mono after it so they take over.
     type_scale::install(ctx);
     let semantic = theme.palette;
-    let elevated = tokens::tokens(mode, density).semantic;
+    let elevated = resolved.semantic;
+    let control_radius = resolved.components.button.radius;
+    let overlay_radius = resolved.components.tooltip.radius;
     // Raw egui text (labels, tooltips, popups, plots) follows the role scale.
     ctx.all_styles_mut(|style| {
         style
@@ -488,8 +511,17 @@ pub fn apply_for(ctx: &egui::Context, mode: Mode, density: Density) {
         visuals.panel_fill = semantic.surface;
         visuals.window_fill = semantic.overlay;
         visuals.window_stroke = Stroke::new(tokens::stroke::HAIRLINE, semantic.border_strong);
-        visuals.window_corner_radius = CornerRadius::same(tokens::radius::MD);
-        visuals.menu_corner_radius = CornerRadius::same(tokens::radius::MD);
+        visuals.window_corner_radius = CornerRadius::same(overlay_radius);
+        visuals.menu_corner_radius = CornerRadius::same(overlay_radius);
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.corner_radius = CornerRadius::same(control_radius);
+        }
         visuals.extreme_bg_color = elevated.sunken;
         visuals.faint_bg_color = elevated.surface;
         visuals.warn_fg_color = elevated.warning.ink;

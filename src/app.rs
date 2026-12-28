@@ -59,6 +59,8 @@ pub enum Pane {
     Queue,
     /// Live specimen of every primitive and state.
     Workbench,
+    /// The Settings screen: live component settings above the workbench.
+    Settings,
     /// Installed Houdini add-on assets, their operators and parameters.
     Addons,
     /// A user panel loaded from Python.  The string is the panel type name
@@ -170,7 +172,7 @@ impl RenderPaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 26] = [
+    pub const ALL: [Pane; 27] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -196,6 +198,7 @@ impl Pane {
         Pane::Render,
         Pane::Queue,
         Pane::Workbench,
+        Pane::Settings,
         Pane::Addons,
     ];
 
@@ -231,6 +234,7 @@ impl Pane {
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
             Pane::Workbench => "Workbench".to_string(),
+            Pane::Settings => "Settings".to_string(),
             Pane::Addons => "Addons".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
@@ -264,6 +268,7 @@ impl Pane {
             "Render" => Pane::Render,
             "Queue" => Pane::Queue,
             "Workbench" => Pane::Workbench,
+            "Settings" => Pane::Settings,
             "Addons" => Pane::Addons,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
@@ -302,6 +307,7 @@ impl Pane {
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
             Pane::Workbench => "Workbench".to_string(),
+            Pane::Settings => "Settings".to_string(),
             Pane::Addons => "Add-ons".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
@@ -1016,7 +1022,9 @@ impl App {
         shot: Option<ShotRequest>,
         scene_path: Option<std::path::PathBuf>,
     ) -> Self {
-        theme::apply(&cc.egui_ctx);
+        // Settings loaded before the window started (desktop main, browser
+        // web entry) decide the first theme, density and live overrides.
+        crate::settings::apply_theme(&cc.egui_ctx);
 
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             let resources = ViewportResources::new(
@@ -1032,6 +1040,15 @@ impl App {
         }
 
         let mut app = Self::base();
+        if let Some(notice) = crate::settings::take_startup_notice() {
+            app.startup_warnings.push(crate::python::StartupWarning {
+                summary: notice.clone(),
+                traceback: format!(
+                    "{notice}\nSettings are stored at {}",
+                    crate::settings::storage_label()
+                ),
+            });
+        }
         let capture = shot.is_some();
 
         if let Some(path) = scene_path {
@@ -1618,8 +1635,7 @@ impl App {
             Action::DisplayOptions => self.display_options = !self.display_options,
             Action::ToggleLoop => self.loop_playback = !self.loop_playback,
             Action::ToggleTheme => {
-                theme::toggle();
-                theme::apply(ctx);
+                let _ = crate::settings::toggle_theme(ctx);
                 self.notify(
                     ctx,
                     format!("{} theme", if theme::dark() { "Dark" } else { "Light" }),
@@ -2381,6 +2397,11 @@ impl App {
                 }
                 if theme::menu_item_shortcut(ui, "Render Still…", "") {
                     action = Some(Action::Render);
+                    ui.close();
+                }
+                theme::divider(ui);
+                if theme::menu_item_shortcut(ui, "Settings…", "") {
+                    action = Some(Action::OpenPane(Pane::Settings));
                     ui.close();
                 }
                 theme::divider(ui);
@@ -4669,6 +4690,8 @@ fn dock_style(style: &egui::Style) -> egui_dock::Style {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // A System theme choice follows a live OS/browser scheme change.
+        crate::settings::sync_system_theme(ui.ctx());
         self.graph.set_playback(self.timeline);
         let rect = ui.available_rect_before_wrap();
         ui.scope_builder(
@@ -4958,6 +4981,13 @@ impl App {
         self.main_dock = DockState::new(vec![Pane::Workbench]);
     }
 
+    /// Replace the main dock with the Settings screen alone so the browser
+    /// build can show it for `?pane=settings` (the docs shots).
+    pub fn open_settings(&mut self) {
+        self.workspace_tab = WorkspaceTab::Main;
+        self.main_dock = DockState::new(vec![Pane::Settings]);
+    }
+
     /// Replace the main dock with the Add-ons pane alone so the browser build
     /// can show it for `?pane=addons`. The browser has no disk store, so the
     /// trial asset from the examples folder goes into the session store when
@@ -5051,6 +5081,7 @@ impl App {
                 | "bgeo"
                 | "queue"
                 | "workbench"
+                | "settings"
                 | "addons"
         ) {
             return None;
@@ -7249,6 +7280,7 @@ impl App {
                 Some(Pane::Render)
             }
             "workbench" => None,
+            "settings" => None,
             "about" => None,
             "addons" => {
                 // The trial add-on from examples/addons, installed in memory
@@ -7280,6 +7312,9 @@ impl App {
         }
         if what == "workbench" {
             app.main_dock = DockState::new(vec![Pane::Workbench]);
+        }
+        if what == "settings" {
+            app.main_dock = DockState::new(vec![Pane::Settings]);
         }
         app.graph.set_frame(24.0);
         if what == "hscript" {
@@ -7550,6 +7585,7 @@ impl App {
             Pane::Render => "render-output",
             Pane::Queue => "queue",
             Pane::Workbench => "workbench",
+            Pane::Settings => "settings",
             Pane::Addons => "addons",
             Pane::PythonPanel(_) => "python-panel",
         }
@@ -7589,6 +7625,7 @@ impl App {
             "render-output" | "render" => Some(Pane::Render),
             "queue" => Some(Pane::Queue),
             "workbench" => Some(Pane::Workbench),
+            "settings" => Some(Pane::Settings),
             "addons" => Some(Pane::Addons),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
