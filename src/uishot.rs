@@ -477,6 +477,7 @@ mod tests {
             "python-runner",
             "hscript",
             "viewport",
+            "workbench",
             "main",
         ];
         for (index, name) in panes.iter().enumerate() {

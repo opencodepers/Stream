@@ -615,6 +615,7 @@ impl PaneViewer<'_> {
             Pane::Bundles => self.bundles_pane(ui),
             Pane::Render => self.render_pane(ui),
             Pane::Queue => self.queue_pane(ui),
+            Pane::Workbench => crate::workbench::show(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }
     }

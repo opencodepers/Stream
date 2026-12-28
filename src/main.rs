@@ -103,6 +103,7 @@ mod viewport;
 mod vop;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod workbench;
 
 /// The browser starts through the `#[wasm_bindgen(start)]` hook in `web.rs`.
 #[cfg(target_arch = "wasm32")]
@@ -245,6 +246,7 @@ fn main() -> eframe::Result<()> {
     let mut ui_shot: Option<(String, std::path::PathBuf)> = None;
     let mut ui_size: Option<(u32, u32)> = None;
     let mut ui_light: Option<bool> = None;
+    let mut ui_comfortable: Option<bool> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -329,6 +331,17 @@ fn main() -> eframe::Result<()> {
                     ui_shot = Some((what.clone(), std::path::PathBuf::from(path)));
                 }
                 index += 3;
+            }
+            "--density" => {
+                ui_comfortable = match args.get(index + 1).map(String::as_str) {
+                    Some("comfortable") => Some(true),
+                    Some("dense") => Some(false),
+                    other => {
+                        eprintln!("--density needs dense or comfortable, got {other:?}");
+                        std::process::exit(1);
+                    }
+                };
+                index += 2;
             }
             "--theme" => {
                 ui_light = match args.get(index + 1).map(String::as_str) {
@@ -741,6 +754,11 @@ fn main() -> eframe::Result<()> {
         let mut app = app::App::docs(&what).unwrap_or_else(app::App::demo);
         uishot::set_docs_mode(true);
         theme::set_dark(!ui_light.unwrap_or(false));
+        theme::set_density(if ui_comfortable.unwrap_or(false) {
+            theme::Density::Comfortable
+        } else {
+            theme::Density::Dense
+        });
         let (width, height) = ui_size.unwrap_or((1600, 900));
         match uishot::shot(&mut app, &what, width, height) {
             Ok(shot) => {

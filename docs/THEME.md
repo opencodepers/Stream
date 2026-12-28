@@ -353,6 +353,14 @@ table row click and keyboard navigation, stepper typed clamping and stepping,
 slider plus value box sync, colour flyout hex entry and closing, and gradient
 editor keyboard editing.
 
+The workbench specimen (`src/workbench.rs`: Windows → Workbench, the
+`workbench` shot, or `?pane=workbench` in the browser) shows every primitive
+and state in light and dark at both density steps. Its audit is in
+`docs/AUDIT.md`; the working guide is `docs/DESIGN_SYSTEM.md`. Shots:
+`docs/shots/visual-system/workbench-{dark,light}-{1440x900,1280x800}.png`,
+`workbench-comfortable-{dark,light}-1440x900.png` and
+`workbench-browser-{dark,light}-{1440x900,1280x800}.png`.
+
 ## Contrast and accessibility rules
 
 The rule set, proved by `tokens::tests::contrast_pairs_meet_wcag_aa_in_both_themes`:
@@ -390,8 +398,8 @@ of a colour. Scene-data colours pass through `tokens::srgb`.
 ## Light, dark and the shared kit
 
 `src/theme.rs` keeps the runtime switch (`theme::set_dark`, `theme::toggle`,
-`theme::dark`), resolves the tokens and installs the shared kit theme with
-Stream's palette:
+`theme::dark`, `theme::set_density`), resolves the tokens and installs the
+shared kit theme with Stream's palette:
 
 | Kit palette field | Stream role |
 | --- | --- |
@@ -411,6 +419,10 @@ tables, property grids, drawers, flying panels, toasts, dialogs, colour and
 gradient editors, status pills and badges across the Full Spectrum, and the
 workbench specimen.
 
+In both builds Display → "Switch to light theme" toggles the theme. Desktop also
+answers Ctrl+Shift+T; browser tabs reserve that chord, so use the menu there,
+or the Theme button in the Workbench header.
+
 Rules for adding a screen or a primitive:
 
 1. Pick roles and component tokens. Do not write a hex value or a `Color32`
@@ -419,8 +431,8 @@ Rules for adding a screen or a primitive:
    height.
 3. Show hover, active, focus and disabled states. Focus is a 2 px ring in
    `focus_ring`; disabled uses `ink_disabled` and the disabled fill.
-4. Use the shared type roles (see `docs/DESIGN_SYSTEM.md` when the typography
-   and primitive layers land); numbers and data use the tabular data face.
+4. Use the shared type roles (see `docs/DESIGN_SYSTEM.md`); numbers and data
+   use the tabular data face.
 5. Add a contrast pair to the token test for any new text/background pair.
 
 The older Ember tables in `docs/ember/` are kept as historical reference only;

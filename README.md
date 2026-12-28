@@ -167,8 +167,8 @@ A local render farm queue with jobs, frame chunks, priorities, dependencies, pau
 ## What it does today
 
 - 319 parity audit rows, 182 Done, 127 Missing and 10 Partial.
-- 1,243 tests passing, 1 ignored.
-- 24 panes.
+- 1,291 tests passing, 1 ignored.
+- 25 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
 - VOP canvas finish: light VOPs (colour, intensity, position, direction, shadow) and shading VOPs (Lambert, specular, Fresnel, bump, displace on surface, illum loop) compile to VEX; Texture reads a real image file and Volume Sample reads a real dense volume from a Volume SOP; undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
@@ -183,7 +183,7 @@ A local render farm queue with jobs, frame chunks, priorities, dependencies, pau
 
 Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepers-ui) at commit `6c3377b` (v0.2.0 plus tighter density, Inter and scroll fixes) for its composable widgets, wrapped by Stream's own three-tier token engine in `src/tokens.rs`. Tier 1 holds the core scales: one neutral ramp, status ramps and the eight-hue Full Spectrum ramp, a 2/4 px spacing scale, radii, z-layers, motion curves and a dense/comfortable density scale. Tier 2 holds semantic roles: surfaces, ink, borders, focus ring, status pairs, category and data hues, elevation and density. Tier 3 holds one token group per primitive (button, input, select, checkbox, radio, switch, slider, stepper, segmented, tabs, table, property grid, split pane, drawer, flyout, badge, pill, tooltip, toast, dialog, colour, gradient, progress).
 
-Light and dark are the same tokens resolved for two modes; spacing, radii and control behaviour never change with the mode. `src/theme.rs` installs the kit palette from Stream's roles and maps Stream's dense step to the kit's 22 px Compact scale. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
+Light and dark are the same tokens resolved for two modes; spacing, radii and control behaviour never change with the mode. `src/theme.rs` installs the kit palette from Stream's roles and maps Stream's dense step to the kit's 22 px Compact scale. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". A browser tab reserves `Ctrl+Shift+T`, so in the browser build use the Display menu, or the Theme button in the Workbench header. The app starts in the dark theme.
 
 Typography is tokenised too: twelve roles (Display to Code) on bundled Source Sans 3 for UI and controls, Inter 4.1 remapped to tabular digits for numbers, micro-UI and data tables, and JetBrains Mono for code and paths, with explicit whole-pixel line heights, measured ellipsis truncation and pixel-snapped baselines.
 
@@ -193,9 +193,15 @@ A contrast test checks every text, status, spectrum and component pair against W
 
 ![Stream workspace in the light theme](docs/shots/visual-system/tokens-main-light-1440x900.png)
 
-Primitives are tokenised and wired through the panels. `src/ui.rs` is Stream's primitive layer over the kit: text and code editors, number boxes, selects, checks, switches, radios, segmented controls, sliders with value boxes, steppers, badges, pills, property grids, a keyboard-navigable table, a drawer, flyouts, dialogs, toasts, a colour field with hex/RGB/Ful Spectrum presets, and a gradient editor with keyboard stop editing. The node inspector, Queue, POP and DOP tables, COP Ramp, Display options drawer, file and render dialogs, Python panels and network notes use them; raw egui combo boxes, drag values, text edits, checkboxes and selectable values are gone from the panels (see [docs/THEME.md](docs/THEME.md)). Tests drive the primitive layer through `egui_kittest` (table keys, stepper clamping, slider/value box sync, colour flyout, gradient keys, drawer, dialog, toasts).
+Primitives are tokenised and wired through the panels. `src/ui.rs` is Stream's primitive layer over the kit: text and code editors, number boxes, selects, checks, switches, radios, segmented controls, sliders with value boxes, steppers, badges, pills, property grids, a keyboard-navigable table, a drawer, flyouts, dialogs, toasts, a colour field with hex/RGB/Full Spectrum presets, and a gradient editor with keyboard stop editing. The node inspector, Queue, POP and DOP tables, COP Ramp, Display options drawer, file and render dialogs, Python panels and network notes use them; raw egui combo boxes, drag values, text edits, checkboxes and selectable values are gone from the panels (see [docs/THEME.md](docs/THEME.md)). Tests drive the primitive layer through `egui_kittest` (table keys, stepper clamping, slider/value box sync, colour flyout, gradient keys, drawer, dialog, toasts).
 
-Not yet in this commit: the component workbench specimen and its audit, and `docs/DESIGN_SYSTEM.md`. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+The **Workbench** pane (Windows → Workbench) is a live specimen of every primitive and state in the dark and light themes at the dense and comfortable densities; the browser opens it with `index.html?pane=workbench`. The audit of defects found and fixed is in [docs/AUDIT.md](docs/AUDIT.md); the working guide is [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md). Limits of the theme layer: no CSS export, no user-selectable accent colour, and no high-contrast mode beyond the light and dark palettes.
+
+![Component workbench in the dark theme](docs/shots/visual-system/workbench-dark-1440x900.png)
+
+![Component workbench in the light theme](docs/shots/visual-system/workbench-light-1440x900.png)
+
+![Component workbench at comfortable density](docs/shots/visual-system/workbench-comfortable-dark-1440x900.png)
 
 ## What it cannot do yet
 
@@ -227,7 +233,7 @@ Take a still of a scene:
 ./target/release/stream --shot scene.json --frame 24 --out shot.png --size 1600x900
 ```
 
-Other flags that exist: `--ui-shot <name> <png>` (add `--size WxH` and `--theme dark|light`), `--lop-bench`.
+Other flags that exist: `--ui-shot <name> <png>` (add `--size WxH`, `--theme dark|light` and `--density dense|comfortable`), `--lop-bench`.
 
 ## Drive it from a script
 

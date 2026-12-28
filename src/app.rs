@@ -56,6 +56,8 @@ pub enum Pane {
     Render,
     /// Local render farm queue: jobs, chunks, workers and queue actions.
     Queue,
+    /// Live specimen of every primitive and state.
+    Workbench,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
@@ -165,7 +167,7 @@ impl RenderPaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 24] = [
+    pub const ALL: [Pane; 25] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -190,6 +192,7 @@ impl Pane {
         Pane::Bundles,
         Pane::Render,
         Pane::Queue,
+        Pane::Workbench,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -223,6 +226,7 @@ impl Pane {
             Pane::Bundles => "Bundles".to_string(),
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
+            Pane::Workbench => "Workbench".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -254,6 +258,7 @@ impl Pane {
             "Bundles" => Pane::Bundles,
             "Render" => Pane::Render,
             "Queue" => Pane::Queue,
+            "Workbench" => Pane::Workbench,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -290,6 +295,7 @@ impl Pane {
             Pane::Bundles => "Bundles".to_string(),
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
+            Pane::Workbench => "Workbench".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -4877,6 +4883,13 @@ impl App {
         app
     }
 
+    /// Replace the main dock with the Workbench specimen alone so the browser
+    /// build can show it for `?pane=workbench` (the docs shots).
+    pub fn open_workbench(&mut self) {
+        self.workspace_tab = WorkspaceTab::Main;
+        self.main_dock = DockState::new(vec![Pane::Workbench]);
+    }
+
     /// A small, deterministic working session for the documentation shots.
     /// Every graph has three connected operators; the viewport shows their
     /// result and the dock gives the network and its detail pane real room.
@@ -4924,6 +4937,7 @@ impl App {
                 | "env-light"
                 | "bgeo"
                 | "queue"
+                | "workbench"
         ) {
             return None;
         }
@@ -7116,6 +7130,7 @@ impl App {
                 };
                 Some(Pane::Render)
             }
+            "workbench" => None,
             "about" => None,
             _ => unreachable!(),
         };
@@ -7125,6 +7140,9 @@ impl App {
         app.main_dock = build_docs_dock(detail);
         if what == "queue" {
             app.main_dock = DockState::new(vec![Pane::Queue]);
+        }
+        if what == "workbench" {
+            app.main_dock = DockState::new(vec![Pane::Workbench]);
         }
         app.graph.set_frame(24.0);
         if what == "hscript" {
@@ -7394,6 +7412,7 @@ impl App {
             Pane::Bundles => "bundles",
             Pane::Render => "render-output",
             Pane::Queue => "queue",
+            Pane::Workbench => "workbench",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -7431,6 +7450,7 @@ impl App {
             "bundles" => Some(Pane::Bundles),
             "render-output" | "render" => Some(Pane::Render),
             "queue" => Some(Pane::Queue),
+            "workbench" => Some(Pane::Workbench),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),

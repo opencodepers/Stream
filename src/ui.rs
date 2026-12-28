@@ -1276,15 +1276,33 @@ pub struct ToastEvents {
 /// once per frame from the app. Toasts show newest first, pause their
 /// timer while hovered, and expose a focusable Dismiss button and optional
 /// action.
-#[derive(Default)]
+#[derive(Clone)]
 pub struct Toasts {
     items: Vec<ToastItem>,
     next_id: u64,
+    /// Id salt for the toast areas, so two hosts on one screen do not clash.
+    salt: &'static str,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            next_id: 0,
+            salt: "toast",
+        }
+    }
 }
 
 impl Toasts {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Use a different id salt when more than one toast host can be on screen.
+    pub fn with_salt(mut self, salt: &'static str) -> Self {
+        self.salt = salt;
+        self
     }
 
     pub fn push(&mut self, tone: Tone, title: &str, text: &str) -> u64 {
@@ -1390,7 +1408,7 @@ impl Toasts {
         let mut dismiss = Vec::new();
         for item in &visible {
             let status = tone_status(&t, item.tone);
-            let area_id = key("toast", &item.id.to_string());
+            let area_id = key(self.salt, &item.id.to_string());
             let area = Area::new(area_id)
                 .order(Order::Tooltip)
                 .fixed_pos(pos)
@@ -1609,35 +1627,44 @@ fn colour_controls(ui: &mut Ui, id_salt: &str, rgb: &mut [f32; 3]) -> bool {
             changed = true;
         }
     }
-    // Full Spectrum presets.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(3.0);
-        for preset in tokens::PICKER_SWATCHES {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(c.swatch * 0.72), Sense::click());
-            let selected = preset
-                .iter()
-                .zip(rgb.iter())
-                .all(|(a, b)| (a - b).abs() < 0.01);
-            if ui.is_rect_visible(rect) {
-                paint_swatch(
-                    ui,
-                    rect,
-                    preset,
-                    c.radius,
-                    if selected || resp.has_focus() {
-                        t.semantic.accent_text
-                    } else {
-                        c.stop_border
-                    },
-                    None,
-                );
+    // Full Spectrum presets: one full row of twelve in a wide column, or two
+    // full rows of six in the narrow popup, so no swatch is ever orphaned.
+    let gap = 4.0;
+    let inner = ui.available_width();
+    let per_row = if inner >= 300.0 { 12 } else { 6 };
+    let preset_size = ((inner - gap * (per_row - 1) as f32) / per_row as f32)
+        .floor()
+        .clamp(12.0, 28.0);
+    for row in tokens::PICKER_SWATCHES.chunks(per_row) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+            for &preset in row {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(preset_size), Sense::click());
+                let selected = preset
+                    .iter()
+                    .zip(rgb.iter())
+                    .all(|(a, b)| (a - b).abs() < 0.01);
+                if ui.is_rect_visible(rect) {
+                    paint_swatch(
+                        ui,
+                        rect,
+                        preset,
+                        c.radius,
+                        if selected || resp.has_focus() {
+                            t.semantic.accent_text
+                        } else {
+                            c.stop_border
+                        },
+                        None,
+                    );
+                }
+                if resp.clicked() {
+                    *rgb = preset;
+                    changed = true;
+                }
             }
-            if resp.clicked() {
-                *rgb = preset;
-                changed = true;
-            }
-        }
-    });
+        });
+    }
     changed
 }
 

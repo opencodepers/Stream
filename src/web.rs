@@ -36,9 +36,20 @@ pub fn start() -> Result<(), JsValue> {
             .start(
                 canvas,
                 options,
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     REPAINT.with(|slot| *slot.borrow_mut() = Some(cc.egui_ctx.clone()));
-                    Ok(Box::new(crate::app::App::new(cc, None, None)))
+                    let mut app = crate::app::App::new(cc, None, None);
+                    // `?pane=workbench` opens the component workbench alone, the
+                    // same view as the `workbench` docs shot.
+                    if window
+                        .location()
+                        .search()
+                        .map(|query| query.contains("pane=workbench"))
+                        .unwrap_or(false)
+                    {
+                        app.open_workbench();
+                    }
+                    Ok(Box::new(app))
                 }),
             )
             .await;

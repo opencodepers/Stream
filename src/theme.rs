@@ -28,6 +28,22 @@ static DARK: AtomicBool = AtomicBool::new(true);
 /// Stream's workstation density: dense by default.
 const DENSITY: Density = Density::Dense;
 
+/// Whole-app density override. The workbench density switch and the
+/// `--density` CLI flag use it; normal panels stay dense.
+static COMFORTABLE: AtomicBool = AtomicBool::new(false);
+
+pub fn density() -> Density {
+    if COMFORTABLE.load(Ordering::Relaxed) {
+        Density::Comfortable
+    } else {
+        DENSITY
+    }
+}
+
+pub fn set_density(density: Density) {
+    COMFORTABLE.store(density == Density::Comfortable, Ordering::Relaxed);
+}
+
 pub fn dark() -> bool {
     DARK.load(Ordering::Relaxed)
 }
@@ -62,7 +78,7 @@ pub fn stream_density(density: KitDensity) -> Density {
 
 /// All three token tiers for the active mode and density.
 pub fn tokens() -> tokens::Tokens {
-    tokens::tokens(mode(), DENSITY)
+    tokens::tokens(mode(), density())
 }
 
 /// Tokens for the mode and density installed on the spot's egui context. A
@@ -118,7 +134,7 @@ pub fn kit_theme_for(mode: Mode, density: Density) -> Theme {
 
 /// The kit theme Stream installs for the active mode and density.
 pub fn kit_theme() -> Theme {
-    kit_theme_for(mode(), DENSITY)
+    kit_theme_for(mode(), density())
 }
 
 /// The active palette from the installed kit theme.

@@ -187,6 +187,8 @@ mod vop;
 #[cfg(test)]
 #[path = "../src/vop_scenarios.rs"]
 mod vop_scenarios;
+#[path = "../src/workbench.rs"]
+mod workbench;
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
