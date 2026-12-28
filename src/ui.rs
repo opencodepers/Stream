@@ -1755,7 +1755,7 @@ pub fn color_field(ui: &mut Ui, id_salt: &str, rgb: &mut [f32; 3]) -> bool {
                     tokens::stroke::HAIRLINE,
                     t.semantic.border_strong,
                 ))
-                .corner_radius(CornerRadius::same(tokens::radius::MD))
+                .corner_radius(CornerRadius::same(t.components.flyout.radius))
                 .shadow(t.semantic.elevations.flyout)
                 .inner_margin(Margin::same(tokens::space::S4.round() as i8))
                 .show(ui, |ui| {

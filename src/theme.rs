@@ -151,12 +151,24 @@ pub fn kit_palette(semantic: &tokens::Semantic) -> Palette {
 /// and the live settings: control height, pad, gap, panel pad and font scale
 /// move the kit metrics; the accent and radius family come from the tokens.
 pub fn kit_theme_for(mode: Mode, density: Density) -> Theme {
+    let overrides = crate::settings::overrides();
+    let resolved = tokens::tokens_with(mode, density, &overrides);
+    kit_theme_from(mode, density, &resolved, &overrides)
+}
+
+/// Build the kit theme from already resolved tokens and overrides. Every kit
+/// widget reads its control and overlay corner radius from this theme, so the
+/// installed theme and the resolved tokens cannot drift apart.
+fn kit_theme_from(
+    mode: Mode,
+    density: Density,
+    resolved: &tokens::Tokens,
+    overrides: &tokens::Overrides,
+) -> Theme {
     let kit_mode = match mode {
         Mode::Dark => KitMode::Dark,
         Mode::Light => KitMode::Light,
     };
-    let overrides = crate::settings::overrides();
-    let resolved = tokens::tokens_with(mode, density, &overrides);
     let mut theme = Theme::new(STREAM, kit_mode, kit_density(density));
     theme.palette = kit_palette(&resolved.semantic);
     let scale = resolved.semantic.scale;
@@ -167,7 +179,8 @@ pub fn kit_theme_for(mode: Mode, density: Density) -> Theme {
     theme.metrics.panel_pad = scale.panel_pad;
     theme.metrics.font *= font_scale;
     theme.metrics.font_small *= font_scale;
-    theme
+    let kit = resolved.components.kit;
+    theme.with_radius(kit.control, kit.overlay)
 }
 
 /// The kit theme Stream installs for the active mode and density.
@@ -474,33 +487,46 @@ pub fn apply(ctx: &egui::Context) {
 /// render every combination side by side.
 pub fn apply_for(ctx: &egui::Context, mode: Mode, density: Density) {
     let overrides = crate::settings::overrides();
-    let resolved = tokens::tokens_with(mode, density, &overrides);
-    let theme = kit_theme_for(mode, density);
+    apply_with_overrides(ctx, mode, density, &overrides);
+}
+
+/// Installs the Stream theme for explicit overrides without reading or
+/// changing the saved settings. Offscreen tests paint one token set per
+/// context with it (radius 0..16, font scale 75..150 %).
+pub fn apply_with_overrides(
+    ctx: &egui::Context,
+    mode: Mode,
+    density: Density,
+    overrides: &tokens::Overrides,
+) {
+    let resolved = tokens::tokens_with(mode, density, overrides);
+    let theme = kit_theme_from(mode, density, &resolved, overrides);
     opencodepers_ui::install(ctx, &theme);
     // The kit installs its own faces once; install Stream's bundled Source
     // Sans 3, tabular Inter and JetBrains Mono after it so they take over.
     type_scale::install(ctx);
     let semantic = theme.palette;
     let elevated = resolved.semantic;
-    let control_radius = resolved.components.button.radius;
-    let overlay_radius = resolved.components.tooltip.radius;
+    let control_radius = resolved.components.kit.control;
+    let overlay_radius = resolved.components.kit.overlay;
+    let role_font = |r: TypeRole| type_scale::font_for(&resolved.type_scale.role(r));
     // Raw egui text (labels, tooltips, popups, plots) follows the role scale.
     ctx.all_styles_mut(|style| {
         style
             .text_styles
-            .insert(TextStyle::Body, role(TypeRole::Body));
+            .insert(TextStyle::Body, role_font(TypeRole::Body));
         style
             .text_styles
-            .insert(TextStyle::Button, role(TypeRole::Label));
+            .insert(TextStyle::Button, role_font(TypeRole::Label));
         style
             .text_styles
-            .insert(TextStyle::Small, role(TypeRole::Caption));
+            .insert(TextStyle::Small, role_font(TypeRole::Caption));
         style
             .text_styles
-            .insert(TextStyle::Heading, role(TypeRole::Title));
+            .insert(TextStyle::Heading, role_font(TypeRole::Title));
         style
             .text_styles
-            .insert(TextStyle::Monospace, role(TypeRole::Code));
+            .insert(TextStyle::Monospace, role_font(TypeRole::Code));
         style.spacing.combo_width = 130.0;
         style.spacing.slider_width = 120.0;
         style.spacing.indent = tokens::space::S5;

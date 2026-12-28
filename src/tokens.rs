@@ -1210,6 +1210,17 @@ pub struct ProgressTokens {
     pub gap: f32,
 }
 
+/// Corner radii the shared kit paints with. The kit has one radius for its
+/// controls and one for its overlays; both derive from the base corner radius
+/// and every kit widget reads them from the installed theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KitTokens {
+    /// Buttons, inputs, selects, checkboxes, segmented bars, tabs and menus.
+    pub control: u8,
+    /// Modals, popup frames and egui windows: control plus 2 px.
+    pub overlay: u8,
+}
+
 /// Spacing shared by the workspace chrome and the workbench screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarTokens {
@@ -1249,6 +1260,7 @@ pub struct Components {
     pub gradient: GradientTokens,
     pub progress: ProgressTokens,
     pub toolbar: ToolbarTokens,
+    pub kit: KitTokens,
 }
 
 /// Resolve every Tier 3 component token from Tier 2 and the density scale.
@@ -1621,6 +1633,11 @@ pub fn components(sem: &Semantic) -> Components {
         row: s.row,
     };
 
+    let kit = KitTokens {
+        control: radius,
+        overlay: radius::MD,
+    };
+
     Components {
         button,
         input,
@@ -1646,6 +1663,7 @@ pub fn components(sem: &Semantic) -> Components {
         gradient,
         progress,
         toolbar,
+        kit,
     }
 }
 
@@ -1786,9 +1804,9 @@ fn apply_accent(sem: &mut Semantic, accent: Color32) {
 }
 
 /// Apply a base corner radius to the Tier 3 radius fields: controls, tabs,
-/// colour fields, gradients and badges take the base; flyouts, tooltips and
-/// toasts add 2 px; dialogs and drawers add 4 px; checkboxes sit 1 px tighter.
-/// Pills, switches and progress bars stay fully rounded.
+/// colour fields, gradients, badges, checkboxes and kit controls take the
+/// base; kit overlays, flyouts, tooltips and toasts add 2 px; dialogs and
+/// drawers add 4 px. Pills, switches and progress bars stay fully rounded.
 fn apply_radius(components: &mut Components, base: u8) {
     let overlay = base.saturating_add(2);
     let dialog = base.saturating_add(4);
@@ -1801,7 +1819,9 @@ fn apply_radius(components: &mut Components, base: u8) {
     components.color.radius = base;
     components.gradient.radius = base;
     components.badge.radius = base;
-    components.checkbox.radius = base.saturating_sub(1);
+    components.checkbox.radius = base;
+    components.kit.control = base;
+    components.kit.overlay = overlay;
     components.tooltip.radius = overlay;
     components.toast.radius = overlay;
     components.flyout.radius = overlay;
@@ -2660,7 +2680,9 @@ mod tests {
                 assert_eq!(t.components.color.radius, 10);
                 assert_eq!(t.components.gradient.radius, 10);
                 assert_eq!(t.components.badge.radius, 10);
-                assert_eq!(t.components.checkbox.radius, 9);
+                assert_eq!(t.components.checkbox.radius, 10);
+                assert_eq!(t.components.kit.control, 10);
+                assert_eq!(t.components.kit.overlay, 12);
                 assert_eq!(t.components.flyout.radius, 12);
                 assert_eq!(t.components.tooltip.radius, 12);
                 assert_eq!(t.components.toast.radius, 12);

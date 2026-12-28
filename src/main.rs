@@ -259,6 +259,8 @@ fn main() -> eframe::Result<()> {
     let mut ui_size: Option<(u32, u32)> = None;
     let mut ui_light: Option<bool> = None;
     let mut ui_comfortable: Option<bool> = None;
+    let mut ui_radius: Option<u8> = None;
+    let mut ui_font_scale: Option<f32> = None;
     let mut lop_bench = false;
     let mut lop_flatten: Option<(String, String)> = None;
     let mut python_script: Option<std::path::PathBuf> = None;
@@ -364,6 +366,32 @@ fn main() -> eframe::Result<()> {
                         std::process::exit(1);
                     }
                 };
+                index += 2;
+            }
+            "--radius" => {
+                if let Some(value) = args.get(index + 1) {
+                    match value.parse::<u8>() {
+                        Ok(radius) if radius <= 16 => ui_radius = Some(radius),
+                        _ => {
+                            eprintln!("--radius needs a whole number from 0 to 16, got {value:?}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                index += 2;
+            }
+            "--font-scale" => {
+                if let Some(value) = args.get(index + 1) {
+                    match value.trim_end_matches('%').parse::<f32>() {
+                        Ok(percent) if (75.0..=150.0).contains(&percent) => {
+                            ui_font_scale = Some(percent / 100.0);
+                        }
+                        _ => {
+                            eprintln!("--font-scale needs a percent from 75 to 150, got {value:?}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
                 index += 2;
             }
             "--size" => {
@@ -766,10 +794,30 @@ fn main() -> eframe::Result<()> {
         let mut app = app::App::docs(&what).unwrap_or_else(app::App::demo);
         uishot::set_docs_mode(true);
         theme::set_dark(!ui_light.unwrap_or(false));
-        theme::set_density(if ui_comfortable.unwrap_or(false) {
+        let shot_density = if ui_comfortable.unwrap_or(false) {
             theme::Density::Comfortable
         } else {
             theme::Density::Dense
+        };
+        theme::set_density(shot_density);
+        // Shot-only settings: the docs shots never read or write the user's
+        // saved file. `--radius` and `--font-scale` drive the radius and type
+        // specimens on the Settings screen; the band shows the same theme and
+        // density the shot renders with.
+        let settings = settings::Settings {
+            theme: if ui_light.unwrap_or(false) {
+                settings::ThemeChoice::Light
+            } else {
+                settings::ThemeChoice::Dark
+            },
+            density: shot_density,
+            corner_radius: ui_radius,
+            font_scale: ui_font_scale,
+            ..settings::Settings::default()
+        };
+        settings::activate(settings::Loaded {
+            settings,
+            notice: None,
         });
         let (width, height) = ui_size.unwrap_or((1600, 900));
         match uishot::shot(&mut app, &what, width, height) {

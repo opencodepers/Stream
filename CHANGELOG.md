@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Kit widgets follow the radius token
+
+- **Vendored kit:** `opencodepers-ui` at the pinned commit `6c3377b` is copied to `vendor/opencodepers-ui` and patched through Cargo `[patch]` (`vendor/opencodepers-ui/PATCHES.md`). Its `Theme` gains `radius` (control corner radius) and `overlay_radius` (overlay corner radius) fields and `Theme::with_radius(control, overlay)`; `Theme::apply` writes both into the egui widget, menu and window corner radii. Every kit component that painted `tokens::radius::CONTROL` paints `theme.radius`; the modal frame, focus ring, checkbox, checkbox-style toggle, `Join` corners and accent picker follow the same radius family instead of fixed 4 px, 3 px, 5 px and 6 px constants.
+- **Tier 3 tokens:** new `Components.kit` (`KitTokens { control, overlay }`): `control` is the base corner radius (0–16 from Settings), `overlay` is derived as base + 2. `components.checkbox.radius` now takes the base radius (the kit checkbox reads the control token), `theme::kit_theme_for` installs the kit with `with_radius(kit.control, kit.overlay)`, and `theme::apply_with_overrides(ctx, mode, density, &Overrides)` applies explicit overrides for tests and shots without touching saved settings. Radius 0 gives square controls; radius 16 rounds them; modals and overlays are 2 px at radius 0 and 18 px at radius 16; key chips stay at 2 px.
+- **Shots and flags:** `--ui-shot` accepts `--radius 0..16` and `--font-scale 75..150` as shot-only settings (never read or written to the user's file); the shot Settings band now shows the theme and density the shot renders with. New shots: `docs/shots/visual-system/settings-radius{0,16}-{dark,light}-{1440x900,1280x800}.png` and the browser `settings-radius{0,16}-browser-{dark,light}-{1440x900,1280x800}.png`.
+- **Tests:** new `tests/kit_radius.rs` paints a button, a text input, a select, a checkbox, a segmented bar and a modal through the real kit at corner radius 0, 4, 8 and 16 in dark and light, checks the painted corner-radius field and probes the corner geometry. `tokens::tests::overrides_write_tier_two_and_tier_three_values` checks the new kit tokens.
+- **Docs:** README, `docs/THEME.md`, `docs/DESIGN_SYSTEM.md`, `docs/AUDIT.md` (defect 10; accepted behaviour; shots), `docs/ROADMAP.md` and this changelog updated.
+
 ### Settings screen
 
 - **Settings pane:** `Pane::Settings` (File → Settings…, Windows → Settings, the Settings button in the Workbench header, `--ui-shot settings`, browser `?pane=settings`) shows the whole component workbench as the settings view: a live two-row settings band above the same four specimen columns, with Reset to defaults in the header. The Workbench pane is unchanged except for the Settings button; `--ui-shot workbench` and `?pane=workbench` still open it.

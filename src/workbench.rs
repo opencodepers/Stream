@@ -171,10 +171,11 @@ fn hex(color: Color32) -> String {
 fn chip(ui: &mut Ui, name: &str, color: Color32) -> egui::Response {
     let t = theme::tokens_for(ui);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(22.0, 16.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(3), color);
+    let corner = CornerRadius::same(t.components.color.radius);
+    ui.painter().rect_filled(rect, corner, color);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(3),
+        corner,
         Stroke::new(tokens::stroke::HAIRLINE, t.semantic.border_strong),
         StrokeKind::Inside,
     );

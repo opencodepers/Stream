@@ -50,3 +50,8 @@ strip = true
 [dev-dependencies]
 naga = { version = "31", features = ["wgsl-in"] }
 egui_kittest = "0.38"
+
+# Local copy of the pinned kit (rev 6c3377b): its widgets read the control
+# and overlay corner radii from the theme instead of fixed 4 px constants.
+[patch."https://github.com/opencodepers/opencodepers-ui"]
+opencodepers-ui = { path = "vendor/opencodepers-ui" }

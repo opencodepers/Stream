@@ -113,7 +113,7 @@ edits every setting live, with Reset to defaults in the header:
 | Toolbar pad | `Semantic.scale.panel_pad` | `components.toolbar.pad` and the kit metrics `panel_pad` |
 | Row height | `Semantic.scale.row` and `table_row` | `toolbar.row`, `table.row` and `property.row` |
 | Control height | `Semantic.scale.control` | Button, input, select, segmented, check, radio, switch, slider and colour swatch heights; kit metrics `control` |
-| Corner radius | Tier 3 radius fields | Base radius for buttons, inputs, selects, steppers, segmented bars, tabs, colour fields, gradients and badges; checkboxes take base − 1; flyouts, tooltips and toasts add 2; drawers and dialogs add 4; pills, switches and progress bars stay fully rounded; egui visuals follow |
+| Corner radius | Tier 3 radius fields | Base radius for buttons, inputs, selects, steppers, segmented bars, tabs, colour fields, gradients, badges and checkboxes; kit controls read `components.kit.control` (= base) and kit overlays (modals, popup frames, egui windows) read `components.kit.overlay` (= base + 2); flyouts, tooltips and toasts add 2; drawers and dialogs add 4; pills, switches and progress bars stay fully rounded; egui visuals follow |
 | Accent colour | The accent family in Tier 2 | `accent`, `accent_hover`, `accent_pressed`, `accent_wash`, `selection`, `focus_ring`, `accent_text`, `on_accent` |
 | Font scale | The `TypeScale` roles | All twelve roles (sizes snap to 0.5 px, line heights to whole pixels, never less than size + 2 px) and the kit text metrics |
 
@@ -146,12 +146,18 @@ read the active overrides, so the kit theme, egui styles and every Stream
 primitive follow in the next frame. The workbench Theme button, the Display
 menu and Ctrl+Shift+T flip to the opposite explicit theme and persist it.
 
-Limits: the shared kit paints its own buttons, inputs, selects, checkboxes,
-segmented bars and modals with hard-coded 4 px (controls) and 6 px (overlays)
-radii, so corner radius does not reshape those widgets until the kit exposes a
-radius metric; key chips and other direct `radius::XS` users stay at 2 px.
-Font scale scales text roles and kit text, not fixed-size icons, badges or bar
-heights.
+The shared kit is vendored at `vendor/opencodepers-ui` (a copy of the pinned
+commit `6c3377b`; see `vendor/opencodepers-ui/PATCHES.md`). Its theme carries
+`radius` and `overlay_radius`, so every kit widget follows the Slider:
+buttons, inputs, selects, checkboxes, segmented bars, tabs, menus, tooltips,
+popup frames and modals paint the Tier 3 tokens instead of fixed 4 px / 6 px
+constants. Radius 0 gives square controls; radius 16 rounds them. The modal and
+other overlays use the derived overlay token (base + 2), so they are 2 px at
+radius 0 and 18 px at radius 16. Key chips (`ui::kbd`) stay at 2 px
+(`radius::XS`).
+
+Limits: font scale scales text roles and kit text, not fixed-size icons,
+badges or bar heights.
 
 ### Semantic ramps
 
@@ -245,6 +251,7 @@ Every primitive in the list below has a `*Tokens` group in `Components`:
 | Gradient editor | `gradient` | bar height, stop size, radius, stop/track borders, add ink, 2–8 stops |
 | Progress | `progress` | height, track, fill, ink, full radius, gap |
 | Toolbar and workbench spacing | `toolbar` | gap (between controls in a toolbar or button row), pad (equal on all sides), row (list row height) |
+| Kit radius | `kit` | control (buttons, inputs, selects, checkboxes, segmented bars, tabs; the base radius) and overlay (modals, popup frames, egui windows; base + 2) |
 
 `ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
 kit's `scope` function changes them along with the kit widgets.
