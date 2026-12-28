@@ -9,12 +9,14 @@
 pub mod container;
 pub mod dialog;
 pub mod operator;
+pub mod store;
 pub mod ui;
 
 #[cfg(test)]
 pub mod fixture;
 
-pub use operator::{AddonOperator, AddonParam, ParamKind};
+pub use operator::{AddonNode, AddonOperator, AddonParam, ParamKind};
+pub use store::InstalledAsset;
 
 /// Read an add-on file and build the operator definitions it holds.
 pub fn read_operators(
@@ -179,6 +181,44 @@ pub fn describe_operator(operator: &AddonOperator) -> String {
     out
 }
 
+/// One-line description of a parameter template for lists and panes.
+pub fn describe_param(param: &AddonParam) -> String {
+    let kind = match param.kind {
+        ParamKind::Float => "float",
+        ParamKind::Int => "int",
+        ParamKind::Toggle => "toggle",
+        ParamKind::Menu => "menu",
+        ParamKind::String => "string",
+        ParamKind::Ramp => "ramp",
+        ParamKind::Vector => "vector",
+        ParamKind::Other => param.houdini_type.as_str(),
+    };
+    let mut line = format!("{}  {kind}", param.name);
+    line.push_str("  default ");
+    line.push_str(&describe_value(&param.default, param));
+    if let (Some(lo), Some(hi)) = (param.min, param.max) {
+        line.push_str(&format!(
+            "  range {lo}{}..{hi}{}",
+            if param.hard_min { "!" } else { "" },
+            if param.hard_max { "!" } else { "" }
+        ));
+    }
+    if !param.menu.is_empty() {
+        let items: Vec<&str> = param.menu.iter().map(|item| item.label.as_str()).collect();
+        line.push_str(&format!("  menu [{}]", items.join(", ")));
+    }
+    if let Some(script) = &param.menu_script {
+        line.push_str(&format!("  menu script [{script}]"));
+    }
+    if param.promoted {
+        line.push_str("  promoted");
+    }
+    if param.callback.is_some() {
+        line.push_str("  python callback");
+    }
+    line
+}
+
 fn describe_value(value: &crate::nodes::Value, param: &AddonParam) -> String {
     use crate::nodes::Value;
     match value {
@@ -205,12 +245,97 @@ fn describe_value(value: &crate::nodes::Value, param: &AddonParam) -> String {
     }
 }
 
+/// Short description of an installed asset, for `stream addons list` and the
+/// result of `install`.
+pub fn describe_asset(asset: &store::InstalledAsset) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{}  {}  [{}]  {} bytes{}  {} operator(s)",
+        asset.id,
+        asset.file_name,
+        asset.format,
+        asset.bytes,
+        if asset.installed_at > 0 {
+            format!("  installed {}", asset.installed_at)
+        } else {
+            String::new()
+        },
+        asset.operators.len()
+    );
+    for operator in &asset.operators {
+        let promoted: Vec<&str> = operator
+            .params
+            .iter()
+            .filter(|param| param.promoted)
+            .map(|param| param.name.as_str())
+            .collect();
+        let _ = writeln!(
+            out,
+            "  operator {} <{}>  [{}]  {} param(s), {} promoted{}",
+            operator.type_name,
+            operator.label,
+            operator.category,
+            operator.params.len(),
+            promoted.len(),
+            if promoted.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", promoted.join(", "))
+            }
+        );
+        for issue in &operator.issues {
+            let _ = writeln!(out, "    issue: {issue}");
+        }
+    }
+    for issue in &asset.issues {
+        let _ = writeln!(out, "  issue: {issue}");
+    }
+    out
+}
+
 /// Command line entry for `stream addons ...`.
 pub fn cli(args: &[String]) -> Result<i32, String> {
     let Some(subcommand) = args.first().map(String::as_str) else {
-        return Err("usage: stream addons sections|params <file.hda|file.otl>".to_string());
+        return Err(
+            "usage: stream addons sections|params <file> | install <file> | list | remove <id|file|type>"
+                .to_string(),
+        );
     };
     match subcommand {
+        #[cfg(not(target_arch = "wasm32"))]
+        "install" => {
+            let Some(path) = args.get(1) else {
+                return Err("usage: stream addons install <file.hda|file.otl>".to_string());
+            };
+            let asset = store::install_file(std::path::Path::new(path))
+                .map_err(|error| format!("install failed: {error}"))?;
+            println!("Installed {}", asset.id);
+            print!("{}", describe_asset(&asset));
+            Ok(0)
+        }
+        "list" => {
+            let assets = store::list();
+            if assets.is_empty() {
+                println!("No add-ons installed. Store: {}", store::dir_label());
+                return Ok(0);
+            }
+            println!("{} add-on(s) in {}", assets.len(), store::dir_label());
+            for asset in &assets {
+                print!("{}", describe_asset(asset));
+            }
+            Ok(0)
+        }
+        "remove" => {
+            let Some(target) = args.get(1) else {
+                return Err("usage: stream addons remove <id|file name|operator type>".to_string());
+            };
+            let removed =
+                store::remove(target).map_err(|error| format!("remove failed: {error}"))?;
+            println!("Removed {} ({})", removed.id, removed.file_name);
+            Ok(0)
+        }
         "sections" => {
             let Some(path) = args.get(1) else {
                 return Err("usage: stream addons sections <file.hda|file.otl>".to_string());
@@ -247,7 +372,7 @@ pub fn cli(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         other => Err(format!(
-            "unknown addons command {other:?}; expected sections or params"
+            "unknown addons command {other:?}; expected sections, params, install, list or remove"
         )),
     }
 }

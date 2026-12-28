@@ -58,6 +58,8 @@ pub enum Pane {
     Queue,
     /// Live specimen of every primitive and state.
     Workbench,
+    /// Installed Houdini add-on assets, their operators and parameters.
+    Addons,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
@@ -167,7 +169,7 @@ impl RenderPaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 25] = [
+    pub const ALL: [Pane; 26] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -193,6 +195,7 @@ impl Pane {
         Pane::Render,
         Pane::Queue,
         Pane::Workbench,
+        Pane::Addons,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -227,6 +230,7 @@ impl Pane {
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
             Pane::Workbench => "Workbench".to_string(),
+            Pane::Addons => "Addons".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -259,6 +263,7 @@ impl Pane {
             "Render" => Pane::Render,
             "Queue" => Pane::Queue,
             "Workbench" => Pane::Workbench,
+            "Addons" => Pane::Addons,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -296,6 +301,7 @@ impl Pane {
             Pane::Render => "Render".to_string(),
             Pane::Queue => "Queue".to_string(),
             Pane::Workbench => "Workbench".to_string(),
+            Pane::Addons => "Add-ons".to_string(),
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -661,6 +667,13 @@ pub struct App {
     render_pane: RenderPaneState,
     /// Local render farm queue pane: server address, form, snapshot and browser queue.
     farm: crate::farm::FarmPaneState,
+    /// Installed add-on assets: listed by the Add-ons pane and the network
+    /// Add menu, and the raw material for add-on nodes.
+    addons: Vec<crate::addons::InstalledAsset>,
+    /// Desktop Add-ons pane install field: path to a .hda or .otl file.
+    addon_path: String,
+    /// Last install or remove message shown by the Add-ons pane.
+    addons_message: String,
     hint: String,
     snackbar: Option<(String, f64)>,
     /// Transient notification stack drawn in the top-right corner.
@@ -943,6 +956,9 @@ impl App {
             prompt: Prompt::default(),
             render_pane: RenderPaneState::default(),
             farm: crate::farm::FarmPaneState::default(),
+            addons: crate::addons::store::list(),
+            addon_path: String::new(),
+            addons_message: String::new(),
             hint: "Shift+RMB to toggle full range".to_string(),
             snackbar: None,
             toasts: crate::ui::Toasts::new(),
@@ -4430,7 +4446,7 @@ pub(crate) fn shelf_tool_row(
     row
 }
 
-fn next_sop_pos(graph: &Graph, selected: Option<NodeId>) -> [f32; 2] {
+pub(crate) fn next_sop_pos(graph: &Graph, selected: Option<NodeId>) -> [f32; 2] {
     selected
         .and_then(|id| graph.node(id))
         .map(|node| [node.pos[0] + 26.0, node.pos[1] + 76.0])
@@ -4682,6 +4698,38 @@ impl eframe::App for App {
                         Ok(summary) => self.notify(&ctx, summary),
                         Err(error) => self.notify(&ctx, format!("Could not load {name}: {error}")),
                     },
+                    crate::web::PickedFile::Addon => {
+                        let decoded = text
+                            .split_once(";base64,")
+                            .and_then(|(_, payload)| crate::texture::decode_base64(payload));
+                        match decoded {
+                            Some(bytes) => {
+                                match crate::addons::store::install_bytes(&name, &bytes) {
+                                    Ok(asset) => {
+                                        self.addons = crate::addons::store::list();
+                                        self.addons_message = format!(
+                                            "Installed {} ({} operator(s)); the list lasts for this browser session",
+                                            asset.file_name,
+                                            asset.operators.len()
+                                        );
+                                    }
+                                    Err(error) => {
+                                        self.addons_message = format!("Install failed: {error}");
+                                        self.notify(
+                                            &ctx,
+                                            format!("Could not install {name}: {error}"),
+                                        );
+                                    }
+                                }
+                            }
+                            None => {
+                                self.addons_message = format!(
+                                    "Could not read {name}: the picked file was not valid base64"
+                                );
+                                self.notify(&ctx, format!("Could not read {name}"));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4746,6 +4794,9 @@ impl App {
             top_workers: 4,
             render_pane: &mut self.render_pane,
             farm: &mut self.farm,
+            addons: &mut self.addons,
+            addon_path: &mut self.addon_path,
+            addons_message: &mut self.addons_message,
             console: &mut self.console,
             open_env_map_prompt: false,
         }
@@ -4753,6 +4804,10 @@ impl App {
 
     pub fn demo() -> Self {
         let mut app = Self::base();
+        // The demo session carries the trial add-on in memory so the Add-ons
+        // pane and the network Add menu have something to show without
+        // touching the user's store.
+        app.seed_demo_addon();
         // Load the hero scene so the viewport and parameters panes have real geometry.
         #[cfg(target_arch = "wasm32")]
         let hero = Some(include_str!("../assets/demos/hero.json").to_string());
@@ -4890,6 +4945,51 @@ impl App {
         self.main_dock = DockState::new(vec![Pane::Workbench]);
     }
 
+    /// Replace the main dock with the Add-ons pane alone so the browser build
+    /// can show it for `?pane=addons`. The browser has no disk store, so the
+    /// trial asset from the examples folder goes into the session store when
+    /// nothing is installed yet.
+    pub fn open_addons(&mut self) {
+        self.workspace_tab = WorkspaceTab::Main;
+        #[cfg(target_arch = "wasm32")]
+        let seeded = {
+            let mut seeded = false;
+            if crate::addons::store::list().is_empty() {
+                seeded = crate::addons::store::install_bytes(
+                    "stream_trial.hda",
+                    include_bytes!("../examples/addons/stream_trial.hda"),
+                )
+                .is_ok();
+            }
+            self.addons = crate::addons::store::list();
+            seeded
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let seeded = {
+            let before = self.addons.len();
+            self.seed_demo_addon();
+            self.addons.len() > before
+        };
+        if seeded {
+            self.addons_message = "Installed stream_trial.hda from the examples folder".to_string();
+        }
+        self.main_dock = DockState::new(vec![Pane::Addons]);
+    }
+
+    /// Put the trial add-on asset in the in-memory list for demo and docs
+    /// shots without touching the user's add-on store.
+    fn seed_demo_addon(&mut self) {
+        if !self.addons.is_empty() {
+            return;
+        }
+        if let Ok(asset) = crate::addons::store::asset_from_bytes(
+            "stream_trial.hda",
+            include_bytes!("../examples/addons/stream_trial.hda"),
+        ) {
+            self.addons.push(asset);
+        }
+    }
+
     /// A small, deterministic working session for the documentation shots.
     /// Every graph has three connected operators; the viewport shows their
     /// result and the dock gives the network and its detail pane real room.
@@ -4938,6 +5038,7 @@ impl App {
                 | "bgeo"
                 | "queue"
                 | "workbench"
+                | "addons"
         ) {
             return None;
         }
@@ -4970,6 +5071,10 @@ impl App {
         app.network.fit = true;
         app.viewport = Viewport::default();
         app.hint.clear();
+        // Installed add-ons come from the reader on disk in normal sessions;
+        // docs shots build their own list so every shot is repeatable.
+        app.addons.clear();
+        app.addons_message.clear();
 
         let detail = match what {
             "cvex" => {
@@ -7132,6 +7237,25 @@ impl App {
             }
             "workbench" => None,
             "about" => None,
+            "addons" => {
+                // The trial add-on from examples/addons, installed in memory
+                // and feeding one node: the Add-ons pane lists the asset with
+                // its operators and templates, the Parameters pane shows the
+                // template-driven controls, and the network has the node.
+                app.seed_demo_addon();
+                let asset = app.addons[0].clone();
+                let operator = asset.operators[0].clone();
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                let addon =
+                    app.graph
+                        .add_addon_node(&asset.id, &asset.file_name, &operator, [210.0, 0.0]);
+                docs_connect(&mut app.graph, base, addon);
+                app.graph.set_display(Some(addon));
+                app.selected = Some(addon);
+                app.network.fit = true;
+                app.addons_message = "Installed stream_trial.hda from examples/addons".to_string();
+                Some(Pane::Addons)
+            }
             _ => unreachable!(),
         };
 
@@ -7413,6 +7537,7 @@ impl App {
             Pane::Render => "render-output",
             Pane::Queue => "queue",
             Pane::Workbench => "workbench",
+            Pane::Addons => "addons",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -7451,6 +7576,7 @@ impl App {
             "render-output" | "render" => Some(Pane::Render),
             "queue" => Some(Pane::Queue),
             "workbench" => Some(Pane::Workbench),
+            "addons" => Some(Pane::Addons),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
             "sop" => Some(Pane::Network),
@@ -7791,6 +7917,12 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) render_pane: &'a mut crate::app::RenderPaneState,
     /// The farm Queue pane's server address, form, snapshot and browser queue.
     pub(crate) farm: &'a mut crate::farm::FarmPaneState,
+    /// Installed add-on assets for the Add-ons pane and the network Add menu.
+    pub(crate) addons: &'a mut Vec<crate::addons::InstalledAsset>,
+    /// Desktop Add-ons pane install field.
+    pub(crate) addon_path: &'a mut String,
+    /// Add-ons pane feedback line.
+    pub(crate) addons_message: &'a mut String,
     /// The in-app HScript console state and transcript.
     pub(crate) console: &'a mut crate::hscript::ConsoleState,
     /// Set by the Parameters pane's Load map button on desktop.
@@ -7835,6 +7967,87 @@ mod tests {
             assert!(colours > 8, "bad={bad} drew {colours} colours");
             assert!(varied > 2_000, "bad={bad} painted {varied} pixels");
         }
+    }
+
+    #[test]
+    fn addons_docs_shot_builds_a_trial_node_from_the_seeded_asset_and_saves_it() {
+        use crate::addons::ParamKind;
+        use crate::nodes::Value;
+        let mut app = App::docs("addons").expect("addons docs shot");
+        assert_eq!(app.addons.len(), 1, "the shot seeds the trial add-on");
+        let asset = app.addons[0].clone();
+        assert_eq!(asset.file_name, "stream_trial.hda");
+        assert_eq!(asset.operators.len(), 1);
+        let operator = &asset.operators[0];
+        assert_eq!(operator.type_name, "stream::trial::1.0");
+        assert_eq!(operator.label, "Trial Operator");
+        assert_eq!(operator.promoted, vec!["amount", "segments", "twist"]);
+        assert_eq!(operator.inputs.len(), 1);
+
+        let id = app.selected.expect("the add-on node is selected");
+        let node = app.graph.node(id).expect("add-on node");
+        assert_eq!(node.kind, NodeKind::Addon);
+        assert_eq!(node.title, "Trial Operator");
+        let addon = node.addon.as_ref().expect("operator snapshot");
+        assert_eq!(addon.asset_id, asset.id);
+        assert_eq!(addon.type_name(), "stream::trial::1.0");
+        assert_eq!(addon.promoted(), vec!["amount", "segments", "twist"]);
+        assert_eq!(addon.input_count(), 1);
+        assert_eq!(node.params.0.len(), 11);
+        assert_eq!(node.params.0[0], Value::Float(0.75));
+        assert_eq!(node.params.0[1], Value::Int(24));
+
+        let param = |name: &str| {
+            addon
+                .params()
+                .iter()
+                .find(|param| param.name == name)
+                .unwrap_or_else(|| panic!("parameter {name}"))
+        };
+        let amount = param("amount");
+        assert_eq!(amount.kind, ParamKind::Float);
+        assert_eq!(amount.default, Value::Float(0.75));
+        assert_eq!((amount.min, amount.max), (Some(0.0), Some(1.0)));
+        assert!(amount.promoted);
+        let direction = param("direction");
+        assert_eq!(direction.kind, ParamKind::Menu);
+        let menu: Vec<&str> = direction
+            .menu
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert_eq!(menu, ["Drop Down", "Grow Out", "Swirl"]);
+        assert_eq!(param("profile").kind, ParamKind::Ramp);
+        assert_eq!(param("offset").kind, ParamKind::Vector);
+        assert_eq!(param("enabled").kind, ParamKind::Toggle);
+        assert_eq!(param("label").kind, ParamKind::String);
+
+        // The node, its templates and its values travel through the scene file.
+        let json = app
+            .graph
+            .to_scene_json(&app.timeline)
+            .expect("serialize scene");
+        assert!(json.contains("stream::trial::1.0"));
+        let (loaded, _playback) = Graph::from_scene_json(&json).expect("scene loads");
+        let loaded_id = loaded
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                loaded
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Addon)
+            })
+            .expect("add-on node reloads");
+        let loaded_node = loaded.node(loaded_id).expect("loaded node");
+        assert_eq!(loaded_node.title, "Trial Operator");
+        assert_eq!(loaded_node.params.0, node.params.0);
+        assert_eq!(loaded_node.addon.as_ref().unwrap().params().len(), 11);
+
+        // The shot draws the pane, the template controls and the node.
+        let shot = crate::uishot::shot(&mut app, "addons", 800, 600).expect("shot");
+        let (colours, varied) = shot.variety();
+        assert!(colours > 8, "drew {colours} colours");
+        assert!(varied > 2_000, "painted {varied} pixels");
     }
 
     use crate::test_harness::{

@@ -478,6 +478,7 @@ mod tests {
             "hscript",
             "viewport",
             "workbench",
+            "addons",
             "main",
         ];
         for (index, name) in panes.iter().enumerate() {

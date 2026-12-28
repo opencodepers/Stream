@@ -5156,7 +5156,10 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_cook_obj","description":"Cook the display (or named) object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"}}}},
         {"name":"stream_apex_rig","description":"Create an APEX rig.","inputSchema":{"type":"object","properties":{"joints":{"type":"integer"},"title":{"type":"string"}}}},
         {"name":"stream_apex_pose","description":"Pose a joint.","inputSchema":{"type":"object","properties":{"joint":{"type":"integer"},"rx":{"type":"number"},"ry":{"type":"number"},"rz":{"type":"number"}}}},
-        {"name":"stream_apex_cook","description":"Cook the APEX skin.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"clip":{"type":"string"}}}}
+        {"name":"stream_apex_cook","description":"Cook the APEX skin.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"clip":{"type":"string"}}}},
+        {"name":"stream_addons_install","description":"Install a Houdini add-on (.hda or .otl) into the add-on store and return the operators and parameters read from it.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+        {"name":"stream_addons_list","description":"List installed Houdini add-on assets with their operators, parameters and promoted parameters.","inputSchema":{"type":"object","properties":{}}},
+        {"name":"stream_addons_remove","description":"Remove an installed Houdini add-on by id, file name or operator type.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}
     ]);
 
     for line in stdin.lock().lines() {
@@ -6587,6 +6590,60 @@ fn run_mcp() -> Result<(), String> {
                             }
                         } else {
                             ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_addons_install" => {
+                        let path = arguments
+                            .get("path")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        match crate::addons::store::install_file(std::path::Path::new(path)) {
+                            Ok(asset) => (
+                                format!(
+                                    "Installed {}\n{}",
+                                    asset.id,
+                                    crate::addons::describe_asset(&asset)
+                                ),
+                                false,
+                            ),
+                            Err(error) => (format!("install failed: {error}"), true),
+                        }
+                    }
+                    "stream_addons_list" => {
+                        let assets = crate::addons::store::list();
+                        if assets.is_empty() {
+                            (
+                                format!(
+                                    "no add-ons installed (store: {})",
+                                    crate::addons::store::dir_label()
+                                ),
+                                false,
+                            )
+                        } else {
+                            let mut text = format!(
+                                "{} add-on(s) in {}\n",
+                                assets.len(),
+                                crate::addons::store::dir_label()
+                            );
+                            for asset in &assets {
+                                text.push_str(&crate::addons::describe_asset(asset));
+                            }
+                            (text, false)
+                        }
+                    }
+                    "stream_addons_remove" => {
+                        let target = arguments
+                            .get("id")
+                            .or_else(|| arguments.get("file"))
+                            .or_else(|| arguments.get("type"))
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        match crate::addons::store::remove(target) {
+                            Ok(removed) => (
+                                format!("Removed {} ({})", removed.id, removed.file_name),
+                                false,
+                            ),
+                            Err(error) => (format!("remove failed: {error}"), true),
                         }
                     }
                     _ => ("unknown tool".to_string(), true),

@@ -211,6 +211,51 @@ pub struct AddonOperator {
     pub issues: Vec<String>,
 }
 
+/// Snapshot of an installed add-on operator stored on a scene node, so a
+/// saved scene reloads and runs without the installed asset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AddonNode {
+    /// Id of the installed asset this node came from.
+    pub asset_id: String,
+    /// Original file name of the asset, for the parameter pane.
+    pub asset_name: String,
+    /// Operator definition snapshot.
+    pub operator: AddonOperator,
+}
+
+impl AddonNode {
+    pub fn type_name(&self) -> &str {
+        &self.operator.type_name
+    }
+
+    pub fn label(&self) -> &str {
+        &self.operator.label
+    }
+
+    pub fn params(&self) -> &[AddonParam] {
+        &self.operator.params
+    }
+
+    pub fn tabs(&self) -> &[AddonTab] {
+        &self.operator.tabs
+    }
+
+    /// How many input connectors the node shows.
+    pub fn input_count(&self) -> usize {
+        self.operator.inputs.len().max(1)
+    }
+
+    /// Names of the promoted parameters, in template order.
+    pub fn promoted(&self) -> Vec<&str> {
+        self.operator
+            .params
+            .iter()
+            .filter(|param| param.promoted)
+            .map(|param| param.name.as_str())
+            .collect()
+    }
+}
+
 impl AddonOperator {
     /// True when the operator has at least one parameter template.
     pub fn has_params(&self) -> bool {

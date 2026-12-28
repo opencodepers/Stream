@@ -616,6 +616,7 @@ impl PaneViewer<'_> {
             Pane::Render => self.render_pane(ui),
             Pane::Queue => self.queue_pane(ui),
             Pane::Workbench => crate::workbench::show(ui),
+            Pane::Addons => self.addons_pane(ui),
             Pane::PythonPanel(name) => self.python_panel(ui, name),
         }
     }
@@ -3207,6 +3208,11 @@ impl PaneViewer<'_> {
             empty_state(ui, "No Operator Selected", "");
             return;
         };
+
+        if let Some(addon) = node.addon.clone() {
+            self.addon_parameters(ui, id, addon);
+            return;
+        }
 
         let mut title = node.title.clone();
         let kind = node.kind;
@@ -11051,6 +11057,455 @@ fn node_finder(ui: &mut egui::Ui, graph: &mut Graph, selected: &mut Option<NodeI
     }
 }
 
+/// Add a node for an installed add-on operator after the selected node and
+/// make it the selected and display node.
+fn create_addon_node(
+    graph: &mut Graph,
+    selected: &mut Option<NodeId>,
+    asset: &crate::addons::InstalledAsset,
+    operator: &crate::addons::AddonOperator,
+) -> NodeId {
+    let pos = crate::app::next_sop_pos(graph, *selected);
+    let id = graph.add_addon_node(&asset.id, &asset.file_name, operator, pos);
+    if let Some(previous) = *selected
+        && previous != id
+        && graph.node(id).is_some_and(|node| node.max_inputs() > 0)
+    {
+        graph.connect(previous, id, 0);
+    }
+    graph.set_display(Some(id));
+    *selected = Some(id);
+    id
+}
+
+impl PaneViewer<'_> {
+    /// Install the path typed in the Add-ons toolbar (desktop only).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn install_addon_path(&mut self) {
+        let path = self.addon_path.trim().to_string();
+        if path.is_empty() {
+            *self.addons_message = "Enter a path to a .hda or .otl file".to_string();
+            return;
+        }
+        match crate::addons::store::install_file(std::path::Path::new(&path)) {
+            Ok(asset) => {
+                *self.addons = crate::addons::store::list();
+                *self.addon_path = String::new();
+                *self.addons_message = format!(
+                    "Installed {} ({} operator(s))",
+                    asset.file_name,
+                    asset.operators.len()
+                );
+            }
+            Err(error) => *self.addons_message = format!("Install failed: {error}"),
+        }
+    }
+
+    /// Add-ons pane: installed assets, their operators, parameter templates,
+    /// issues and what this build can and cannot do.
+    fn addons_pane(&mut self, ui: &mut egui::Ui) {
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("Add-ons")
+                    .font(theme::medium(12.0))
+                    .color(theme::text_primary()),
+            );
+            ui.add_space(8.0);
+            if ui.add(Button::subtle("Refresh")).clicked() {
+                *self.addons = crate::addons::store::list();
+                *self.addons_message = "Refreshed from the add-on store".to_string();
+            }
+        });
+
+        let mut remove: Option<String> = None;
+        let mut create: Option<(crate::addons::InstalledAsset, crate::addons::AddonOperator)> =
+            None;
+        egui::ScrollArea::vertical()
+            .id_salt("addons-pane-scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        if !self.addons_message.is_empty() {
+                            ui.label(
+                                RichText::new(self.addons_message.as_str())
+                                    .font(theme::body_small())
+                                    .color(theme::text_secondary()),
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let width = (ui.available_width() - 80.0).max(120.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    TextInput::new(self.addon_path)
+                                        .hint("Path to .hda or .otl")
+                                        .width(width),
+                                );
+                                if ui.add(Button::subtle("Install")).clicked() {
+                                    self.install_addon_path();
+                                }
+                            });
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            if ui.add(Button::primary("Choose .hda / .otl file...")).clicked() {
+                                crate::web::pick_addon_file();
+                                *self.addons_message =
+                                    "Choose an add-on file to install into this browser session"
+                                        .to_string();
+                            }
+                        }
+                        theme::overline(ui, "Limits");
+                        #[cfg(target_arch = "wasm32")]
+                        let limits = "This browser build keeps installed assets in memory for this session only; a page reload clears them. Python sections in an asset do not run in the browser. The asset's Contents child network is not cooked: an add-on node passes its first input geometry through.";
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let limits = "Stream reads the readable sections and keeps the original file in the store. The asset's Contents child network is not cooked: an add-on node passes its first input geometry through. Python sections run in the Python sandbox; handler results are listed on the node's Parameters pane.";
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(limits)
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            )
+                            .wrap(),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Store: {}",
+                                crate::addons::store::dir_label()
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::text_muted()),
+                        );
+                        ui.add_space(4.0);
+
+                        if self.addons.is_empty() {
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("No add-ons installed")
+                                    .font(theme::medium(13.0))
+                                    .color(theme::text_primary()),
+                            );
+                            #[cfg(not(target_arch = "wasm32"))]
+                            ui.label(
+                                RichText::new("Install a .hda or .otl file with 'stream addons install <file>' or the path field above, then create a node from the network Add menu.")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                            #[cfg(target_arch = "wasm32")]
+                            ui.label(
+                                RichText::new("Choose a .hda or .otl file above, then create a node from the network Add menu.")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        }
+
+                        for (index, asset) in self.addons.iter().enumerate() {
+                            if index > 0 {
+                                theme::divider(ui);
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(&asset.file_name)
+                                        .font(theme::medium(13.0))
+                                        .color(theme::text_primary()),
+                                );
+                                ui.label(
+                                    RichText::new(&asset.id)
+                                        .font(theme::mono(theme::FONT_MONO))
+                                        .color(theme::text_muted()),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} bytes · {} operator(s) · {} promoted",
+                                        asset.format,
+                                        asset.bytes,
+                                        asset.operators.len(),
+                                        asset.promoted_count()
+                                    ))
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                                );
+                                if ui.add(Button::subtle("Remove")).clicked() {
+                                    remove = Some(asset.id.clone());
+                                }
+                            });
+                            for issue in &asset.issues {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("not read: {issue}"))
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            for operator in &asset.operators {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&operator.label)
+                                            .font(theme::medium(12.5))
+                                            .color(theme::text_primary()),
+                                    );
+                                    ui.label(
+                                        RichText::new(&operator.type_name)
+                                            .font(theme::mono(theme::FONT_MONO))
+                                            .color(theme::text_muted()),
+                                    );
+                                    let _ = theme::chip(ui, &operator.category, false);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} input(s) → {} output(s) · {} parameter(s)",
+                                            operator.inputs.len(),
+                                            operator.outputs.len(),
+                                            operator.params.len()
+                                        ))
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                    );
+                                    if ui.add(Button::subtle("Create node")).clicked() {
+                                        create = Some((asset.clone(), operator.clone()));
+                                    }
+                                });
+                                let promoted: Vec<&str> = operator
+                                    .params
+                                    .iter()
+                                    .filter(|param| param.promoted)
+                                    .map(|param| param.name.as_str())
+                                    .collect();
+                                ui.label(
+                                    RichText::new(if promoted.is_empty() {
+                                        "Promoted parameters: none".to_string()
+                                    } else {
+                                        format!("Promoted parameters: {}", promoted.join(", "))
+                                    })
+                                    .font(theme::body_small())
+                                    .color(theme::text_secondary()),
+                                );
+                                if operator.tabs.len() > 1 {
+                                    let tabs: Vec<&str> = operator
+                                        .tabs
+                                        .iter()
+                                        .map(|tab| {
+                                            if tab.label.is_empty() {
+                                                "Main"
+                                            } else {
+                                                tab.label.as_str()
+                                            }
+                                        })
+                                        .collect();
+                                    ui.label(
+                                        RichText::new(format!("Tabs: {}", tabs.join(", ")))
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                }
+                                for param in &operator.params {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "  {}",
+                                                crate::addons::describe_param(param)
+                                            ))
+                                            .font(theme::mono(theme::FONT_MONO))
+                                            .color(if param.promoted {
+                                                theme::text_secondary()
+                                            } else {
+                                                theme::text_muted()
+                                            }),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                let mut python: Vec<String> = Vec::new();
+                                if operator.module.is_some() {
+                                    python.push("PythonModule".to_string());
+                                }
+                                for handler in &operator.handlers {
+                                    python.push(format!("{} ({})", handler.name, handler.language));
+                                }
+                                if !python.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Python sections: {}",
+                                            python.join(", ")
+                                        ))
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                    );
+                                }
+                                for issue in &operator.issues {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("not read: {issue}"))
+                                                .font(theme::body_small())
+                                                .color(theme::text_muted()),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+            });
+
+        if let Some(id) = remove {
+            match crate::addons::store::remove(&id) {
+                Ok(removed) => {
+                    *self.addons = crate::addons::store::list();
+                    *self.addons_message =
+                        format!("Removed {} ({})", removed.id, removed.file_name);
+                }
+                Err(error) if error.starts_with("no installed add-on matches") => {
+                    // Demo and docs assets live in memory only; drop them from the list.
+                    let before = self.addons.len();
+                    self.addons.retain(|asset| asset.id != id);
+                    if self.addons.len() < before {
+                        *self.addons_message = format!("Removed {id} from this session list");
+                    } else {
+                        *self.addons_message = format!("Remove failed: {error}");
+                    }
+                }
+                Err(error) => *self.addons_message = format!("Remove failed: {error}"),
+            }
+        }
+        if let Some((asset, operator)) = create {
+            let id = create_addon_node(self.graph, self.selected, &asset, &operator);
+            self.mutated = true;
+            let title = self
+                .graph
+                .node(id)
+                .map(|node| node.title.clone())
+                .unwrap_or_else(|| operator.label.clone());
+            *self.addons_message = format!("Added {title} from {}", asset.file_name);
+        }
+    }
+
+    /// Parameters pane for an add-on node: the template-driven controls, the
+    /// promoted parameter list, the operator identity and the read issues.
+    fn addon_parameters(&mut self, ui: &mut egui::Ui, id: NodeId, addon: crate::addons::AddonNode) {
+        let operator = addon.operator.clone();
+        let Some(node) = self.graph.node(id) else {
+            *self.selected = None;
+            return;
+        };
+        let mut title = node.title.clone();
+        let mut params = node.params.clone();
+        let mut displayed = self.graph.display == Some(id);
+        let mut changed = false;
+        let mut display_change = false;
+        let mut reset = false;
+        let available = (ui.clip_rect().bottom() - ui.cursor().top()).max(120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("parameters-scroll")
+            .max_height(available)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        changed |= ui
+                            .add(TextInput::new(&mut title).hint("Operator name"))
+                            .changed();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "/obj/{}",
+                                    title.to_lowercase().replace(' ', "_")
+                                ))
+                                .font(theme::mono(theme::FONT_MONO))
+                                .color(theme::text_muted().gamma_multiply(0.72)),
+                            )
+                            .truncate(),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            theme::overline(ui, "Parameters");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(Button::subtle("Reset")).clicked() {
+                                    reset = true;
+                                }
+                                if theme::chip(ui, "Display", displayed) {
+                                    displayed = !displayed;
+                                    display_change = true;
+                                }
+                            });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let _ = theme::chip(ui, &operator.category, false);
+                            ui.label(
+                                RichText::new(&operator.type_name)
+                                    .font(theme::mono(theme::FONT_MONO))
+                                    .color(theme::text_muted()),
+                            );
+                            ui.label(
+                                RichText::new(format!("from {}", addon.asset_name))
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                        let promoted = addon.promoted();
+                        ui.label(
+                            RichText::new(if promoted.is_empty() {
+                                "Promoted parameters: none".to_string()
+                            } else {
+                                format!("Promoted parameters: {}", promoted.join(", "))
+                            })
+                            .font(theme::body_small())
+                            .color(theme::text_secondary()),
+                        );
+                        ui.add_space(2.0);
+                        changed |= crate::addons::ui::params_ui(
+                            ui,
+                            &format!("addon-node-{id:?}"),
+                            &operator.tabs,
+                            &operator.params,
+                            &mut params,
+                        );
+                        theme::divider(ui);
+                        ui.label(
+                            RichText::new(
+                                "Add-on node: passes its first input geometry through. The asset's Contents network is not cooked.",
+                            )
+                            .font(theme::body_small())
+                            .color(theme::text_muted()),
+                        );
+                        if !operator.issues.is_empty() {
+                            theme::overline(ui, "Reported while reading");
+                            for issue in &operator.issues {
+                                ui.label(
+                                    RichText::new(format!("not read: {issue}"))
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            }
+                        }
+                    });
+            });
+        if reset {
+            params = crate::addons::defaults(&operator.params);
+            changed = true;
+        }
+        if changed {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.title = title;
+                node.params = params;
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
+        if display_change {
+            self.graph
+                .set_display(if displayed { Some(id) } else { None });
+            self.mutated = true;
+        }
+    }
+}
+
 fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
     let row = egui::Rect::from_min_size(
         ui.available_rect_before_wrap().min,
@@ -11083,6 +11538,33 @@ fn network_menu_row(ui: &mut egui::Ui, viewer: &mut PaneViewer<'_>) {
                             viewer.mutated = true;
                             viewer.set_feedback(format!("Added {}", kind.label()));
                             ui.close();
+                        }
+                    }
+                    theme::divider(ui);
+                    if viewer.addons.is_empty() {
+                        ui.label(
+                            RichText::new("No add-ons installed")
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Add-ons")
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                        for asset in viewer.addons.iter() {
+                            for operator in asset.operators.iter() {
+                                if theme::menu_item(ui, &operator.label) {
+                                    create_addon_node(viewer.graph, viewer.selected, asset, operator);
+                                    viewer.mutated = true;
+                                    viewer.feedback = Some(format!(
+                                        "Added {} from {}",
+                                        operator.label, asset.file_name
+                                    ));
+                                    ui.close();
+                                }
+                            }
                         }
                     }
                 });

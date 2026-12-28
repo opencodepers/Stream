@@ -385,6 +385,9 @@ pub enum NodeKind {
     ObjCam,
     /// An object node that is a light.
     ObjLight,
+    /// An operator created from an installed Houdini add-on. Its definition
+    /// snapshot lives on the node (`Node.addon`), not in the static table.
+    Addon,
     /// A breadth operator from `sop_presets::EXTRA`.
     Extra(u16),
 }
@@ -987,6 +990,7 @@ impl NodeKind {
             NodeKind::ObjNull => "Null Object",
             NodeKind::ObjCam => "Cam",
             NodeKind::ObjLight => "Light Object",
+            NodeKind::Addon => "Add-on",
             NodeKind::Extra(id) => sop_presets::EXTRA
                 .get(id as usize)
                 .map_or("Unknown", |spec| spec.label),
@@ -1091,6 +1095,7 @@ impl NodeKind {
             "foreach" | "for_each" => Some(NodeKind::ForEach),
             "subnet_input" | "subnetinput" => Some(NodeKind::SubnetInput),
             "objectnull" | "nullobject" => Some(NodeKind::ObjNull),
+            "addon" | "add_on" | "add-on" => Some(NodeKind::Addon),
             _ => None,
         };
         if let Some(kind) = alias {
@@ -1104,6 +1109,7 @@ impl NodeKind {
 
     pub fn category(self) -> Category {
         match self {
+            NodeKind::Addon => Category::Modifier,
             NodeKind::Extra(id) => sop_presets::EXTRA
                 .get(id as usize)
                 .map_or(Category::Modifier, |spec| spec.category),
@@ -1518,6 +1524,9 @@ static DEFS: OnceLock<Vec<NodeDef>> = OnceLock::new();
 
 /// Look up a node type's definition.
 pub fn def(kind: NodeKind) -> &'static NodeDef {
+    if kind == NodeKind::Addon {
+        return addon_def();
+    }
     if let NodeKind::Extra(id) = kind {
         let id = (id as usize).min(extra_defs().len().saturating_sub(1));
         return &extra_defs()[id];
@@ -1526,6 +1535,30 @@ pub fn def(kind: NodeKind) -> &'static NodeDef {
         .iter()
         .find(|def| def.kind == kind)
         .expect("every node kind has a definition")
+}
+
+/// The static description of an add-on node: no built-in parameters, because
+/// its parameters come from the operator snapshot on the node.
+fn addon_def() -> &'static NodeDef {
+    static ADDON: OnceLock<NodeDef> = OnceLock::new();
+    ADDON.get_or_init(|| NodeDef {
+        kind: NodeKind::Addon,
+        label: "Add-on",
+        category: Category::Modifier,
+        params: Vec::new(),
+        eval: eval_addon,
+    })
+}
+
+/// An add-on node passes its first input through: the asset's Contents
+/// network is not a Stream graph, so Stream does not cook it.
+fn eval_addon(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+    inputs
+        .first()
+        .copied()
+        .flatten()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn extra_defs() -> &'static Vec<NodeDef> {
@@ -1704,6 +1737,11 @@ pub fn remember_file_ok(path: &str) {
 /// Replace a scene's parameter list with defaults when its shape does not
 /// match the current schema (an older saved scene, for instance).
 pub fn sanitize(kind: NodeKind, values: Values) -> Values {
+    if kind == NodeKind::Addon {
+        // Add-on nodes sanitize against their own operator templates in
+        // `Graph::from_body`.
+        return values;
+    }
     let schema = &def(kind).params;
     let mut values = values;
     while values.len() < schema.len() {
@@ -1731,6 +1769,9 @@ pub fn sanitize(kind: NodeKind, values: Values) -> Values {
 /// Input connector count, including the animated input count of Merge and
 /// Switch nodes.
 pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
+    if kind == NodeKind::Addon {
+        return 1;
+    }
     if let NodeKind::Extra(id) = kind {
         return sop_presets::EXTRA
             .get(id as usize)
@@ -1821,6 +1862,9 @@ fn clamp_index(value: i32, count: usize) -> usize {
 
 /// Run the operator behind `kind`.
 pub fn evaluate(kind: NodeKind, inputs: &[Option<&Geometry>], values: &Values) -> Geometry {
+    if kind == NodeKind::Addon {
+        return eval_addon(inputs, values);
+    }
     if let NodeKind::Extra(id) = kind {
         let id = (id as usize).min(sop_presets::EXTRA.len().saturating_sub(1)) as u16;
         return sop_presets::run(id, inputs, values);

@@ -1276,6 +1276,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         | NodeKind::ObjNull
         | NodeKind::ObjCam
         | NodeKind::ObjLight => Icon::Group,
+        NodeKind::Addon => Icon::Group,
         NodeKind::Extra(id) => sop_presets::EXTRA[id as usize].icon,
     }
 }

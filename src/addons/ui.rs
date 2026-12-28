@@ -221,7 +221,7 @@ fn ramp_stops(param: &AddonParam, text: &str) -> Vec<(f32, [f32; 3])> {
 /// colour, colour ramps blend the three theme text colours by the stop values.
 fn ramp_preview(ui: &mut egui::Ui, param: &AddonParam, text: &str) {
     let stops = ramp_stops(param, text);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 16.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 16.0), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, theme::bg_canvas());
     if stops.is_empty() {
@@ -322,15 +322,14 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                 _ => 0.0,
             };
             let changed = row(ui, &param.label, |ui| {
-                let changed = if param.min.is_some() || param.max.is_some() {
+                badges(ui, param);
+                if param.min.is_some() || param.max.is_some() {
                     let (lo, hi) = range_of(param, 0.0, 1.0);
                     let step = ((hi - lo) / 100.0).clamp(0.001, 1.0);
                     ui::slider_value(ui, "", &mut shown, lo..=hi, step, decimals_for(param))
                 } else {
                     ui::number_f64(ui, &mut shown, 3, 0.05, 90.0).changed()
-                };
-                badges(ui, param);
-                changed
+                }
             });
             if changed {
                 *value = Value::Float(shown as f32);
@@ -345,14 +344,13 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                 _ => 0.0,
             };
             let changed = row(ui, &param.label, |ui| {
-                let changed = if param.min.is_some() || param.max.is_some() {
+                badges(ui, param);
+                if param.min.is_some() || param.max.is_some() {
                     let (lo, hi) = range_of(param, 0.0, 10.0);
                     ui::stepper(ui, &mut shown, lo..=hi, 1.0, 0, 78.0)
                 } else {
                     ui::number_f64(ui, &mut shown, 0, 1.0, 78.0).changed()
-                };
-                badges(ui, param);
-                changed
+                }
             });
             if changed {
                 *value = Value::Int(shown.round() as i32);
@@ -401,19 +399,18 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                 })
             } else if labels.len() <= 3 {
                 row(ui, &param.label, |ui| {
+                    badges(ui, param);
                     let segments: Vec<Segment> =
                         labels.iter().map(|label| Segment::new(*label)).collect();
                     let mut choice = chosen;
                     let changed = ui.add(Segmented::new(&mut choice, &segments)).changed();
                     chosen = choice.min(labels.len() - 1);
-                    badges(ui, param);
                     changed
                 })
             } else {
                 row(ui, &param.label, |ui| {
-                    let changed = ui::select(ui, id, &mut chosen, &labels, 140.0);
                     badges(ui, param);
-                    changed
+                    ui::select(ui, id, &mut chosen, &labels, 140.0)
                 })
             };
             if changed {
@@ -427,9 +424,8 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                 _ => String::new(),
             };
             let changed = row(ui, &param.label, |ui| {
-                let changed = ui.add(TextInput::new(&mut text)).changed();
                 badges(ui, param);
-                changed
+                ui.add(TextInput::new(&mut text)).changed()
             });
             if changed {
                 *value = Value::Text(text);
@@ -449,14 +445,14 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
             .clamp(0.001, 1.0);
             let components = param.components.clamp(2, 3);
             let changed = row(ui, &param.label, |ui| {
+                badges(ui, param);
                 let mut changed = false;
                 for (axis, component) in shown.iter_mut().enumerate().take(components) {
-                    changed |= theme::number_field_sized(ui, component, speed, 66.0);
+                    changed |= theme::number_field_sized(ui, component, speed, 54.0);
                     if axis + 1 < components {
                         ui.add_space(2.0);
                     }
                 }
-                badges(ui, param);
                 changed
             });
             if changed {
@@ -470,11 +466,10 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                 _ => String::new(),
             };
             let changed = row(ui, &param.label, |ui| {
+                badges(ui, param);
                 ramp_preview(ui, param, &text);
                 ui.add_space(4.0);
-                let changed = ui.add(TextInput::new(&mut text)).changed();
-                badges(ui, param);
-                changed
+                ui.add(TextInput::new(&mut text).width(104.0)).changed()
             });
             if changed {
                 *value = Value::Text(text);
@@ -483,9 +478,8 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
         }
         ParamKind::Other => match param.houdini_type.as_str() {
             "button" => row(ui, &param.label, |ui| {
-                let clicked = ui.add(Button::subtle(&param.label)).clicked();
                 badges(ui, param);
-                clicked
+                ui.add(Button::subtle(&param.label)).clicked()
             }),
             "separator" => {
                 theme::divider(ui);
@@ -497,9 +491,8 @@ fn param_ui(ui: &mut egui::Ui, id: &str, param: &AddonParam, value: &mut Value) 
                     _ => String::new(),
                 };
                 let changed = row(ui, &param.label, |ui| {
-                    let changed = ui.add(TextInput::new(&mut text)).changed();
                     badges(ui, param);
-                    changed
+                    ui.add(TextInput::new(&mut text)).changed()
                 });
                 if changed {
                     *value = Value::Text(text);

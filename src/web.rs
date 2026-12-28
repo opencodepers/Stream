@@ -39,15 +39,18 @@ pub fn start() -> Result<(), JsValue> {
                 Box::new(move |cc| {
                     REPAINT.with(|slot| *slot.borrow_mut() = Some(cc.egui_ctx.clone()));
                     let mut app = crate::app::App::new(cc, None, None);
-                    // `?pane=workbench` opens the component workbench alone, the
-                    // same view as the `workbench` docs shot.
-                    if window
+                    // `?pane=workbench` opens the component workbench alone and
+                    // `?pane=addons` opens the Add-ons pane alone, the same
+                    // views as the `workbench` and `addons` docs shots.
+                    let search = window
                         .location()
                         .search()
-                        .map(|query| query.contains("pane=workbench"))
-                        .unwrap_or(false)
-                    {
+                        .map(|query| query.to_string())
+                        .unwrap_or_default();
+                    if search.contains("pane=workbench") {
                         app.open_workbench();
+                    } else if search.contains("pane=addons") {
+                        app.open_addons();
                     }
                     Ok(Box::new(app))
                 }),
@@ -69,6 +72,9 @@ pub enum PickedFile {
     /// A model file (`.bgeo`, `.bgeo.sc`, OBJ, glTF and the rest) read as
     /// bytes and kept as an inline data reference for the File SOP.
     Model,
+    /// A Houdini add-on file (`.hda` or `.otl`), read as bytes and installed
+    /// into the browser session's in-memory add-on store.
+    Addon,
 }
 
 /// Open the browser file picker for a scene JSON file.
@@ -85,6 +91,12 @@ pub fn pick_asset_file(accept: &str) {
 /// comes back as an inline base64 data reference.
 pub fn pick_env_map_file() {
     pick_file_for(PickedFile::EnvMap, ".hdr,.exr");
+}
+
+/// Open the browser file picker for a Houdini add-on file (`.hda` or `.otl`).
+/// Bytes come back as an inline base64 data reference.
+pub fn pick_addon_file() {
+    pick_file_for(PickedFile::Addon, ".hda,.otl");
 }
 
 /// Open the browser file picker for a model file. Bytes come back as an
@@ -147,7 +159,7 @@ fn pick_file_for(kind: PickedFile, accept: &str) {
                     });
                 }
             });
-        } else if kind == PickedFile::Model {
+        } else if kind == PickedFile::Model || kind == PickedFile::Addon {
             let promise = file.array_buffer();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await {

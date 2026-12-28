@@ -72,6 +72,11 @@ pub struct Node {
     pub hda: Option<crate::hda::HdaInterface>,
     /// Values for the promoted parameters, in interface order.
     pub hda_values: Values,
+    /// The operator snapshot of an add-on node (`NodeKind::Addon`), kept on
+    /// the node so scenes save and load without the installed asset.
+    pub addon: Option<crate::addons::AddonNode>,
+    /// Node colour set by an add-on's `setColor` handler, linear RGB.
+    pub addon_color: Option<[f32; 3]>,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
@@ -90,6 +95,8 @@ impl Node {
             subnet: None,
             hda: None,
             hda_values: Values::default(),
+            addon: None,
+            addon_color: None,
             revision: 0,
         };
         if matches!(
@@ -156,6 +163,9 @@ impl Node {
     }
 
     pub fn max_inputs(&self) -> usize {
+        if self.kind == NodeKind::Addon {
+            return self.addon.as_ref().map_or(1, |addon| addon.input_count());
+        }
         nodes::max_inputs(self.kind, &self.params)
     }
 }
@@ -328,6 +338,10 @@ struct SceneNode {
     hda: Option<crate::hda::HdaInterface>,
     #[serde(default, skip_serializing_if = "Values::is_empty")]
     hda_values: Values,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    addon: Option<crate::addons::AddonNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    addon_color: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spare: Vec<SpareParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1153,6 +1167,33 @@ impl Graph {
             self.set_display(Some(id));
         }
         *selected = Some(id);
+        id
+    }
+
+    /// Add a node for an installed add-on operator. The node carries a
+    /// snapshot of the operator definition and starts with the template
+    /// defaults; the asset's Contents network is not cooked, so the node
+    /// passes its first input through.
+    pub fn add_addon_node(
+        &mut self,
+        asset_id: &str,
+        asset_name: &str,
+        operator: &crate::addons::AddonOperator,
+        pos: [f32; 2],
+    ) -> NodeId {
+        let mut node = Node::new(NodeKind::Addon, pos);
+        node.title = self.unique_title(&operator.label);
+        node.params = crate::addons::defaults(&operator.params);
+        node.addon = Some(crate::addons::AddonNode {
+            asset_id: asset_id.to_string(),
+            asset_name: asset_name.to_string(),
+            operator: operator.clone(),
+        });
+        let id = self.g.add_node(node);
+        self.bump_epoch();
+        if self.display.is_none() {
+            self.display = Some(id);
+        }
         id
     }
 
@@ -3040,6 +3081,8 @@ impl Graph {
                         .map(|child| Box::new(child.scene_body())),
                     hda: node.hda.clone(),
                     hda_values: node.hda_values.clone(),
+                    addon: node.addon.clone(),
+                    addon_color: node.addon_color,
                     spare: node.spare.clone(),
                     expr: node.expr.clone(),
                 })
@@ -3101,7 +3144,12 @@ impl Graph {
         for node in nodes {
             let mut created = Node::new(node.kind, node.pos);
             created.title = node.title;
-            created.params = nodes::sanitize(node.kind, node.params);
+            created.addon = node.addon;
+            created.addon_color = node.addon_color;
+            created.params = match &created.addon {
+                Some(addon) => crate::addons::sanitize(&addon.operator.params, node.params),
+                None => nodes::sanitize(node.kind, node.params),
+            };
             created.anim = node.anim;
             created.bypass = node.bypass;
             created.hda = node.hda;
@@ -3527,6 +3575,85 @@ fn append_geometry(target: &mut Geometry, source: &Geometry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addon_node_keeps_operator_snapshot_parameters_and_colour_through_save_and_load() {
+        let bytes = include_bytes!("../examples/addons/stream_trial.hda");
+        let (_container, operators) =
+            crate::addons::read_operators(bytes, "stream_trial.hda").expect("trial asset reads");
+        let operator = &operators[0];
+        let mut graph = Graph::new();
+        let id = graph.add_addon_node(
+            "stream-trial-1-0-test",
+            "stream_trial.hda",
+            operator,
+            [0.0, 0.0],
+        );
+        {
+            let node = graph.node(id).expect("add-on node");
+            assert_eq!(node.kind, NodeKind::Addon);
+            assert_eq!(node.title, "Trial Operator");
+            let addon = node.addon.as_ref().expect("operator snapshot");
+            assert_eq!(addon.asset_id, "stream-trial-1-0-test");
+            assert_eq!(addon.asset_name, "stream_trial.hda");
+            assert_eq!(addon.type_name(), "stream::trial::1.0");
+            assert_eq!(addon.promoted(), vec!["amount", "segments", "twist"]);
+            assert_eq!(node.params.0.len(), operator.params.len());
+            assert_eq!(node.params.0[0], Value::Float(0.75));
+            assert_eq!(node.max_inputs(), 1);
+        }
+        // Edit a value, set a colour, and save the scene.
+        let mut expected = graph.node(id).unwrap().params.clone();
+        expected.0[0] = Value::Float(0.25);
+        if let Some(node) = graph.node_mut(id) {
+            node.params = expected.clone();
+            node.addon_color = Some([0.28, 0.52, 0.86]);
+        }
+        graph.touch(id);
+        let json = graph
+            .to_scene_json(&Playback::default())
+            .expect("serialize scene");
+        assert!(json.contains("stream::trial::1.0"));
+        assert!(
+            json.contains("\"addon\""),
+            "scene stores the operator snapshot"
+        );
+
+        // Reload without the installed asset: the node, its templates and its values return.
+        let (loaded, _playback) = Graph::from_scene_json(&json).expect("scene loads");
+        let loaded_id = loaded.nodes()[0];
+        let loaded_node = loaded.node(loaded_id).expect("loaded node");
+        assert_eq!(loaded_node.kind, NodeKind::Addon);
+        assert_eq!(loaded_node.title, "Trial Operator");
+        assert_eq!(
+            loaded_node.addon.as_ref().expect("snapshot").type_name(),
+            "stream::trial::1.0"
+        );
+        assert_eq!(loaded_node.params.0, expected.0);
+        assert_eq!(loaded_node.addon_color, Some([0.28, 0.52, 0.86]));
+        assert_eq!(loaded_node.max_inputs(), 1);
+        assert_eq!(
+            crate::addons::sanitize(
+                &loaded_node.addon.as_ref().unwrap().operator.params,
+                loaded_node.params.clone()
+            )
+            .0,
+            expected.0
+        );
+
+        // A tampered value list is repaired against the add-on templates, not the empty static table.
+        let mut bad = Graph::new();
+        let bad_id = bad.add_addon_node("id", "stream_trial.hda", operator, [0.0, 0.0]);
+        if let Some(node) = bad.node_mut(bad_id) {
+            node.params = Values(vec![Value::Text("wrong".to_string())]);
+        }
+        let bad_json = bad.to_scene_json(&Playback::default()).expect("serialize");
+        let (repaired, _) = Graph::from_scene_json(&bad_json).expect("loads");
+        let repaired_node = repaired.node(repaired.nodes()[0]).unwrap();
+        assert_eq!(repaired_node.params.0.len(), operator.params.len());
+        assert_eq!(repaired_node.params.0[0], Value::Float(0.75));
+        assert!(matches!(repaired_node.params.0[1], Value::Int(24)));
+    }
 
     #[test]
     fn for_each_pieces_keep_every_attribute_and_group_class() {
