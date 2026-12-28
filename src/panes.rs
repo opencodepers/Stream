@@ -7004,6 +7004,138 @@ fn vop_properties_ui(
     changed
 }
 
+/// A compile error as the VEX source panel prints it: the node id and kind
+/// first, then the compiler message.
+fn vop_vex_error_line(graph: &vop::Graph, error: &vop::CompileError) -> String {
+    match error.node {
+        Some(id) => {
+            let node = graph.node(id);
+            let kind = node
+                .map(|node| node.kind.as_str())
+                .unwrap_or("unknown node");
+            let name = node.map(|node| node.name.trim()).unwrap_or("");
+            if name.is_empty() {
+                format!("Node {id} ({kind}): {}", error.message)
+            } else {
+                format!("Node {id} ({kind} \"{name}\"): {}", error.message)
+            }
+        }
+        None => error.message.clone(),
+    }
+}
+
+/// The "Compile to VEX" panel of the VOP Network pane: compiles the current
+/// graph to readable VEX source, shows it in a read-only frame with a Copy
+/// button, or names the node that cannot compile yet and why.
+fn vop_vex_panel(ui: &mut egui::Ui, graph: &vop::Graph, bind: &str, copied_at: &mut f64) {
+    let t = theme::tokens_for(ui);
+    let bind = if bind.trim().is_empty() {
+        "amount"
+    } else {
+        bind.trim()
+    };
+    let compiled = graph.compile_vex(vop::Target::Geometry, bind);
+    ui.horizontal(|ui| {
+        theme::overline(ui, "VEX source");
+        if let Ok(program) = &compiled {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(Button::subtle("Copy"))
+                    .on_hover_text("Copy the VEX source to the clipboard")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(program.source().to_string());
+                    *copied_at = ui.input(|input| input.time);
+                }
+                let now = ui.input(|input| input.time);
+                if *copied_at > 0.0 && now - *copied_at < 1.5 {
+                    ui.label(
+                        RichText::new("Copied")
+                            .font(theme::label_small())
+                            .color(t.semantic.success.ink),
+                    );
+                }
+            });
+        }
+    });
+    // The summary sits on its own line under the header row so it can elide
+    // instead of colliding with the Copied note in a narrow dock.
+    let meta = match &compiled {
+        Ok(program) => format!(
+            "{} nodes · outputs {} · bind {bind} · {} lines",
+            graph.nodes.len(),
+            program.output_names().join(", "),
+            program.source().lines().count()
+        ),
+        Err(_) => "compile error".to_string(),
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(&meta)
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        )
+        .truncate(),
+    )
+    .on_hover_text(&meta);
+    match &compiled {
+        Ok(program) => {
+            let line = t.type_scale.role(crate::tokens::TypeRole::Code).line_height;
+            let pad = t.components.toolbar.pad.round() as i8;
+            let max_h = line * 14.0 + f32::from(pad) * 2.0;
+            egui::Frame::new()
+                .fill(t.semantic.sunken)
+                .stroke(Stroke::new(
+                    crate::tokens::stroke::HAIRLINE,
+                    t.semantic.border_subtle,
+                ))
+                .corner_radius(CornerRadius::same(t.components.kit.control))
+                .inner_margin(Margin::same(pad))
+                .show(ui, |ui| {
+                    egui::ScrollArea::both()
+                        .id_salt("vop-vex-source")
+                        .max_height(max_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(program.source())
+                                        .font(crate::type_scale::font(
+                                            crate::tokens::TypeRole::Code,
+                                        ))
+                                        .color(t.semantic.ink),
+                                )
+                                .selectable(true)
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        });
+                });
+        }
+        Err(error) => {
+            let line = vop_vex_error_line(graph, error);
+            let pad = t.components.toolbar.pad.round() as i8;
+            egui::Frame::new()
+                .fill(t.semantic.danger.wash)
+                .stroke(Stroke::new(
+                    crate::tokens::stroke::HAIRLINE,
+                    t.semantic.danger.line,
+                ))
+                .corner_radius(CornerRadius::same(t.components.kit.control))
+                .inner_margin(Margin::same(pad))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(line)
+                                .font(theme::body_small())
+                                .color(t.semantic.danger.ink),
+                        )
+                        .selectable(true),
+                    );
+                });
+        }
+    }
+}
+
 impl PaneViewer<'_> {
     /// The VOP pane: the printed result of the last cook, the graph's nodes,
     /// the selected node's type and parameters, the wires and the outputs.
@@ -7029,6 +7161,19 @@ impl PaneViewer<'_> {
         }
         let mut changed = false;
         let canvas_key = format!("main-{}", selected.map(|id| id.index()).unwrap_or(0));
+        let vex_bind = selected
+            .and_then(|id| self.graph.node(id))
+            .filter(|node| node.kind == NodeKind::VopNetwork)
+            .map(|node| vop::Settings::from_values(&node.params))
+            .map(|settings| settings.bind)
+            .unwrap_or_default();
+        // The compiled VEX panel belongs to one VOP node: selecting another
+        // node (or leaving the VOP pane) closes it.
+        if !is_vop || *self.vop_vex_node != selected {
+            *self.vop_vex_open = false;
+            *self.vop_vex_node = selected;
+            *self.vop_vex_copied = 0.0;
+        }
 
         pane_toolbar(ui, |ui| {
             ui.label(
@@ -7057,12 +7202,33 @@ impl PaneViewer<'_> {
                 format!("{title} · bind {bind}")
             });
             toolbar_text(ui, &summary, meta.as_deref());
+            if is_vop {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if *self.vop_vex_open {
+                        "Hide VEX"
+                    } else {
+                        "Compile to VEX"
+                    };
+                    if ui
+                        .add(Button::new(label))
+                        .on_hover_text("Compile this VOP network to readable VEX source")
+                        .clicked()
+                    {
+                        *self.vop_vex_open = !*self.vop_vex_open;
+                        *self.vop_vex_copied = 0.0;
+                    }
+                });
+            }
         });
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(8.0);
+                if *self.vop_vex_open {
+                    vop_vex_panel(ui, &graph, &vex_bind, self.vop_vex_copied);
+                    ui.add_space(10.0);
+                }
                 ui.horizontal(|ui| {
                     theme::overline(ui, "Result");
                     ui.label(
@@ -12423,6 +12589,97 @@ mod tests {
     ) -> Option<Arc<Geometry>> {
         let display = graph.evaluate();
         cache.resolve(graph, display, frame)
+    }
+
+    #[test]
+    fn vop_vex_panel_shows_source_copies_it_and_names_a_failing_node() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        fn node(id: u32, kind: &str, inputs: Vec<Option<u32>>, text: Vec<&str>) -> vop::VopNode {
+            vop::VopNode {
+                id,
+                kind: kind.to_string(),
+                inputs,
+                values: Vec::new(),
+                text: text.into_iter().map(str::to_string).collect(),
+                pos: [0.0, 0.0],
+                name: String::new(),
+                subnet: None,
+            }
+        }
+        struct PanelState {
+            graph: vop::Graph,
+            bind: String,
+            copied_at: f64,
+        }
+        let mut clock = node(1, "Global", vec![], vec!["Time"]);
+        clock.values = vec![3.0];
+        let mut probe = node(3, "Output", vec![Some(2)], vec!["probe"]);
+        probe.values = vec![];
+        let graph = vop::Graph {
+            nodes: vec![clock, node(2, "Sin", vec![Some(1)], vec![]), probe],
+            outputs: vec![],
+        };
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut PanelState| {
+                if ui.ctx().cumulative_pass_nr() == 0 {
+                    crate::theme::apply(ui.ctx());
+                    return;
+                }
+                vop_vex_panel(ui, &state.graph, &state.bind, &mut state.copied_at);
+            },
+            PanelState {
+                graph: graph.clone(),
+                bind: "amount".to_string(),
+                copied_at: 0.0,
+            },
+        );
+        harness.run();
+        assert!(harness.query_by_label("VEX SOURCE").is_some());
+        assert!(harness.query_by_label("Copy").is_some());
+        harness.get_by_label("Copy").click();
+        // One frame only: the CopyText output command belongs to the frame
+        // that handles the click, and later frames carry an empty command list.
+        harness.step();
+        let source = graph
+            .compile_vex(vop::Target::Geometry, "amount")
+            .expect("the network compiles")
+            .source()
+            .to_string();
+        let copied = harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if *text == source),
+        );
+        assert!(
+            copied,
+            "Copy must put the compiled VEX source on the clipboard (copied_at {}, commands {:?})",
+            harness.state().copied_at,
+            harness.output().platform_output.commands
+        );
+        assert!(source.contains("float v1 = @Time;"), "{source}");
+
+        // A graph whose Output node has no input: the panel names node 7 and
+        // its compiler message and offers no Copy button.
+        let bad = vop::Graph {
+            nodes: vec![{
+                let mut out = node(7, "Output", vec![None], vec![]);
+                out.values = vec![];
+                out
+            }],
+            outputs: vec![],
+        };
+        harness.state_mut().graph = bad.clone();
+        harness.run();
+        assert!(harness.query_by_label("Copy").is_none());
+        let error = bad
+            .compile_vex(vop::Target::Geometry, "amount")
+            .expect_err("an unwired Output cannot compile");
+        let line = vop_vex_error_line(&bad, &error);
+        assert!(line.starts_with("Node 7 (Output): "), "{line}");
+        assert!(line.contains("no input wired"), "{line}");
+        assert!(
+            harness.query_by_label(&line).is_some(),
+            "the panel must print {line:?}"
+        );
     }
 
     #[test]

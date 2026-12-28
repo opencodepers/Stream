@@ -34,6 +34,7 @@ wired type, and `Mix` and `Ramp` output a colour.
 | Bind | — | float, vector or int | Read an attribute by name (`f@name`, `v@name`, `i@name`, `P`, `N`, `Cd`, `uv`, ...). A missing attribute reads as 0. |
 | Bind Export | value | same type | Write a value to an attribute name and pass it on. |
 | Global | — | float or vector | Global variables `P`, `N`, `uv`, `Time` (or `Frame`). |
+| UV | — | vector | Texture coordinates: `@uv`, or `@uv2` when the Set field says `uv2`. |
 | Noise | p | float | VEX `noise` scaled to -1..1, with frequency, amplitude and offset. |
 | Ramp | v | colour | Four colour stops with positions. |
 | Texture | uv | colour | Sample an image file (PNG or PPM, repeat-wrapped, bilinear) by UV. The file is in the File field; an empty path is an error on the node and a missing file is a runtime error. Unwired `uv` uses `@uv`. |
@@ -144,6 +145,75 @@ The Grid moves in Y by `0.45 * sin(Time)` and takes its colour from the
 normal. The integration test `tests/vop_network.rs` builds the same network in
 a scene, cooks it with `hython` and checks every point position and `Cd`.
 
+### Coverage and which nodes fall back
+
+Every node kind the editor can add compiles to VEX. `VopKind::ALL` has 45 kinds
+and all 45 are covered: Constant, Parameter, Float Parameter, Vector Parameter,
+Int Parameter, Bind, Bind Export, Global, UV, Add, Subtract, Multiply, Divide,
+Dot Product, Cross Product, Normalize, Length, Sin, Cos, Power, Clamp, Mix,
+Compare, Switch, If/Choose, Noise, Ramp, Texture, Geometry Query, Volume
+Sample, Light Colour, Light Intensity, Light Position, Light Direction, Light
+Shadow, Lambert, Specular, Fresnel, Bump, Displace on Surface, Illum Loop,
+Subnetwork, Sub Input, Sub Output and Output. The unit test
+`every_node_kind_compiles_and_runs_through_vex` in `src/vop.rs` compiles and
+runs each kind.
+
+No VOP node falls back to a separate VOP interpreter, because there is none.
+The VOP cook (`vop::run`) compiles the graph to VEX and runs that program
+through the shared `vex::run_mode` engine; the VEX engine itself is
+interpreted (a bytecode VM), so the compiled source is not native machine code.
+A node that cannot compile is an error that names the node, never a silent
+fallback: an unknown node kind, an Output node with no input wired, a cycle, a
+Subnetwork with no inner graph or no wired Sub Output, and a Texture node with
+an empty File path.
+
+`compiled_vex_matches_the_vop_cook_on_the_same_geometry` in `src/vop.rs`
+builds a 20-node network (Bind, Global P and N, UV, Noise, Ramp, two
+Constants, Mix, Sin, Multiply, Multiply, Add, two Clamp bounds, Clamp, two
+Outputs and two Bind Exports), compiles it, and runs the same grid geometry and
+bind name through `vop::run` and through `vex::run_mode(program.source(), ...)`
+directly. Positions, colours, output vectors and the output floats `wave` and
+`banded` must agree within 1e-5. `compile_errors_name_the_node_that_cannot_compile`
+checks the node id and message of an unknown kind and an unwired Output.
+
+### Compile to VEX panel
+
+The **Compile to VEX** button at the right of the VOP Network toolbar compiles
+the selected node's graph on every frame while the panel is open: the same
+`Graph::compile_vex(Target::Geometry, bind)` call the cook uses, with the
+node's bind setting (`amount` when the bind field is empty). The panel sits
+above the Result section in the pane's scroll area:
+
+- A read-only frame shows the VEX source in the `code` type role, selectable,
+  unwrapped, with its own scroll area when the program is longer than 14 lines.
+  A summary line under the header shows the node count, output names, bind and
+  line count, truncated with a tooltip when the pane is narrow.
+- **Copy** puts the exact source text on the clipboard (the CopyText output
+  command) and shows **Copied** for 1.5 seconds.
+- A compile error prints `Node {id} ({kind}): {message}` (with the node's name
+  in quotes when it has one) in the danger wash and does not offer Copy.
+- The button toggles to **Hide VEX** while open. Selecting another node (or
+  leaving the VOP pane) closes the panel.
+
+The panel reads only tokens: `semantic.sunken` fill, the `border_subtle`
+hairline, `semantic.ink` text, `semantic.success.ink` for the Copied note,
+`semantic.danger.wash` / `line` / `ink` for compile errors, the
+`components.kit.control` corner radius, `components.toolbar.pad` inner margin
+and the `code` role for the source text. Light and dark themes use the same
+roles.
+
+The desktop app and the browser build share the same code path (`vop_vex_panel`
+in `src/panes.rs`). In the browser, `?pane=vop` opens the docs VOP network
+scene and `?pane=vop-vex` opens it with the panel shown, like the docs shots.
+Unit tests: `vop_vex_panel_shows_source_copies_it_and_names_a_failing_node` in
+`src/panes.rs` paints the panel and checks Copy emits the source as a CopyText
+command and a failing Output shows `Node 7 (Output): ...` with no Copy button;
+`compile_to_vex_button_opens_the_read_only_panel_and_copy_copies_the_source`
+in `src/app.rs` clicks the toolbar button on the docs "vop" scene, checks the
+panel opens, toggles to Hide VEX and Copy puts the full compiled source on the
+clipboard. Shots: `docs/shots/vop-vex/vop-vex-{dark,light}-{1440x900,1280x800}.png`
+and `vop-vex-browser-{dark,light}-{1440x900,1280x800}.png`.
+
 ## Using the editor
 
 Select a **VOP Network** node (or a **Material Network** with Material Type
@@ -191,6 +261,9 @@ shows the node count, selected count and snap step (`snap 10`).
   marker on the node that caused it, and as a tooltip with the full message
   when you hover that node. The last output values are printed above the
   canvas.
+- **Compile to VEX** at the right of the toolbar opens the read-only VEX source
+  panel with its **Copy** button; a compile error in the panel names the node.
+  The panel closes when you select another node or leave the pane.
 
 The documentation scene in `docs/shots/vop-canvas/scene.json` uses the Grid to
 show Texture, Geometry Query, Volume Sample and a selected Subnetwork together.
@@ -213,8 +286,9 @@ roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 
 ## Known gaps
 
-- The node set is a useful subset (44 kinds including Output), with Light,
-  shading, Texture and Volume Sample nodes now included. There are no node
+- The node set is a useful subset (45 kinds including UV and Output; all 45
+  compile to VEX, see Coverage above), with Light, shading, Texture and Volume
+  Sample nodes included. There are no node
   groups, notes, light loops over multiple lights or a node search box. Canvas
   edits have their own undo history; changes made outside the VOP pane (for
   example HScript or a Python panel editing the node parameters) still undo
@@ -232,4 +306,6 @@ roughness; `refl`, `emit` and `alpha` work as on a VEX Surface.
 - A Material Network with VOP Network type edits its graph on the material
   pane canvas; it does not share the VOP Network SOP node's selected-node
   state.
-- The VEX engine is interpreted; there is no compiled VEX backend.
+- The VEX engine is interpreted (bytecode VM). "Compile to VEX" emits VEX
+  source for that shared interpreter, not native machine code. There is no
+  separate VOP interpreter and no VOP node falls back to one.

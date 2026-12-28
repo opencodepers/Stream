@@ -469,6 +469,7 @@ mod tests {
             "vex-cops",
             "fem",
             "vop",
+            "vop-vex",
             "chop",
             "lop",
             "cop",

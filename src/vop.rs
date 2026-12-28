@@ -2979,6 +2979,175 @@ mod tests {
     }
 
     #[test]
+    fn compiled_vex_matches_the_vop_cook_on_the_same_geometry() {
+        // One network with bind, globals, uv, noise, ramp, mix, sin and clamps
+        // runs twice on the same grid and parameters: through the VOP cook
+        // (which compiles to VEX and runs it) and by running the compiled VEX
+        // source straight through the shared VEX interpreter. Every output
+        // attribute must agree within 1e-5.
+        let mut geometry = grid(6);
+        let uv: Vec<glam::Vec3> = geometry
+            .positions
+            .iter()
+            .map(|p| glam::Vec3::new(p.x / 4.0 + 0.5, p.y / 4.0 + 0.5, 0.0))
+            .collect();
+        geometry
+            .attributes
+            .vectors
+            .insert("uv".to_string(), uv.clone());
+        geometry.attributes.vectors.insert("uv2".to_string(), uv);
+        let constant = |id: u32, mode: f32, x: f32, y: f32, z: f32| {
+            node(id, "Constant", vec![], vec![mode, x, y, z])
+        };
+        let graph = Graph {
+            nodes: vec![
+                {
+                    let mut first = node(1, "Bind", vec![], vec![0.0]);
+                    first.text = vec!["amount".to_string()];
+                    first
+                },
+                node(2, "Global", vec![], vec![0.0]),
+                node(3, "Global", vec![], vec![1.0]),
+                node(4, "Uv", vec![], vec![]),
+                node(5, "Noise", vec![Some(2)], vec![2.0, 0.75, 0.0, 0.0, 0.0]),
+                {
+                    let mut ramp = node(6, "Ramp", vec![Some(5)], vec![]);
+                    ramp.values = VopKind::Ramp.defaults();
+                    ramp
+                },
+                constant(7, 2.0, 0.2, 0.35, 0.5),
+                node(8, "Mix", vec![Some(6), Some(7), Some(1)], vec![]),
+                node(9, "Sin", vec![Some(1)], vec![]),
+                node(10, "Multiply", vec![Some(9), Some(5)], vec![]),
+                constant(11, 1.0, 0.0, 0.1, 0.25),
+                node(12, "Multiply", vec![Some(11), Some(10)], vec![]),
+                node(13, "Add", vec![Some(2), Some(12)], vec![]),
+                constant(18, 0.0, 0.2, 0.0, 0.0),
+                constant(19, 0.0, 0.9, 0.0, 0.0),
+                {
+                    let mut clamp = node(14, "Clamp", vec![Some(5), Some(18), Some(19)], vec![]);
+                    clamp.values = VopKind::Clamp.defaults();
+                    clamp
+                },
+                {
+                    let mut out = node(15, "Output", vec![Some(13)], vec![]);
+                    out.text = vec!["P".to_string()];
+                    out
+                },
+                {
+                    let mut out = node(16, "Output", vec![Some(8)], vec![]);
+                    out.text = vec!["Cd".to_string()];
+                    out
+                },
+                {
+                    let mut out = node(17, "BindExport", vec![Some(10)], vec![0.0]);
+                    out.text = vec!["wave".to_string()];
+                    out
+                },
+                {
+                    let mut out = node(20, "BindExport", vec![Some(14)], vec![0.0]);
+                    out.name = "Banded".to_string();
+                    out.text = vec!["banded".to_string()];
+                    out
+                },
+            ],
+            outputs: vec![],
+        };
+        let program = graph
+            .compile_vex(Target::Geometry, "amount")
+            .expect("the network compiles to VEX");
+        let source = program.source().to_string();
+        assert!(source.contains("f@amount"), "{source}");
+        assert!(source.contains("@uv"), "{source}");
+        let settings = Settings {
+            name: "probe".to_string(),
+            bind: "amount".to_string(),
+            class: Class::Point,
+        };
+        let (cooked, report) = run(&graph, &geometry, &settings).expect("the VOP cook runs");
+        let direct = crate::vex::run_mode(&source, &geometry, RunMode::Points)
+            .expect("the compiled VEX runs directly");
+        assert!(report.outputs.len() >= 3, "outputs: {:?}", report.outputs);
+        assert!(program.output_names().contains(&"wave".to_string()));
+        let max_diff = |a: f32, b: f32| (a - b).abs();
+        assert_eq!(cooked.positions.len(), direct.positions.len());
+        for (a, b) in cooked.positions.iter().zip(&direct.positions) {
+            assert!(
+                max_diff(a.x, b.x) <= 1e-5
+                    && max_diff(a.y, b.y) <= 1e-5
+                    && max_diff(a.z, b.z) <= 1e-5,
+                "P differs: {a:?} vs {b:?}"
+            );
+        }
+        for (a, b) in cooked.colors.iter().zip(&direct.colors) {
+            assert!(
+                max_diff(a.x, b.x) <= 1e-5
+                    && max_diff(a.y, b.y) <= 1e-5
+                    && max_diff(a.z, b.z) <= 1e-5,
+                "Cd differs: {a:?} vs {b:?}"
+            );
+        }
+        for (name, column) in &direct.attributes.floats {
+            let other = cooked
+                .attributes
+                .floats
+                .get(name)
+                .unwrap_or_else(|| panic!("the VOP cook did not write float {name}"));
+            assert_eq!(column.len(), other.len(), "{name} length");
+            assert!(
+                column
+                    .iter()
+                    .zip(other)
+                    .all(|(a, b)| max_diff(*a, *b) <= 1e-5),
+                "float {name} differs"
+            );
+        }
+        for (name, column) in &direct.attributes.vectors {
+            let other = cooked
+                .attributes
+                .vectors
+                .get(name)
+                .unwrap_or_else(|| panic!("the VOP cook did not write vector {name}"));
+            assert_eq!(column.len(), other.len(), "{name} length");
+            assert!(
+                column
+                    .iter()
+                    .zip(other)
+                    .all(|(a, b)| max_diff(a.x, b.x) <= 1e-5
+                        && max_diff(a.y, b.y) <= 1e-5
+                        && max_diff(a.z, b.z) <= 1e-5),
+                "vector {name} differs"
+            );
+        }
+        assert!(
+            direct.attributes.floats.contains_key("wave"),
+            "the compiled VEX writes wave"
+        );
+    }
+
+    #[test]
+    fn compile_errors_name_the_node_that_cannot_compile() {
+        let unknown = Graph {
+            nodes: vec![node(4, "Not A Vop", vec![], vec![])],
+            outputs: vec![output("f@probe", 4)],
+        };
+        let error = unknown
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("an unknown node kind must not compile");
+        assert_eq!(error.node, Some(4));
+        assert!(error.message.contains("Not A Vop"), "{error}");
+        let unwired = Graph {
+            nodes: vec![node(7, "Output", vec![None], vec![])],
+            outputs: vec![],
+        };
+        let error = unwired
+            .compile_vex(Target::Geometry, "amount")
+            .expect_err("an unwired Output must not compile");
+        assert_eq!(error.node, Some(7));
+        assert!(error.message.contains("Output node 7"), "{error}");
+    }
+
+    #[test]
     fn compiler_reports_a_cycle_on_the_node() {
         let graph = Graph {
             nodes: vec![

@@ -84,11 +84,15 @@ Cannot do: fracture, plasticity, or tet mesh import from an external mesher.
 
 ### VOP (VEX Operators)
 
-A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes, light nodes (colour, intensity, position, direction, shadow) and shading nodes (Lambert, specular, Fresnel, bump, displace on surface, illum loop). Texture reads a real image file, and Volume Sample reads a named field from a real dense Volume SOP. The compiled kernel runs over points, primitives or vertices. The VOP pane is a node canvas with typed ports, curved wires, click-to-wire, undo/redo, 10-unit grid snap, alignment guides, Shift+drag marquee add, copy/paste/duplicate and keyboard shortcuts, covered by a live browser test that presses the real keys.
+A visual dataflow network that compiles to VEX. Built-in nodes cover math, noise, ramps, attribute reads and writes, light nodes (colour, intensity, position, direction, shadow) and shading nodes (Lambert, specular, Fresnel, bump, displace on surface, illum loop). Texture reads a real image file, and Volume Sample reads a named field from a real dense Volume SOP. The compiled kernel runs over points, primitives or vertices. The VOP pane is a node canvas with typed ports, curved wires, click-to-wire, undo/redo, 10-unit grid snap, alignment guides, Shift+drag marquee add, copy/paste/duplicate and keyboard shortcuts, covered by a live browser test that presses the real keys. **Compile to VEX** in the pane toolbar compiles the selected network and shows the readable VEX source in a read-only panel with a **Copy** button, or a clear error naming the node it cannot compile. All 45 VOP node kinds compile to VEX; no VOP node falls back to a separate interpreter, because the VOP cook runs the compiled VEX through the shared VEX engine (which is itself interpreted). The desktop app and browser build share the same path (`?pane=vop-vex` opens the scene with the panel in the browser).
 
-Cannot do: arbitrary VEX snippets beyond the node set, sparse VDB volumes, multi-light loops, or VEX in every context.
+Cannot do: arbitrary VEX snippets beyond the node set, sparse VDB volumes, multi-light loops, VEX in every context, or native compiled VEX code.
 
 ![The finished VOP canvas with light and shading nodes, a real Volume Sample and a file Texture](docs/shots/vop-finish/1440x900.png)
+
+![The compiled VEX source panel for a VOP network, dark 1440x900](docs/shots/vop-vex/vop-vex-dark-1440x900.png)
+
+![The compiled VEX source panel for a VOP network, light 1280x800](docs/shots/vop-vex/vop-vex-light-1280x800.png)
 
 ### CHOP (Channel Operators)
 
@@ -173,6 +177,7 @@ A local render farm queue with jobs, frame chunks, priorities, dependencies, pau
 - 25 panes.
 - Python panels: script-built UI tabs with 13 widget calls, scene context, error panes and saved layouts, plus two examples.
 - HScript: `stream hscript -c` or a script file, and the Console pane, with `opset` re-cook, variables, expressions, `if`/`foreach`, `exread`, `source` and line-numbered errors, in desktop and the browser build.
+- Compile to VEX: the VOP Network toolbar shows the compiled VEX source of the selected network in a read-only panel with a Copy button, or a clear error naming the failing node; a parity test checks the compiled VEX and the VOP cook agree within 1e-5 on the same geometry and bind; desktop and browser shots in `docs/shots/vop-vex/`.
 - VOP canvas finish: light VOPs (colour, intensity, position, direction, shadow) and shading VOPs (Lambert, specular, Fresnel, bump, displace on surface, illum loop) compile to VEX; Texture reads a real image file and Volume Sample reads a real dense volume from a Volume SOP; undo/redo (64 steps per canvas), 10-unit grid snap, alignment guides, Shift+drag marquee adds to selection, and live Ctrl+A/C/V/D, Ctrl+Z/Y, Delete, F frame and Home fit shortcuts in the desktop and browser builds.
 - 167 shelf tools across 14 tabs, plus the New shelf with all 558 node kinds.
 - One cook of the whole graph: 0.08-0.11 ms (CHOP bench).

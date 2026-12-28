@@ -122,6 +122,7 @@ together with the kit widgets.
 | Destructive yes/no | `ui::confirm_dialog` | `dialog` |
 | Notification | `Toasts::push` from the app; optional action and timer | `toast` |
 | Tooltip | `.tooltip("…")` from the kit extension | `tooltip` |
+| Read-only generated code | `panes.rs::vop_vex_panel` (VOP "Compile to VEX": sunken frame, `code` role, Copy) | `kit.control`, `toolbar.pad`, `semantic` |
 
 Kit widgets (buttons, tabs, progress, spinner, banner, splitter, menu rows,
 context menus, icon buttons) keep their behaviour and read the Stream palette.
@@ -285,3 +286,38 @@ rendered pane proves every changed setting reaches the painted shapes, and
 `settings_fits_without_a_scroll_at_dense_1280x800_and_comfortable_1440x900`
 measures the preview content, viewport and every setting and section at the
 four size, density and type combinations).
+
+## VOP compiled source panel
+
+The VOP Network pane's **Compile to VEX** toolbar button toggles a read-only
+panel above the Result section. It compiles the selected node's graph with the
+same `Graph::compile_vex(Target::Geometry, bind)` call the cook uses and draws
+the source in the `code` type role inside a `semantic.sunken` frame with a
+`border_subtle` hairline, a `components.kit.control` corner radius, a
+`components.toolbar.pad` inner margin and a scroll area capped at 14 code lines.
+A summary line under the header shows the node count, output names, bind and
+line count (truncated with a tooltip in a narrow dock); **Copy**
+(the kit subtle button) puts the exact source on the clipboard and shows a
+`Copied` note for 1.5 seconds. A compile error replaces the frame with a
+`semantic.danger.wash` frame and prints `Node {id} ({kind}): {message}` (with
+the node name in quotes when set), without a Copy button. The button reads
+**Hide VEX** while open; selecting another node or leaving the pane closes the
+panel. No new tokens were added: light and dark both read the existing semantic
+and component roles.
+
+All 45 VOP node kinds compile to VEX; no node falls back to a separate
+interpreter, and the VOP cook runs the compiled VEX through the shared VEX
+engine. Errors name the node: unknown kind, unwired Output, cycle, Subnetwork
+without an inner graph or Sub Output, and Texture with an empty path.
+
+Tests: `vop::tests::compiled_vex_matches_the_vop_cook_on_the_same_geometry`
+(20-node network, `vop::run` against `vex::run_mode(program.source(), ...)`
+within 1e-5), `vop::tests::compile_errors_name_the_node_that_cannot_compile`,
+`panes::tests::vop_vex_panel_shows_source_copies_it_and_names_a_failing_node`
+(CopyText command and error line), `app::tests::compile_to_vex_button_opens_the_read_only_panel_and_copy_copies_the_source`
+(toolbar button in the full workspace), and `uishot`'s
+`every_pane_draws_at_two_sizes` includes `vop-vex`. Shots:
+`docs/shots/vop-vex/vop-vex-{dark,light}-{1440x900,1280x800}.png` and
+`vop-vex-browser-{dark,light}-{1440x900,1280x800}.png`; in the browser
+`?pane=vop` opens the scene with the panel closed and `?pane=vop-vex` with it
+open.

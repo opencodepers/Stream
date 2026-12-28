@@ -736,6 +736,12 @@ pub struct App {
     vop_link: Option<(u32, usize)>,
     /// Undo and redo history for each VOP canvas, cleared with the scene.
     vop_history: std::collections::HashMap<String, crate::panes::VopHistory>,
+    /// True when the VOP Network pane shows the compiled VEX source panel.
+    vop_vex_open: bool,
+    /// The VOP node the compiled VEX panel was opened for.
+    vop_vex_node: Option<NodeId>,
+    /// Input time of the last Copy click, for the Copied note.
+    vop_vex_copied: f64,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
     /// Draw the live CPU material overlay in documentation shots too.
@@ -1003,6 +1009,9 @@ impl App {
             vop_selected_many: Vec::new(),
             vop_link: None,
             vop_history: std::collections::HashMap::new(),
+            vop_vex_open: false,
+            vop_vex_node: None,
+            vop_vex_copied: 0.0,
             docs_shot: false,
             force_vex_overlay: false,
             about_shot: false,
@@ -4819,6 +4828,9 @@ impl App {
             vop_selected_many: &mut self.vop_selected_many,
             vop_link: &mut self.vop_link,
             vop_history: &mut self.vop_history,
+            vop_vex_open: &mut self.vop_vex_open,
+            vop_vex_node: &mut self.vop_vex_node,
+            vop_vex_copied: &mut self.vop_vex_copied,
             chop_selected: 0,
             lop_selected: 0,
             lop_prim: 0,
@@ -5067,6 +5079,7 @@ impl App {
                 | "vex-dops"
                 | "fem"
                 | "vop"
+                | "vop-vex"
                 | "vop-canvas"
                 | "vop-finish"
                 | "vcc"
@@ -5849,7 +5862,7 @@ impl App {
                 app.selected = Some(jelly);
                 Some(Pane::FemNetwork)
             }
-            "vop" => {
+            "vop" | "vop-vex" => {
                 // A Grid moves in Y by a sine of Time and takes its colour from
                 // the normal. Seven wired VOP nodes plus two Output nodes show
                 // the canvas, the properties and the result at once.
@@ -5921,6 +5934,10 @@ impl App {
                 app.selected = Some(kernel);
                 app.vop_selected = 4;
                 app.vop_selected_many = vec![4];
+                // The "vop-vex" shot opens the compiled VEX source panel for
+                // this network; the plain "vop" shot keeps it closed.
+                app.vop_vex_open = what == "vop-vex";
+                app.vop_vex_node = Some(kernel);
                 Some(Pane::VopNetwork)
             }
             "vcc" => {
@@ -7603,7 +7620,7 @@ impl App {
 
     #[allow(dead_code)]
     pub fn pane_from_shot(name: &str) -> Option<Pane> {
-        if name == "vop-canvas" || name == "vop-finish" {
+        if name == "vop-canvas" || name == "vop-finish" || name == "vop-vex" {
             return Some(Pane::VopNetwork);
         }
         if name == "vcc" {
@@ -7943,6 +7960,12 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) vop_link: &'a mut Option<(u32, usize)>,
     /// Undo and redo history for each VOP canvas.
     pub(crate) vop_history: &'a mut std::collections::HashMap<String, crate::panes::VopHistory>,
+    /// Whether the VOP Network pane shows the compiled VEX source panel.
+    pub(crate) vop_vex_open: &'a mut bool,
+    /// The VOP node the compiled VEX panel belongs to.
+    pub(crate) vop_vex_node: &'a mut Option<NodeId>,
+    /// Input time of the last Copy click, for the Copied note.
+    pub(crate) vop_vex_copied: &'a mut f64,
     /// The CHOP node the CHOP Network pane has selected.
     pub(crate) chop_selected: u32,
     /// The LOP node the LOP Network pane has selected.
@@ -8002,6 +8025,79 @@ pub(crate) struct PaneViewer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compile_to_vex_button_opens_the_read_only_panel_and_copy_copies_the_source() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let app = App::docs("vop").expect("vop docs app");
+        // The dock splitters of the full workspace have no accessible name;
+        // this test is about the VOP toolbar button and the VEX panel.
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    if ui.ctx().cumulative_pass_nr() == 0 {
+                        crate::theme::apply(ui.ctx());
+                        return;
+                    }
+                    app.shot_ui("vop", ui);
+                },
+                app,
+            );
+        harness.run();
+        assert!(!harness.state().vop_vex_open, "the panel starts closed");
+        assert!(
+            harness.query_by_label("Copy").is_none(),
+            "no compiled source is shown before the button is clicked"
+        );
+        harness.get_by_label("Compile to VEX").click();
+        harness.run();
+        assert!(
+            harness.state().vop_vex_open,
+            "the toolbar button compiles the network and opens the panel"
+        );
+        assert!(
+            harness.query_by_label("Hide VEX").is_some(),
+            "the button toggles to Hide VEX"
+        );
+        assert!(
+            harness.query_by_label("VEX SOURCE").is_some(),
+            "the read-only source panel is shown"
+        );
+        let id = harness
+            .state()
+            .network_node(NodeKind::VopNetwork)
+            .expect("VOP network node");
+        let node = harness
+            .state()
+            .graph
+            .node(id)
+            .expect("selected VOP node")
+            .clone();
+        let settings = crate::vop::Settings::from_values(&node.params);
+        let graph = crate::vop::graph_from_values(&node.params);
+        let source = graph
+            .compile_vex(crate::vop::Target::Geometry, &settings.bind)
+            .expect("the shot network compiles")
+            .source()
+            .to_string();
+        assert!(
+            source.contains("float v1 = @Time;"),
+            "unexpected source:\n{source}"
+        );
+        harness.get_by_label("Copy").click();
+        // One frame only: the CopyText command belongs to the frame that
+        // handles the click.
+        harness.step();
+        let copied = harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if *text == source),
+        );
+        assert!(
+            copied,
+            "Copy must put the compiled VEX source on the clipboard"
+        );
+    }
 
     #[test]
     fn vex_surface_docs_shot_draws_with_and_without_a_snippet_error() {

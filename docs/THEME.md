@@ -293,6 +293,17 @@ Every primitive in the list below has a `*Tokens` group in `Components`:
 `ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
 kit's `scope` function changes them along with the kit widgets.
 
+The compiled VEX panel (`vop_vex_panel` in `src/panes.rs`) adds no new tokens:
+its read-only source frame uses the `semantic.sunken` fill, the
+`border_subtle` hairline and the `code` role with `semantic.ink`; the Copied
+note uses `semantic.success.ink`; a compile error uses
+`semantic.danger.wash`, `semantic.danger.line` and `semantic.danger.ink`; its
+corner radius is `components.kit.control` (so radius 0 makes it square and 16
+rounds it), its inner margin is `components.toolbar.pad`, and its source frame
+is at most 14 lines of the `code` role plus two pads tall. The Copy button is
+the kit subtle button. Light and dark read the same roles; shots in
+`docs/shots/vop-vex/`.
+
 ## Typography
 
 Type lives in the same engine: Tier 1 is the bundled face list and the dense

@@ -46,7 +46,8 @@ pub fn start() -> Result<(), JsValue> {
                     // `?pane=settings` opens the Settings screen alone and
                     // `?pane=addons` opens the Add-ons pane alone, the same
                     // views as the `workbench`, `settings` and `addons` docs
-                    // shots.
+                    // shots; `?pane=vop` and `?pane=vop-vex` open the VOP
+                    // network scene with the compiled VEX panel closed or open.
                     let search = window
                         .location()
                         .search()
@@ -58,6 +59,16 @@ pub fn start() -> Result<(), JsValue> {
                         app.open_settings();
                     } else if search.contains("pane=addons") {
                         app.open_addons();
+                    } else if search.contains("pane=vop-vex") {
+                        // `?pane=vop-vex` opens the docs VOP network scene with
+                        // its compiled VEX panel shown, the same view as the
+                        // `vop-vex` docs shot, so the browser can show and copy
+                        // the VEX source of the same network.
+                        app = crate::app::App::docs("vop-vex").unwrap_or(app);
+                    } else if search.contains("pane=vop") {
+                        // `?pane=vop` opens the same scene with the panel
+                        // closed, the same view as the `vop` docs shot.
+                        app = crate::app::App::docs("vop").unwrap_or(app);
                     }
                     Ok(Box::new(app))
                 }),
