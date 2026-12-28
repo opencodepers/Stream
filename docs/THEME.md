@@ -185,6 +185,99 @@ Every primitive in the list below has a `*Tokens` group in `Components`:
 `ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
 kit's `scope` function changes them along with the kit widgets.
 
+## Typography
+
+Type lives in the same engine: Tier 1 is the bundled face list and the dense
+and comfortable role tables (`TYPE_DENSE`, `TYPE_COMFORTABLE` in
+`src/tokens.rs`); Tier 2 is the twelve roles; `src/type_scale.rs` maps families
+to font files, installs them once per egui context and provides elision and
+baseline snapping. Widgets ask `theme::` or `type_scale::font(Role)` for a
+font; they never name a size or a family by hand.
+
+### Bundled faces (all SIL OFL, `assets/fonts/`)
+
+| Face | Files | Used for |
+| --- | --- | --- |
+| Source Sans 3 | `SourceSans3-Regular.ttf`, `-Medium.ttf`, `-Semibold.ttf` (OFL in `SourceSans3-OFL.md`) | UI, controls, copy, section labels |
+| Inter 4.1 Tabular | `Inter-Tabular-Regular.ttf`, `-Medium.ttf`, `-SemiBold.ttf` (OFL in `Inter-OFL.txt`) | numbers, micro-UI, data tables |
+| JetBrains Mono | `JetBrainsMono-Regular.ttf` (OFL in `JetBrainsMono-OFL.txt`) | code, paths, expressions |
+| Pretendard | `assets/Pretendard-*.otf` | 3D Text SOP geometry (unchanged) |
+
+egui shapes text without OpenType feature selection, so Inter's `tnum`
+feature cannot be switched on at draw time. `tools/tabular-inter.py` takes
+the upstream Inter 4.1 static faces and remaps U+0030..U+0039 in every cmap
+subtable to the font's own `tnum` glyphs (`zero.tf` … `nine.tf`), so every
+digit has one advance in the bundled faces. `tools/subset-fonts.py` keeps the
+glyphs the editor uses (printable ASCII, Latin-1 and every non-ASCII character
+in sources, demos and tests) so the wasm bundle stays small.
+
+The installed families are `stream-sans` (Proportional), `ocp-medium`
+(Source Sans 3 Medium), `ocp-semibold` (Source Sans 3 Semibold), `inter`,
+`inter-medium`, `inter-semibold`, `stream-mono` (also Monospace). The kit's
+own `font(TextRole)` calls `ocp-medium`, `ocp-semibold`, Proportional and
+Monospace, so kit widgets draw Source Sans 3 as well. egui's `TextStyle`
+table is re-pointed to the roles: Body and Button to the label/body roles,
+Small to caption, Heading to title, Monospace to code.
+
+### The twelve roles
+
+Sizes are points; comfortable grows sizes by 0.5–2 px and line heights by
+1–2 px, families and weights never change with density.
+
+| Role | Dense size / line | Comfortable size / line | Face | Use |
+| --- | --- | --- | --- | --- |
+| `Display` | 20 / 26 | 22 / 28 | Source Sans 3 Semibold | Empty-state and specimen titles |
+| `Title` | 15 / 20 | 16 / 22 | Source Sans 3 Semibold | Window, dialog, drawer, panel titles |
+| `Heading` | 13 / 18 | 14 / 20 | Source Sans 3 Semibold | Section and card headings |
+| `Section` | 11 / 15, +0.2 tracking | 12 / 16 | Source Sans 3 Semibold | Compact section labels, pane labels |
+| `Overline` | 10.5 / 14, +0.6, upper case | 11 / 15 | Inter Medium | Group overlines, column groups |
+| `Label` | 12.5 / 16 | 13 / 18 | Source Sans 3 Medium | Field labels, buttons, tabs, menu rows |
+| `Body` | 12.5 / 18 | 13 / 19 | Source Sans 3 Regular | Paragraphs, help copy, values |
+| `Caption` | 11.5 / 15 | 12 / 16 | Source Sans 3 Regular | Metadata, captions, tooltips |
+| `Micro` | 10.5 / 13, +0.1 | 11 / 14 | Inter Medium | Badges, pills, shortcut keys, counts |
+| `Data` | 12.5 / 16 | 13 / 18 | Inter Regular | Table cells, numbers, readouts (tabular) |
+| `Data strong` | 12.5 / 16 | 13 / 18 | Inter SemiBold | Totals, emphasised numbers (tabular) |
+| `Code` | 11.5 / 16 | 12 / 18 | JetBrains Mono | Code, paths, expressions, keys |
+
+All line heights are whole pixels and all sizes sit on a 0.5 px step, so
+line boxes stack on whole pixels at 1x and 2x. The font tweak hints
+vertically only (smooth vertical hinting, light, symmetric, preserve linear
+metrics), which keeps baselines and x-heights crisp without distorting glyph
+shapes. `type_scale::baseline_y(top, role, pp)`, `snap_baseline` and the
+`line_height(role)` helper give custom-drawn text a whole-device-pixel
+baseline inside the role's line box; the workbench and list rows use them.
+
+### Numbers and data
+
+`Role::Data`, `Role::DataStrong`, `Role::Micro` and `Role::Overline` use the
+Inter Tabular faces. A digit in any of these roles advances the same width as
+"1111". Negative numbers, frame counters, chunk indices, spreadsheet cells,
+primitive tables and attribute values use `theme::data()` or
+`theme::data_strong()`. Code, paths, HScript/expressions and port labels use
+`theme::mono(..)` / `theme::code()`.
+
+### Truncation rules
+
+Labels never wrap inside a control or a table cell, and never clip a glyph
+mid-way:
+
+- `type_scale::elide(ctx, text, font, max_width)` measures with the active
+  role font and fits the longest char-boundary prefix that leaves room for a
+  trailing `…`. It drops spaces before the ellipsis, returns the text
+  unchanged when it already fits, and returns `…` when nothing else fits.
+- `elide_end(text, max_chars)` is the fixed-slot character rule; used where a
+  font is not available (menus, status strings, browser titles).
+- `middle_elide(text, max_chars)` keeps the start and the leaf of paths and
+  ids around a middle `…` (the node finder and dock breadcrumbs).
+- Full text stays available through the tooltip/hover value that every
+  primitive attaches with its elided label.
+
+`docs/THEME.md` and `src/type_scale.rs` tests cover the role scale and
+ordering, families/weights/tracking, comfortable growth, baseline snapping at
+1x and 2x, elision width and character rules, equal digit advances in the
+bundled Inter faces (via `ttf-parser` on `hmtx`) and equal egui layout widths
+for `1111`, `0000`, `8888` in every Inter role plus fixed advance in mono.
+
 ## Contrast and accessibility rules
 
 The rule set, proved by `tokens::tests::contrast_pairs_meet_wcag_aa_in_both_themes`:

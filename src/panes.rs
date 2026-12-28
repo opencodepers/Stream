@@ -720,7 +720,7 @@ impl PaneViewer<'_> {
                                             [38.0, 20.0],
                                             egui::Label::new(
                                                 RichText::new(format!("#{}", job.id))
-                                                    .font(theme::mono(11.5))
+                                                    .font(theme::data())
                                                     .color(theme::text_primary()),
                                             ),
                                         );
@@ -904,7 +904,7 @@ impl PaneViewer<'_> {
                                                 [52.0, 18.0],
                                                 egui::Label::new(
                                                     RichText::new(format!("#{}", chunk.index))
-                                                        .font(theme::mono(11.0))
+                                                        .font(theme::data())
                                                         .color(theme::text_secondary()),
                                                 ),
                                             );
@@ -1372,7 +1372,7 @@ impl PaneViewer<'_> {
                         "frame {}",
                         crate::hscript::format_number(frame as f64)
                     ))
-                    .font(theme::mono(11.5))
+                    .font(theme::data())
                     .color(theme::text_muted()),
                 );
             });
@@ -6336,7 +6336,7 @@ fn vop_canvas(
             min + Vec2::new(7.0 * zoom.max(0.6), 4.0 * zoom),
             Align2::LEFT_TOP,
             name,
-            egui::FontId::proportional(font_size),
+            theme::medium(font_size),
             if errored {
                 theme::down()
             } else {
@@ -6362,7 +6362,7 @@ fn vop_canvas(
             min + Vec2::new(7.0 * zoom.max(0.6), 19.0 * zoom),
             Align2::LEFT_TOP,
             subtitle,
-            egui::FontId::proportional((8.5 * zoom).clamp(6.0, 9.0)),
+            theme::medium((8.5 * zoom).clamp(6.0, 9.0)),
             theme::text_muted(),
         );
         if kind_name == "Texture"
@@ -6478,7 +6478,7 @@ fn vop_canvas(
                 port + Vec2::new(7.0 * zoom.max(0.6), 0.0),
                 Align2::LEFT_CENTER,
                 label,
-                egui::FontId::proportional((8.0 * zoom).clamp(6.0, 9.0)),
+                theme::medium((8.0 * zoom).clamp(6.0, 9.0)),
                 theme::text_muted(),
             );
         }
@@ -11540,7 +11540,7 @@ fn spreadsheet_header(ui: &mut egui::Ui, title: &str) {
 fn spreadsheet_value(ui: &mut egui::Ui, value: &str) {
     ui.label(
         RichText::new(value)
-            .font(theme::mono(theme::FONT_MONO))
+            .font(theme::data())
             .color(theme::text_muted()),
     );
 }
@@ -11818,7 +11818,7 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 for value in [format!("{index}"), kind, format!("{count}")] {
                                     ui.label(
                                         RichText::new(value)
-                                            .font(theme::mono(theme::FONT_MONO))
+                                            .font(theme::data())
                                             .color(theme::text_muted()),
                                     );
                                 }
@@ -11967,7 +11967,7 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
                     );
                     ui.label(
                         RichText::new(value)
-                            .font(theme::mono(theme::FONT_MONO))
+                            .font(theme::data())
                             .color(theme::text_primary()),
                     );
                 });

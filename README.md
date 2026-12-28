@@ -185,13 +185,15 @@ Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepe
 
 Light and dark are the same tokens resolved for two modes; spacing, radii and control behaviour never change with the mode. `src/theme.rs` installs the kit palette from Stream's roles and maps Stream's dense step to the kit's 22 px Compact scale. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
 
-A contrast test checks every text, status, spectrum and component pair against WCAG AA in both themes. A guard test fails if any widget module hard-codes a colour. The tables, rules and integration notes are in [docs/THEME.md](docs/THEME.md).
+Typography is tokenised too: twelve roles (Display to Code) on bundled Source Sans 3 for UI and controls, Inter 4.1 remapped to tabular digits for numbers, micro-UI and data tables, and JetBrains Mono for code and paths, with explicit whole-pixel line heights, measured ellipsis truncation and pixel-snapped baselines.
+
+A contrast test checks every text, status, spectrum and component pair against WCAG AA in both themes. A guard test fails if any widget module hard-codes a colour. A type test checks the scale, baselines, truncation and equal digit advances. The tables, rules and integration notes are in [docs/THEME.md](docs/THEME.md).
 
 ![Stream workspace in the dark theme](docs/shots/visual-system/tokens-main-dark-1440x900.png)
 
 ![Stream workspace in the light theme](docs/shots/visual-system/tokens-main-light-1440x900.png)
 
-Not yet in this commit: the shared typography roles, the expanded primitive library and its wiring through every panel, and the component workbench. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+Not yet in this commit: the expanded primitive library and its wiring through every panel, and the component workbench. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it cannot do yet
 

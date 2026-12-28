@@ -4,9 +4,10 @@
 The browser build embeds every font with `include_bytes!`, so full CJK/Latin
 font files added megabytes to the wasm. This script keeps printable ASCII and
 Latin-1, plus every non-ASCII character found in the source strings, demo
-scenes and tests. Run it from the repo root with the full upstream font files
-in place (Inter and JetBrains Mono from their OFL releases, Pretendard from
-its OFL release) and Python `fonttools` installed:
+scenes and tests. Run it from the repo root with the full upstream font files in place
+(Source Sans 3 from its OFL release, Inter-Tabular made by
+`tools/tabular-inter.py` from Inter 4.1, JetBrains Mono from its OFL
+release) and Python `fonttools` installed:
 
     python3 tools/subset-fonts.py
 """
@@ -16,12 +17,13 @@ import subprocess
 import sys
 
 FONTS = [
-    "assets/fonts/Inter-Regular.ttf",
-    "assets/fonts/Inter-Medium.ttf",
-    "assets/fonts/Inter-SemiBold.ttf",
-    "assets/fonts/Inter-Bold.ttf",
+    "assets/fonts/SourceSans3-Regular.ttf",
+    "assets/fonts/SourceSans3-Medium.ttf",
+    "assets/fonts/SourceSans3-Semibold.ttf",
+    "assets/fonts/Inter-Tabular-Regular.ttf",
+    "assets/fonts/Inter-Tabular-Medium.ttf",
+    "assets/fonts/Inter-Tabular-SemiBold.ttf",
     "assets/fonts/JetBrainsMono-Regular.ttf",
-    "assets/fonts/JetBrainsMono-Medium.ttf",
     "assets/Pretendard-Regular.otf",
     "assets/Pretendard-Medium.otf",
     "assets/Pretendard-SemiBold.otf",

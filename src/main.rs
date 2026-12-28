@@ -95,6 +95,7 @@ mod texture;
 mod theme;
 mod tokens;
 mod top;
+mod type_scale;
 mod uishot;
 mod vex;
 mod viewport;

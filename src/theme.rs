@@ -9,14 +9,15 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{Color32, CornerRadius, FontId, Margin, Rect, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Rect, Stroke, TextStyle, Vec2};
 use opencodepers_ui::{
     Density as KitDensity, MenuItem, Mode as KitMode, NumberInput, Palette, STREAM, Slider, Theme,
     tokens::mix as kit_mix,
 };
 
-use crate::tokens;
+use crate::tokens::{self, TypeFamily, TypeRole};
 pub use crate::tokens::{Density, Mode};
+use crate::type_scale;
 pub use egui::epaint::Shadow;
 
 // ---- theme switch -----------------------------------------------------------
@@ -283,82 +284,114 @@ pub const ROW_COMFORTABLE: f32 = tokens::COMFORTABLE.control;
 
 // ---- type scale -------------------------------------------------------------
 
-/// Dense workstation scale: seen through `theme::regular`, `medium`,
-/// `semibold` and `mono`. The full role table lives in `type_scale.rs`.
-pub const FONT_DISPLAY: f32 = 24.0;
-pub const FONT_TITLE: f32 = 12.0;
-pub const FONT_HEADING: f32 = 12.0;
-pub const FONT_BODY: f32 = 12.0;
-pub const FONT_SMALL: f32 = 11.0;
-pub const FONT_CAPTION: f32 = 11.0;
-pub const FONT_MONO: f32 = 11.0;
+/// Dense type sizes, for callers that build a scaled size by hand. Role
+/// fonts come from `type_scale.rs` and follow the active density.
+pub const FONT_DISPLAY: f32 = tokens::TYPE_DENSE.display.size;
+pub const FONT_TITLE: f32 = tokens::TYPE_DENSE.title.size;
+pub const FONT_HEADING: f32 = tokens::TYPE_DENSE.heading.size;
+pub const FONT_BODY: f32 = tokens::TYPE_DENSE.body.size;
+pub const FONT_SMALL: f32 = tokens::TYPE_DENSE.caption.size;
+pub const FONT_CAPTION: f32 = tokens::TYPE_DENSE.section.size;
+pub const FONT_MONO: f32 = tokens::TYPE_DENSE.code.size;
 
+fn family(family: TypeFamily) -> FontFamily {
+    FontFamily::Name(type_scale::family_name(family).into())
+}
+
+/// Source Sans 3 Regular at a caller-chosen size (scaled scene text, icons).
 pub fn regular(size: f32) -> FontId {
-    opencodepers_ui::fonts::regular(size)
+    FontId::new(size, family(TypeFamily::Sans))
 }
 
+/// Source Sans 3 Medium at a caller-chosen size.
 pub fn medium(size: f32) -> FontId {
-    opencodepers_ui::fonts::medium(size)
+    FontId::new(size, family(TypeFamily::SansMedium))
 }
 
+/// Source Sans 3 Semibold at a caller-chosen size.
 pub fn semibold(size: f32) -> FontId {
-    opencodepers_ui::fonts::semibold(size)
+    FontId::new(size, family(TypeFamily::SansSemibold))
 }
 
-/// The kit bundles regular and semibold faces; bold maps to semibold.
+/// Stream bundles Regular, Medium and Semibold Source Sans 3 faces; bold maps
+/// to Semibold.
 pub fn bold(size: f32) -> FontId {
-    opencodepers_ui::fonts::semibold(size)
+    semibold(size)
 }
 
-/// Numeric readout face (tabular figures).
+/// Code and path face: JetBrains Mono at a caller-chosen size. For numbers
+/// use `data()`; for prose use `regular()`.
 pub fn mono(size: f32) -> FontId {
-    opencodepers_ui::fonts::mono(size)
+    FontId::new(size, family(TypeFamily::Mono))
+}
+
+/// Role font from the type scale at the active density.
+fn role(role: TypeRole) -> FontId {
+    type_scale::font(role)
 }
 
 pub fn display() -> FontId {
-    semibold(FONT_DISPLAY)
+    role(TypeRole::Display)
 }
 
+/// Window, dialog and specimen titles: Source Sans 3 Semibold, title role.
 pub fn headline_small() -> FontId {
-    semibold(FONT_HEADING)
+    role(TypeRole::Title)
 }
 
 pub fn title_medium() -> FontId {
-    semibold(FONT_HEADING)
+    role(TypeRole::Title)
 }
 
+/// Section and card headings: Source Sans 3 Semibold, heading role.
 pub fn title_small() -> FontId {
-    medium(FONT_BODY)
+    role(TypeRole::Heading)
 }
 
 pub fn body_medium() -> FontId {
-    regular(FONT_BODY)
+    role(TypeRole::Body)
 }
 
 pub fn body_small() -> FontId {
-    regular(FONT_SMALL)
+    role(TypeRole::Caption)
 }
 
 pub fn label_large() -> FontId {
-    medium(FONT_SMALL)
+    role(TypeRole::Label)
 }
 
 pub fn label_medium() -> FontId {
-    medium(FONT_CAPTION)
+    role(TypeRole::Label)
 }
 
-/// Section headers: 11 px semibold with letter spacing.
+/// Compact section labels: Source Sans 3 Semibold, section role.
 pub fn label_small() -> FontId {
-    semibold(FONT_CAPTION)
+    role(TypeRole::Section)
 }
 
-/// Small secondary readout used in chrome, not body copy.
+/// Small micro-UI readouts (counts, keys, badges): Inter Medium, tabular.
 pub fn micro() -> FontId {
-    medium(FONT_CAPTION)
+    role(TypeRole::Micro)
 }
 
+/// Numbers, table cells and data values: Inter Regular with tabular digits.
+pub fn data() -> FontId {
+    role(TypeRole::Data)
+}
+
+/// Emphasised numbers and totals: Inter SemiBold with tabular digits.
+pub fn data_strong() -> FontId {
+    role(TypeRole::DataStrong)
+}
+
+/// Code, paths and expressions: JetBrains Mono.
+pub fn code() -> FontId {
+    role(TypeRole::Code)
+}
+
+/// Alias for the numeric data face kept for existing call sites.
 pub fn readout() -> FontId {
-    mono(FONT_MONO)
+    data()
 }
 
 // ---- helpers ----------------------------------------------------------------
@@ -381,9 +414,28 @@ pub fn elevation3() -> Shadow {
 pub fn apply(ctx: &egui::Context) {
     let theme = kit_theme();
     opencodepers_ui::install(ctx, &theme);
+    // The kit installs its own faces once; install Stream's bundled Source
+    // Sans 3, tabular Inter and JetBrains Mono after it so they take over.
+    type_scale::install(ctx);
     let semantic = theme.palette;
     let elevated = tokens().semantic;
+    // Raw egui text (labels, tooltips, popups, plots) follows the role scale.
     ctx.all_styles_mut(|style| {
+        style
+            .text_styles
+            .insert(TextStyle::Body, role(TypeRole::Body));
+        style
+            .text_styles
+            .insert(TextStyle::Button, role(TypeRole::Label));
+        style
+            .text_styles
+            .insert(TextStyle::Small, role(TypeRole::Caption));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, role(TypeRole::Title));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, role(TypeRole::Code));
         style.spacing.combo_width = 130.0;
         style.spacing.slider_width = 120.0;
         style.spacing.indent = 12.0;
@@ -483,7 +535,8 @@ pub fn number_field_sized(ui: &mut egui::Ui, value: &mut f32, speed: f32, width:
     }
 }
 
-/// Section header: 11 px semibold, upper case, with letter spacing.
+/// Section header: Inter Medium, upper case, with letter spacing (the
+/// `overline` role).
 pub fn overline(ui: &mut egui::Ui, text: &str) {
     ui.add_space(tokens::space::S1);
     let color = ui
@@ -492,12 +545,7 @@ pub fn overline(ui: &mut egui::Ui, text: &str) {
             t.semantic.ink_muted
         })
         .inner;
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .font(label_small())
-            .extra_letter_spacing(0.6)
-            .color(color),
-    );
+    ui.label(crate::type_scale::rich(TypeRole::Overline, text).color(color));
 }
 
 pub fn divider(ui: &mut egui::Ui) {

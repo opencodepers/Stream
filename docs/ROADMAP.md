@@ -65,7 +65,7 @@ concrete build order is at the end of [PARITY.md](PARITY.md).
 The owner's visual-system batch runs before more feature code:
 
 - [x] **Three-tier tokens:** Tier 1 core scales, Tier 2 semantic roles with WCAG AA pairs in light and dark, Tier 3 component tokens per primitive, contrast tests in both themes and a guard test that no widget module hard-codes a colour (`src/tokens.rs`, `docs/THEME.md`).
-- [ ] **Typography:** about ten type roles on bundled Source Sans 3, Inter with tabular digits for numbers and data, JetBrains Mono for code and paths, explicit line heights, truncation rules and snapped baselines, with tests.
+- [x] **Typography:** twelve roles on bundled Source Sans 3, Inter 4.1 with tabular digits for numbers, micro-UI and data, JetBrains Mono for code and paths, explicit whole-pixel line heights, measured and character truncation rules, pixel-snapped baselines, tests (`src/type_scale.rs`, `tools/tabular-inter.py`, `docs/THEME.md`).
 - [ ] **Primitives wired through real panels:** Spectrum-grade inputs, selects, comboboxes, checkboxes, radios, switches, sliders with value boxes, steppers, colour and gradient, segmented controls, tabs, tables, property grids, split panes, drawers, flying panels, badges, pills, tooltips, toasts and dialogs; replace the raw egui controls in Stream's panels, using the shared kit where it fits.
 - [ ] **Workbench, audit and docs:** specimen view covering every primitive and state in light/dark and dense/comfortable, `docs/AUDIT.md` with every defect found and fixed in tokens or primitives, `docs/DESIGN_SYSTEM.md`, README section and shots.
 

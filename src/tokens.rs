@@ -430,6 +430,186 @@ impl Density {
 }
 
 // ---------------------------------------------------------------------------
+// Tier 1: typography scales
+// ---------------------------------------------------------------------------
+
+/// Font families bundled with Stream. UI and controls use Source Sans 3;
+/// numbers, micro-UI and data tables use Inter with tabular digits; code,
+/// paths and expressions use JetBrains Mono.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeFamily {
+    Sans,
+    SansMedium,
+    SansSemibold,
+    Inter,
+    InterMedium,
+    InterSemibold,
+    Mono,
+}
+
+/// A typography role name, used to look a role up in a `TypeScale`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TypeRole {
+    Display,
+    Title,
+    Heading,
+    Section,
+    Overline,
+    Label,
+    Body,
+    Caption,
+    Micro,
+    Data,
+    DataStrong,
+    Code,
+}
+
+impl TypeRole {
+    pub const ALL: [TypeRole; 12] = [
+        TypeRole::Display,
+        TypeRole::Title,
+        TypeRole::Heading,
+        TypeRole::Section,
+        TypeRole::Overline,
+        TypeRole::Label,
+        TypeRole::Body,
+        TypeRole::Caption,
+        TypeRole::Micro,
+        TypeRole::Data,
+        TypeRole::DataStrong,
+        TypeRole::Code,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TypeRole::Display => "display",
+            TypeRole::Title => "title",
+            TypeRole::Heading => "heading",
+            TypeRole::Section => "section",
+            TypeRole::Overline => "overline",
+            TypeRole::Label => "label",
+            TypeRole::Body => "body",
+            TypeRole::Caption => "caption",
+            TypeRole::Micro => "micro",
+            TypeRole::Data => "data",
+            TypeRole::DataStrong => "data strong",
+            TypeRole::Code => "code",
+        }
+    }
+}
+
+/// One resolved type role: size, explicit line height, tracking and family.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeRoleTokens {
+    /// Em size in points. Always on a half-pixel step (multiple of 0.5).
+    pub size: f32,
+    /// Explicit line height in points; always a whole pixel.
+    pub line_height: f32,
+    /// Extra letter spacing in points (overlines, micro-UI, section labels).
+    pub tracking: f32,
+    pub family: TypeFamily,
+    pub uppercase: bool,
+}
+
+/// Tier 2 typography roles: twelve roles cover every surface. Sizes grow by
+/// half a point from the dense to the comfortable step; line heights grow by
+/// one to two whole pixels; families and weights never change with density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeScale {
+    pub display: TypeRoleTokens,
+    pub title: TypeRoleTokens,
+    pub heading: TypeRoleTokens,
+    pub section: TypeRoleTokens,
+    pub overline: TypeRoleTokens,
+    pub label: TypeRoleTokens,
+    pub body: TypeRoleTokens,
+    pub caption: TypeRoleTokens,
+    pub micro: TypeRoleTokens,
+    pub data: TypeRoleTokens,
+    pub data_strong: TypeRoleTokens,
+    pub code: TypeRoleTokens,
+}
+
+impl TypeScale {
+    pub fn role(&self, role: TypeRole) -> TypeRoleTokens {
+        match role {
+            TypeRole::Display => self.display,
+            TypeRole::Title => self.title,
+            TypeRole::Heading => self.heading,
+            TypeRole::Section => self.section,
+            TypeRole::Overline => self.overline,
+            TypeRole::Label => self.label,
+            TypeRole::Body => self.body,
+            TypeRole::Caption => self.caption,
+            TypeRole::Micro => self.micro,
+            TypeRole::Data => self.data,
+            TypeRole::DataStrong => self.data_strong,
+            TypeRole::Code => self.code,
+        }
+    }
+
+    pub fn all(&self) -> [(TypeRole, TypeRoleTokens); 12] {
+        TypeRole::ALL.map(|role| (role, self.role(role)))
+    }
+}
+
+const fn role(
+    size: f32,
+    line_height: f32,
+    tracking: f32,
+    family: TypeFamily,
+    uppercase: bool,
+) -> TypeRoleTokens {
+    TypeRoleTokens {
+        size,
+        line_height,
+        tracking,
+        family,
+        uppercase,
+    }
+}
+
+/// Dense type scale: 12.5 px body on 18 px, Inter data on 16 px, mono 11.5.
+pub const TYPE_DENSE: TypeScale = TypeScale {
+    display: role(20.0, 26.0, 0.0, TypeFamily::SansSemibold, false),
+    title: role(15.0, 20.0, 0.0, TypeFamily::SansSemibold, false),
+    heading: role(13.0, 18.0, 0.0, TypeFamily::SansSemibold, false),
+    section: role(11.0, 15.0, 0.2, TypeFamily::SansSemibold, false),
+    overline: role(10.5, 14.0, 0.6, TypeFamily::InterMedium, true),
+    label: role(12.5, 16.0, 0.0, TypeFamily::SansMedium, false),
+    body: role(12.5, 18.0, 0.0, TypeFamily::Sans, false),
+    caption: role(11.5, 15.0, 0.0, TypeFamily::Sans, false),
+    micro: role(10.5, 13.0, 0.1, TypeFamily::InterMedium, false),
+    data: role(12.5, 16.0, 0.0, TypeFamily::Inter, false),
+    data_strong: role(12.5, 16.0, 0.0, TypeFamily::InterSemibold, false),
+    code: role(11.5, 16.0, 0.0, TypeFamily::Mono, false),
+};
+
+/// Comfortable type scale: 13 px body on 19 px, Inter data on 18 px, mono 12.
+pub const TYPE_COMFORTABLE: TypeScale = TypeScale {
+    display: role(22.0, 28.0, 0.0, TypeFamily::SansSemibold, false),
+    title: role(16.0, 22.0, 0.0, TypeFamily::SansSemibold, false),
+    heading: role(14.0, 20.0, 0.0, TypeFamily::SansSemibold, false),
+    section: role(12.0, 16.0, 0.2, TypeFamily::SansSemibold, false),
+    overline: role(11.0, 15.0, 0.6, TypeFamily::InterMedium, true),
+    label: role(13.0, 18.0, 0.0, TypeFamily::SansMedium, false),
+    body: role(13.0, 19.0, 0.0, TypeFamily::Sans, false),
+    caption: role(12.0, 16.0, 0.0, TypeFamily::Sans, false),
+    micro: role(11.0, 14.0, 0.1, TypeFamily::InterMedium, false),
+    data: role(13.0, 18.0, 0.0, TypeFamily::Inter, false),
+    data_strong: role(13.0, 18.0, 0.0, TypeFamily::InterSemibold, false),
+    code: role(12.0, 18.0, 0.0, TypeFamily::Mono, false),
+};
+
+/// Tier 2 typography for a density step.
+pub fn type_scale(density: Density) -> TypeScale {
+    match density {
+        Density::Dense => TYPE_DENSE,
+        Density::Comfortable => TYPE_COMFORTABLE,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tier 2: semantic roles
 // ---------------------------------------------------------------------------
 
@@ -1435,6 +1615,7 @@ pub fn components(sem: &Semantic) -> Components {
 pub struct Tokens {
     pub semantic: Semantic,
     pub components: Components,
+    pub type_scale: TypeScale,
 }
 
 /// Resolve all three tiers for `mode` and `density`.
@@ -1444,6 +1625,7 @@ pub fn tokens(mode: Mode, density: Density) -> Tokens {
     Tokens {
         semantic,
         components,
+        type_scale: type_scale(density),
     }
 }
 

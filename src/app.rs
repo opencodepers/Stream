@@ -4277,7 +4277,7 @@ fn number_field(
             .max_rect(rect.shrink2(Vec2::new(6.0, 1.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    inner.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
+    inner.style_mut().override_font_id = Some(theme::data());
     inner.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
     inner.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;

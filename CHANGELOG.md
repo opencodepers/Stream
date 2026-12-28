@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Typography roles on bundled Source Sans 3, tabular Inter and JetBrains Mono
+
+- **Type tokens and roles:** `src/tokens.rs` adds the Tier 1 typography scales (`TYPE_DENSE`, `TYPE_COMFORTABLE`) and twelve Tier 2 roles: Display, Title, Heading, Section, Overline, Label, Body, Caption, Micro, Data, Data strong and Code. Every role has an explicit whole-pixel line height; sizes sit on a 0.5 px step and grow by 0.5–2 px from dense to comfortable. `src/type_scale.rs` resolves roles to fonts and holds the truncation and baseline helpers.
+- **Bundled fonts:** Stream now ships Source Sans 3 Regular/Medium/Semibold for UI and controls, Inter 4.1 remapped to tabular digits (`Inter-Tabular-*`, made by the new `tools/tabular-inter.py` from the font's own `tnum` glyphs so egui's shaper gets equal-width digits) for numbers, micro-UI and data tables, and JetBrains Mono for code and paths. `theme::apply` installs these after the kit, re-points the kit's `ocp-medium`/`ocp-semibold` families and egui's text styles at the roles, and hints vertically only. `tools/subset-fonts.py` keeps the bundled faces small (about 38–41 KB each).
+- **Numeric and code faces in panels:** frame counters, job and chunk ids, spreadsheet cells, primitive table cells, attribute values, value-box readouts and node graph labels use the role fonts (`theme::data()`, `theme::data_strong()`, `theme::medium`); code, paths and expressions stay on JetBrains Mono. `theme::overline` now uses the Inter uppercase Overline role.
+- **Tests and docs:** `type_scale::tests` covers the role scale and hierarchy, family/weight/tracking assignment, comfortable growth, baseline snapping at 1x, 1.25x and 2x, measured elision plus character rules, equal digit advances in the three bundled Inter faces with `ttf-parser`, and equal egui layout widths for digits in every Inter role and for mono. `docs/THEME.md` gains a Typography section; README and `docs/ROADMAP.md` are updated.
+
 ### Three-tier visual tokens with Full Spectrum light and dark themes
 
 - **Token engine:** new `src/tokens.rs` defines Tier 1 core scales (one 18-step neutral ramp for both modes, status ramps, the eight-hue Full Spectrum ramp, 2/4 px spacing, radii, z-layers, motion durations and curves, dense and comfortable density scales), Tier 2 semantic roles resolved per mode (surfaces, ink, borders, focus ring, accent, status, spectrum, elevation, scrim) and Tier 3 component tokens for every primitive in the owner's list (button, input, select, checkbox, radio, switch, slider, stepper, segmented, tabs, table, property grid, split pane, drawer, flyout, badge, pill, tooltip, toast, dialog, colour, gradient, progress).

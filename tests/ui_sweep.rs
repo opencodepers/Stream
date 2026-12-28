@@ -172,6 +172,8 @@ mod theme;
 mod tokens;
 #[path = "../src/top.rs"]
 mod top;
+#[path = "../src/type_scale.rs"]
+mod type_scale;
 #[path = "../src/uishot.rs"]
 mod uishot;
 #[path = "../src/vex/mod.rs"]

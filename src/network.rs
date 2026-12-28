@@ -3,9 +3,7 @@
 
 use std::collections::HashMap;
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::graph::{Graph, NetworkBox, NetworkNote, Node, NodeId};
 use crate::nodes::{Category, NodeKind};
@@ -997,7 +995,7 @@ impl NetworkEditor {
                     center,
                     Align2::CENTER_CENTER,
                     "!",
-                    FontId::proportional(12.0 * zoom.clamp(0.62, 1.5)),
+                    theme::semibold(12.0 * zoom.clamp(0.62, 1.5)),
                     theme::down(),
                 );
             }
