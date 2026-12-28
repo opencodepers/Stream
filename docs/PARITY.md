@@ -630,3 +630,87 @@ The five largest gaps in plain terms:
    MaterialX export, but there is no MaterialX import, no IOR glass, no
    subsurface, no layers and no Karma-class renderer; output is still PNG
    only.
+
+## Cross-surface workflow and production-pipeline parity
+
+The node/network inventory above remains the detailed feature ledger. This section defines parity across desktop, browser, CLI, Python/HOM subset, MCP and interchange formats. A node with a Houdini-like name is not workflow parity.
+
+### Status and evidence rules
+- **Done:** exact scope is implemented and has reproducible repository evidence.
+- **Partial:** subset exists; list missing semantics, limits or contexts.
+- **Missing:** no usable equivalent in declared scope.
+- **Unverified:** docs/tests do not establish claim.
+- **Different by design:** Stream uses another architecture; explain user-visible consequence.
+
+Matching names, successful compile or panel screenshot are insufficient evidence.
+
+### Surface contract
+
+| Surface | Responsibility | Required evidence |
+|---|---|---|
+| Native desktop | Graph authoring, viewport, playbar, parameter editing, network navigation, simulation, projects | Real interaction, state/undo, cooking, persistence and screenshots |
+| Browser/WASM | Browser graph editor and supported viewport/panels | Real browser automation, console checks, file picker/download, responsive checks |
+| CLI | Headless scene creation/edit/cook/render/import/export, automation and batch | Same core semantics, deterministic output, machine-readable errors |
+| Python/HOM subset | Scene construction/inspection, expressions, Python SOP, custom panels | API contract tests, script lifecycle and explicit unsupported HOM/Qt APIs |
+| MCP | Agent operations | Tool schema/default/result/error parity with shared command/core |
+| Interchange | BGEO, OBJ and documented geometry/material/scene formats | Exact attributes, units, axes, compression and independent-reader validation |
+| Renderer | Viewport and render outputs | Separate preview, headless render, passes, colour management and formats |
+
+### End-to-end workflows
+
+| Workflow | Required lifecycle | Evidence |
+|---|---|---|
+| SOP modeling | Create geometry → wire nodes → edit → cook → inspect attributes → save/reopen → export | Node/evaluation tests, round trip and independent geometry validation |
+| Attributes | Create/read/write → preserve class/type/name → downstream use → export | Point/vertex/primitive/detail tests and type-preserving format round trip |
+| VEX/VOP | Edit → compile/validate → execute in declared context/run-over → inspect error → save | Parser/compiler/interpreter, context binding and deterministic fixtures |
+| Simulation | Configure solver/inputs → frame range/seed → cook/cache → scrub/play → resume/invalidate → export | Determinism, cache invalidation, continuity, cancel/recovery tests |
+| Animation/CHOP | Channels/keys → curve edit → export channels to parameters → scrub/play → save | Sampling, interpolation, time/frame conversion and persistence tests |
+| Materials | Build graph → assign geometry → textures/UVs → preview → export | Shader tests, path handling, UV/material validation and external inspection |
+| USD/LOP | Stage/prim hierarchy → properties → save/export → inspect | USD schema tests and independent reader; composition/render limits explicit |
+| COP | Image graph → evaluate → inspect channels → save/export | Pixel/channel/colour-space tests |
+| TOP/PDG | Work-item graph → schedule → execute → logs/results → retry/cancel | Stable identity, failure isolation, retry/cancel and output validation |
+| Python | Run API/script → query/mutate scene → save → reopen in editor | API tests, subprocess tests, path/security tests |
+| Browser | Open → edit/cook → save/download → reload/import | Real-browser interaction and download validation |
+
+### Desktop/browser/CLI/Python/MCP matrix
+
+| Capability | Desktop | Browser | CLI | Python/HOM | MCP |
+|---|---|---|---|---|---|
+| Project lifecycle | Native workflow | Picker/download or documented storage | Explicit paths | Supported scene API | Supported tools |
+| Graph editing | Full editor | Browser-supported subset | Scriptable operations listed in CLI | HOM subset | Listed tools |
+| Parameter edit | Inspector | Browser inspector | Flags/commands | Expressions/API | Tool arguments |
+| Cook/evaluate | Interactive | Browser-safe path | Headless | Scripted where documented | Shared command |
+| Undo/redo | Editor history | Only if implemented | Not assumed | Not assumed for scripts | Not assumed |
+| Viewport | Native wgpu | Web renderer/fallback | Headless output | No Qt viewport claim | No interactive viewport claim |
+| Simulation/cache | Interactive controls | Browser-supported path | Batch/cache commands | Documented API | Shared commands |
+| File I/O | Native dialog/drag-drop | Picker/download | Explicit paths | Supported API | Bounded paths |
+| Extensibility | Plugins/panels | Browser-safe subset | Supported scripts/plugins | Python panels/API | MCP server |
+
+Detailed node/network rows elsewhere take precedence. Replace generic wording with exact node families/options/formats when adding a capability. Unexercised cells are Unverified.
+
+### Data, determinism and interchange
+
+- Node IDs, connections, parameter values, network context and metadata survive save/load; invalid connections fail clearly.
+- Dependency order, dirty propagation, cache keys, frame/time context and error propagation agree across front ends.
+- Point, vertex, primitive and detail attributes remain distinct; scalar/vector/integer/string/colour types and groups are not silently coerced/dropped.
+- Units, axes, frame rate, time units, colour space and transform order are explicit at interchange boundaries.
+- Simulation cache identity includes every result-affecting input; changed inputs invalidate stale frames.
+- Distinguish Stream scene JSON from Houdini .hip, BGEO from BGEO.SC compression, and MaterialX/USD interchange from full Houdini compatibility.
+- Enumerate implemented HOM APIs and signatures. Do not claim unsupported Qt panels, viewer states, HDK or Houdini Engine.
+- State which renderers, passes, lights, materials, volumes and output formats are production implementations versus previews/placeholders.
+
+### Reference scope and gap accounting
+
+Use official SideFX documentation and release notes, not screenshots or third-party node lists. Keep Houdini version and audit date explicit. On version change, review release notes, add newly documented capabilities before changing counts, separate new Houdini features from Stream improvements, and recalculate counts using reproducible scripts/table rows. Never claim 100% using a denominator that omits networks, workflows, APIs or production capabilities in the declared scope.
+
+### Audit checklist
+
+- [ ] All ten network contexts accounted for; distinguish a standalone SOP node from a full network context.
+- [ ] Every node row states inputs, outputs, parameters, data types, context and limits.
+- [ ] Desktop and browser behavior tested separately.
+- [ ] CLI/MCP traced to shared core; differences listed.
+- [ ] Python/HOM coverage enumerated without implying full HOM/Qt compatibility.
+- [ ] Simulation, animation, caching and work-item failure/recovery tested.
+- [ ] Import/export formats have schema, round-trip and independent-reader evidence where possible.
+- [ ] Reference version, audit date, counts and counting method reproducible.
+- [ ] Roadmap gaps link to missing rows; Done rows link to tests/proofs.
