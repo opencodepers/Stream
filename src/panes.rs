@@ -1415,9 +1415,7 @@ impl PaneViewer<'_> {
                                 crate::hscript::ConsoleLineKind::Output => {
                                     ("", theme::text_primary())
                                 }
-                                crate::hscript::ConsoleLineKind::Error => {
-                                    ("", Color32::from_rgb(236, 120, 110))
-                                }
+                                crate::hscript::ConsoleLineKind::Error => ("", theme::down()),
                                 crate::hscript::ConsoleLineKind::Info => ("", theme::text_muted()),
                             };
                             let text = format!("{prefix}{}", line.text);
@@ -1803,7 +1801,7 @@ impl PaneViewer<'_> {
                     handle.id(),
                     viewport_rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                    theme::tint(),
                 );
             }
         }
@@ -3826,7 +3824,7 @@ impl PaneViewer<'_> {
             {
                 painter.add(egui::Shape::convex_polygon(
                     vec![pa, pb, pc],
-                    Color32::from_rgba_unmultiplied(90, 130, 255, 10),
+                    theme::alpha(theme::spectrum(1).ink, 10),
                     Stroke::new(0.5, theme::accent().gamma_multiply(0.35)),
                 ));
             }
@@ -4839,7 +4837,7 @@ impl PaneViewer<'_> {
                                 ui.painter().circle_filled(
                                     swatch.center() - Vec2::new(6.0, 7.0),
                                     5.0,
-                                    Color32::from_white_alpha(35),
+                                    theme::alpha(theme::on_accent(), 35),
                                 );
                                 ui.painter().text(
                                     egui::pos2(rect.center().x, rect.bottom() - 23.0),
@@ -6318,11 +6316,7 @@ fn vop_canvas(
         painter.rect_filled(node_rect, CornerRadius::same(5), theme::bg_raised());
         if selected_here {
             let accent = theme::accent();
-            painter.rect_filled(
-                node_rect,
-                CornerRadius::same(5),
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26),
-            );
+            painter.rect_filled(node_rect, CornerRadius::same(5), theme::alpha(accent, 26));
         }
         let border = if errored {
             Stroke::new(2.0, theme::down())
@@ -6426,7 +6420,7 @@ fn vop_canvas(
                 texture_id,
                 thumb_rect,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
+                theme::tint(),
             );
         }
         if errored {
@@ -6436,8 +6430,8 @@ fn vop_canvas(
                 marker,
                 Align2::CENTER_CENTER,
                 "!",
-                egui::FontId::proportional(9.0),
-                Color32::WHITE,
+                theme::label_small(),
+                theme::on_accent(),
             );
             if let Some(message) = error {
                 let tip = ui.interact(
@@ -6450,9 +6444,9 @@ fn vop_canvas(
         }
         let port_color = match socket {
             vop::SocketKind::Float => theme::accent(),
-            vop::SocketKind::Int => Color32::from_rgb(110, 200, 220),
-            vop::SocketKind::Vector => Color32::from_rgb(230, 180, 90),
-            vop::SocketKind::Colour => Color32::from_rgb(220, 120, 180),
+            vop::SocketKind::Int => theme::spectrum(2).ink,
+            vop::SocketKind::Vector => theme::spectrum(4).ink,
+            vop::SocketKind::Colour => theme::spectrum(6).ink,
         };
         let out = output_pos!(*pos, inputs.len());
         let hovered_out = pointer.is_some_and(|p| p.distance(out) <= 8.0);
@@ -6578,8 +6572,7 @@ fn vop_canvas(
                         }
                     }
                     let accent = theme::accent();
-                    let guide_color =
-                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190);
+                    let guide_color = theme::alpha(accent, 190);
                     if let Some(x) = result.guides.x {
                         let sx = to_screen!([x, 0.0]).x;
                         painter.line_segment(
@@ -6603,7 +6596,7 @@ fn vop_canvas(
                     painter.rect_filled(
                         box_rect,
                         CornerRadius::ZERO,
-                        Color32::from_rgba_unmultiplied(110, 160, 240, 28),
+                        theme::alpha(theme::spectrum(1).ink, 28),
                     );
                     painter.rect_stroke(
                         box_rect,
@@ -8466,7 +8459,7 @@ impl PaneViewer<'_> {
                         handle.id(),
                         rect,
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
+                        theme::tint(),
                     );
                 } else if let Some(handle) = &self.mat_texture {
                     let (rect, _) =
@@ -8475,7 +8468,7 @@ impl PaneViewer<'_> {
                         handle.id(),
                         rect,
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
+                        theme::tint(),
                     );
                 }
                 // The flat status line, like the CHOP and COP VEX panes.
@@ -9606,7 +9599,7 @@ impl PaneViewer<'_> {
                             handle.id(),
                             rect,
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
+                            theme::tint(),
                         );
                         if let Some(position) = response.hover_pos().filter(|p| rect.contains(*p)) {
                             let u = (position.x - rect.min.x) / rect.width();
@@ -9776,7 +9769,7 @@ impl PaneViewer<'_> {
                                         egui::pos2(0.0, 0.0),
                                         egui::pos2(1.0, 1.0),
                                     ),
-                                    Color32::WHITE,
+                                    theme::tint(),
                                 );
                             }
                         }
@@ -12046,8 +12039,7 @@ fn truncate_middle(value: &str, max: usize) -> String {
 }
 
 fn color32(color: [f32; 3]) -> Color32 {
-    let convert = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color32::from_rgb(convert(color[0]), convert(color[1]), convert(color[2]))
+    theme::srgb(color)
 }
 
 #[cfg(test)]

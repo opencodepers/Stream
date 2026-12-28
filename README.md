@@ -181,11 +181,17 @@ A local render farm queue with jobs, frame chunks, priorities, dependencies, pau
 
 ## Theme
 
-Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepers-ui) as its design system in a dark and a light theme. The kit is a dependency at tag `v0.2.0` (`opencodepers-ui = { git = "https://github.com/opencodepers/opencodepers-ui", tag = "v0.2.0" }`), built on egui 0.38. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
+Stream uses the [OpenCodePers UI kit](https://github.com/opencodepers/opencodepers-ui) at commit `6c3377b` (v0.2.0 plus tighter density, Inter and scroll fixes) for its composable widgets, wrapped by Stream's own three-tier token engine in `src/tokens.rs`. Tier 1 holds the core scales: one neutral ramp, status ramps and the eight-hue Full Spectrum ramp, a 2/4 px spacing scale, radii, z-layers, motion curves and a dense/comfortable density scale. Tier 2 holds semantic roles: surfaces, ink, borders, focus ring, status pairs, category and data hues, elevation and density. Tier 3 holds one token group per primitive (button, input, select, checkbox, radio, switch, slider, stepper, segmented, tabs, table, property grid, split pane, drawer, flyout, badge, pill, tooltip, toast, dialog, colour, gradient, progress).
 
-`src/theme.rs` is a thin adapter over the kit. It installs the `STREAM` accent through the kit's theme setter (`opencodepers_ui::install`), then exposes Stream's palette, spacing, type helpers and widgets from it. The kit supplies the font families, the dense spacing metrics, buttons, menu items, text inputs, segmented controls, toggles, sliders and number fields. Stream keeps its own code only where the kit has no equivalent: chips, overlines, dividers, floating menu frames, transport icons, node-category colours and the status colour pairs. The rules, colour tables and porting notes are in `docs/ember/designsystem.md`, with `tokens.json` and `ember-ds.css` beside it for reference. Shots of the kit-wired editor are in `docs/shots/ds-wiring/`, and both themes at 1600, 1920 and 1440 wide are in `docs/shots/theme/`.
+Light and dark are the same tokens resolved for two modes; spacing, radii and control behaviour never change with the mode. `src/theme.rs` installs the kit palette from Stream's roles and maps Stream's dense step to the kit's 22 px Compact scale. Press `Ctrl+Shift+T`, or use Display → "Switch to light theme" / "Switch to dark theme". The app starts in the dark theme.
 
-![Stream workspace using the opencodepers-ui kit](docs/shots/ds-wiring/1440x900.png)
+A contrast test checks every text, status, spectrum and component pair against WCAG AA in both themes. A guard test fails if any widget module hard-codes a colour. The tables, rules and integration notes are in [docs/THEME.md](docs/THEME.md).
+
+![Stream workspace in the dark theme](docs/shots/visual-system/tokens-main-dark-1440x900.png)
+
+![Stream workspace in the light theme](docs/shots/visual-system/tokens-main-light-1440x900.png)
+
+Not yet in this commit: the shared typography roles, the expanded primitive library and its wiring through every panel, and the component workbench. They are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it cannot do yet
 

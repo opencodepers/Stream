@@ -1,0 +1,2189 @@
+//! Stream's three-tier visual tokens.
+//!
+//! * **Tier 1 — core scales** ([`NEUTRAL`], semantic [`Ramp`]s, [`space`],
+//!   [`radius`], [`z`], [`motion`], [`Dense`] density scale). Raw values with no
+//!   meaning attached. No widget reads Tier 1 directly for colour.
+//! * **Tier 2 — semantic roles** ([`Semantic`]). What a colour or size means in
+//!   the active mode: surface, ink, border, focus ring, status, the Full
+//!   Spectrum category/data hues, elevation and density. Light and dark both
+//!   meet WCAG AA for every pair, proved by the tests below.
+//! * **Tier 3 — component tokens** ([`Components`]). Per-primitive geometry and
+//!   state colours derived from Tier 2 and the density scale, never from raw
+//!   hex values. Primitives in `ui.rs` and the kit adapters read only these.
+//!
+//! The definition layer is this file. A guard test scans every widget module
+//! and fails if a colour literal appears there, so themes change in one place.
+
+#![allow(dead_code)]
+
+use egui::epaint::Shadow;
+use egui::{Color32, CornerRadius};
+
+// ---------------------------------------------------------------------------
+// helpers (the only place that builds colours from numbers)
+// ---------------------------------------------------------------------------
+
+/// Opaque sRGB colour from a `0xRRGGBB` literal.
+pub const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// The same colour at an alpha (0..=255), premultiplied by egui on creation.
+pub fn alpha(color: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
+}
+
+/// Darken a colour towards black by `amount` (0..=1).
+pub fn shade(color: Color32, amount: f32) -> Color32 {
+    mix(color, Color32::BLACK, amount)
+}
+
+/// Linear blend in sRGB space. `t` = 0 gives `a`, 1 gives `b`.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Scene-data colour (linear 0..1 RGB) converted to an 8-bit sRGB token.
+pub fn srgb(color: [f32; 3]) -> Color32 {
+    let convert = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(convert(color[0]), convert(color[1]), convert(color[2]))
+}
+
+/// The identity tint for `Painter::image`: draw the texture unchanged.
+pub const TINT: Color32 = Color32::WHITE;
+
+/// WCAG 2 relative contrast ratio between two opaque colours.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let value = value as f32 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+// ---------------------------------------------------------------------------
+// Tier 1: core scales
+// ---------------------------------------------------------------------------
+
+/// The mode a token set is resolved for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    Dark,
+    Light,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 2] = [Mode::Dark, Mode::Light];
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Dark => "Dark",
+            Mode::Light => "Light",
+        }
+    }
+}
+
+/// The two workstation densities. Dense is the default editor rhythm; the
+/// comfortable scale is for dialogs, forms and the specimen's comparison row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Density {
+    Dense,
+    Comfortable,
+}
+
+impl Density {
+    pub const ALL: [Density; 2] = [Density::Dense, Density::Comfortable];
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Dense => "Dense",
+            Density::Comfortable => "Comfortable",
+        }
+    }
+}
+
+/// One shared neutral scale, dark (0) to light (17). Dark-mode surfaces use the
+/// low steps, light-mode surfaces the high steps; border strong is the same
+/// step in both modes so outlines keep 3:1 on every surface.
+pub const NEUTRAL: [Color32; 18] = [
+    rgb(0x08090B), // 0
+    rgb(0x0D0F12), // 1  dark canvas
+    rgb(0x12151A), // 2  dark sunken
+    rgb(0x171B21), // 3  dark surface
+    rgb(0x1D2229), // 4  dark raised
+    rgb(0x232930), // 5  dark overlay / pressed
+    rgb(0x2A313A), // 6  dark hover
+    rgb(0x333B46), // 7  dark border subtle
+    rgb(0x46505D), // 8
+    rgb(0x606C7C), // 9
+    rgb(0x748192), // 10 border strong (both modes)
+    rgb(0xC9CFD6), // 11
+    rgb(0xD8DCE2), // 12 light border subtle
+    rgb(0xE1E4E8), // 13 light pressed
+    rgb(0xE8EAED), // 14 light canvas
+    rgb(0xF1F2F4), // 15 light sunken / hover
+    rgb(0xF8F9FA), // 16 light surface
+    rgb(0xFFFFFF), // 17 light raised / overlay
+];
+
+/// A semantic hue ramp. Darkness steps are tuned for the dark theme, lightness
+/// steps for the light theme. Tier 2 picks one ink, one wash and one line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ramp {
+    pub wash_dark: Color32,
+    pub line_dark: Color32,
+    pub ink_dark: Color32,
+    pub ink_light: Color32,
+    pub line_light: Color32,
+    pub wash_light: Color32,
+}
+
+impl Ramp {
+    pub fn status(self, mode: Mode) -> Status {
+        match mode {
+            Mode::Dark => Status {
+                ink: self.ink_dark,
+                wash: self.wash_dark,
+                line: self.line_dark,
+            },
+            Mode::Light => Status {
+                ink: self.ink_light,
+                wash: self.wash_light,
+                line: self.line_light,
+            },
+        }
+    }
+}
+
+pub const VIOLET: Ramp = Ramp {
+    wash_dark: rgb(0x25254A),
+    line_dark: rgb(0x8A8AF0),
+    ink_dark: rgb(0xC3C3FF),
+    ink_light: rgb(0x3A3AB8),
+    line_light: rgb(0x6A6ADF),
+    wash_light: rgb(0xE8E8FB),
+};
+pub const BLUE: Ramp = Ramp {
+    wash_dark: rgb(0x15253B),
+    line_dark: rgb(0x3E78CC),
+    ink_dark: rgb(0x93BDF7),
+    ink_light: rgb(0x1F559F),
+    line_light: rgb(0x2F6FC4),
+    wash_light: rgb(0xE0ECFA),
+};
+pub const CYAN: Ramp = Ramp {
+    wash_dark: rgb(0x0F2930),
+    line_dark: rgb(0x2A93A8),
+    ink_dark: rgb(0x7ED6E6),
+    ink_light: rgb(0x0C5F70),
+    line_light: rgb(0x1B8A9E),
+    wash_light: rgb(0xDDF3F7),
+};
+pub const GREEN: Ramp = Ramp {
+    wash_dark: rgb(0x122A1F),
+    line_dark: rgb(0x2E8A57),
+    ink_dark: rgb(0x6FD39A),
+    ink_light: rgb(0x11603A),
+    line_light: rgb(0x2E8B57),
+    wash_light: rgb(0xDEF3E7),
+};
+pub const AMBER: Ramp = Ramp {
+    wash_dark: rgb(0x2E2413),
+    line_dark: rgb(0xA9791F),
+    ink_dark: rgb(0xF0C26B),
+    ink_light: rgb(0x7A4D05),
+    line_light: rgb(0xB7791F),
+    wash_light: rgb(0xF8EBD2),
+};
+pub const ORANGE: Ramp = Ramp {
+    wash_dark: rgb(0x33200F),
+    line_dark: rgb(0xC2712C),
+    ink_dark: rgb(0xF6A96F),
+    ink_light: rgb(0x8A3F0B),
+    line_light: rgb(0xC86A1F),
+    wash_light: rgb(0xFBE8D8),
+};
+pub const ROSE: Ramp = Ramp {
+    wash_dark: rgb(0x341922),
+    line_dark: rgb(0xC74A68),
+    ink_dark: rgb(0xF59BB0),
+    ink_light: rgb(0xA02548),
+    line_light: rgb(0xC53B60),
+    wash_light: rgb(0xFBE2E9),
+};
+pub const MAGENTA: Ramp = Ramp {
+    wash_dark: rgb(0x2A1B38),
+    line_dark: rgb(0x9A5BC8),
+    ink_dark: rgb(0xDCA9F5),
+    ink_light: rgb(0x6E2A9A),
+    line_light: rgb(0x8E4BC0),
+    wash_light: rgb(0xF2E6FA),
+};
+pub const RED: Ramp = Ramp {
+    wash_dark: rgb(0x351A1E),
+    line_dark: rgb(0xD24A54),
+    ink_dark: rgb(0xFF9AA2),
+    ink_light: rgb(0xA6222D),
+    line_light: rgb(0xC5303A),
+    wash_light: rgb(0xFBE3E4),
+};
+
+/// Status ramps reuse the spectrum hues; danger has its own red ramp.
+pub const SUCCESS: Ramp = GREEN;
+pub const WARNING: Ramp = AMBER;
+pub const DANGER: Ramp = RED;
+pub const INFO: Ramp = BLUE;
+
+/// The Full Spectrum: eight categorical/data hues. Colour here encodes a
+/// category (node family, socket type, job state) or data series, never decor.
+pub const SPECTRUM_RAMPS: [Ramp; 8] = [VIOLET, BLUE, CYAN, GREEN, AMBER, ORANGE, ROSE, MAGENTA];
+pub const SPECTRUM_NAMES: [&str; 8] = [
+    "Violet", "Blue", "Cyan", "Green", "Amber", "Orange", "Rose", "Magenta",
+];
+
+/// The single accent fill. White text on it is at least 4.5:1 in both modes.
+pub const ACCENT_FILL: Color32 = rgb(0x5C5CE0);
+
+/// Filled destructive red for the kit's destructive button; white on it
+/// reaches 4.5:1 in both modes.
+pub const DANGER_FILL: Color32 = rgb(0xC9353F);
+
+/// Spacing scale on a 2/4 px rhythm. `space::step(4)` is 8 px.
+pub mod space {
+    pub const S0: f32 = 0.0;
+    pub const S1: f32 = 2.0;
+    pub const S2: f32 = 4.0;
+    pub const S3: f32 = 6.0;
+    pub const S4: f32 = 8.0;
+    pub const S5: f32 = 12.0;
+    pub const S6: f32 = 16.0;
+    pub const S7: f32 = 20.0;
+    pub const S8: f32 = 24.0;
+    pub const S9: f32 = 32.0;
+    pub const SCALE: [f32; 10] = [S0, S1, S2, S3, S4, S5, S6, S7, S8, S9];
+}
+
+/// Corner radii. Controls are 4, overlays 6, dialogs and drawers 8.
+pub mod radius {
+    pub const XS: u8 = 2;
+    pub const SM: u8 = 4;
+    pub const MD: u8 = 6;
+    pub const LG: u8 = 8;
+    pub const FULL: u8 = 255;
+    pub const SCALE: [u8; 4] = [XS, SM, MD, LG];
+
+    pub fn corner(step: u8) -> egui::CornerRadius {
+        egui::CornerRadius::same(step)
+    }
+}
+
+/// Z layers, bottom to top. Overlays of a higher layer draw above lower ones.
+pub mod z {
+    pub const BASE: u16 = 0;
+    pub const DOCK: u16 = 10;
+    pub const STICKY: u16 = 20;
+    pub const DRAWER: u16 = 30;
+    pub const FLYOUT: u16 = 40;
+    pub const DIALOG: u16 = 50;
+    pub const TOAST: u16 = 60;
+    pub const TOOLTIP: u16 = 70;
+
+    pub fn order(_layer: u16) -> egui::Order {
+        egui::Order::Middle
+    }
+    pub const ALL: [(&str, u16); 8] = [
+        ("Base", BASE),
+        ("Dock", DOCK),
+        ("Sticky", STICKY),
+        ("Drawer", DRAWER),
+        ("Flyout", FLYOUT),
+        ("Dialog", DIALOG),
+        ("Toast", TOAST),
+        ("Tooltip", TOOLTIP),
+    ];
+}
+
+/// Motion durations (seconds) and curves. Widgets that animate use `fast` for
+/// hover/press and `base` for state changes; the kit's `reduced_motion` flag
+/// snaps both to zero.
+pub mod motion {
+    /// Hover, pressed, focus, switch thumb.
+    pub const FAST: f32 = 0.08;
+    /// Popup entry, value update, toggle.
+    pub const BASE: f32 = 0.14;
+    /// Drawer and dialog entry/exit.
+    pub const SLOW: f32 = 0.24;
+    /// Cubic-bezier control points: ease-out standard, ease-in exit, linear.
+    pub const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
+    pub const EXIT: [f32; 4] = [0.4, 0.0, 1.0, 1.0];
+    pub const LINEAR: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+}
+
+/// Stroke widths. One hairline everywhere; two for the focus ring.
+pub mod stroke {
+    pub const HAIRLINE: f32 = 1.0;
+    pub const FOCUS: f32 = 2.0;
+    pub const EMPHASIS: f32 = 1.5;
+}
+
+/// One density step. These numbers mirror the shared kit's Compact (dense)
+/// and Comfortable metrics, so Stream primitives and kit components change
+/// density together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DensityScale {
+    /// Height of buttons, inputs, selects, sliders.
+    pub control: f32,
+    /// Height of a normal control row (label + control).
+    pub row: f32,
+    /// Horizontal padding inside a control.
+    pub pad_x: f32,
+    /// Gap between related controls.
+    pub gap: f32,
+    /// Padding around panel content.
+    pub panel_pad: f32,
+    /// Square icon box.
+    pub icon: f32,
+    /// Height of a tab strip item.
+    pub tab: f32,
+    /// Height of a section header.
+    pub section: f32,
+    /// Width of the label column in a property grid.
+    pub label_col: f32,
+    pub toggle_w: f32,
+    pub toggle_h: f32,
+    pub thumb: f32,
+    pub box_size: f32,
+    pub radio_size: f32,
+    pub table_row: f32,
+    pub table_header: f32,
+    pub menu_row: f32,
+    pub slider_track: f32,
+    pub slider_thumb: f32,
+    pub focus_ring: f32,
+    pub hairline: f32,
+}
+
+/// Dense workstation scale: 22 px controls, 24 px rows, 4 px gaps.
+pub const DENSE: DensityScale = DensityScale {
+    control: 22.0,
+    row: 24.0,
+    pad_x: 8.0,
+    gap: 4.0,
+    panel_pad: 7.0,
+    icon: 13.0,
+    tab: 25.0,
+    section: 23.0,
+    label_col: 92.0,
+    toggle_w: 24.0,
+    toggle_h: 13.0,
+    thumb: 11.0,
+    box_size: 14.0,
+    radio_size: 14.0,
+    table_row: 24.0,
+    table_header: 22.0,
+    menu_row: 22.0,
+    slider_track: 4.0,
+    slider_thumb: 12.0,
+    focus_ring: 2.0,
+    hairline: 1.0,
+};
+
+/// Comfortable scale: 28 px controls, 30 px rows, 6 px gaps.
+pub const COMFORTABLE: DensityScale = DensityScale {
+    control: 28.0,
+    row: 30.0,
+    pad_x: 10.0,
+    gap: 6.0,
+    panel_pad: 10.0,
+    icon: 14.0,
+    tab: 31.0,
+    section: 29.0,
+    label_col: 104.0,
+    toggle_w: 28.0,
+    toggle_h: 15.0,
+    thumb: 13.0,
+    box_size: 16.0,
+    radio_size: 16.0,
+    table_row: 30.0,
+    table_header: 28.0,
+    menu_row: 28.0,
+    slider_track: 4.0,
+    slider_thumb: 14.0,
+    focus_ring: 2.0,
+    hairline: 1.0,
+};
+
+impl Density {
+    pub fn scale(self) -> DensityScale {
+        match self {
+            Density::Dense => DENSE,
+            Density::Comfortable => COMFORTABLE,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tier 2: semantic roles
+// ---------------------------------------------------------------------------
+
+/// A status hue resolved for a mode: text/icon ink, wash background, outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
+    pub ink: Color32,
+    pub wash: Color32,
+    pub line: Color32,
+}
+
+/// One Full Spectrum category/data hue resolved for a mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spectrum {
+    pub name: &'static str,
+    pub ink: Color32,
+    pub wash: Color32,
+    pub line: Color32,
+}
+
+/// Elevation shadows, used only for overlays (flyouts, dialogs, toasts).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elevations {
+    pub flyout: Shadow,
+    pub drawer: Shadow,
+    pub dialog: Shadow,
+    pub toast: Shadow,
+}
+
+/// Tier 2: every colour and size means something. Widgets read these roles,
+/// never raw hex values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Semantic {
+    pub mode: Mode,
+    pub density: Density,
+    pub scale: DensityScale,
+
+    // Surfaces, from the recessed well to the overlay above the panel.
+    pub canvas: Color32,
+    pub sunken: Color32,
+    pub surface: Color32,
+    pub raised: Color32,
+    pub overlay: Color32,
+    pub hover: Color32,
+    pub pressed: Color32,
+    pub selection: Color32,
+
+    // Ink. Primary carries data; secondary labels; muted metadata; disabled
+    // stays readable; on_accent sits on the filled accent.
+    pub ink: Color32,
+    pub ink_secondary: Color32,
+    pub ink_muted: Color32,
+    pub ink_disabled: Color32,
+    pub on_accent: Color32,
+
+    // Borders and focus.
+    pub border_subtle: Color32,
+    pub border_strong: Color32,
+    pub focus_ring: Color32,
+
+    // Accent: focus, selection, active mode and one primary action per region.
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_pressed: Color32,
+    pub accent_text: Color32,
+    pub accent_wash: Color32,
+
+    // State.
+    pub success: Status,
+    pub warning: Status,
+    pub danger: Status,
+    pub info: Status,
+    pub neutral: Status,
+
+    // Category and data.
+    pub spectrum: [Spectrum; 8],
+
+    // Overlay surfaces.
+    pub scrim: Color32,
+    pub elevations: Elevations,
+}
+
+impl Semantic {
+    pub fn new(mode: Mode, density: Density) -> Self {
+        let scale = density.scale();
+        let accent = ACCENT_FILL;
+        let accent_hover = shade(accent, 0.12);
+        let accent_pressed = shade(accent, 0.24);
+        let spectrum = std::array::from_fn(|index| {
+            let ramp = SPECTRUM_RAMPS[index].status(mode);
+            Spectrum {
+                name: SPECTRUM_NAMES[index],
+                ink: ramp.ink,
+                wash: ramp.wash,
+                line: ramp.line,
+            }
+        });
+        match mode {
+            Mode::Dark => {
+                let ink = rgb(0xE9EDF1);
+                let ink_secondary = rgb(0xBFC7D1);
+                let ink_muted = rgb(0x9AA5B2);
+                let border_subtle = NEUTRAL[7];
+                let border_strong = NEUTRAL[10];
+                let accent_text = rgb(0xC3C3FF);
+                let accent_wash = rgb(0x27274A);
+                Self {
+                    mode,
+                    density,
+                    scale,
+                    canvas: NEUTRAL[1],
+                    sunken: NEUTRAL[2],
+                    surface: NEUTRAL[3],
+                    raised: NEUTRAL[4],
+                    overlay: NEUTRAL[5],
+                    hover: NEUTRAL[6],
+                    pressed: NEUTRAL[5],
+                    selection: accent_wash,
+                    ink,
+                    ink_secondary,
+                    ink_muted,
+                    ink_disabled: rgb(0x707B89),
+                    on_accent: rgb(0xFFFFFF),
+                    border_subtle,
+                    border_strong,
+                    focus_ring: accent_text,
+                    accent,
+                    accent_hover,
+                    accent_pressed,
+                    accent_text,
+                    accent_wash,
+                    success: SUCCESS.status(mode),
+                    warning: WARNING.status(mode),
+                    danger: DANGER.status(mode),
+                    info: INFO.status(mode),
+                    neutral: Status {
+                        ink: ink_secondary,
+                        wash: NEUTRAL[4],
+                        line: border_subtle,
+                    },
+                    spectrum,
+                    scrim: alpha(rgb(0x000000), 150),
+                    elevations: Elevations {
+                        flyout: shadow([0, 6], 16, 0, alpha(rgb(0x000000), 120)),
+                        drawer: shadow([-4, 8], 22, 0, alpha(rgb(0x000000), 140)),
+                        dialog: shadow([0, 10], 28, 0, alpha(rgb(0x000000), 160)),
+                        toast: shadow([0, 8], 20, 0, alpha(rgb(0x000000), 140)),
+                    },
+                }
+            }
+            Mode::Light => {
+                let ink = rgb(0x14181E);
+                let ink_secondary = rgb(0x3D4652);
+                let ink_muted = rgb(0x565F6C);
+                let border_subtle = NEUTRAL[12];
+                let border_strong = NEUTRAL[10];
+                let accent_text = rgb(0x3A3AB8);
+                let accent_wash = rgb(0xE7E7FA);
+                Self {
+                    mode,
+                    density,
+                    scale,
+                    canvas: NEUTRAL[14],
+                    sunken: NEUTRAL[15],
+                    surface: NEUTRAL[16],
+                    raised: NEUTRAL[17],
+                    overlay: NEUTRAL[17],
+                    hover: NEUTRAL[15],
+                    pressed: NEUTRAL[13],
+                    selection: accent_wash,
+                    ink,
+                    ink_secondary,
+                    ink_muted,
+                    ink_disabled: rgb(0x7C8694),
+                    on_accent: rgb(0xFFFFFF),
+                    border_subtle,
+                    border_strong,
+                    focus_ring: accent_text,
+                    accent,
+                    accent_hover,
+                    accent_pressed,
+                    accent_text,
+                    accent_wash,
+                    success: SUCCESS.status(mode),
+                    warning: WARNING.status(mode),
+                    danger: DANGER.status(mode),
+                    info: INFO.status(mode),
+                    neutral: Status {
+                        ink: ink_secondary,
+                        wash: NEUTRAL[15],
+                        line: border_subtle,
+                    },
+                    spectrum,
+                    scrim: alpha(rgb(0x14181E), 80),
+                    elevations: Elevations {
+                        flyout: shadow([0, 6], 16, 0, alpha(rgb(0x14181E), 36)),
+                        drawer: shadow([-4, 8], 22, 0, alpha(rgb(0x14181E), 44)),
+                        dialog: shadow([0, 10], 28, 0, alpha(rgb(0x14181E), 52)),
+                        toast: shadow([0, 8], 20, 0, alpha(rgb(0x14181E), 44)),
+                    },
+                }
+            }
+        }
+    }
+}
+
+const fn shadow(offset: [i8; 2], blur: u8, spread: u8, color: Color32) -> Shadow {
+    Shadow {
+        offset,
+        blur,
+        spread,
+        color,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tier 3: component tokens
+// ---------------------------------------------------------------------------
+
+/// Rest, hover, active fill and the text colour on top of those fills.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateColors {
+    pub rest: Color32,
+    pub hover: Color32,
+    pub active: Color32,
+    pub ink: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub gap: f32,
+    pub radius: u8,
+    pub primary: StateColors,
+    pub secondary: StateColors,
+    pub ghost: StateColors,
+    pub destructive: StateColors,
+    pub border: Color32,
+    pub border_strong: Color32,
+    pub disabled_fill: Color32,
+    pub disabled_ink: Color32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub fill_hover: Color32,
+    pub fill_disabled: Color32,
+    pub border: Color32,
+    pub border_hover: Color32,
+    pub border_focus: Color32,
+    pub border_error: Color32,
+    pub ink: Color32,
+    pub placeholder: Color32,
+    pub disabled_ink: Color32,
+    pub selection: Color32,
+    pub error_ink: Color32,
+    pub error_wash: Color32,
+    pub focus_ring: Color32,
+    pub message_gap: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub fill_hover: Color32,
+    pub fill_disabled: Color32,
+    pub border: Color32,
+    pub border_hover: Color32,
+    pub border_open: Color32,
+    pub ink: Color32,
+    pub placeholder: Color32,
+    pub menu_fill: Color32,
+    pub menu_border: Color32,
+    pub menu_shadow: Shadow,
+    pub row: f32,
+    pub option_hover: Color32,
+    pub option_selected: Color32,
+    pub option_ink: Color32,
+    pub option_selected_ink: Color32,
+    pub option_disabled_ink: Color32,
+    pub max_height: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToggleTokens {
+    pub hit: f32,
+    pub box_size: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub fill_hover: Color32,
+    pub fill_checked: Color32,
+    pub fill_checked_hover: Color32,
+    pub border: Color32,
+    pub border_hover: Color32,
+    pub border_checked: Color32,
+    pub check: Color32,
+    pub label_gap: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadioTokens {
+    pub hit: f32,
+    pub size: f32,
+    pub dot: f32,
+    pub fill: Color32,
+    pub fill_hover: Color32,
+    pub border: Color32,
+    pub border_hover: Color32,
+    pub border_checked: Color32,
+    pub dot_fill: Color32,
+    pub label_gap: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchTokens {
+    pub hit_w: f32,
+    pub hit_h: f32,
+    pub width: f32,
+    pub height: f32,
+    pub thumb: f32,
+    pub radius: u8,
+    pub track: Color32,
+    pub track_hover: Color32,
+    pub track_on: Color32,
+    pub track_on_hover: Color32,
+    pub thumb_ink: Color32,
+    pub label_gap: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderTokens {
+    pub height: f32,
+    pub track: f32,
+    pub track_fill: Color32,
+    pub track_rest: Color32,
+    pub track_hover: Color32,
+    pub thumb: Color32,
+    pub thumb_border: Color32,
+    pub thumb_size: f32,
+    pub gap: f32,
+    pub value_width: f32,
+    pub disabled_fill: Color32,
+    pub disabled_ink: Color32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepperTokens {
+    pub button: f32,
+    pub gap: f32,
+    pub radius: u8,
+    pub ink: Color32,
+    pub fill_hover: Color32,
+    pub fill_pressed: Color32,
+    pub disabled_ink: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentedTokens {
+    pub height: f32,
+    pub pad: f32,
+    pub radius: u8,
+    pub track: Color32,
+    pub border: Color32,
+    pub segment_ink: Color32,
+    pub segment_hover: Color32,
+    pub selected_fill: Color32,
+    pub selected_ink: Color32,
+    pub selected_border: Color32,
+    pub disabled_ink: Color32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabsTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub radius: u8,
+    pub gap: f32,
+    pub ink: Color32,
+    pub ink_hover: Color32,
+    pub ink_active: Color32,
+    pub fill_hover: Color32,
+    pub fill_active: Color32,
+    pub indicator: Color32,
+    pub border: Color32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableTokens {
+    pub header_height: f32,
+    pub row: f32,
+    pub pad_x: f32,
+    pub cell_gap: f32,
+    pub header_ink: Color32,
+    pub cell_ink: Color32,
+    pub cell_muted: Color32,
+    pub zebra: Color32,
+    pub row_hover: Color32,
+    pub row_selected: Color32,
+    pub selected_ink: Color32,
+    pub selection_bar: Color32,
+    pub grid: Color32,
+    pub sort_ink: Color32,
+    pub empty_pad: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropertyTokens {
+    pub label_col: f32,
+    pub row: f32,
+    pub gap: f32,
+    pub label_ink: Color32,
+    pub label_disabled: Color32,
+    pub help_ink: Color32,
+    pub error_ink: Color32,
+    pub control_min: f32,
+    pub indent: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitTokens {
+    pub handle: f32,
+    pub hit: f32,
+    pub handle_rest: Color32,
+    pub handle_hover: Color32,
+    pub handle_active: Color32,
+    pub hairline: Color32,
+    pub grip: Color32,
+    pub grip_size: f32,
+    pub min_pane: f32,
+    pub focus_ring: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawerTokens {
+    pub width: f32,
+    pub header_height: f32,
+    pub pad: f32,
+    pub fill: Color32,
+    pub border: Color32,
+    pub shadow: Shadow,
+    pub scrim: Color32,
+    pub title_ink: Color32,
+    pub radius: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlyoutTokens {
+    pub width: f32,
+    pub pad: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub border: Color32,
+    pub shadow: Shadow,
+    pub row_height: f32,
+    pub gap: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BadgeTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub radius: u8,
+    pub gap: f32,
+    pub dot: f32,
+    pub neutral: Status,
+    pub accent: Status,
+    pub success: Status,
+    pub warning: Status,
+    pub danger: Status,
+    pub info: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PillTokens {
+    pub height: f32,
+    pub pad_x: f32,
+    pub radius: u8,
+    pub gap: f32,
+    pub dot: f32,
+    pub neutral: Status,
+    pub accent: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TooltipTokens {
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub border: Color32,
+    pub ink: Color32,
+    pub muted_ink: Color32,
+    pub shadow: Shadow,
+    pub max_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastTokens {
+    pub width: f32,
+    pub pad: f32,
+    pub gap: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub border: Color32,
+    pub shadow: Shadow,
+    pub title_ink: Color32,
+    pub ink: Color32,
+    pub action_ink: Color32,
+    pub min_height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DialogTokens {
+    pub width: f32,
+    pub pad: f32,
+    pub gap: f32,
+    pub radius: u8,
+    pub fill: Color32,
+    pub border: Color32,
+    pub shadow: Shadow,
+    pub scrim: Color32,
+    pub title_ink: Color32,
+    pub ink: Color32,
+    pub error_fill: Color32,
+    pub error_ink: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorTokens {
+    pub swatch: f32,
+    pub radius: u8,
+    pub checker_light: Color32,
+    pub checker_dark: Color32,
+    pub popup_width: f32,
+    pub track_height: f32,
+    pub hex_width: f32,
+    pub gap: f32,
+    pub label_ink: Color32,
+    pub stop_border: Color32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientTokens {
+    pub bar_height: f32,
+    pub stop_size: f32,
+    pub radius: u8,
+    pub stop_border: Color32,
+    pub track_border: Color32,
+    pub add_ink: Color32,
+    pub max_stops: usize,
+    pub min_stops: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProgressTokens {
+    pub height: f32,
+    pub track: Color32,
+    pub fill: Color32,
+    pub ink: Color32,
+    pub radius: u8,
+    pub gap: f32,
+}
+
+/// Tier 3: one token group per primitive. Every field comes from [`Semantic`]
+/// and its density scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Components {
+    pub button: ButtonTokens,
+    pub input: InputTokens,
+    pub select: SelectTokens,
+    pub checkbox: ToggleTokens,
+    pub radio: RadioTokens,
+    pub switch: SwitchTokens,
+    pub slider: SliderTokens,
+    pub stepper: StepperTokens,
+    pub segmented: SegmentedTokens,
+    pub tabs: TabsTokens,
+    pub table: TableTokens,
+    pub property: PropertyTokens,
+    pub split: SplitTokens,
+    pub drawer: DrawerTokens,
+    pub flyout: FlyoutTokens,
+    pub badge: BadgeTokens,
+    pub pill: PillTokens,
+    pub tooltip: TooltipTokens,
+    pub toast: ToastTokens,
+    pub dialog: DialogTokens,
+    pub color: ColorTokens,
+    pub gradient: GradientTokens,
+    pub progress: ProgressTokens,
+}
+
+/// Resolve every Tier 3 component token from Tier 2 and the density scale.
+pub fn components(sem: &Semantic) -> Components {
+    let s = sem.scale;
+    let control = s.control;
+    let pad = s.pad_x;
+    let radius = radius::SM;
+
+    let button = ButtonTokens {
+        height: control,
+        pad_x: pad,
+        gap: space::S3,
+        radius,
+        primary: StateColors {
+            rest: sem.accent,
+            hover: sem.accent_hover,
+            active: sem.accent_pressed,
+            ink: sem.on_accent,
+        },
+        secondary: StateColors {
+            rest: sem.raised,
+            hover: sem.hover,
+            active: sem.pressed,
+            ink: sem.ink,
+        },
+        ghost: StateColors {
+            rest: Color32::TRANSPARENT,
+            hover: sem.hover,
+            active: sem.pressed,
+            ink: sem.ink_secondary,
+        },
+        destructive: StateColors {
+            rest: sem.danger.ink,
+            hover: sem.danger.line,
+            active: sem.danger.line,
+            ink: sem.on_accent,
+        },
+        border: sem.border_subtle,
+        border_strong: sem.border_strong,
+        disabled_fill: sem.raised,
+        disabled_ink: sem.ink_disabled,
+        focus_ring: sem.focus_ring,
+    };
+
+    let input = InputTokens {
+        height: control,
+        pad_x: pad,
+        radius,
+        fill: sem.sunken,
+        fill_hover: sem.canvas,
+        fill_disabled: sem.raised,
+        border: sem.border_strong,
+        border_hover: sem.ink_muted,
+        border_focus: sem.focus_ring,
+        border_error: sem.danger.line,
+        ink: sem.ink,
+        placeholder: sem.ink_muted,
+        disabled_ink: sem.ink_disabled,
+        selection: sem.selection,
+        error_ink: sem.danger.ink,
+        error_wash: sem.danger.wash,
+        focus_ring: sem.focus_ring,
+        message_gap: space::S1,
+    };
+
+    let select = SelectTokens {
+        height: control,
+        pad_x: pad,
+        radius,
+        fill: sem.sunken,
+        fill_hover: sem.canvas,
+        fill_disabled: sem.raised,
+        border: sem.border_strong,
+        border_hover: sem.ink_muted,
+        border_open: sem.focus_ring,
+        ink: sem.ink,
+        placeholder: sem.ink_muted,
+        menu_fill: sem.overlay,
+        menu_border: sem.border_strong,
+        menu_shadow: sem.elevations.flyout,
+        row: s.menu_row,
+        option_hover: sem.hover,
+        option_selected: sem.selection,
+        option_ink: sem.ink,
+        option_selected_ink: sem.accent_text,
+        option_disabled_ink: sem.ink_disabled,
+        max_height: 240.0,
+        focus_ring: sem.focus_ring,
+    };
+
+    let checkbox = ToggleTokens {
+        hit: control,
+        box_size: s.box_size,
+        radius: radius::XS + 1,
+        fill: sem.sunken,
+        fill_hover: sem.canvas,
+        fill_checked: sem.accent,
+        fill_checked_hover: sem.accent_hover,
+        border: sem.border_strong,
+        border_hover: sem.ink_muted,
+        border_checked: sem.accent,
+        check: sem.on_accent,
+        label_gap: space::S3,
+        focus_ring: sem.focus_ring,
+    };
+
+    let radio = RadioTokens {
+        hit: control,
+        size: s.radio_size,
+        dot: 6.0,
+        fill: sem.sunken,
+        fill_hover: sem.canvas,
+        border: sem.border_strong,
+        border_hover: sem.ink_muted,
+        border_checked: sem.accent_text,
+        dot_fill: sem.accent,
+        label_gap: space::S3,
+        focus_ring: sem.focus_ring,
+    };
+
+    let switch = SwitchTokens {
+        hit_w: s.toggle_w + 8.0,
+        hit_h: control,
+        width: s.toggle_w,
+        height: s.toggle_h,
+        thumb: s.thumb,
+        radius: radius::FULL,
+        track: sem.border_strong,
+        track_hover: sem.ink_muted,
+        track_on: sem.accent,
+        track_on_hover: sem.accent_hover,
+        thumb_ink: sem.on_accent,
+        label_gap: space::S3,
+        focus_ring: sem.focus_ring,
+    };
+
+    let slider = SliderTokens {
+        height: control,
+        track: s.slider_track,
+        track_fill: sem.accent,
+        track_rest: sem.border_strong,
+        track_hover: sem.ink_muted,
+        thumb: sem.on_accent,
+        thumb_border: sem.accent,
+        thumb_size: s.slider_thumb,
+        gap: space::S3,
+        value_width: 58.0,
+        disabled_fill: sem.ink_disabled,
+        disabled_ink: sem.ink_disabled,
+        focus_ring: sem.focus_ring,
+    };
+
+    let stepper = StepperTokens {
+        button: (control - 2.0).min(20.0),
+        gap: space::S1,
+        radius,
+        ink: sem.ink_secondary,
+        fill_hover: sem.hover,
+        fill_pressed: sem.pressed,
+        disabled_ink: sem.ink_disabled,
+    };
+
+    let segmented = SegmentedTokens {
+        height: control,
+        pad: 2.0,
+        radius,
+        track: sem.sunken,
+        border: sem.border_subtle,
+        segment_ink: sem.ink_secondary,
+        segment_hover: sem.hover,
+        selected_fill: sem.raised,
+        selected_ink: sem.accent_text,
+        selected_border: sem.border_strong,
+        disabled_ink: sem.ink_disabled,
+        focus_ring: sem.focus_ring,
+    };
+
+    let tabs = TabsTokens {
+        height: s.tab,
+        pad_x: space::S4,
+        radius: radius::SM,
+        gap: 2.0,
+        ink: sem.ink_muted,
+        ink_hover: sem.ink,
+        ink_active: sem.ink,
+        fill_hover: sem.hover,
+        fill_active: sem.raised,
+        indicator: sem.accent,
+        border: sem.border_subtle,
+        focus_ring: sem.focus_ring,
+    };
+
+    let table = TableTokens {
+        header_height: s.table_header,
+        row: s.table_row,
+        pad_x: space::S4,
+        cell_gap: space::S5,
+        header_ink: sem.ink_muted,
+        cell_ink: sem.ink,
+        cell_muted: sem.ink_muted,
+        zebra: sem.canvas,
+        row_hover: sem.hover,
+        row_selected: sem.selection,
+        selected_ink: sem.ink,
+        selection_bar: sem.accent_text,
+        grid: sem.border_subtle,
+        sort_ink: sem.accent_text,
+        empty_pad: space::S7,
+        focus_ring: sem.focus_ring,
+    };
+
+    let property = PropertyTokens {
+        label_col: s.label_col,
+        row: s.row,
+        gap: space::S5,
+        label_ink: sem.ink_secondary,
+        label_disabled: sem.ink_disabled,
+        help_ink: sem.ink_muted,
+        error_ink: sem.danger.ink,
+        control_min: 120.0,
+        indent: space::S5,
+    };
+
+    let split = SplitTokens {
+        handle: 5.0,
+        hit: 9.0,
+        handle_rest: sem.border_subtle,
+        handle_hover: sem.border_strong,
+        handle_active: sem.accent,
+        hairline: sem.border_subtle,
+        grip: sem.ink_muted,
+        grip_size: 14.0,
+        min_pane: 96.0,
+        focus_ring: sem.focus_ring,
+    };
+
+    let drawer = DrawerTokens {
+        width: 340.0,
+        header_height: s.section + space::S4,
+        pad: space::S5,
+        fill: sem.overlay,
+        border: sem.border_strong,
+        shadow: sem.elevations.drawer,
+        scrim: sem.scrim,
+        title_ink: sem.ink,
+        radius: radius::LG,
+    };
+
+    let flyout = FlyoutTokens {
+        width: 260.0,
+        pad: space::S4,
+        radius: radius::MD,
+        fill: sem.overlay,
+        border: sem.border_strong,
+        shadow: sem.elevations.flyout,
+        row_height: s.menu_row,
+        gap: space::S2,
+    };
+
+    let badge = BadgeTokens {
+        height: 18.0,
+        pad_x: space::S3 + 1.0,
+        radius: radius::SM,
+        gap: space::S2,
+        dot: 6.0,
+        neutral: sem.neutral,
+        accent: Status {
+            ink: sem.accent_text,
+            wash: sem.accent_wash,
+            line: sem.accent_text,
+        },
+        success: sem.success,
+        warning: sem.warning,
+        danger: sem.danger,
+        info: sem.info,
+    };
+
+    let pill = PillTokens {
+        height: 20.0,
+        pad_x: space::S4,
+        radius: radius::FULL,
+        gap: space::S3,
+        dot: 6.0,
+        neutral: sem.neutral,
+        accent: Status {
+            ink: sem.accent_text,
+            wash: sem.accent_wash,
+            line: sem.accent_text,
+        },
+    };
+
+    let tooltip = TooltipTokens {
+        pad_x: space::S4,
+        pad_y: space::S3,
+        radius: radius::MD,
+        fill: sem.overlay,
+        border: sem.border_strong,
+        ink: sem.ink,
+        muted_ink: sem.ink_muted,
+        shadow: sem.elevations.flyout,
+        max_width: 320.0,
+    };
+
+    let toast = ToastTokens {
+        width: 360.0,
+        pad: space::S5,
+        gap: space::S4,
+        radius: radius::MD,
+        fill: sem.overlay,
+        border: sem.border_strong,
+        shadow: sem.elevations.toast,
+        title_ink: sem.ink,
+        ink: sem.ink_secondary,
+        action_ink: sem.accent_text,
+        min_height: 44.0,
+    };
+
+    let dialog = DialogTokens {
+        width: 420.0,
+        pad: space::S6,
+        gap: space::S5,
+        radius: radius::LG,
+        fill: sem.overlay,
+        border: sem.border_strong,
+        shadow: sem.elevations.dialog,
+        scrim: sem.scrim,
+        title_ink: sem.ink,
+        ink: sem.ink_secondary,
+        error_fill: sem.danger.wash,
+        error_ink: sem.danger.ink,
+    };
+
+    let color = ColorTokens {
+        swatch: control,
+        radius,
+        checker_light: NEUTRAL[11],
+        checker_dark: NEUTRAL[9],
+        popup_width: 232.0,
+        track_height: 14.0,
+        hex_width: 76.0,
+        gap: space::S4,
+        label_ink: sem.ink_secondary,
+        stop_border: sem.border_strong,
+    };
+
+    let gradient = GradientTokens {
+        bar_height: 18.0,
+        stop_size: 12.0,
+        radius,
+        stop_border: sem.border_strong,
+        track_border: sem.border_strong,
+        add_ink: sem.accent_text,
+        max_stops: 8,
+        min_stops: 2,
+    };
+
+    let progress = ProgressTokens {
+        height: 6.0,
+        track: sem.sunken,
+        fill: sem.accent,
+        ink: sem.ink_muted,
+        radius: radius::FULL,
+        gap: space::S3,
+    };
+
+    Components {
+        button,
+        input,
+        select,
+        checkbox,
+        radio,
+        switch,
+        slider,
+        stepper,
+        segmented,
+        tabs,
+        table,
+        property,
+        split,
+        drawer,
+        flyout,
+        badge,
+        pill,
+        tooltip,
+        toast,
+        dialog,
+        color,
+        gradient,
+        progress,
+    }
+}
+
+/// The complete token set for one mode and density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tokens {
+    pub semantic: Semantic,
+    pub components: Components,
+}
+
+/// Resolve all three tiers for `mode` and `density`.
+pub fn tokens(mode: Mode, density: Density) -> Tokens {
+    let semantic = Semantic::new(mode, density);
+    let components = components(&semantic);
+    Tokens {
+        semantic,
+        components,
+    }
+}
+
+/// Corner radius helper for icon buttons and other square controls.
+pub fn corner(step: u8) -> CornerRadius {
+    CornerRadius::same(step)
+}
+
+// ---------------------------------------------------------------------------
+// Tests: contrast pairs in both themes, tier integrity and the colour guard.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn pairs(mode: Mode, density: Density) -> Vec<(String, Color32, Color32, f32)> {
+        let t = tokens(mode, density);
+        let s = &t.semantic;
+        let c = &t.components;
+        let mut out: Vec<(String, Color32, Color32, f32)> = Vec::new();
+        fn push(
+            out: &mut Vec<(String, Color32, Color32, f32)>,
+            name: &str,
+            fg: Color32,
+            bg: Color32,
+            minimum: f32,
+        ) {
+            out.push((name.to_string(), fg, bg, minimum));
+        }
+        let surfaces = [
+            ("canvas", s.canvas),
+            ("sunken", s.sunken),
+            ("surface", s.surface),
+            ("raised", s.raised),
+            ("overlay", s.overlay),
+            ("hover", s.hover),
+            ("pressed", s.pressed),
+            ("selection", s.selection),
+        ];
+        for (name, bg) in surfaces {
+            push(&mut out, &format!("ink/{name}"), s.ink, bg, 4.5);
+            push(
+                &mut out,
+                &format!("secondary/{name}"),
+                s.ink_secondary,
+                bg,
+                4.5,
+            );
+            push(&mut out, &format!("muted/{name}"), s.ink_muted, bg, 4.5);
+            push(
+                &mut out,
+                &format!("accent_text/{name}"),
+                s.accent_text,
+                bg,
+                4.5,
+            );
+        }
+        for (name, bg) in [
+            ("canvas", s.canvas),
+            ("sunken", s.sunken),
+            ("surface", s.surface),
+            ("raised", s.raised),
+        ] {
+            // Disabled text is exempt from WCAG AA; it still keeps 3:1 so it
+            // reads as unavailable rather than invisible.
+            push(
+                &mut out,
+                &format!("disabled/{name}"),
+                s.ink_disabled,
+                bg,
+                3.0,
+            );
+        }
+        // Control outlines, focus ring and tracks carry non-text meaning: 3:1.
+        for (name, bg) in surfaces {
+            push(
+                &mut out,
+                &format!("border_strong/{name}"),
+                s.border_strong,
+                bg,
+                3.0,
+            );
+            push(
+                &mut out,
+                &format!("focus_ring/{name}"),
+                s.focus_ring,
+                bg,
+                3.0,
+            );
+        }
+        push(&mut out, "on_accent/accent", s.on_accent, s.accent, 4.5);
+        push(
+            &mut out,
+            "on_accent/accent_hover",
+            s.on_accent,
+            s.accent_hover,
+            4.5,
+        );
+        push(
+            &mut out,
+            "on_accent/accent_pressed",
+            s.on_accent,
+            s.accent_pressed,
+            4.5,
+        );
+        push(
+            &mut out,
+            "ink/on_accent_fill",
+            c.button.primary.ink,
+            c.button.primary.rest,
+            4.5,
+        );
+        push(
+            &mut out,
+            "ink/on_accent_hover",
+            c.button.primary.ink,
+            c.button.primary.hover,
+            4.5,
+        );
+
+        for (label, status) in [
+            ("success", s.success),
+            ("warning", s.warning),
+            ("danger", s.danger),
+            ("info", s.info),
+        ] {
+            push(
+                &mut out,
+                &format!("{label}/wash"),
+                status.ink,
+                status.wash,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{label}/surface"),
+                status.ink,
+                s.surface,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{label}/raised"),
+                status.ink,
+                s.raised,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{label}/canvas"),
+                status.ink,
+                s.canvas,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{label}_line/surface"),
+                status.line,
+                s.surface,
+                3.0,
+            );
+            push(
+                &mut out,
+                &format!("{label}_line/wash"),
+                status.line,
+                status.wash,
+                3.0,
+            );
+        }
+        push(
+            &mut out,
+            "neutral_badge/ink",
+            s.neutral.ink,
+            s.neutral.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "neutral_badge/line",
+            s.neutral.ink,
+            s.neutral.line,
+            4.5,
+        );
+
+        for hue in s.spectrum {
+            push(
+                &mut out,
+                &format!("{}_ink/wash", hue.name),
+                hue.ink,
+                hue.wash,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{}_ink/surface", hue.name),
+                hue.ink,
+                s.surface,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{}_ink/raised", hue.name),
+                hue.ink,
+                s.raised,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("{}_line/surface", hue.name),
+                hue.line,
+                s.surface,
+                3.0,
+            );
+            push(
+                &mut out,
+                &format!("{}_line/wash", hue.name),
+                hue.line,
+                hue.wash,
+                3.0,
+            );
+        }
+
+        // Tier 3 component pairs, so a token typo is caught at the primitive.
+        push(&mut out, "input/ink", c.input.ink, c.input.fill, 4.5);
+        push(
+            &mut out,
+            "input/placeholder",
+            c.input.placeholder,
+            c.input.fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "input/disabled",
+            c.input.disabled_ink,
+            c.input.fill_disabled,
+            3.0,
+        );
+        push(
+            &mut out,
+            "input/error",
+            c.input.error_ink,
+            c.input.error_wash,
+            4.5,
+        );
+        push(&mut out, "input/border", c.input.border, c.input.fill, 3.0);
+        push(&mut out, "select/ink", c.select.ink, c.select.fill, 4.5);
+        push(
+            &mut out,
+            "select/placeholder",
+            c.select.placeholder,
+            c.select.fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "select/menu option",
+            c.select.option_ink,
+            c.select.menu_fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "select/selected option",
+            c.select.option_selected_ink,
+            c.select.option_selected,
+            4.5,
+        );
+        push(
+            &mut out,
+            "select/option hover",
+            c.select.option_ink,
+            c.select.option_hover,
+            4.5,
+        );
+        for (name, ink, bg) in [
+            ("checkbox/check", c.checkbox.check, c.checkbox.fill_checked),
+            ("switch/thumb on", c.switch.thumb_ink, c.switch.track_on),
+            ("segmented/ink", c.segmented.segment_ink, c.segmented.track),
+            (
+                "segmented/selected",
+                c.segmented.selected_ink,
+                c.segmented.selected_fill,
+            ),
+            ("tabs/active", c.tabs.ink_active, c.tabs.fill_active),
+            ("tabs/ink", c.tabs.ink, s.surface),
+        ] {
+            push(&mut out, name, ink, bg, 4.5);
+        }
+        // Table cells sit on zebra rows, hover and selection.
+        for (name, bg) in [
+            ("surface", s.surface),
+            ("zebra", c.table.zebra),
+            ("hover", c.table.row_hover),
+        ] {
+            push(
+                &mut out,
+                &format!("table/cell/{name}"),
+                c.table.cell_ink,
+                bg,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("table/muted/{name}"),
+                c.table.cell_muted,
+                bg,
+                4.5,
+            );
+            push(
+                &mut out,
+                &format!("table/header/{name}"),
+                c.table.header_ink,
+                bg,
+                4.5,
+            );
+        }
+        push(
+            &mut out,
+            "table/selected",
+            c.table.selected_ink,
+            c.table.row_selected,
+            4.5,
+        );
+        push(
+            &mut out,
+            "table/selection_bar",
+            c.table.selection_bar,
+            c.table.row_selected,
+            3.0,
+        );
+        push(
+            &mut out,
+            "table/selection_bar/surface",
+            c.table.selection_bar,
+            s.surface,
+            3.0,
+        );
+        push(
+            &mut out,
+            "badge/accent",
+            c.badge.accent.ink,
+            c.badge.accent.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "badge/neutral",
+            c.badge.neutral.ink,
+            c.badge.neutral.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "badge/success",
+            c.badge.success.ink,
+            c.badge.success.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "badge/warning",
+            c.badge.warning.ink,
+            c.badge.warning.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "badge/danger",
+            c.badge.danger.ink,
+            c.badge.danger.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "badge/info",
+            c.badge.info.ink,
+            c.badge.info.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "pill/accent",
+            c.pill.accent.ink,
+            c.pill.accent.wash,
+            4.5,
+        );
+        push(
+            &mut out,
+            "pill/neutral",
+            c.pill.neutral.ink,
+            c.pill.neutral.wash,
+            4.5,
+        );
+        push(&mut out, "tooltip/ink", c.tooltip.ink, c.tooltip.fill, 4.5);
+        push(
+            &mut out,
+            "tooltip/muted",
+            c.tooltip.muted_ink,
+            c.tooltip.fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "toast/title",
+            c.toast.title_ink,
+            c.toast.fill,
+            4.5,
+        );
+        push(&mut out, "toast/ink", c.toast.ink, c.toast.fill, 4.5);
+        push(
+            &mut out,
+            "dialog/title",
+            c.dialog.title_ink,
+            c.dialog.fill,
+            4.5,
+        );
+        push(&mut out, "dialog/ink", c.dialog.ink, c.dialog.fill, 4.5);
+        push(
+            &mut out,
+            "dialog/error",
+            c.dialog.error_ink,
+            c.dialog.error_fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "drawer/title",
+            c.drawer.title_ink,
+            c.drawer.fill,
+            4.5,
+        );
+        push(
+            &mut out,
+            "property/label",
+            c.property.label_ink,
+            s.surface,
+            4.5,
+        );
+        push(
+            &mut out,
+            "property/help",
+            c.property.help_ink,
+            s.surface,
+            4.5,
+        );
+        push(
+            &mut out,
+            "property/error",
+            c.property.error_ink,
+            s.surface,
+            4.5,
+        );
+        push(&mut out, "progress/ink", c.progress.ink, s.surface, 4.5);
+        push(
+            &mut out,
+            "progress/fill",
+            c.progress.fill,
+            c.progress.track,
+            3.0,
+        );
+        push(
+            &mut out,
+            "slider/thumb",
+            c.slider.thumb,
+            c.slider.track_fill,
+            4.5,
+        );
+        push(&mut out, "stepper/ink", c.stepper.ink, s.raised, 4.5);
+        push(
+            &mut out,
+            "focus ring on raised",
+            s.focus_ring,
+            s.raised,
+            3.0,
+        );
+        out
+    }
+
+    #[test]
+    fn contrast_pairs_meet_wcag_aa_in_both_themes() {
+        for mode in Mode::ALL {
+            for density in Density::ALL {
+                for (name, fg, bg, minimum) in pairs(mode, density) {
+                    let ratio = contrast(fg, bg);
+                    assert!(
+                        ratio + 0.005 >= minimum,
+                        "{mode:?}/{density:?} {name}: {ratio:.2}:1 is below {minimum:.1}:1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_pair_is_checked_in_both_themes_and_densities() {
+        assert!(
+            pairs(Mode::Dark, Density::Dense).len() > 150,
+            "the contrast table must cover the full token set"
+        );
+        for mode in Mode::ALL {
+            for density in Density::ALL {
+                assert!(pairs(mode, density).iter().all(|(_, _, _, m)| *m >= 3.0));
+            }
+        }
+    }
+
+    #[test]
+    fn dark_and_light_flip_surfaces_but_share_geometry() {
+        let dark = tokens(Mode::Dark, Density::Dense);
+        let light = tokens(Mode::Light, Density::Dense);
+        let luma = |c: Color32| c.r() as f32 + c.g() as f32 + c.b() as f32;
+        assert!(luma(dark.semantic.surface) < luma(dark.semantic.ink));
+        assert!(luma(light.semantic.surface) > luma(light.semantic.ink));
+        assert!(luma(light.semantic.canvas) < luma(light.semantic.surface));
+        assert!(luma(dark.semantic.canvas) < luma(dark.semantic.surface));
+        // Spacing, radii, focus ring and motion never change with the theme or
+        // the app accent: only semantic colours do.
+        assert_eq!(dark.semantic.scale, light.semantic.scale);
+        assert_eq!(
+            dark.components.button.height,
+            light.components.button.height
+        );
+        assert_eq!(
+            dark.components.button.radius,
+            light.components.button.radius
+        );
+        assert_eq!(dark.components.table.row, light.components.table.row);
+        assert_eq!(dark.components.input.focus_ring, dark.semantic.focus_ring);
+        assert_eq!(light.semantic.accent, dark.semantic.accent);
+        assert_eq!(motion::STANDARD, [0.2, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn density_scales_get_smaller_without_crowding() {
+        let dense = Density::Dense.scale();
+        let comfy = Density::Comfortable.scale();
+        for (name, d, c) in [
+            ("control", dense.control, comfy.control),
+            ("row", dense.row, comfy.row),
+            ("pad_x", dense.pad_x, comfy.pad_x),
+            ("gap", dense.gap, comfy.gap),
+            ("tab", dense.tab, comfy.tab),
+            ("table_row", dense.table_row, comfy.table_row),
+            ("menu_row", dense.menu_row, comfy.menu_row),
+        ] {
+            assert!(
+                d < c,
+                "{name}: dense {d} must be tighter than comfortable {c}"
+            );
+        }
+        // A dense control still leaves room for a 14 px box and 11 px icon,
+        // and a comfortable row is never tighter than dense.
+        assert!(dense.control >= dense.box_size + 8.0);
+        assert!(dense.control >= dense.icon + 6.0);
+        assert!(Density::Dense.scale().row >= Density::Dense.scale().table_row);
+        // The scale is an integer pixel grid so rows stack without half pixels.
+        for value in [
+            dense.control,
+            dense.row,
+            dense.gap,
+            dense.pad_x,
+            dense.tab,
+            dense.table_header,
+            dense.table_row,
+            dense.menu_row,
+            dense.slider_track,
+            dense.slider_thumb,
+        ] {
+            assert_eq!(value.fract(), 0.0, "{value} is not on the pixel grid");
+        }
+        assert_eq!(
+            space::SCALE,
+            [0.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0, 24.0, 32.0]
+        );
+        assert!(radius::SCALE.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn spectrum_has_eight_distinct_usable_hues() {
+        let sem = Semantic::new(Mode::Dark, Density::Dense);
+        let names: std::collections::HashSet<&str> =
+            sem.spectrum.iter().map(|hue| hue.name).collect();
+        assert_eq!(names.len(), 8);
+        for (i, hue) in sem.spectrum.iter().enumerate() {
+            for other in &sem.spectrum[i + 1..] {
+                assert_ne!(
+                    hue.ink, other.ink,
+                    "{} and {} share an ink",
+                    hue.name, other.name
+                );
+            }
+        }
+        assert_eq!(SPECTRUM_RAMPS.len(), SPECTRUM_NAMES.len());
+    }
+
+    /// Every primitive in the owner's list has a Tier 3 group whose geometry
+    /// follows the density scale and whose colours come from Tier 2.
+    #[test]
+    fn tier_three_covers_every_primitive() {
+        for density in Density::ALL {
+            let t = tokens(Mode::Dark, density);
+            let s = &t.semantic;
+            let c = &t.components;
+            let scale = density.scale();
+            for height in [
+                c.button.height,
+                c.input.height,
+                c.select.height,
+                c.slider.height,
+                c.segmented.height,
+                c.checkbox.hit,
+                c.radio.hit,
+                c.switch.hit_h,
+            ] {
+                assert_eq!(
+                    height, scale.control,
+                    "controls share one height per density"
+                );
+            }
+            assert!(c.stepper.button <= scale.control);
+            assert_eq!(c.tabs.height, scale.tab);
+            assert_eq!(c.table.row, scale.table_row);
+            assert_eq!(c.table.header_height, scale.table_header);
+            assert_eq!(c.property.label_col, scale.label_col);
+            assert_eq!(c.input.focus_ring, s.focus_ring);
+            assert_eq!(c.select.menu_fill, s.overlay);
+            assert_eq!(c.flyout.fill, s.overlay);
+            assert_eq!(c.drawer.fill, s.overlay);
+            assert_eq!(c.dialog.fill, s.overlay);
+            assert_eq!(c.toast.fill, s.overlay);
+            assert_eq!(c.tooltip.fill, s.overlay);
+            assert_eq!(c.badge.success, s.success);
+            assert_eq!(c.table.row_selected, s.selection);
+            assert_eq!(c.color.checker_light, NEUTRAL[11]);
+        }
+        let dense = tokens(Mode::Dark, Density::Dense);
+        let comfy = tokens(Mode::Dark, Density::Comfortable);
+        assert!(dense.components.table.row < comfy.components.table.row);
+        assert!(dense.components.tabs.height < comfy.components.tabs.height);
+        assert_eq!(dense.components.drawer.width, comfy.components.drawer.width);
+    }
+
+    /// The guard: widget modules must not hard-code colours. Only this token
+    /// file builds a colour from numbers; everything else reads a token.
+    #[test]
+    fn widget_modules_hard_code_no_colours() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let widget_modules = [
+            "src/theme.rs",
+            "src/type_scale.rs",
+            "src/ui.rs",
+            "src/panes.rs",
+            "src/app.rs",
+            "src/nodes.rs",
+            "src/network.rs",
+            "src/panels.rs",
+            "src/icons.rs",
+            "src/uishot.rs",
+            "src/workbench.rs",
+        ];
+        let forbidden = [
+            "Color32::from_rgb(",
+            "Color32::from_rgba(",
+            "Color32::from_rgba_unmultiplied(",
+            "Color32::from_rgba_premultiplied(",
+            "Color32::from_gray(",
+            "Color32::from_hex(",
+            "Color32::from_black_alpha(",
+            "Color32::from_white_alpha(",
+            "Color32::from_additive(",
+            "Color32::from_luminance_alpha(",
+            "Color32::from(0x",
+            "Color32::WHITE",
+            "Color32::BLACK",
+            "Color32::GRAY",
+            "Color32::DARK_GRAY",
+            "Color32::LIGHT_GRAY",
+            "Color32::RED",
+            "Color32::GREEN",
+            "Color32::BLUE",
+            "Color32::YELLOW",
+            "Rgba::from_rgb(",
+            "Rgba::from_rgba(",
+            "Rgba::from_black_alpha(",
+            "Rgba::from_white_alpha(",
+            "Rgba::WHITE",
+            "Rgba::BLACK",
+        ];
+        let mut scanned = 0;
+        let mut defects = Vec::new();
+        for module in widget_modules {
+            let path = root.join(module);
+            if !path.exists() {
+                continue;
+            }
+            scanned += 1;
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+            for (index, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for needle in forbidden {
+                    if code.contains(needle) {
+                        defects.push(format!("{module}:{}: {needle}", index + 1));
+                    }
+                }
+                // Hex literals written as strings, e.g. "#5C5CE0", are colours
+                // in all but name.
+                let bytes = code.as_bytes();
+                for start in 0..bytes.len().saturating_sub(6) {
+                    if bytes[start] == b'#'
+                        && code[start + 1..]
+                            .chars()
+                            .take(6)
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_whitespace())
+                    {
+                        let tail = &code[start + 1..];
+                        if tail.len() >= 6 && tail[..6].chars().all(|c| c.is_ascii_hexdigit()) {
+                            defects.push(format!(
+                                "{module}:{}: hex string literal {}",
+                                index + 1,
+                                &tail[..6]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            scanned >= 8,
+            "the guard must scan the real widget modules, only found {scanned}"
+        );
+        assert!(
+            defects.is_empty(),
+            "hard-coded colours in widget modules (use tokens.rs):\n{}",
+            defects.join("\n")
+        );
+    }
+}

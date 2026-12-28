@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Three-tier visual tokens with Full Spectrum light and dark themes
+
+- **Token engine:** new `src/tokens.rs` defines Tier 1 core scales (one 18-step neutral ramp for both modes, status ramps, the eight-hue Full Spectrum ramp, 2/4 px spacing, radii, z-layers, motion durations and curves, dense and comfortable density scales), Tier 2 semantic roles resolved per mode (surfaces, ink, borders, focus ring, accent, status, spectrum, elevation, scrim) and Tier 3 component tokens for every primitive in the owner's list (button, input, select, checkbox, radio, switch, slider, stepper, segmented, tabs, table, property grid, split pane, drawer, flyout, badge, pill, tooltip, toast, dialog, colour, gradient, progress).
+- **Theme adapter and kit pin:** `src/theme.rs` is now a thin adapter over the tokens. It builds the OpenCodePers UI palette from Stream's semantic roles and installs the kit at commit `6c3377b` (v0.2.0 plus tighter density, Inter and scroll fixes); Stream's dense step maps to the kit's 22 px Compact metrics and its comfortable step to Comfortable. All existing colour, shape and size helpers read tokens, and every hard-coded colour in `src/panes.rs` and `src/theme.rs` moved to token helpers.
+- **Tests:** `tokens::tests` checks every text, status, spectrum and component contrast pair at WCAG AA (4.5:1 text, 3:1 UI outlines) in dark and light at both densities, tier integrity, density ordering and pixel snaps, and a guard that fails if any widget module builds a colour literal; `theme::tests` checks the installed kit palette and metrics match the tokens.
+- **Docs and shots:** `docs/THEME.md` documents all three tiers, the contrast rules and the guard; README's theme section and `docs/ROADMAP.md` are updated. New shots are `docs/shots/visual-system/tokens-main-{dark,light}-{1440x900,1280x800}.png`.
+- **Still to come in this batch:** typography roles, the expanded primitive library wired through the real panels, and the workbench specimen plus audit and design-system docs.
+
 ### Local render farm queue with HTTP workers and Queue pane
 
 - **Queue model:** `src/farm.rs` holds jobs split into frame chunks with priority, dependencies, pause/resume/cancel/retry, per-chunk state, owner worker, attempt count, output files and error text. Jobs embed the full scene JSON, so workers do not need a shared scene file; claiming takes the highest-priority runnable job, then submission order, and blocks dependents until their dependencies are done. Failed chunks stop the job until Retry; cancelled jobs reopen on Retry; done chunks stay done.

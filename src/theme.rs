@@ -1,26 +1,30 @@
-//! Stream's theme, built on the OpenCodePers UI design-system crate.
+//! Stream's theme: a thin adapter from the three-tier token engine
+//! (`src/tokens.rs`) to egui and the shared OpenCodePers UI kit.
 //!
-//! The kit owns the palette, the STREAM accent, fonts, density, spacing and
-//! the shared widgets. This module keeps Stream's runtime theme switch, the
-//! dense editor layout constants and the small set of helpers the kit does not
-//! provide (status colours, a selectable chip, transport buttons and plain
-//! section labels). The design notes live in `docs/ember/designsystem.md`.
+//! The kit still supplies the composable widgets and sets the egui style. Its
+//! palette is replaced with Stream's Tier 2 semantic roles and its density
+//! follows Stream's own density scale, so kit widgets and Stream primitives
+//! share one set of colours, spacing, radii and control heights. Widget code
+//! reads helpers from this module; no widget builds a colour itself.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Color32, CornerRadius, FontId, Margin, Rect, RichText, Stroke, Vec2};
-
-pub use egui::epaint::Shadow;
 use opencodepers_ui::{
-    Density, MenuItem, Mode, NumberInput, Palette, STREAM, Slider, Theme,
-    tokens::{mix as kit_mix, radius},
+    Density as KitDensity, MenuItem, Mode as KitMode, NumberInput, Palette, STREAM, Slider, Theme,
+    tokens::mix as kit_mix,
 };
+
+use crate::tokens;
+pub use crate::tokens::{Density, Mode};
+pub use egui::epaint::Shadow;
 
 // ---- theme switch -----------------------------------------------------------
 
 /// The editor starts in the dark theme.
 static DARK: AtomicBool = AtomicBool::new(true);
-/// Stream's workstation density: the kit's Dense scale matches Stream's 22 px rows.
+
+/// Stream's workstation density: dense by default.
 const DENSITY: Density = Density::Dense;
 
 pub fn dark() -> bool {
@@ -35,13 +39,85 @@ pub fn toggle() {
     DARK.store(!dark(), Ordering::Relaxed);
 }
 
-/// The kit theme Stream installs for the current mode and the STREAM accent.
+pub fn mode() -> Mode {
+    if dark() { Mode::Dark } else { Mode::Light }
+}
+
+/// The kit density that matches a Stream density step. Stream's dense step is
+/// the kit's Compact metrics (22 px controls); comfortable matches directly.
+pub fn kit_density(density: Density) -> KitDensity {
+    match density {
+        Density::Dense => KitDensity::Compact,
+        Density::Comfortable => KitDensity::Comfortable,
+    }
+}
+
+pub fn stream_density(density: KitDensity) -> Density {
+    match density {
+        KitDensity::Comfortable => Density::Comfortable,
+        KitDensity::Dense | KitDensity::Compact => Density::Dense,
+    }
+}
+
+/// All three token tiers for the active mode and density.
+pub fn tokens() -> tokens::Tokens {
+    tokens::tokens(mode(), DENSITY)
+}
+
+/// Tokens for the mode and density installed on the spot's egui context. A
+/// density scope from the kit changes both for our primitives as well.
+pub fn tokens_for(ui: &egui::Ui) -> tokens::Tokens {
+    let theme = <egui::Context as opencodepers_ui::ThemeExt>::theme(ui.ctx());
+    let mode = match theme.mode {
+        KitMode::Dark => Mode::Dark,
+        KitMode::Light => Mode::Light,
+    };
+    tokens::tokens(mode, stream_density(theme.density))
+}
+
+/// The kit palette built from Stream's Tier 2 semantic roles.
+pub fn kit_palette(semantic: &tokens::Semantic) -> Palette {
+    let s = semantic;
+    Palette {
+        canvas: s.canvas,
+        surface: s.surface,
+        control: s.raised,
+        control_hover: s.hover,
+        control_active: s.pressed,
+        well: s.sunken,
+        overlay: s.overlay,
+        border: s.border_subtle,
+        border_strong: s.border_strong,
+        text: s.ink,
+        text_muted: s.ink_secondary,
+        text_faint: s.ink_muted,
+        accent: s.accent,
+        accent_hover: s.accent_hover,
+        accent_active: s.accent_pressed,
+        on_danger: s.on_accent,
+        on_accent: s.on_accent,
+        accent_soft: s.accent_wash,
+        accent_text: s.accent_text,
+        danger: tokens::DANGER_FILL,
+        danger_hover: tokens::shade(tokens::DANGER_FILL, 0.12),
+        danger_active: tokens::shade(tokens::DANGER_FILL, 0.24),
+    }
+}
+
+/// The kit theme for a mode and Stream density, carrying Stream's palette.
+pub fn kit_theme_for(mode: Mode, density: Density) -> Theme {
+    let kit_mode = match mode {
+        Mode::Dark => KitMode::Dark,
+        Mode::Light => KitMode::Light,
+    };
+    let mut theme = Theme::new(STREAM, kit_mode, kit_density(density));
+    theme.palette = kit_palette(&tokens::Semantic::new(mode, density));
+    theme
+}
+
+/// The kit theme Stream installs for the active mode and density.
 pub fn kit_theme() -> Theme {
-    Theme::new(
-        STREAM,
-        if dark() { Mode::Dark } else { Mode::Light },
-        DENSITY,
-    )
+    kit_theme_for(mode(), DENSITY)
 }
 
 /// The active palette from the installed kit theme.
@@ -49,127 +125,140 @@ pub fn palette() -> Palette {
     kit_theme().palette
 }
 
-// ---- colour tokens ----------------------------------------------------------
+// ---- Tier 2 colour helpers ---------------------------------------------------
+
+fn sem() -> tokens::Semantic {
+    tokens().semantic
+}
 
 pub fn bg_canvas() -> Color32 {
-    palette().canvas
+    sem().canvas
 }
 pub fn bg_surface() -> Color32 {
-    palette().surface
+    sem().surface
 }
 pub fn bg_raised() -> Color32 {
-    palette().control
+    sem().raised
 }
 pub fn bg_overlay() -> Color32 {
-    palette().overlay
+    sem().overlay
 }
 pub fn bg_sunken() -> Color32 {
-    palette().well
+    sem().sunken
 }
 pub fn bg_hover() -> Color32 {
-    palette().control_hover
+    sem().hover
+}
+pub fn bg_pressed() -> Color32 {
+    sem().pressed
 }
 pub fn border_subtle() -> Color32 {
-    palette().border
+    sem().border_subtle
 }
 pub fn border_strong() -> Color32 {
-    palette().border_strong
+    sem().border_strong
 }
 pub fn text_primary() -> Color32 {
-    palette().text
+    sem().ink
 }
 pub fn text_secondary() -> Color32 {
-    palette().text_muted
+    sem().ink_secondary
 }
 pub fn text_muted() -> Color32 {
-    palette().text_faint
+    sem().ink_muted
 }
 pub fn text_disabled() -> Color32 {
-    palette().text_faint
+    sem().ink_disabled
 }
 
 /// The one accent: focus, selection, active mode, playhead and primary action.
 pub fn accent() -> Color32 {
-    palette().accent
+    sem().accent
 }
 /// Accent used as text or a thin line on a panel surface.
 pub fn accent_text() -> Color32 {
-    palette().accent_text
+    sem().accent_text
 }
 /// Text and icons painted on top of a filled accent control.
 pub fn on_accent() -> Color32 {
-    palette().on_accent
+    sem().on_accent
 }
 pub fn accent_faint() -> Color32 {
-    palette().accent_soft
+    sem().accent_wash
 }
 pub fn focus() -> Color32 {
-    palette().accent_text
+    sem().focus_ring
 }
 pub fn selection() -> Color32 {
-    palette().accent_soft
+    sem().selection
 }
-pub fn bg_pressed() -> Color32 {
-    palette().control_active
-}
-
 /// Hover shade of a filled accent control.
 pub fn accent_hover() -> Color32 {
-    palette().accent_hover
+    sem().accent_hover
 }
-
 /// Pressed shade of a filled accent control.
 pub fn accent_pressed() -> Color32 {
-    palette().accent_active
+    sem().accent_pressed
 }
 
-// ---- semantic status pairs (text on matching faint) --------------------------
-// The kit provides danger text and fill; Stream keeps its green/amber/blue
-// status pairs and the light danger wash, which are not kit tokens.
-
-fn status_color(dark_value: u32, light_value: u32) -> Color32 {
-    let rgb = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    if dark() {
-        rgb(dark_value)
-    } else {
-        rgb(light_value)
-    }
-}
+// ---- semantic status pairs (text on matching wash) --------------------------
 
 pub fn up() -> Color32 {
-    status_color(0x8dd8a9, 0x14643b)
+    sem().success.ink
 }
 pub fn up_faint() -> Color32 {
-    status_color(0x173326, 0xe0f0e6)
+    sem().success.wash
 }
 pub fn down() -> Color32 {
-    palette().danger_text()
+    sem().danger.ink
 }
 pub fn down_faint() -> Color32 {
-    status_color(0x3a2025, 0xfae9ea)
+    sem().danger.wash
 }
 pub fn warning() -> Color32 {
-    status_color(0xebc788, 0x754e06)
+    sem().warning.ink
 }
 pub fn warning_faint() -> Color32 {
-    status_color(0x382d1b, 0xf5ead5)
+    sem().warning.wash
 }
 pub fn info() -> Color32 {
-    status_color(0x9dbeeb, 0x28578f)
+    sem().info.ink
 }
 pub fn info_faint() -> Color32 {
-    status_color(0x1c2b3d, 0xe1eaf5)
+    sem().info.wash
+}
+
+/// One Full Spectrum category/data hue: `ink` for text and lines, `wash` for
+/// a chip or pill background. Out-of-range indices wrap.
+pub fn spectrum(index: usize) -> tokens::Spectrum {
+    let spectrum = sem().spectrum;
+    spectrum[index % spectrum.len()]
+}
+
+/// A computed alpha of a semantic colour (overlays, focus washes, guides).
+pub fn alpha(color: Color32, alpha: u8) -> Color32 {
+    tokens::alpha(color, alpha)
+}
+
+/// Scene-data colour (0..1 linear RGB) to a palette-independent 8-bit colour.
+pub fn srgb(color: [f32; 3]) -> Color32 {
+    tokens::srgb(color)
+}
+
+/// The identity tint for `Painter::image`: the texture draws unchanged.
+pub fn tint() -> Color32 {
+    tokens::TINT
 }
 
 // ---- shape and size tokens ---------------------------------------------------
 
-/// Radii: xs 2 (keyframes, bars), sm 4 (buttons, inputs, tabs), md 6 (nodes,
-/// menus), lg 8 (panels, dialogs). The kit names the 4 px control/overlay
-/// radii; the extra steps keep Stream's denser editor forms.
-pub const SHAPE_XS: u8 = 2;
-pub const SHAPE_S: u8 = radius::CONTROL;
-pub const SHAPE_M: u8 = 6;
-pub const SHAPE_XL: u8 = 8;
+/// Radii: xs 2 (bars, keyframes), sm 4 (controls, tabs), md 6 (menus, nodes),
+/// lg 8 (panels, dialogs).
+pub const SHAPE_XS: u8 = tokens::radius::XS;
+pub const SHAPE_S: u8 = tokens::radius::SM;
+pub const SHAPE_M: u8 = tokens::radius::MD;
+pub const SHAPE_L: u8 = tokens::radius::LG;
+pub const SHAPE_XL: u8 = tokens::radius::LG;
 
 /// Below this inspector width, parameter captions stack above their controls.
 pub const COMPACT_INSPECTOR_WIDTH: f32 = 220.0;
@@ -188,15 +277,14 @@ pub const TOOLBAR_HEIGHT: f32 = 28.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
 pub const TIMELINE_HEIGHT: f32 = 84.0;
 
-/// Dense and comfortable row heights from the kit's density scale.
-pub const ROW_DENSE: f32 = opencodepers_ui::Metrics::new(Density::Dense).control;
-pub const ROW_COMFORTABLE: f32 = opencodepers_ui::Metrics::new(Density::Comfortable).control;
+/// Dense and comfortable control heights from the token scale.
+pub const ROW_DENSE: f32 = tokens::DENSE.control;
+pub const ROW_COMFORTABLE: f32 = tokens::COMFORTABLE.control;
 
 // ---- type scale -------------------------------------------------------------
 
-/// Dense workstation scale: panel titles 12, body 12, labels and captions 11.
-/// No interface text goes below 11 px. Faces come from the kit's bundled
-/// Source Sans 3 and Source Code Pro families.
+/// Dense workstation scale: seen through `theme::regular`, `medium`,
+/// `semibold` and `mono`. The full role table lives in `type_scale.rs`.
 pub const FONT_DISPLAY: f32 = 24.0;
 pub const FONT_TITLE: f32 = 12.0;
 pub const FONT_HEADING: f32 = 12.0;
@@ -275,52 +363,62 @@ pub fn readout() -> FontId {
 
 // ---- helpers ----------------------------------------------------------------
 
-/// Linear (gamma space) mix of two colours, from the kit tokens.
+/// Linear (gamma space) mix of two colours, from the token engine.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     kit_mix(a, b, t)
 }
 
 pub fn elevation2() -> Shadow {
-    Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(if dark() { 110 } else { 40 }),
-    }
+    sem().elevations.flyout
 }
 
 pub fn elevation3() -> Shadow {
-    Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(if dark() { 110 } else { 40 }),
-    }
+    sem().elevations.dialog
 }
 
-/// Installs the kit theme with the STREAM accent, its fonts, spacing and
-/// widget styling for the active dark/light mode.
+/// Installs the kit theme with Stream's palette and fonts, then applies the
+/// editor-only style geometry the kit does not own.
 pub fn apply(ctx: &egui::Context) {
-    opencodepers_ui::install(ctx, &kit_theme());
-    // Editor-only geometry that the kit does not own.
+    let theme = kit_theme();
+    opencodepers_ui::install(ctx, &theme);
+    let semantic = theme.palette;
+    let elevated = tokens().semantic;
     ctx.all_styles_mut(|style| {
         style.spacing.combo_width = 130.0;
         style.spacing.slider_width = 120.0;
         style.spacing.indent = 12.0;
         style.spacing.menu_margin = Margin::same(4);
+        // Keep egui's own visuals on the same semantic roles as the kit so no
+        // popup, tooltip or menu falls back to an unstyled default.
+        let visuals = &mut style.visuals;
+        visuals.panel_fill = semantic.surface;
+        visuals.window_fill = semantic.overlay;
+        visuals.window_stroke = Stroke::new(tokens::stroke::HAIRLINE, semantic.border_strong);
+        visuals.window_corner_radius = CornerRadius::same(tokens::radius::MD);
+        visuals.menu_corner_radius = CornerRadius::same(tokens::radius::MD);
+        visuals.extreme_bg_color = elevated.sunken;
+        visuals.faint_bg_color = elevated.surface;
+        visuals.warn_fg_color = elevated.warning.ink;
+        visuals.error_fg_color = elevated.danger.ink;
+        visuals.hyperlink_color = semantic.accent_text;
+        visuals.selection.bg_fill = elevated.accent_wash;
+        visuals.selection.stroke = Stroke::new(tokens::stroke::HAIRLINE, semantic.accent_text);
+        visuals.popup_shadow = elevated.elevations.flyout;
+        visuals.window_shadow = elevated.elevations.dialog;
     });
 }
 
 // ---- local helpers the kit does not provide ---------------------------------
 
-/// Selectable chip used for node-family filters and mode toggles. The kit has
-/// no chip component; the palette and type come from the kit theme.
+/// Selectable chip used for node-family filters and mode toggles. It reads
+/// the segmented and badge component tokens.
 pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
-    let p = palette();
+    let t = tokens_for(ui);
+    let s = &t.components.segmented;
     let fg = if selected {
-        p.accent_text
+        s.selected_ink
     } else {
-        p.text_faint
+        theme_text_muted(&t)
     };
     let galley = ui
         .painter()
@@ -328,31 +426,37 @@ pub fn chip(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     let size = egui::vec2((galley.size().x + 16.0).max(36.0), ROW_DENSE);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if selected {
-        p.accent_soft
+        t.semantic.selection
+    } else if response.is_pointer_button_down_on() {
+        t.semantic.pressed
+    } else if response.hovered() {
+        t.semantic.hover
     } else {
-        opencodepers_ui::primitives::state_fill(
-            ui,
-            &response,
-            [Color32::TRANSPARENT, p.control_hover, p.control_active],
-        )
+        Color32::TRANSPARENT
     };
-    let stroke = if selected {
-        Stroke::new(1.0, p.accent_text)
+    let outline = if response.has_focus() {
+        Stroke::new(t.semantic.scale.focus_ring, s.focus_ring)
+    } else if selected {
+        Stroke::new(tokens::stroke::HAIRLINE, t.semantic.accent_text)
     } else {
         Stroke::NONE
     };
     let painter = ui.painter().clone();
     painter.rect(
         rect,
-        CornerRadius::same(SHAPE_S),
+        CornerRadius::same(s.radius),
         fill,
-        stroke,
+        outline,
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.center() - galley.size() * 0.5, galley, fg);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+fn theme_text_muted(t: &tokens::Tokens) -> Color32 {
+    t.semantic.ink_muted
 }
 
 /// Compact frame adapter for Stream's `number_field` call sites, which keep
@@ -379,36 +483,54 @@ pub fn number_field_sized(ui: &mut egui::Ui, value: &mut f32, speed: f32, width:
     }
 }
 
-/// Section header: 11 px semibold, upper case, with letter spacing. The kit's
-/// `SectionHeader` is a collapsible disclosure; this stays a plain label.
+/// Section header: 11 px semibold, upper case, with letter spacing.
 pub fn overline(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(2.0);
+    ui.add_space(tokens::space::S1);
+    let color = ui
+        .scope(|ui| {
+            let t = tokens_for(ui);
+            t.semantic.ink_muted
+        })
+        .inner;
     ui.label(
         RichText::new(text.to_uppercase())
             .font(label_small())
             .extra_letter_spacing(0.6)
-            .color(text_muted()),
+            .color(color),
     );
 }
 
 pub fn divider(ui: &mut egui::Ui) {
-    ui.add_space(3.0);
+    ui.add_space(tokens::space::S2);
+    let color = tokens_for(ui).semantic.border_subtle;
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(width, tokens::stroke::HAIRLINE),
+        egui::Sense::hover(),
+    );
+    let snapped = Rect::from_min_max(
+        egui::pos2(rect.min.x.round(), (rect.min.y + 0.5).floor()),
+        egui::pos2(
+            rect.max.x.round(),
+            (rect.min.y + 0.5).floor() + tokens::stroke::HAIRLINE,
+        ),
+    );
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), border_subtle());
-    ui.add_space(4.0);
+        .rect_filled(snapped, CornerRadius::same(0), color);
+    ui.add_space(tokens::space::S3);
 }
 
 /// Raised menu surface for Stream's own floating popups. Menu rows themselves
 /// use the kit's `MenuItem`.
 pub fn menu_surface<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = tokens_for(ui);
+    let f = &t.components.flyout;
     egui::Frame::new()
-        .fill(bg_overlay())
-        .stroke(Stroke::new(1.0, border_strong()))
-        .corner_radius(CornerRadius::same(SHAPE_M))
+        .fill(f.fill)
+        .stroke(Stroke::new(tokens::stroke::HAIRLINE, f.border))
+        .corner_radius(CornerRadius::same(f.radius))
         .inner_margin(Margin::same(4))
-        .shadow(elevation2())
+        .shadow(f.shadow)
         .show(ui, add)
         .inner
 }
@@ -476,7 +598,9 @@ impl TransportIcon {
 
 /// Square transport button. `filled` is the primary play/pause cell.
 pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::Response {
-    let size = ROW_DENSE;
+    let t = tokens_for(ui);
+    let c = &t.components.button;
+    let size = c.height;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -484,24 +608,32 @@ pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::
 
     if filled {
         let fill = if pressed {
-            accent_pressed()
+            c.primary.active
         } else if hovered {
-            accent_hover()
+            c.primary.hover
         } else {
-            accent()
+            c.primary.rest
         };
-        painter.rect_filled(rect, CornerRadius::same(SHAPE_S), fill);
+        painter.rect_filled(rect, CornerRadius::same(c.radius), fill);
     } else {
         let fill = if pressed {
-            bg_pressed()
+            c.ghost.active
         } else if hovered {
-            bg_hover()
+            c.ghost.hover
         } else {
-            Color32::TRANSPARENT
+            c.ghost.rest
         };
         if fill != Color32::TRANSPARENT {
-            painter.rect_filled(rect, CornerRadius::same(SHAPE_S), fill);
+            painter.rect_filled(rect, CornerRadius::same(c.radius), fill);
         }
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(c.radius),
+            Stroke::new(t.semantic.scale.focus_ring, c.focus_ring),
+            egui::StrokeKind::Inside,
+        );
     }
 
     crate::icons::paint(
@@ -509,23 +641,24 @@ pub fn transport(ui: &mut egui::Ui, icon: TransportIcon, filled: bool) -> egui::
         Rect::from_center_size(rect.center(), Vec2::splat(size * 0.6)),
         icon.icon(),
         if filled {
-            on_accent()
+            c.primary.ink
         } else if hovered {
-            text_primary()
+            t.semantic.ink
         } else {
-            text_secondary()
+            c.ghost.ink
         },
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Node-family signal built from the semantic status tokens.
+/// Node-family signal built from the Full Spectrum category hues.
 pub fn category_accent(category: crate::nodes::Category) -> Color32 {
-    match category {
-        crate::nodes::Category::Generator => info(),
-        crate::nodes::Category::Modifier => warning(),
-        crate::nodes::Category::Combiner => up(),
-    }
+    let index = match category {
+        crate::nodes::Category::Generator => 1,
+        crate::nodes::Category::Modifier => 4,
+        crate::nodes::Category::Combiner => 3,
+    };
+    spectrum(index).ink
 }
 
 #[cfg(test)]
@@ -533,28 +666,11 @@ mod tests {
     use std::sync::Mutex;
 
     use egui::epaint::Primitive;
-    use opencodepers_ui::{Button, STREAM, ThemeExt};
+    use opencodepers_ui::{Button, ThemeExt};
 
     use super::*;
 
     static THEME_LOCK: Mutex<()> = Mutex::new(());
-
-    fn luminance(color: Color32) -> f32 {
-        let channel = |value: u8| {
-            let value = value as f32 / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     fn paints_primary_button(ctx: &egui::Context, color: Color32) -> bool {
         let input = egui::RawInput {
@@ -578,7 +694,7 @@ mod tests {
     #[test]
     fn installs_stream_accent_and_paints_it() {
         let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let stream_fill = Color32::from_rgb(0x5C, 0x5C, 0xE0);
+        let stream_fill = tokens::ACCENT_FILL;
         assert_eq!(STREAM.fill, 0x5C5CE0);
         assert_eq!(STREAM.name, "Stream");
 
@@ -586,28 +702,35 @@ mod tests {
         let ctx = egui::Context::default();
         apply(&ctx);
         let installed = ThemeExt::theme(&ctx);
+        let sem = tokens::tokens(Mode::Dark, Density::Dense).semantic;
         assert_eq!(
             installed.accent, STREAM,
             "Stream installs the kit's STREAM accent"
         );
-        assert_eq!(installed.mode, Mode::Dark);
-        assert_eq!(installed.density, Density::Dense);
+        assert_eq!(installed.mode, KitMode::Dark);
+        assert_eq!(
+            installed.density,
+            KitDensity::Compact,
+            "dense maps to the kit's 22 px step"
+        );
         assert_eq!(installed.palette.accent, stream_fill);
         assert_eq!(accent(), stream_fill);
-        assert_eq!(
-            installed.palette.accent_text,
-            Color32::from_rgb(0xC0, 0xC0, 0xFF)
-        );
-        assert_eq!(installed.palette.on_accent, Color32::WHITE);
+        assert_eq!(installed.palette.accent_text, sem.accent_text);
+        assert_eq!(installed.palette.on_accent, sem.on_accent);
+        assert_eq!(installed.palette.surface, sem.surface);
+        assert_eq!(installed.palette.text, sem.ink);
+        assert_eq!(installed.palette.text_muted, sem.ink_secondary);
+        assert_eq!(installed.palette.text_faint, sem.ink_muted);
+        assert_eq!(installed.palette.border_strong, sem.border_strong);
         assert_eq!(
             ctx.style_of(egui::Theme::Dark).visuals.selection.bg_fill,
-            installed.palette.accent_soft,
+            sem.accent_wash,
             "the kit theme setter writes its style into the egui context"
         );
         assert_eq!(
             ctx.style_of(egui::Theme::Dark).spacing.item_spacing,
             egui::vec2(installed.metrics.gap, installed.metrics.gap),
-            "spacing comes from the kit density"
+            "spacing comes from the density scale"
         );
         assert!(
             paints_primary_button(&ctx, stream_fill),
@@ -617,13 +740,16 @@ mod tests {
         set_dark(false);
         apply(&ctx);
         let installed = ThemeExt::theme(&ctx);
+        let sem = tokens::tokens(Mode::Light, Density::Dense).semantic;
         assert_eq!(installed.accent, STREAM);
-        assert_eq!(installed.mode, Mode::Light);
+        assert_eq!(installed.mode, KitMode::Light);
         assert_eq!(installed.palette.accent, stream_fill);
+        assert_eq!(installed.palette.surface, sem.surface);
+        assert_eq!(installed.palette.text, sem.ink);
         assert_eq!(accent(), stream_fill);
         assert_eq!(
             ctx.style_of(egui::Theme::Light).visuals.selection.bg_fill,
-            installed.palette.accent_soft
+            sem.accent_wash
         );
         assert!(
             paints_primary_button(&ctx, stream_fill),
@@ -635,26 +761,48 @@ mod tests {
     }
 
     #[test]
-    fn status_pairs_keep_contrast() {
-        let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        set_dark(true);
-        for dark in [true, false] {
-            set_dark(dark);
-            for (text, faint, name) in [
-                (up(), up_faint(), "up"),
-                (down(), down_faint(), "down"),
-                (warning(), warning_faint(), "warning"),
-                (info(), info_faint(), "info"),
+    fn kit_metrics_follow_stream_density_scale() {
+        for density in Density::ALL {
+            let kit = kit_theme_for(Mode::Dark, density);
+            let scale = density.scale();
+            let m = kit.metrics;
+            for (name, a, b) in [
+                ("control", m.control, scale.control),
+                ("pad", m.pad, scale.pad_x),
+                ("gap", m.gap, scale.gap),
+                ("panel_pad", m.panel_pad, scale.panel_pad),
+                ("icon", m.icon, scale.icon),
+                ("tab", m.tab, scale.tab),
+                ("section", m.section, scale.section),
+                ("label_col", m.label_col, scale.label_col),
+                ("toggle_w", m.toggle_w, scale.toggle_w),
+                ("toggle_h", m.toggle_h, scale.toggle_h),
+                ("thumb", m.thumb, scale.thumb),
             ] {
-                let ratio = contrast(text, faint);
-                assert!(
-                    ratio >= 4.5,
-                    "{name} contrast is only {ratio:.1}:1 in {} theme",
-                    if dark { "dark" } else { "light" }
-                );
+                assert_eq!(a, b, "{density:?} {name}: kit {a} vs token {b}");
             }
-            let muted = contrast(text_muted(), bg_surface());
-            assert!(muted >= 4.5, "muted text contrast is {muted:.1}:1");
+        }
+    }
+
+    #[test]
+    fn helper_colours_come_from_the_tokens() {
+        let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for on in [true, false] {
+            set_dark(on);
+            let sem = tokens().semantic;
+            assert_eq!(bg_surface(), sem.surface);
+            assert_eq!(text_primary(), sem.ink);
+            assert_eq!(text_muted(), sem.ink_muted);
+            assert_eq!(border_strong(), sem.border_strong);
+            assert_eq!(focus(), sem.focus_ring);
+            assert_eq!(up(), sem.success.ink);
+            assert_eq!(down(), sem.danger.ink);
+            assert_eq!(warning(), sem.warning.ink);
+            assert_eq!(info(), sem.info.ink);
+            assert_eq!(
+                category_accent(crate::nodes::Category::Generator),
+                sem.spectrum[1].ink
+            );
         }
         set_dark(true);
         apply(&egui::Context::default());

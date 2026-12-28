@@ -93,6 +93,7 @@ mod test_harness;
 mod text;
 mod texture;
 mod theme;
+mod tokens;
 mod top;
 mod uishot;
 mod vex;

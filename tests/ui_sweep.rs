@@ -168,6 +168,8 @@ mod text;
 mod texture;
 #[path = "../src/theme.rs"]
 mod theme;
+#[path = "../src/tokens.rs"]
+mod tokens;
 #[path = "../src/top.rs"]
 mod top;
 #[path = "../src/uishot.rs"]

@@ -1,0 +1,259 @@
+# Stream theme and tokens
+
+Stream's visual system is one token engine in `src/tokens.rs` and one thin
+adapter in `src/theme.rs`. Every colour, radius, spacing step, z-layer, motion
+duration and component measurement comes from those two files. Widgets in
+`src/panes.rs`, `src/app.rs`, `src/nodes.rs`, `src/network.rs`, `src/panels.rs`
+and `src/ui.rs` never hard-code a colour; a guard test fails the build if one
+does.
+
+The same engine drives the desktop build and the browser build. Light and dark
+are the same tokens resolved for two modes; only the semantic colours change.
+Spacing, radii, control heights and behaviour never differ by mode. Stream's
+domain accents (node family, socket type, job state) use the Full Spectrum
+hues; they do not change geometry or behaviour.
+
+Screenshots of the themed workspace are in
+`docs/shots/visual-system/`: desktop `tokens-main-{dark,light}-{1440x900,1280x800}.png`
+and browser `tokens-main-browser-{dark,light}-{1440x900,1280x800}.png`.
+
+## Three tiers
+
+| Tier | Where | Who reads it | What it holds |
+| --- | --- | --- | --- |
+| 1. Core scales | `tokens.rs`: `NEUTRAL`, `Ramp`s (`VIOLET` … `RED`), `space`, `radius`, `z`, `motion`, `stroke`, `Dense`, `DensityScale` | Tier 2 only | Raw values with no meaning attached |
+| 2. Semantic roles | `tokens.rs`: `Semantic` via `tokens(mode, density).semantic` | `theme.rs`, Tier 3, widgets that need a role | What a colour or size means: surface, ink, border, focus, status, spectrum, elevation, density |
+| 3. Component tokens | `tokens.rs`: `Components` via `tokens(mode, density).components` | Primitives in `ui.rs`, kit adapters, the workbench | Per-primitive geometry and state colours derived from Tier 2 and the density scale |
+
+Tier 1 may not be read by a widget for colour. Tier 3 may not invent a hex
+value; every field is filled from Tier 2 in `components(&Semantic)`. To change
+a shade, change the ramp or the role; to change a control's height, change the
+density scale; to change one primitive, change its component group.
+
+## Tier 1: core scales
+
+### Neutral ramp
+
+One neutral scale, dark step 0 to light step 17, shared by both modes.
+
+| Step | Hex | Step | Hex | Step | Hex |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `#08090B` | 6 | `#2A313A` | 12 | `#D8DCE2` |
+| 1 | `#0D0F12` | 7 | `#333B46` | 13 | `#E1E4E8` |
+| 2 | `#12151A` | 8 | `#46505D` | 14 | `#E8EAED` |
+| 3 | `#171B21` | 9 | `#606C7C` | 15 | `#F1F2F4` |
+| 4 | `#1D2229` | 10 | `#748192` | 16 | `#F8F9FA` |
+| 5 | `#232930` | 11 | `#C9CFD6` | 17 | `#FFFFFF` |
+
+Dark surfaces use steps 1–6 and border subtle 7; light surfaces use steps
+12–17 and border subtle 12. Step 10 is the strong outline in both modes, so a
+control edge keeps 3:1 on every surface in light and dark.
+
+### Spacing, radii, z-layers, motion and strokes
+
+| Scale | Values (px) |
+| --- | --- |
+| Space (`space::SCALE`) | 0, 2, 4, 6, 8, 12, 16, 20, 24, 32 |
+| Radius | xs 2 (bars, keyframes), sm 4 (controls, tabs), md 6 (menus, nodes), lg 8 (drawers, dialogs) |
+| Stroke | hairline 1.0, emphasis 1.5, focus ring 2.0 |
+| Z layers | base 0, dock 10, sticky 20, drawer 30, flyout 40, dialog 50, toast 60, tooltip 70 |
+| Motion | fast 0.08 s (hover, press, focus), base 0.14 s (popup, toggle), slow 0.24 s (drawer, dialog) |
+| Motion curves | standard `cubic-bezier(0.2, 0, 0, 1)`, exit `cubic-bezier(0.4, 0, 1, 1)`, linear |
+
+Reduced motion snaps hover and state changes to zero through the kit's
+`reduced_motion` flag.
+
+### Density
+
+Two densities, both on integer pixels. Dense is the default editor rhythm;
+comfortable is for dialogs, forms and the workbench comparison.
+
+| Token | Dense | Comfortable |
+| --- | --- | --- |
+| Control height (buttons, inputs, selects, sliders, checkbox/radio hit, switch hit) | 22 | 28 |
+| Row height / table row | 24 | 30 |
+| Horizontal control padding | 8 | 10 |
+| Gap between controls | 4 | 6 |
+| Panel padding | 7 | 10 |
+| Icon box | 13 | 14 |
+| Tab height | 25 | 31 |
+| Section header | 23 | 29 |
+| Property label column | 92 | 104 |
+| Toggle track | 24 × 13, thumb 11 | 28 × 15, thumb 13 |
+| Checkbox / radio box | 14 | 16 |
+| Table header | 22 | 28 |
+| Menu row | 22 | 28 |
+| Slider track / thumb | 4 / 12 | 4 / 14 |
+
+These numbers mirror the shared OpenCodePers UI kit (`opencodepers-ui`, pinned
+at commit `6c3377b`): Stream's dense step installs the kit's Compact metrics
+and its comfortable step the kit's Comfortable metrics. A test checks every
+shared metric so the two products cannot drift apart.
+
+### Semantic ramps
+
+Each hue is one ramp with a tuned dark trio and light trio (`ink`, `wash`,
+`line` = text, soft background, outline).
+
+| Hue | Dark ink / wash / line | Light ink / wash / line |
+| --- | --- | --- |
+| Success (green) | `#6FD39A` / `#122A1F` / `#2E8A57` | `#11603A` / `#DEF3E7` / `#2E8B57` |
+| Warning (amber) | `#F0C26B` / `#2E2413` / `#A9791F` | `#7A4D05` / `#F8EBD2` / `#B7791F` |
+| Danger (red) | `#FF9AA2` / `#351A1E` / `#D24A54` | `#A6222D` / `#FBE3E4` / `#C5303A` |
+| Info (blue) | `#93BDF7` / `#15253B` / `#3E78CC` | `#1F559F` / `#E0ECFA` / `#2F6FC4` |
+| Violet (accent hue) | `#C3C3FF` / `#25254A` / `#8A8AF0` | `#3A3AB8` / `#E8E8FB` / `#6A6ADF` |
+| Cyan | `#7ED6E6` / `#0F2930` / `#2A93A8` | `#0C5F70` / `#DDF3F7` / `#1B8A9E` |
+| Orange | `#F6A96F` / `#33200F` / `#C2712C` | `#8A3F0B` / `#F8EBD8` / `#C86A1F` |
+| Rose | `#F59BB0` / `#341922` / `#C74A68` | `#A02548` / `#FBE2E9` / `#C53B60` |
+| Magenta | `#DCA9F5` / `#2A1B38` / `#9A5BC8` | `#6E2A9A` / `#F2E6FA` / `#8E4BC0` |
+
+The eight Full Spectrum categories are, in order: Violet, Blue, Cyan, Green,
+Amber, Orange, Rose, Magenta. Status ramps reuse Green, Amber, Blue and Red.
+Colour in Stream encodes state, category or data: job and chunk state use the
+status ramps; node families use Blue (generator), Amber (modifier) and Green
+(combiner); socket and data types use the spectrum; nothing decorative uses a
+hue.
+
+The accent fill is `#5C5CE0` in both modes. `on_accent` is white (5.17:1 on
+the fill, more on hover and pressed). `accent_text` is the readable accent for
+text and focus: `#C3C3FF` in dark, `#3A3AB8` in light. Hover and pressed are
+the fill darkened by 12 % and 24 %.
+
+## Tier 2: semantic roles
+
+| Role | Dark | Light |
+| --- | --- | --- |
+| `canvas` | `#0D0F12` | `#E8EAED` |
+| `sunken` (wells, inputs, slider tracks, logs) | `#12151A` | `#F1F2F4` |
+| `surface` (panels) | `#171B21` | `#F8F9FA` |
+| `raised` (controls, active tabs) | `#1D2229` | `#FFFFFF` |
+| `overlay` (menus, flyouts, dialogs, toasts, tooltips) | `#232930` | `#FFFFFF` |
+| `hover` | `#2A313A` | `#F1F2F4` |
+| `pressed` | `#232930` | `#E1E4E8` |
+| `selection` accent wash | `#27274A` | `#E7E7FA` |
+| `ink` (primary text and values) | `#E9EDF1` | `#14181E` |
+| `ink_secondary` (labels) | `#BFC7D1` | `#3D4652` |
+| `ink_muted` (captions, metadata) | `#9AA5B2` | `#565F6C` |
+| `ink_disabled` | `#707B89` | `#7C8694` |
+| `on_accent` | `#FFFFFF` | `#FFFFFF` |
+| `border_subtle` (hairlines, peer dividers) | `#333B46` | `#D8DCE2` |
+| `border_strong` (control outlines, overlay edges) | `#748192` | `#748192` |
+| `focus_ring` | `#C3C3FF` | `#3A3AB8` |
+| `accent` / `accent_hover` / `accent_pressed` | `#5C5CE0` / `#5151C5` / `#4646AA` | same |
+| `accent_text` | `#C3C3FF` | `#3A3AB8` |
+| `accent_wash` | `#27274A` | `#E7E7FA` |
+| `scrim` (dialog and drawer backdrop) | black 59 % | `#14181E` 31 % |
+
+Status roles are `success`, `warning`, `danger`, `info` and `neutral`, each
+with `ink`, `wash` and `line`. Neutral is `ink_secondary` on `raised` with a
+`border_subtle` line.
+
+Elevation is tokens, not a filter: `flyout` uses offset `[0, 6]`, blur 16;
+`drawer` `[-4, 8]`, blur 22; `dialog` `[0, 10]`, blur 28; `toast` `[0, 8]`,
+blur 20. Shadows are drawn only for overlays. Docked panels use hairlines.
+
+## Tier 3: component tokens
+
+Every primitive in the list below has a `*Tokens` group in `Components`:
+
+| Primitive | Token group | Key fields |
+| --- | --- | --- |
+| Button | `button` | height, pad, gap, radius, primary / secondary / ghost / destructive rest-hover-active-ink, borders, disabled fill and ink, focus ring |
+| Text input | `input` | height, pad, radius, fill / fill_hover / fill_disabled, border / hover / focus / error, ink, placeholder, disabled ink, selection, error ink and wash, message gap |
+| Select and combobox | `select` | trigger geometry and states, menu fill / border / shadow, option row height and states, max height, focus ring |
+| Checkbox | `checkbox` | hit height, box size, radius, fill states, border states, check ink, label gap, focus ring |
+| Radio | `radio` | hit height, size, dot, fill states, border states, dot ink, label gap, focus ring |
+| Switch | `switch` | hit width/height, track width/height, thumb, radius, track states, thumb ink, label gap, focus ring |
+| Slider + value box | `slider` | height, track thickness, track rest/fill/hover, thumb and border, thumb size, value gap and width, disabled colours |
+| Stepper | `stepper` | button size, gap, radius, ink, hover/pressed fill, disabled ink |
+| Segmented control | `segmented` | height, inset pad, radius, track, border, segment ink/hover, selected fill/ink/border, disabled ink |
+| Tabs | `tabs` | height, pad, radius, gap, ink / hover / active, fill hover / active, indicator, border |
+| Table | `table` | header and row heights, pad, cell gap, header/cell/muted ink, zebra, hover, selected row and ink, selection bar, grid, sort ink, empty padding |
+| Property grid | `property` | label column, row height, gap, label / disabled / help / error ink, control minimum, indent |
+| Split pane | `split` | handle thickness, hit width, rest/hover/active handle, hairline, grip, minimum pane |
+| Drawer | `drawer` | width, header height, pad, fill, border, shadow, scrim, title ink, radius |
+| Flying panel (flyout) | `flyout` | width, pad, radius, fill, border, shadow, row height, gap |
+| Badge | `badge` | height, pad, radius, gap, dot, neutral / accent / success / warning / danger / info ink-wash-line |
+| Pill | `pill` | height, pad, full radius, gap, dot, neutral and accent pairs |
+| Tooltip | `tooltip` | padding, radius, fill, border, ink, muted ink, shadow, max width |
+| Toast | `toast` | width, pad, gap, radius, fill, border, shadow, title ink, ink, action ink, minimum height |
+| Dialog | `dialog` | width, pad, gap, radius, fill, border, shadow, scrim, title ink, ink, error fill and ink |
+| Colour editor | `color` | swatch size, radius, checker colours, popup width, track height, hex width, gap, label ink, stop border |
+| Gradient editor | `gradient` | bar height, stop size, radius, stop/track borders, add ink, 2–8 stops |
+| Progress | `progress` | height, track, fill, ink, full radius, gap |
+
+`ui.rs` primitives read `tokens_for(ui)` so a density or mode scope set by the
+kit's `scope` function changes them along with the kit widgets.
+
+## Contrast and accessibility rules
+
+The rule set, proved by `tokens::tests::contrast_pairs_meet_wcag_aa_in_both_themes`:
+
+- Body text, labels and metadata: at least 4.5:1 on every surface they can sit
+  on (canvas, sunken, surface, raised, overlay, hover, pressed, selection).
+- Muted text: at least 4.5:1 on the same surfaces, including pressed controls.
+- Accent text and focus ring on surfaces: at least 4.5:1 as text, and never
+  below 3:1 as a ring.
+- `on_accent` on accent, accent hover and accent pressed: at least 4.5:1.
+- Status text on its wash, on surface, raised and canvas: at least 4.5:1.
+  Status lines on wash and surface: at least 3:1.
+- Full Spectrum hue text on its wash, surface and raised: at least 4.5:1.
+  Hue lines on wash and surface: at least 3:1.
+- Strong outlines, focus rings, selection bar, slider fill and progress fill
+  against their surfaces: at least 3:1 (WCAG non-text contrast).
+- Disabled ink is exempt under WCAG; Stream still keeps it at 3:1 on canvas,
+  sunken, surface and raised so disabled controls stay legible.
+- Tier 3 pairs are checked too: input text and placeholder on the input fill,
+  select options, checkbox check, radio dot, switch thumb, segmented and tab
+  states, table header/cell/muted text on surface, zebra, hover and selection,
+  every badge and pill tone, tooltip, toast, dialog, drawer, property grid and
+  progress.
+- Status never relies on colour alone: text carries a label or value, job and
+  chunk rows show their state word, and the selection bar has a text row.
+
+The guard test `tokens::tests::widget_modules_hard_code_no_colours` scans
+`theme.rs`, `type_scale.rs`, `ui.rs`, `panes.rs`, `app.rs`, `nodes.rs`,
+`network.rs`, `panels.rs`, `icons.rs`, `uishot.rs` and `workbench.rs` for
+colour constructors (`Color32::from_*`, named `Color32` constants,
+`Rgba::from_*`) and `#RRGGBB` string literals. The only allowed colour builder
+is `src/tokens.rs`; `Color32::TRANSPARENT` is allowed because it is the absence
+of a colour. Scene-data colours pass through `tokens::srgb`.
+
+## Light, dark and the shared kit
+
+`src/theme.rs` keeps the runtime switch (`theme::set_dark`, `theme::toggle`,
+`theme::dark`), resolves the tokens and installs the shared kit theme with
+Stream's palette:
+
+| Kit palette field | Stream role |
+| --- | --- |
+| `canvas`, `surface`, `overlay`, `well` | `canvas`, `surface`, `overlay`, `sunken` |
+| `control`, `control_hover`, `control_active` | `raised`, `hover`, `pressed` |
+| `border`, `border_strong` | `border_subtle`, `border_strong` |
+| `text`, `text_muted`, `text_faint` | `ink`, `ink_secondary`, `ink_muted` |
+| `accent`, `accent_hover`, `accent_active` | `accent`, `accent_hover`, `accent_pressed` |
+| `on_accent`, `accent_soft`, `accent_text` | `on_accent`, `accent_wash`, `accent_text` |
+| `danger`, `danger_hover`, `danger_active`, `on_danger` | `#C9353F` darkened 0 / 12 / 24 %, `on_accent` |
+
+Kit widgets (button, text input, number input, slider, toggle, dropdown, tabs,
+section header, checkbox, radio, segmented, badge, progress, spinner, banner,
+modal, context menu, list row, splitter, accent picker, tooltip) keep their
+behaviour and read Stream's roles. Stream supplies what the kit does not:
+tables, property grids, drawers, flying panels, toasts, dialogs, colour and
+gradient editors, status pills and badges across the Full Spectrum, and the
+workbench specimen.
+
+Rules for adding a screen or a primitive:
+
+1. Pick roles and component tokens. Do not write a hex value or a `Color32`
+   constructor outside `tokens.rs`.
+2. Use the density scale for heights, padding and gaps; do not invent a row
+   height.
+3. Show hover, active, focus and disabled states. Focus is a 2 px ring in
+   `focus_ring`; disabled uses `ink_disabled` and the disabled fill.
+4. Use the shared type roles (see `docs/DESIGN_SYSTEM.md` when the typography
+   and primitive layers land); numbers and data use the tabular data face.
+5. Add a contrast pair to the token test for any new text/background pair.
+
+The older Ember tables in `docs/ember/` are kept as historical reference only;
+this file and `src/tokens.rs` are the current source of truth.
