@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Engineering quality
+
+- Expanded root `AGENTS.md` into a full development contract covering real feature functionality, end-to-end workflows, regression and failure-path tests, data integrity/recovery, security, reliability, performance, accessibility, desktop/browser parity, visual QA and evidence-based completion.
+
 ### Design guidance
 
 - Added root-level `design.md` as the contributor/agent visual-quality contract for Stream's existing token engine, primitives and shared UI kit. It adds explicit icon-spacing, border-inset, alignment and close-up screenshot QA rules without replacing Stream's design system.
