@@ -9,6 +9,7 @@
 pub mod container;
 pub mod dialog;
 pub mod operator;
+pub mod run;
 pub mod store;
 pub mod ui;
 

@@ -57,6 +57,10 @@ pub enum SceneOp {
         path: String,
         value: bool,
     },
+    SetColor {
+        path: String,
+        color: [f32; 3],
+    },
     SetBundle {
         name: String,
         pattern: String,
@@ -210,6 +214,31 @@ pub fn run_script(
     _filename: &str,
     _context: &Context,
     _shared_key: Option<&str>,
+) -> ScriptRun {
+    ScriptRun {
+        result: Err(status_text()),
+        changes: ScriptChanges::default(),
+    }
+}
+
+pub fn run_addon_module(
+    _script: &str,
+    _filename: &str,
+    _context: &Context,
+    _type_name: &str,
+) -> ScriptRun {
+    ScriptRun {
+        result: Err(status_text()),
+        changes: ScriptChanges::default(),
+    }
+}
+
+pub fn run_addon_handler(
+    _script: &str,
+    _filename: &str,
+    _context: &Context,
+    _node_path: &str,
+    _parm: Option<&str>,
 ) -> ScriptRun {
     ScriptRun {
         result: Err(status_text()),

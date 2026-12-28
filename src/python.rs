@@ -73,6 +73,10 @@ pub enum SceneOp {
         path: String,
         value: bool,
     },
+    SetColor {
+        path: String,
+        color: [f32; 3],
+    },
     SetBundle {
         name: String,
         pattern: String,
@@ -1578,6 +1582,125 @@ pub fn run_script(
     })
 }
 
+fn script_run_from_result(result: PyResult<Bound<'_, PyAny>>) -> ScriptRun {
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            return ScriptRun {
+                result: Err(format!("{error}")),
+                changes: ScriptChanges::default(),
+            };
+        }
+    };
+    let status: String = match result.get_item(0).and_then(|value| value.extract()) {
+        Ok(status) => status,
+        Err(error) => {
+            return ScriptRun {
+                result: Err(format!("{error}")),
+                changes: ScriptChanges::default(),
+            };
+        }
+    };
+    let payload: String = result
+        .get_item(1)
+        .and_then(|value| value.extract())
+        .unwrap_or_else(|error| format!("{error}"));
+    let changes = result
+        .get_item(2)
+        .ok()
+        .and_then(|value| parse_changes(&value).ok())
+        .unwrap_or_default();
+    ScriptRun {
+        result: if status == "ok" { Ok(()) } else { Err(payload) },
+        changes,
+    }
+}
+
+/// Run an add-on asset's `PythonModule` section in the shared embedded HOM
+/// interpreter. The module namespace stays loaded under `type_name` so a
+/// node's `hdaModule()` can call its functions.
+pub fn run_addon_module(
+    script: &str,
+    filename: &str,
+    context: &Context,
+    type_name: &str,
+) -> ScriptRun {
+    if !available() {
+        return ScriptRun {
+            result: Err(status_text()),
+            changes: ScriptChanges::default(),
+        };
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let module = match module(py) {
+            Ok(module) => module,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(python_error(error)),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let state = match script_state(py, context) {
+            Ok(state) => state,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let result = module.call_method1("_run_addon_module", (script, filename, state, type_name));
+        script_run_from_result(result)
+    })
+}
+
+/// Run one add-on event handler (`OnCreated`, `OnParmChanged` or a parameter
+/// callback) in the shared embedded HOM interpreter with `kwargs['node']`
+/// bound to `node_path`. `parm` adds `kwargs['parm']`, `kwargs['parm_name']`
+/// and `kwargs['parm_value']` for parameter handlers and callbacks.
+pub fn run_addon_handler(
+    script: &str,
+    filename: &str,
+    context: &Context,
+    node_path: &str,
+    parm: Option<&str>,
+) -> ScriptRun {
+    if !available() {
+        return ScriptRun {
+            result: Err(status_text()),
+            changes: ScriptChanges::default(),
+        };
+    }
+    let _guard = lock_hou();
+    Python::attach(|py| {
+        let module = match module(py) {
+            Ok(module) => module,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(python_error(error)),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let state = match script_state(py, context) {
+            Ok(state) => state,
+            Err(error) => {
+                return ScriptRun {
+                    result: Err(format!("{error}")),
+                    changes: ScriptChanges::default(),
+                };
+            }
+        };
+        let result = module.call_method1(
+            "_run_addon_handler",
+            (script, filename, state, node_path, parm.map(str::to_string)),
+        );
+        script_run_from_result(result)
+    })
+}
+
 /// Run a free-standing hython script against a live scene. Structural HOM
 /// edits (`createNode`, `destroy`, `setInput`, `moveTo`, display flags) are
 /// applied to `graph`, and `hou.hipFile.save/load` act on it immediately.
@@ -1893,6 +2016,21 @@ fn parse_changes(value: &Bound<'_, PyAny>) -> Result<ScriptChanges, String> {
                         SceneOp::Display {
                             path: field("path")?,
                             value,
+                        }
+                    }
+                    "set_color" => {
+                        let color = op
+                            .get_item("color")
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| "set_color has no color".to_string())?
+                            .extract::<Vec<f32>>()
+                            .map_err(|error| error.to_string())?;
+                        if color.len() < 3 {
+                            return Err("set_color needs three numbers".to_string());
+                        }
+                        SceneOp::SetColor {
+                            path: field("path")?,
+                            color: [color[0], color[1], color[2]],
                         }
                     }
                     "setBundle" | "createBundle" => {

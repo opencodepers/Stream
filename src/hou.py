@@ -1434,6 +1434,69 @@ class Geometry:
         raise OperationError("hou.Geometry.%s is not implemented" % name)
 
 
+class Color:
+    """An RGB colour, as passed to hou.Node.setColor()."""
+
+    def __init__(self, *values):
+        if len(values) == 1 and isinstance(values[0], (Color, Vector3, tuple, list)):
+            numbers = list(values[0])
+        else:
+            numbers = list(values)
+        if len(numbers) < 3:
+            numbers = numbers + [0.0] * (3 - len(numbers))
+        self._rgb = [float(numbers[0]), float(numbers[1]), float(numbers[2])]
+
+    def rgb(self):
+        return tuple(self._rgb)
+
+    def asTuple(self):
+        return tuple(self._rgb)
+
+    def r(self):
+        return self._rgb[0]
+
+    def g(self):
+        return self._rgb[1]
+
+    def b(self):
+        return self._rgb[2]
+
+    def __len__(self):
+        return 3
+
+    def __iter__(self):
+        return iter(self._rgb)
+
+    def __getitem__(self, index):
+        return self._rgb[index]
+
+    def __repr__(self):
+        return "Color(%r, %r, %r)" % tuple(self._rgb)
+
+
+def _color_rgb(value):
+    if isinstance(value, Color):
+        return list(value.rgb())
+    if isinstance(value, (tuple, list, Vector3)):
+        return _vector3(value)
+    raise OperationError("hou.Color needs three numbers")
+
+
+class _HDAModule:
+    """The loaded PythonModule of one add-on operator, as hdaModule() returns."""
+
+    def __init__(self, type_name):
+        self._type_name = type_name
+
+    def __getattr__(self, name):
+        namespace = _addon_modules.get(self._type_name)
+        if namespace is None or name not in namespace:
+            raise AttributeError(
+                "%s has no PythonModule attribute %r" % (self._type_name, name)
+            )
+        return namespace[name]
+
+
 class ParmTemplate:
     def __init__(self, name, kind):
         self._name = name
@@ -1550,6 +1613,27 @@ class Node:
 
     def nodeType(self):
         return self.type()
+
+    def setColor(self, color):
+        values = _color_rgb(color)
+        _node_data(self._path)["color"] = list(values)
+        _ops.append({"op": "set_color", "path": self._path, "color": list(values)})
+
+    def color(self):
+        data = _node_data(self._path)
+        return Color(data.get("color", (0.8, 0.8, 0.8)))
+
+    def hdaModule(self):
+        type_name = _node_data(self._path).get("type", "")
+        if type_name not in _addon_modules:
+            raise OperationError(
+                "node %s has no loaded PythonModule; create an add-on node first"
+                % self._path
+            )
+        return _HDAModule(type_name)
+
+    def hm(self):
+        return self.hdaModule()
 
     def geometry(self):
         global _nodes, _pwd, _geometry, _frame, _start, _end, _dirty, _frame_dirty, _ops
@@ -2177,6 +2261,7 @@ _spare = {}
 _dirty = {}
 _frame_dirty = False
 _script_namespaces = {}
+_addon_modules = {}
 _ops = []
 _history = []
 _repl_namespace = None
@@ -2452,6 +2537,75 @@ def _run_script(script, filename, state, key=None):
             {"hou": sys.modules[__name__], "__name__": "__main__"},
         )
         namespace["__file__"] = filename
+    status = "ok"
+    payload = ""
+    try:
+        exec(compile(script, filename, "exec"), namespace)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            status = "error"
+            payload = "SystemExit: %r" % (exc.code,)
+    except BaseException:
+        status = "error"
+        payload = traceback.format_exc()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    changes = _take_changes()
+    _geometry = None
+    return (status, payload, changes)
+
+
+def _run_addon_module(script, filename, state, type_name):
+    """Run an add-on asset's PythonModule once and keep its namespace."""
+    global _geometry
+    _begin(state)
+    namespace = {
+        "hou": sys.modules[__name__],
+        "__name__": "__hda__",
+        "__file__": filename,
+    }
+    status = "ok"
+    payload = ""
+    try:
+        exec(compile(script, filename, "exec"), namespace)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            status = "error"
+            payload = "SystemExit: %r" % (exc.code,)
+    except BaseException:
+        status = "error"
+        payload = traceback.format_exc()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    changes = _take_changes()
+    _geometry = None
+    if status == "ok":
+        _addon_modules[type_name] = namespace
+    return (status, payload, changes)
+
+
+def _run_addon_handler(script, filename, state, node_path, parm_name):
+    """Run OnCreated, OnParmChanged or a parameter callback with kwargs."""
+    global _geometry
+    _begin(state)
+    kwargs = {"node": Node(node_path)}
+    if parm_name:
+        data = _node_data(node_path)
+        kwargs["parm"] = Parm(node_path, parm_name)
+        kwargs["parm_name"] = parm_name
+        kwargs["parm_value"] = _wrap_value(data["params"].get(parm_name))
+    namespace = {
+        "hou": sys.modules[__name__],
+        "__name__": "__main__",
+        "__file__": filename,
+        "kwargs": kwargs,
+    }
     status = "ok"
     payload = ""
     try:

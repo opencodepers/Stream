@@ -77,6 +77,9 @@ pub struct Node {
     pub addon: Option<crate::addons::AddonNode>,
     /// Node colour set by an add-on's `setColor` handler, linear RGB.
     pub addon_color: Option<[f32; 3]>,
+    /// Report lines from the add-on's Python sections: what ran and what
+    /// exists but was not run. Shown in the node's Parameters pane.
+    pub addon_reports: Vec<String>,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
@@ -97,6 +100,7 @@ impl Node {
             hda_values: Values::default(),
             addon: None,
             addon_color: None,
+            addon_reports: Vec::new(),
             revision: 0,
         };
         if matches!(
@@ -342,6 +346,8 @@ struct SceneNode {
     addon: Option<crate::addons::AddonNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     addon_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addon_reports: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spare: Vec<SpareParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1194,6 +1200,8 @@ impl Graph {
         if self.display.is_none() {
             self.display = Some(id);
         }
+        // PythonModule, OnCreated and the handler reports for this new node.
+        self.run_addon_created(id);
         id
     }
 
@@ -2432,25 +2440,50 @@ impl Graph {
             };
             let path = paths[&index].clone();
             let values = node.resolved(self.frame);
-            let schema = nodes::def(node.kind);
-            let params = schema
-                .params
-                .iter()
-                .zip(values.0.iter())
-                .map(|(param, value)| {
-                    let value = match value {
-                        nodes::Value::Float(value) => ParamValue::Float(*value as f64),
-                        nodes::Value::Int(value) => ParamValue::Int(*value as i64),
-                        nodes::Value::Bool(value) => ParamValue::Bool(*value),
-                        nodes::Value::Text(value) => ParamValue::Text(value.clone()),
-                        nodes::Value::Vec3(value) | nodes::Value::Color(value) => {
-                            ParamValue::Vec3([value.x, value.y, value.z])
-                        }
-                        nodes::Value::Enum(value) => ParamValue::Int(*value as i64),
-                    };
-                    (param.label.to_string(), value)
-                })
-                .collect();
+            let param_value = |value: &nodes::Value| match value {
+                nodes::Value::Float(value) => ParamValue::Float(*value as f64),
+                nodes::Value::Int(value) => ParamValue::Int(*value as i64),
+                nodes::Value::Bool(value) => ParamValue::Bool(*value),
+                nodes::Value::Text(value) => ParamValue::Text(value.clone()),
+                nodes::Value::Vec3(value) | nodes::Value::Color(value) => {
+                    ParamValue::Vec3([value.x, value.y, value.z])
+                }
+                nodes::Value::Enum(value) => ParamValue::Int(*value as i64),
+            };
+            // Add-on nodes expose their snapshot template names (for example
+            // `twist`) and operator type name to HOM; other nodes expose the
+            // static schema labels.
+            let (kind_label, type_name, params) = match &node.addon {
+                Some(addon) => (
+                    addon.operator.label.clone(),
+                    addon.operator.type_name.clone(),
+                    addon
+                        .operator
+                        .params
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, param)| {
+                            values
+                                .0
+                                .get(index)
+                                .map(|value| (param.name.clone(), param_value(value)))
+                        })
+                        .collect(),
+                ),
+                None => {
+                    let schema = nodes::def(node.kind);
+                    (
+                        schema.label.to_string(),
+                        node.kind.type_name().to_string(),
+                        schema
+                            .params
+                            .iter()
+                            .zip(values.0.iter())
+                            .map(|(param, value)| (param.label.to_string(), param_value(value)))
+                            .collect(),
+                    )
+                }
+            };
             let mut slots: Vec<Option<String>> = vec![None; node.max_inputs()];
             let mut inputs = Vec::new();
             for edge in graph.g.edges_directed(index, Direction::Incoming) {
@@ -2470,8 +2503,8 @@ impl Graph {
             out.push(crate::python::NodeSnapshot {
                 name: node.title.clone(),
                 path: path.clone(),
-                kind: schema.label.to_string(),
-                type_name: node.kind.type_name().to_string(),
+                kind: kind_label,
+                type_name,
                 params,
                 inputs,
                 slots,
@@ -2763,6 +2796,26 @@ impl Graph {
                         graph.set_display(None);
                     }
                 }
+                SceneOp::SetColor { path, color } => {
+                    let Some((parent, title)) = Self::split_hom_path(path) else {
+                        continue;
+                    };
+                    let Some(graph) = self.hom_subnet_mut_at(&parent) else {
+                        continue;
+                    };
+                    let Some(id) = graph.g.node_indices().find(|id| {
+                        graph
+                            .g
+                            .node_weight(*id)
+                            .is_some_and(|node| node.title == title)
+                    }) else {
+                        continue;
+                    };
+                    if let Some(node) = graph.node_mut(id) {
+                        node.addon_color = Some(*color);
+                    }
+                    graph.touch(id);
+                }
                 SceneOp::SetBundle {
                     name,
                     pattern,
@@ -2844,22 +2897,40 @@ impl Graph {
         self.apply_hython_ops(&changes.ops);
         let mut changed = 0;
         for (path, name, value) in &changes.params {
-            let Some(kind_address) = self.hom_node(path).map(|node| node.kind) else {
-                continue;
+            // Add-on nodes match parameters by HOM name from their snapshot;
+            // other nodes match the static schema labels.
+            let addon = self.hom_node(path).and_then(|node| node.addon.clone());
+            let (param_index, default) = match addon {
+                Some(addon) => match addon
+                    .operator
+                    .params
+                    .iter()
+                    .enumerate()
+                    .find(|(_, parameter)| parameter.name == *name)
+                {
+                    Some((index, parameter)) => (index, parameter.default.clone()),
+                    None => continue,
+                },
+                None => {
+                    let Some(kind_address) = self.hom_node(path).map(|node| node.kind) else {
+                        continue;
+                    };
+                    let schema = nodes::def(kind_address);
+                    match schema
+                        .params
+                        .iter()
+                        .enumerate()
+                        .find(|(_, parameter)| parameter.label == name)
+                    {
+                        Some((index, parameter)) => (index, parameter.default.clone()),
+                        None => continue,
+                    }
+                }
             };
             let Some((parent, title)) = Self::split_hom_path(path) else {
                 continue;
             };
-            let schema = nodes::def(kind_address);
-            let Some((param_index, param)) = schema
-                .params
-                .iter()
-                .enumerate()
-                .find(|(_, parameter)| parameter.label == name)
-            else {
-                continue;
-            };
-            let Some(converted) = python_param_to_value(value, &param.default) else {
+            let Some(converted) = python_param_to_value(value, &default) else {
                 continue;
             };
             let Some(graph) = self.hom_subnet_mut_at(&parent) else {
@@ -2887,6 +2958,161 @@ impl Graph {
             self.set_frame(frame);
         }
         changed
+    }
+
+    /// Path of a top-level add-on node in the HOM snapshot, such as
+    /// `/obj/Trial Operator`, for add-on Python handlers.
+    fn addon_node_path(&self, id: NodeId) -> Option<String> {
+        let title = self.node(id)?.title.clone();
+        self.hom_context()
+            .nodes
+            .into_iter()
+            .find(|snapshot| snapshot.name == title)
+            .map(|snapshot| snapshot.path)
+    }
+
+    fn set_addon_report(&mut self, id: NodeId, prefix: &str, line: String) {
+        if let Some(node) = self.node_mut(id) {
+            node.addon_reports.retain(|old| !old.starts_with(prefix));
+            node.addon_reports.push(line);
+        }
+    }
+
+    /// Run the Python sections of an add-on node: the asset's `PythonModule`
+    /// (once per operator in a session), `OnCreated`, and a report line for
+    /// every handler section that exists but is not run. The reports stay on
+    /// the node and are shown in its Parameters pane.
+    pub fn run_addon_created(&mut self, id: NodeId) {
+        let Some(addon) = self.node(id).and_then(|node| node.addon.clone()) else {
+            return;
+        };
+        let Some(node_path) = self.addon_node_path(id) else {
+            return;
+        };
+        let operator = &addon.operator;
+        let mut reports = Vec::new();
+        if operator.module.is_some() {
+            let context = self.hom_context();
+            let (line, changes) =
+                crate::addons::run::load_module(operator, &addon.asset_name, &context);
+            self.apply_python_changes(&changes);
+            reports.push(line);
+        }
+        for handler in &operator.handlers {
+            if handler.name == "OnCreated" && handler.language.eq_ignore_ascii_case("python") {
+                let run = crate::python::run_addon_handler(
+                    &handler.source,
+                    &format!("{}:OnCreated", addon.asset_name),
+                    &self.hom_context(),
+                    &node_path,
+                    None,
+                );
+                let error = run.result.as_ref().err().cloned();
+                self.apply_python_changes(&run.changes);
+                reports.push(match error {
+                    Some(error) => {
+                        format!("OnCreated: error: {}", crate::addons::run::one_line(&error))
+                    }
+                    None => "OnCreated: ran".to_string(),
+                });
+            } else {
+                reports.push(crate::addons::run::not_run_line(handler));
+            }
+        }
+        if let Some(node) = self.node_mut(id) {
+            node.addon_reports = reports;
+        }
+        self.bump_epoch();
+    }
+
+    /// Run the Python that belongs to a parameter change on an add-on node:
+    /// the parameter's own `script_callback` and the operator's
+    /// `OnParmChanged` handler when they exist. An empty name means a reset
+    /// changed several values at once, so only `OnParmChanged` runs.
+    pub fn run_addon_param_changed(&mut self, id: NodeId, param_name: &str) {
+        let Some(addon) = self.node(id).and_then(|node| node.addon.clone()) else {
+            return;
+        };
+        let Some(node_path) = self.addon_node_path(id) else {
+            return;
+        };
+        let operator = &addon.operator;
+        // A scene loaded in a new session has no module loaded yet.
+        if operator.module.is_some() {
+            let had_report = self.node(id).is_some_and(|node| {
+                node.addon_reports
+                    .iter()
+                    .any(|line| line.starts_with("PythonModule:"))
+            });
+            let context = self.hom_context();
+            let (line, changes) =
+                crate::addons::run::load_module(operator, &addon.asset_name, &context);
+            self.apply_python_changes(&changes);
+            // Once the module is loaded, keep its report line where it is so a
+            // parameter with no Python leaves the report list unchanged.
+            if !had_report || !line.starts_with("PythonModule: loaded earlier") {
+                self.set_addon_report(id, "PythonModule:", line);
+            }
+        }
+        let param = operator
+            .params
+            .iter()
+            .find(|param| !param_name.is_empty() && param.name == param_name);
+        if let Some(callback) = param.and_then(|param| param.callback.as_ref()) {
+            let prefix = format!("callback on \"{param_name}\":");
+            let line = if callback.language.eq_ignore_ascii_case("python") {
+                let run = crate::python::run_addon_handler(
+                    &callback.script,
+                    &format!("{}:callback:{param_name}", addon.asset_name),
+                    &self.hom_context(),
+                    &node_path,
+                    Some(param_name),
+                );
+                let error = run.result.as_ref().err().cloned();
+                self.apply_python_changes(&run.changes);
+                match error {
+                    Some(error) => {
+                        format!("{prefix} error: {}", crate::addons::run::one_line(&error))
+                    }
+                    None => format!("{prefix} ran"),
+                }
+            } else {
+                format!("{prefix} not run (HScript callbacks do not run)")
+            };
+            self.set_addon_report(id, &prefix, line);
+        }
+        let parm = if param_name.is_empty() {
+            None
+        } else {
+            Some(param_name)
+        };
+        for handler in &operator.handlers {
+            if handler.name != "OnParmChanged" {
+                continue;
+            }
+            let prefix = "OnParmChanged:";
+            let line = if handler.language.eq_ignore_ascii_case("python") {
+                let run = crate::python::run_addon_handler(
+                    &handler.source,
+                    &format!("{}:OnParmChanged", addon.asset_name),
+                    &self.hom_context(),
+                    &node_path,
+                    parm,
+                );
+                let error = run.result.as_ref().err().cloned();
+                self.apply_python_changes(&run.changes);
+                match error {
+                    Some(error) => {
+                        format!("{prefix} error: {}", crate::addons::run::one_line(&error))
+                    }
+                    None => format!("{prefix} ran"),
+                }
+            } else {
+                format!("{prefix} not run (HScript handlers do not run)")
+            };
+            self.set_addon_report(id, prefix, line);
+        }
+        self.bump_epoch();
     }
 
     /// The pure, per-node geometry operation at the current frame.
@@ -3083,6 +3309,7 @@ impl Graph {
                     hda_values: node.hda_values.clone(),
                     addon: node.addon.clone(),
                     addon_color: node.addon_color,
+                    addon_reports: node.addon_reports.clone(),
                     spare: node.spare.clone(),
                     expr: node.expr.clone(),
                 })
@@ -3146,6 +3373,7 @@ impl Graph {
             created.title = node.title;
             created.addon = node.addon;
             created.addon_color = node.addon_color;
+            created.addon_reports = node.addon_reports;
             created.params = match &created.addon {
                 Some(addon) => crate::addons::sanitize(&addon.operator.params, node.params),
                 None => nodes::sanitize(node.kind, node.params),
@@ -3631,6 +3859,10 @@ mod tests {
         );
         assert_eq!(loaded_node.params.0, expected.0);
         assert_eq!(loaded_node.addon_color, Some([0.28, 0.52, 0.86]));
+        assert_eq!(
+            loaded_node.addon_reports,
+            graph.node(id).unwrap().addon_reports
+        );
         assert_eq!(loaded_node.max_inputs(), 1);
         assert_eq!(
             crate::addons::sanitize(
@@ -3653,6 +3885,284 @@ mod tests {
         assert_eq!(repaired_node.params.0.len(), operator.params.len());
         assert_eq!(repaired_node.params.0[0], Value::Float(0.75));
         assert!(matches!(repaired_node.params.0[1], Value::Int(24)));
+
+        // A scene reloaded in a new session runs its callbacks: the PythonModule
+        // loads on demand even though the asset is not installed.
+        crate::python::init();
+        if crate::python::available() {
+            let (mut reloaded, _) = Graph::from_scene_json(&json).expect("scene loads");
+            let reloaded_id = reloaded
+                .nodes()
+                .into_iter()
+                .find(|id| {
+                    reloaded
+                        .node(*id)
+                        .is_some_and(|node| node.kind == NodeKind::Addon)
+                })
+                .expect("add-on node");
+            let before = match &reloaded.node(reloaded_id).unwrap().params.0[4] {
+                Value::Float(value) => *value,
+                other => panic!("twist is a float, found {other:?}"),
+            };
+            reloaded.run_addon_param_changed(reloaded_id, "twist");
+            assert_eq!(
+                reloaded.node(reloaded_id).unwrap().params.0[4],
+                Value::Float(before + 0.25)
+            );
+            assert!(
+                reloaded
+                    .node(reloaded_id)
+                    .unwrap()
+                    .addon_reports
+                    .iter()
+                    .any(|line| line == "callback on \"twist\": ran")
+            );
+        }
+    }
+
+    fn trial_operator() -> crate::addons::AddonOperator {
+        let bytes = include_bytes!("../examples/addons/stream_trial.hda");
+        let (_container, operators) =
+            crate::addons::read_operators(bytes, "stream_trial.hda").expect("trial asset reads");
+        operators.into_iter().next().expect("one operator")
+    }
+
+    fn handler_section(
+        name: &str,
+        source: &str,
+        language: &str,
+    ) -> crate::addons::operator::HandlerSection {
+        crate::addons::operator::HandlerSection {
+            name: name.to_string(),
+            source: source.to_string(),
+            language: language.to_string(),
+        }
+    }
+
+    #[test]
+    fn addon_python_runs_module_on_created_and_parameter_callbacks() {
+        crate::python::init();
+        assert!(crate::python::available(), "Python must be available");
+        let operator = trial_operator();
+        let mut graph = Graph::new();
+        let id = graph.add_addon_node(
+            "stream-trial-python",
+            "stream_trial.hda",
+            &operator,
+            [0.0, 0.0],
+        );
+        let node = graph.node(id).expect("add-on node");
+        // OnCreated ran: it set the node colour through hou.Node.setColor.
+        assert_eq!(node.addon_color, Some([0.28, 0.52, 0.86]));
+        let reports = node.addon_reports.clone();
+        // Another test may have loaded the same operator's module first.
+        assert!(
+            reports.iter().any(|line| {
+                line == "PythonModule: ran (module loaded)"
+                    || line == "PythonModule: loaded earlier in this session"
+            }),
+            "{reports:?}"
+        );
+        assert!(
+            reports.iter().any(|line| line == "OnCreated: ran"),
+            "{reports:?}"
+        );
+        assert!(
+            reports.iter().any(|line| {
+                line == "OnInputChanged: not run (input changes are not run for add-on nodes)"
+            }),
+            "{reports:?}"
+        );
+        assert_eq!(node.params.0[4], Value::Float(1.5));
+
+        // The twist callback calls hdaModule().bump(node), which sets twist.
+        graph.run_addon_param_changed(id, "twist");
+        assert_eq!(graph.node(id).unwrap().params.0[4], Value::Float(1.75));
+        let reports = graph.node(id).unwrap().addon_reports.clone();
+        assert!(
+            reports
+                .iter()
+                .any(|line| line == "callback on \"twist\": ran"),
+            "{reports:?}"
+        );
+        assert!(
+            reports.iter().any(|line| line == "OnCreated: ran"),
+            "creation reports stay: {reports:?}"
+        );
+
+        // The button callback resets twist through the same module.
+        graph.run_addon_param_changed(id, "reset");
+        assert_eq!(graph.node(id).unwrap().params.0[4], Value::Float(1.5));
+        let reports = graph.node(id).unwrap().addon_reports.clone();
+        assert!(
+            reports
+                .iter()
+                .any(|line| line == "callback on \"reset\": ran"),
+            "{reports:?}"
+        );
+
+        // A parameter with no callback runs no handler and keeps the reports.
+        let before = graph.node(id).unwrap().addon_reports.clone();
+        graph.run_addon_param_changed(id, "amount");
+        assert_eq!(graph.node(id).unwrap().addon_reports, before);
+    }
+
+    #[test]
+    fn addon_python_module_level_code_runs_and_every_unrun_handler_is_reported() {
+        crate::python::init();
+        assert!(crate::python::available(), "Python must be available");
+        let mut operator = trial_operator();
+        // A test-only operator type keeps its module namespace apart from the
+        // other add-on tests that run in parallel.
+        operator.type_name = "stream::trial::module_test::1.0".to_string();
+        operator.module = Some(
+            "import hou\n\
+             hou.node('/obj/Trial Operator').parm('twist').set(2.25)\n\
+             def bump(node):\n    node.parm('twist').set(1.5)\n"
+                .to_string(),
+        );
+        operator.handlers.push(handler_section(
+            "OnDeleted",
+            "hou.error('must not run')",
+            "python",
+        ));
+        operator.handlers.push(handler_section(
+            "OnNameChanged",
+            "echo must-not-run",
+            "hscript",
+        ));
+        let mut graph = Graph::new();
+        let id = graph.add_addon_node(
+            "stream-trial-module-test",
+            "stream_trial.hda",
+            &operator,
+            [0.0, 0.0],
+        );
+        let node = graph.node(id).expect("add-on node");
+        // Module-level code ran before OnCreated and its parameter write was applied.
+        assert_eq!(node.params.0[4], Value::Float(2.25));
+        let reports = node.addon_reports.clone();
+        assert_eq!(reports[0], "PythonModule: ran (module loaded)");
+        assert!(
+            reports
+                .iter()
+                .any(|line| line == "OnDeleted: not run (Stream does not run this handler)"),
+            "{reports:?}"
+        );
+        assert!(
+            reports
+                .iter()
+                .any(|line| line == "OnNameChanged: not run (HScript handlers do not run)"),
+            "{reports:?}"
+        );
+        assert!(
+            reports.iter().any(|line| line == "OnCreated: ran"),
+            "{reports:?}"
+        );
+        assert_eq!(node.addon_color, Some([0.28, 0.52, 0.86]));
+
+        // hdaModule() reaches the function defined by the test module.
+        graph.run_addon_param_changed(id, "twist");
+        assert_eq!(graph.node(id).unwrap().params.0[4], Value::Float(1.5));
+    }
+
+    #[test]
+    fn addon_python_errors_are_reported_and_do_not_panic() {
+        crate::python::init();
+        assert!(crate::python::available(), "Python must be available");
+        let mut operator = trial_operator();
+        operator.type_name = "stream::trial::broken::1.0".to_string();
+        operator.module = Some("raise RuntimeError('module boom')".to_string());
+        for handler in &mut operator.handlers {
+            if handler.name == "OnCreated" {
+                handler.source = "kwargs['node'].hdaModule().missing()".to_string();
+            }
+        }
+        let mut graph = Graph::new();
+        let id = graph.add_addon_node(
+            "stream-trial-broken",
+            "stream_trial.hda",
+            &operator,
+            [0.0, 0.0],
+        );
+        let node = graph.node(id).expect("add-on node");
+        let reports = node.addon_reports.clone();
+        assert!(
+            reports
+                .iter()
+                .any(|line| line.starts_with("PythonModule: not run (")
+                    && line.contains("module boom")),
+            "{reports:?}"
+        );
+        assert!(
+            reports
+                .iter()
+                .any(|line| line.starts_with("OnCreated: error: ") && line.contains("PythonModule")),
+            "{reports:?}"
+        );
+        assert_eq!(node.addon_color, None);
+
+        // A failed module is retried and reported on a parameter change, without a crash.
+        graph.run_addon_param_changed(id, "twist");
+        let reports = graph.node(id).unwrap().addon_reports.clone();
+        assert!(
+            reports
+                .iter()
+                .any(|line| line.starts_with("PythonModule: not run (")),
+            "{reports:?}"
+        );
+        assert!(
+            reports
+                .iter()
+                .any(|line| line.starts_with("callback on \"twist\": error: ")),
+            "{reports:?}"
+        );
+    }
+
+    #[test]
+    fn addon_python_on_parm_changed_handler_runs_with_parm_kwargs() {
+        crate::python::init();
+        assert!(crate::python::available(), "Python must be available");
+        let mut operator = trial_operator();
+        operator.type_name = "stream::trial::parm_changed::1.0".to_string();
+        operator.handlers.push(handler_section(
+            "OnParmChanged",
+            "kwargs['node'].parm('label').set(kwargs['parm_name'] + '=' + str(round(kwargs['parm_value'], 2)))",
+            "python",
+        ));
+        let mut graph = Graph::new();
+        let id = graph.add_addon_node(
+            "stream-trial-parm-changed",
+            "stream_trial.hda",
+            &operator,
+            [0.0, 0.0],
+        );
+        let reports = graph.node(id).unwrap().addon_reports.clone();
+        assert!(
+            reports
+                .iter()
+                .any(|line| line == "OnParmChanged: not run (no parameter change has triggered it)"),
+            "{reports:?}"
+        );
+        // Edit amount, then run the parameter-change Python as the pane does.
+        if let Some(node) = graph.node_mut(id) {
+            node.params.0[0] = Value::Float(0.5);
+        }
+        graph.touch(id);
+        graph.run_addon_param_changed(id, "amount");
+        let node = graph.node(id).unwrap();
+        assert_eq!(node.params.0[6], Value::Text("amount=0.5".to_string()));
+        let reports = node.addon_reports.clone();
+        assert!(
+            reports.iter().any(|line| line == "OnParmChanged: ran"),
+            "{reports:?}"
+        );
+        assert!(
+            !reports
+                .iter()
+                .any(|line| line.starts_with("OnParmChanged: not run")),
+            "the ran line replaces the pending line: {reports:?}"
+        );
     }
 
     #[test]

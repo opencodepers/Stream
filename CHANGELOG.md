@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Houdini add-ons 4: Python in assets
+
+- **Asset Python:** the readable Python sections of an add-on now run in the shared embedded Python runner (`python::run_addon_module` and `python::run_addon_handler`, same lock, interpreter and HOM `hou` subset as the Python SOP and startup scripts). `PythonModule` loads once per operator in a session; `OnCreated` runs when a node is created; a parameter's `script_callback` and the operator's `OnParmChanged` section run when a parameter value changes in the Parameters pane (and on Reset). The node's `hdaModule()` / `hm()` reaches the module's functions, `hou.Node.setColor(hou.Color(...))` sets the node colour, and `hou.Parm.set()` writes back to the node's parameter values.
+- **Reports:** `addon_reports` on the node records every Python section: what ran, what failed (the last traceback line) and every handler that exists but was not run, with the reason: `OnInputChanged` (input changes are not run for add-on nodes), HScript handlers, `OnDeleted` and other event sections, and every section in the browser build where Python does not run. Reports are saved in the scene file and listed under "Python on this node" in the Parameters pane.
+- **Tests:** four new `graph::tests` tests cover the trial asset's `OnCreated` colour, the `twist` and `reset` callbacks, module-level code with a side effect, the `OnParmChanged` handler with `parm_name` and `parm_value`, error reporting for a broken module and handler, and the report lines for handlers that are not run. `addons::run` adds 2 unit tests; the scene reload test now also runs a callback after reload without the asset installed.
+
 ### Houdini add-ons 3: install and use
 
 - **Store and CLI:** new `src/addons/store.rs` installs an asset under `~/.stream/addons` (`STREAM_ADDONS_DIR` overrides it): `files/<id><ext>` keeps the original file byte for byte and `registry.json` records the id, source name, format, size, operators and issues. `stream addons install <file>`, `stream addons list` and `stream addons remove <id|file|type>` install, list and remove assets; `install` prints each operator with its parameter count and promoted parameters. A duplicate operator type is refused with the installed id; removing an unknown asset is an error. The browser build keeps installed assets in memory for the page session.
