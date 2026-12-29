@@ -1,5 +1,17 @@
 # Stream roadmap — full Houdini capability parity
 
+## Engineering quality contract
+
+Root `AGENTS.md` defines how every roadmap item must be implemented and verified: usable end-to-end workflows, failure and edge-case tests, safe data handling, security, performance, accessibility, desktop/web behaviour and visual evidence. It does not mark any roadmap feature complete.
+
+## Visual design guidance
+
+The root [`design.md`](../design.md) is the contributor/agent visual-quality contract for Stream's existing design system. It formalises precision, screenshot inspection and workbench/audit expectations; it does not introduce a new visual system or claim that the existing visual audit is complete.
+
+## Parity ledger
+
+The detailed [Houdini feature and workflow parity audit](PARITY.md) is the authoritative gap ledger across networks, desktop, browser, CLI, Python/HOM, MCP, interchange and production workflows.
+
 ## The end goal
 
 Stream's long-term goal is **full feature and workflow parity with SideFX Houdini 22.0**, while remaining an independent, open-source Rust application with its own interface, architecture and identity.

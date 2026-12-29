@@ -83,6 +83,14 @@
 - **Tests:** new `tests/kit_radius.rs` paints a button, a text input, a select, a checkbox, a segmented bar and a modal through the real kit at corner radius 0, 4, 8 and 16 in dark and light, checks the painted corner-radius field and probes the corner geometry. `tokens::tests::overrides_write_tier_two_and_tier_three_values` checks the new kit tokens.
 - **Docs:** README, `docs/THEME.md`, `docs/DESIGN_SYSTEM.md`, `docs/AUDIT.md` (defect 10; accepted behaviour; shots), `docs/ROADMAP.md` and this changelog updated.
 
+### Engineering quality
+
+- Expanded root `AGENTS.md` into a full development contract covering real feature functionality, end-to-end workflows, regression and failure-path tests, data integrity/recovery, security, reliability, performance, accessibility, desktop/browser parity, visual QA and evidence-based completion.
+
+### Design guidance
+
+- Added root-level `design.md` as the contributor/agent visual-quality contract for Stream's existing token engine, primitives and shared UI kit. It adds explicit icon-spacing, border-inset, alignment and close-up screenshot QA rules without replacing Stream's design system.
+
 ### Settings screen
 
 - **Settings pane:** `Pane::Settings` (File → Settings…, Windows → Settings, the Settings button in the Workbench header, `--ui-shot settings`, browser `?pane=settings`) shows the whole component workbench as the settings view: a live two-row settings band above the same four specimen columns, with Reset to defaults in the header. The Workbench pane is unchanged except for the Settings button; `--ui-shot workbench` and `?pane=workbench` still open it.
