@@ -149,6 +149,10 @@ itself.
   `docs/shots/uv-distortion/uv-distortion-*.png` and their `-browser-` sets.
 - Attribute Visualise: `docs/shots/attributes/attributes-*.png` and its
   `-browser-` set.
+- Attribute SOPs, unwrap, UV noise, UDIM tiles and UV bake:
+  `docs/shots/{attribute-ops,uv-unwrap,uv-noise,udim,uv-bake}/<scene>-{dark,light}-{1440x900,1280x800}.png`
+  and browser `<scene>-browser-{dark,light}-{1440x900,1280x800}.png` from
+  `--ui-shot <scene>` or `?pane=<scene>`.
 
 The earlier items in this batch (tokens, typography, primitives) kept their own
 shots under `docs/shots/visual-system/`: `tokens-main-*`, `type-main-*` and

@@ -113,6 +113,12 @@ pub fn shot(app: &mut App, what: &str, width: u32, height: u32) -> Result<Shot, 
         };
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("stream-uv-view-mode"), mode));
     }
+    if matches!(what, "uv-unwrap" | "uv-noise" | "udim") {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize));
+    }
+    if what == "udim" {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("stream-uv-selected-tile"), 1002u32));
+    }
     ctx.set_pixels_per_point(1.0);
     // Settings and Workbench shots pick their category, search or collapsed
     // section from the shot name, so one binary renders every docs state.

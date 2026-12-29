@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 270 primary entries, 300 breadth presets, 570 node kinds total
+# 273 primary entries, 300 breadth presets, 573 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -67,8 +67,8 @@ sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 Result at audit time: 256 primary node entries + 300 presets = **556 node
 kinds**. Camera and Light are scene objects, so **552 are geometry SOPs**.
 
-After the v0.8.0 batch: 270 primary node entries + 300 presets = **570 node
-kinds**; Camera and Light are scene objects, so **566 are geometry SOPs**.
+After the UV / attribute batch: 273 primary node entries + 300 presets = **573
+node kinds**; Camera and Light are scene objects, so **569 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
@@ -113,13 +113,14 @@ triangle meshes.
 | Heightfield sculpting | Interactive heightfield paint and sculpt brushes | None | Missing | M |
 | Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
 | Hair and fur | Grooming, guides, dynamics | Ribbon guide generation (`sop_labs.rs`) and Fur CVEX over guides (`src/cvex.rs`); no comb/brush grooming or hair dynamics | Missing | L |
-| UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `src/sop_uv.rs`: UV Project (planar, cylindrical, spherical, camera), Auto Seam (dihedral angle on position-welded topology, boundary/spanning-tree cut fallback, writes the persistent `seams` edge group), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer and Layout (shelf packing, padding, optional rotate); older UV nodes call it from `src/nodes.rs` | Done | - |
-| UV viewport inspect and distortion heat map | UV View with islands, seams, distortion | UV View pane draws Shaded / Islands / Distortion modes, per-island fills, seam edges from the persistent edge group, a per-island area-distortion heat map and its legend; docs scenes `uv-tools` and `uv-distortion` (`src/panes.rs`, `src/app.rs`, `src/web.rs`) | Done | - |
-| UV noise and texture border | UV Noise, Texture Border | None (UV noise node, texture border and UDIM workflows not yet added) | Missing | M |
+| UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `src/sop_uv.rs`: UV Project (planar, cylindrical, spherical, camera, Box 3 x 2 atlas; Cut seam with seam angle, seam group and seam cutoff for cylindrical/spherical), Auto Seam (dihedral angle on position-welded topology, boundary/spanning-tree cut fallback, writes the persistent `seams` edge group), Unwrap (LSCM with angle fallback, Geodesic sphere 2:1 pole-to-pole strip), Flatten, Relax, Smooth, Stitch, Transfer and Layout (even texel-density packing with one shared scale, padding, optional rotate); older UV nodes call it from `src/nodes.rs` | Done | - |
+| UV viewport inspect and distortion heat map | UV View with islands, seams, distortion | UV View pane draws Shaded / Islands / Distortion modes, coloured per-island fills, seam edges from the persistent edge group, a per-island area-distortion heat map and its legend, click-selectable islands with an accent outline and texel-density footer, the 1001+ UDIM tile grid with used/unused tiles and a clickable selected tile; the Scene View shows a clickable UDIM tile badge; docs scenes `uv-tools`, `uv-distortion`, `uv-unwrap`, `uv-noise`, `udim` (`src/panes.rs`, `src/app.rs`, `src/web.rs`, `docs/UV.md`) | Done | - |
+| UV noise and texture border | UV Noise, Texture Border | `UvNoise` moves UVs with Perlin or Worley noise sampled at the point position (amplitude, frequency, seed, Move U / Move V axis mask), clamped inside the owning tile cell (`src/sop_uv.rs`, `docs/UV.md`); no texture border node | Partial | M |
+| UDIM tiles and UV bake | UDIM tiles 1001+, one texture set per tile, texture baking | `UdimTiles` packs islands in a Tiles U x Tiles V grid (1001+ numbering, point `udim` and detail tile metadata); the glTF/GLB exporter splits primitives by tile and writes one material and texture set per tile (PNG per tile from `UvBake`, or the scene material replicated per tile); `UvBake` bakes the scene material or a constant colour at 256-4096 with padding into PNGs beside the model, overlays the result in the Scene View and reports progress in the Parameters pane (`src/sop_uv.rs`, `src/uv_bake.rs`, `src/geometry_types.rs`, `docs/UV.md`) | Done | - |
 | KineFX rigging | Skeleton, skin weights and bind pose | Automatic bone chain and linear blend skin (`sop_fx.rs`) | Done | - |
 | APEX rig graph and retargeting | APEX graph, joint tagging, retarget | None | Missing | XL |
 | Crowd agents as a primitive | Agent primitive with clips and layers | Steering point solver (`sop_fx.rs`) | Missing | L |
-| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `src/sop_attr.rs` adds Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between point/vertex/primitive/detail, Blur, Noise and Visualise (viewport colour, palette and range legend); dictionary, string-array, vector-array and numeric-array columns keep their types through every node; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes`; older operators in `sop_attrs2.rs`, `sop_presets.rs` | Done | - |
+| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `src/sop_attr.rs` adds Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between point/vertex/primitive/detail, Blur, Noise and Visualise (viewport colour, palette and range legend); dictionary, string-array, vector-array and numeric-array columns keep their types through every node; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes`; older operators in `sop_attrs2.rs`, `sop_presets.rs`; Attribute Delete, Rename, Swap, Combine and Remap are in `src/attr_ops.rs` (wildcards, rename modes, swap pairs, combine operations, regex remap with groups and ranges), with hython proof in `tests/attr_uv_batch.rs` | Done | - |
 | Group operators | Point, prim, edge, vertex groups | All four classes (`src/attributes.rs`) | Done | - |
 | 300 breadth SOP names | Full nodes with full parameter sets | Names exist, eight shared implementations (`sop_presets.rs`) | Missing | XL |
 | Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |

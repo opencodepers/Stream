@@ -83,6 +83,35 @@ pub fn start() -> Result<(), JsValue> {
                         // scene: noise height painted through the Heat ramp
                         // with the legend in the Scene View.
                         app = crate::app::App::docs("attributes").unwrap_or(app);
+                    } else if search.contains("pane=attribute-ops") {
+                        // `?pane=attribute-ops` opens the attribute SOP docs
+                        // scene with Geometry Detail and the selected Remap.
+                        app = crate::app::App::docs("attribute-ops").unwrap_or(app);
+                    } else if search.contains("pane=uv-unwrap") {
+                        // `?pane=uv-unwrap` opens the geodesic sphere unwrap
+                        // and box projection scene on the island UV view.
+                        app = crate::app::App::docs("uv-unwrap").unwrap_or(app);
+                        cc.egui_ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize);
+                        });
+                    } else if search.contains("pane=uv-noise") {
+                        // `?pane=uv-noise` opens the UV Noise docs scene.
+                        app = crate::app::App::docs("uv-noise").unwrap_or(app);
+                        cc.egui_ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize);
+                        });
+                    } else if search.contains("pane=udim") {
+                        // `?pane=udim` opens the UDIM Tiles docs scene with the
+                        // 1001/1002 tile grid on the island UV view.
+                        app = crate::app::App::docs("udim").unwrap_or(app);
+                        cc.egui_ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize);
+                            data.insert_temp(egui::Id::new("stream-uv-selected-tile"), 1002u32);
+                        });
+                    } else if search.contains("pane=uv-bake") {
+                        // `?pane=uv-bake` opens the UV Bake docs scene: the
+                        // baked texture on the model and the bake status line.
+                        app = crate::app::App::docs("uv-bake").unwrap_or(app);
                     } else if search.contains("pane=vop-vex") {
                         // `?pane=vop-vex` opens the docs VOP network scene with
                         // its compiled VEX panel shown, the same view as the

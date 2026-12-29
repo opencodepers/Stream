@@ -686,6 +686,18 @@ fn push_float_list<'py>(
     table.set_item(name, column)
 }
 
+fn push_int_list<'py>(
+    py: Python<'py>,
+    table: &Bound<'py, PyDict>,
+    name: &str,
+    values: &[i32],
+) -> PyResult<()> {
+    let column = PyDict::new(py);
+    column.set_item("kind", "int")?;
+    column.set_item("values", values)?;
+    table.set_item(name, column)
+}
+
 fn push_array_list<'py>(
     py: Python<'py>,
     table: &Bound<'py, PyDict>,
@@ -1007,6 +1019,9 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
             push_vector_list(py, &point, name, values)?;
         }
     }
+    for (name, values) in &geometry.attributes.ints {
+        push_int_list(py, &point, name, values)?;
+    }
     for (name, values) in &geometry.attributes.arrays {
         push_array_list(py, &point, name, values)?;
     }
@@ -1039,6 +1054,9 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
         }
         for (name, values) in &attributes.vectors {
             push_vector_list(py, &table, name, values)?;
+        }
+        for (name, values) in &attributes.ints {
+            push_int_list(py, &table, name, values)?;
         }
         for (name, values) in &attributes.arrays {
             push_array_list(py, &table, name, values)?;
@@ -1105,6 +1123,7 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
 
 enum Column {
     Float(Vec<f32>),
+    Int(Vec<i32>),
     Vector(Vec<Vec3>),
     Array(Vec<Vec<f32>>),
     VectorArray(Vec<Vec<Vec3>>),
@@ -1168,6 +1187,13 @@ fn read_column(value: &Bound<'_, PyAny>) -> PyResult<Column> {
             } else {
                 Ok(Column::Array(read_float_rows(items)?))
             }
+        }
+        "int" => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(item.extract::<i32>()?);
+            }
+            Ok(Column::Int(out))
         }
         "string" => {
             let mut out = Vec::with_capacity(items.len());
@@ -1338,6 +1364,9 @@ fn geometry_from_py(
                     Column::Float(values) => {
                         out.attributes.floats.insert(name, values);
                     }
+                    Column::Int(values) => {
+                        out.attributes.ints.insert(name, values);
+                    }
                     Column::Vector(values) => {
                         out.attributes.vectors.insert(name, values);
                     }
@@ -1360,6 +1389,9 @@ fn geometry_from_py(
                 "prim" => match column {
                     Column::Float(values) => {
                         out.prim_attributes.floats.insert(name, values);
+                    }
+                    Column::Int(values) => {
+                        out.prim_attributes.ints.insert(name, values);
                     }
                     Column::Vector(values) => {
                         out.prim_attributes.vectors.insert(name, values);
@@ -1384,6 +1416,9 @@ fn geometry_from_py(
                     Column::Float(values) => {
                         out.vertex_attributes.floats.insert(name, values);
                     }
+                    Column::Int(values) => {
+                        out.vertex_attributes.ints.insert(name, values);
+                    }
                     Column::Vector(values) => {
                         out.vertex_attributes.vectors.insert(name, values);
                     }
@@ -1406,6 +1441,9 @@ fn geometry_from_py(
                 "detail" => match column {
                     Column::Float(values) => {
                         out.detail_attributes.floats.insert(name, values);
+                    }
+                    Column::Int(values) => {
+                        out.detail_attributes.ints.insert(name, values);
                     }
                     Column::Vector(values) => {
                         out.detail_attributes.vectors.insert(name, values);

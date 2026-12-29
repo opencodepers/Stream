@@ -31,6 +31,8 @@ mod addons;
 mod anim;
 #[path = "../src/app.rs"]
 mod app;
+#[path = "../src/attr_ops.rs"]
+mod attr_ops;
 #[path = "../src/attributes.rs"]
 mod attributes;
 #[path = "../src/bgeo.rs"]
@@ -188,6 +190,8 @@ mod type_scale;
 mod ui;
 #[path = "../src/uishot.rs"]
 mod uishot;
+#[path = "../src/uv_bake.rs"]
+mod uv_bake;
 #[path = "../src/vex/mod.rs"]
 mod vex;
 #[path = "../src/viewport.rs"]

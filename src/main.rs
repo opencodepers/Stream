@@ -15,6 +15,7 @@
 mod addons;
 mod anim;
 mod app;
+mod attr_ops;
 mod attributes;
 mod bgeo;
 mod cache;
@@ -103,6 +104,7 @@ mod top;
 mod type_scale;
 mod ui;
 mod uishot;
+mod uv_bake;
 mod vex;
 mod viewport;
 mod vop;
@@ -3184,6 +3186,29 @@ fn write_gltf_file(
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"));
+    // A UV Bake result writes one PNG per tile beside the model and the glTF
+    // references one texture set per tile. A .gltf uses external PNG URIs;
+    // a .glb embeds the same PNG bytes in its binary buffer.
+    let pngs = crate::uv_bake::write_baked_pngs(geometry, path)?;
+    let effective: Option<crate::geometry_types::GltfMaterial> = match (&geometry.baked, pngs) {
+        (Some(baked), names) => {
+            let names = names.as_deref().filter(|_| !binary);
+            Some(crate::uv_bake::tiled_material(baked, names, material))
+        }
+        (None, _) => material.map(|existing| {
+            // Only a real UDIM layout replicates the material per tile; UVs
+            // outside 0..1 on an ordinary layout stay a single tiled material.
+            if existing.tiles.is_empty()
+                && let Some(layout) = crate::sop_uv::udim_layout(geometry)
+                && layout.tiles.len() > 1
+            {
+                crate::uv_bake::tiled_material_from_base(existing, &layout.tiles)
+            } else {
+                existing.clone()
+            }
+        }),
+    };
+    let material = effective.as_ref();
     if binary {
         let bytes = crate::geometry_types::gltf_glb_with(geometry, material)
             .map_err(|error| format!("export: {error}"))?;
@@ -5762,38 +5787,17 @@ fn run_mcp() -> Result<(), String> {
                                             })
                                             .transpose()
                                             .map_err(|error| format!("export failed: {error}"));
-                                        let binary = format == "glb"
-                                            || std::path::Path::new(path)
-                                                .extension()
-                                                .and_then(|extension| extension.to_str())
-                                                .is_some_and(|extension| {
-                                                    extension.eq_ignore_ascii_case("glb")
-                                                });
                                         let result = material.and_then(|material| {
-                                            if binary {
-                                                crate::geometry_types::gltf_glb_with(
-                                                    &geometry,
-                                                    material.as_ref(),
-                                                )
-                                                .map(|bytes| (path.to_string(), bytes))
-                                            } else {
-                                                crate::geometry_types::gltf_json_with(
-                                                    &geometry,
-                                                    material.as_ref(),
-                                                )
-                                                .map(|json| (path.to_string(), json.into_bytes()))
-                                            }
+                                            write_gltf_file(
+                                                std::path::Path::new(path),
+                                                &geometry,
+                                                material.as_ref(),
+                                            )
+                                            .map(|()| path.to_string())
                                             .map_err(|error| format!("export failed: {error}"))
                                         });
                                         match result {
-                                            Ok((target, bytes)) => {
-                                                match std::fs::write(&target, bytes) {
-                                                    Ok(()) => (format!("wrote {target}"), false),
-                                                    Err(error) => {
-                                                        (format!("write failed: {error}"), true)
-                                                    }
-                                                }
-                                            }
+                                            Ok(target) => (format!("wrote {target}"), false),
                                             Err(error) => (error, true),
                                         }
                                     }

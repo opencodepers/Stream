@@ -592,7 +592,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 270] = [
+const NEW: [ShelfTool; 273] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -872,6 +872,9 @@ const NEW: [ShelfTool; 270] = [
     tool("UV Smooth", Icon::Grid, NodeKind::UvSmooth),
     tool("UV Stitch", Icon::Frame, NodeKind::UvStitch),
     tool("UV Transfer", Icon::Grid, NodeKind::UvTransfer),
+    tool("UV Noise", Icon::Grid, NodeKind::UvNoise),
+    tool("UDIM Tiles", Icon::Frame, NodeKind::UdimTiles),
+    tool("UV Bake", Icon::Material, NodeKind::UvBake),
     tool("Curve Intersect", Icon::Line, NodeKind::CurveIntersect),
     tool("Object Merge", Icon::Group, NodeKind::ObjectMerge),
     tool("Unpack Points", Icon::Polyhedron, NodeKind::UnpackPoints),
@@ -1231,6 +1234,9 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::UvSmooth => Icon::Grid,
         NodeKind::UvStitch => Icon::Frame,
         NodeKind::UvTransfer => Icon::Grid,
+        NodeKind::UvNoise => Icon::Grid,
+        NodeKind::UdimTiles => Icon::Frame,
+        NodeKind::UvBake => Icon::Material,
         NodeKind::CurveIntersect => Icon::Line,
         NodeKind::ObjectMerge => Icon::Group,
         NodeKind::UnpackPoints => Icon::Polyhedron,

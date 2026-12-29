@@ -1008,6 +1008,9 @@ fn base64(data: &[u8]) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GltfTexture {
     pub png: Vec<u8>,
+    /// External file name relative to the glTF file. When set, the image is
+    /// referenced by URI instead of being embedded in the buffer.
+    pub uri: Option<String>,
     pub tiling: glam::Vec2,
     pub offset: glam::Vec2,
     pub uv_set: u32,
@@ -1016,7 +1019,16 @@ pub struct GltfTexture {
     pub strength: f32,
 }
 
+/// One texture set of a tiled (UDIM) glTF material.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GltfTile {
+    pub number: u32,
+    pub base: Option<GltfTexture>,
+    pub normal: Option<GltfTexture>,
+}
+
 /// The glTF material summary: factors and optional base-colour/normal textures.
+/// `tiles` holds one texture set per UDIM tile when the material is tiled.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GltfMaterial {
     pub base_color: Vec3,
@@ -1024,6 +1036,7 @@ pub struct GltfMaterial {
     pub metallic: f32,
     pub base: Option<GltfTexture>,
     pub normal: Option<GltfTexture>,
+    pub tiles: Vec<GltfTile>,
 }
 
 /// Build a glTF 2.0 document. `material` adds normals, UV sets, texture
@@ -1067,9 +1080,13 @@ fn gltf_document(
             node_mesh.push(meshes.len() - 1);
         }
     }
-    let needs_texcoord0 = material
-        .and_then(|m| m.base.as_ref().or(m.normal.as_ref()))
-        .is_some();
+    let needs_texcoord0 = material.is_some_and(|m| {
+        m.base.is_some()
+            || m.normal.is_some()
+            || m.tiles
+                .iter()
+                .any(|tile| tile.base.is_some() || tile.normal.is_some())
+    });
     let mut buffer: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
@@ -1265,23 +1282,99 @@ fn gltf_document(
             index_accessor = Some(accessor);
         }
         let attributes_value = serde_json::Value::Object(attributes);
-        let mut primitive = match index_accessor {
-            Some(indices) => serde_json::json!({
-                "attributes": attributes_value,
-                "indices": indices,
-                "mode": 4
-            }),
-            None => serde_json::json!({
-                "attributes": attributes_value,
-                "mode": 0
-            }),
-        };
-        if material.is_some() {
-            primitive["material"] = serde_json::json!(0);
+        let tiled = material.filter(|m| !m.tiles.is_empty());
+        let mut primitives = Vec::new();
+        if let Some(material) = tiled
+            && !source.indices.is_empty()
+        {
+            // Split triangles by UDIM tile. Each tile keeps its own material
+            // slot so the mesh carries one texture set per tile.
+            let uv_lookup = source
+                .attributes
+                .vectors
+                .get("uv")
+                .or_else(|| source.attributes.vectors.get("uv0"))
+                .filter(|column| column.len() == positions.len());
+            let mut lists: Vec<Vec<u32>> = vec![Vec::new(); material.tiles.len()];
+            for triangle in source.indices.chunks_exact(3) {
+                let tile_number = match uv_lookup {
+                    Some(column) => {
+                        let centroid =
+                            |point: u32| column.get(point as usize).copied().unwrap_or(Vec3::ZERO);
+                        let center =
+                            (centroid(triangle[0]) + centroid(triangle[1]) + centroid(triangle[2]))
+                                / 3.0;
+                        1001 + (center.x.floor() as i32).clamp(0, 9) as u32
+                            + 10 * (center.y.floor() as i32).clamp(0, 9) as u32
+                    }
+                    None => material.tiles[0].number,
+                };
+                let slot = material
+                    .tiles
+                    .iter()
+                    .position(|tile| tile.number == tile_number)
+                    .unwrap_or(0);
+                lists[slot].extend_from_slice(triangle);
+            }
+            for (slot, list) in lists.into_iter().enumerate() {
+                if list.is_empty() {
+                    continue;
+                }
+                pad4(&mut buffer);
+                let offset = buffer.len();
+                for index in &list {
+                    buffer.extend_from_slice(&index.to_le_bytes());
+                }
+                buffer_views.push(serde_json::json!({
+                    "buffer": 0,
+                    "byteOffset": offset,
+                    "byteLength": list.len() * 4,
+                    "target": 34963
+                }));
+                let accessor = accessors.len();
+                accessors.push(serde_json::json!({
+                    "bufferView": buffer_views.len() - 1,
+                    "componentType": 5125,
+                    "count": list.len(),
+                    "type": "SCALAR"
+                }));
+                primitives.push(serde_json::json!({
+                    "attributes": attributes_value.clone(),
+                    "indices": accessor,
+                    "material": slot,
+                    "mode": 4
+                }));
+            }
+            if primitives.is_empty()
+                && let Some(indices) = index_accessor
+            {
+                primitives.push(serde_json::json!({
+                    "attributes": attributes_value.clone(),
+                    "indices": indices,
+                    "material": 0,
+                    "mode": 4
+                }));
+            }
+        } else {
+            let mut primitive = match index_accessor {
+                Some(indices) => serde_json::json!({
+                    "attributes": attributes_value,
+                    "indices": indices,
+                    "mode": 4
+                }),
+                None => serde_json::json!({
+                    "attributes": attributes_value,
+                    "mode": 0
+                }),
+            };
+            if material.is_some() {
+                primitive["material"] = serde_json::json!(0);
+            }
+            primitives.push(primitive);
         }
         mesh_json.push(serde_json::json!({
             "name": format!("mesh_{}", mesh_json.len()),
-            "primitives": [primitive]
+            "primitives": primitives
         }));
     }
 
@@ -1298,21 +1391,28 @@ fn gltf_document(
                                textures_json: &mut Vec<serde_json::Value>,
                                samplers_json: &mut Vec<serde_json::Value>|
          -> Result<(usize, usize), String> {
-            let png = &choice.png;
-            pad4(buffer);
-            let offset = buffer.len();
-            buffer.extend_from_slice(png);
-            buffer_views.push(serde_json::json!({
-                "buffer": 0,
-                "byteOffset": offset,
-                "byteLength": png.len()
-            }));
             let image_index = images_json.len();
-            images_json.push(serde_json::json!({
-                "name": format!("texture_{image_index}"),
-                "bufferView": buffer_views.len() - 1,
-                "mimeType": "image/png"
-            }));
+            if let Some(uri) = &choice.uri {
+                images_json.push(serde_json::json!({
+                    "name": format!("texture_{image_index}"),
+                    "uri": uri
+                }));
+            } else {
+                let png = &choice.png;
+                pad4(buffer);
+                let offset = buffer.len();
+                buffer.extend_from_slice(png);
+                buffer_views.push(serde_json::json!({
+                    "buffer": 0,
+                    "byteOffset": offset,
+                    "byteLength": png.len()
+                }));
+                images_json.push(serde_json::json!({
+                    "name": format!("texture_{image_index}"),
+                    "bufferView": buffer_views.len() - 1,
+                    "mimeType": "image/png"
+                }));
+            }
             let wrap = match choice.wrap {
                 1 => 33071,
                 2 => 33648,
@@ -1339,20 +1439,17 @@ fn gltf_document(
             }));
             Ok((texture_index, sampler_index))
         };
-        let mut base_info = None;
-        if let Some(choice) = &material.base {
-            let (texture_index, _) = add_texture(
-                choice,
-                &mut buffer,
-                &mut buffer_views,
-                &mut images_json,
-                &mut textures_json,
-                &mut samplers_json,
-            )?;
+        let info_for = |texture_index: usize,
+                        choice: &GltfTexture,
+                        normal: bool,
+                        extensions_used: &mut Vec<&str>| {
             let mut info = serde_json::json!({
                 "index": texture_index,
                 "texCoord": choice.uv_set
             });
+            if normal {
+                info["scale"] = serde_json::json!(choice.strength);
+            }
             if choice.tiling != glam::Vec2::ONE || choice.offset != glam::Vec2::ZERO {
                 info["extensions"] = serde_json::json!({
                     "KHR_texture_transform": {
@@ -1364,63 +1461,78 @@ fn gltf_document(
                     extensions_used.push("KHR_texture_transform");
                 }
             }
-            base_info = Some(info);
-        }
-        let mut normal_info = None;
-        if let Some(choice) = &material.normal {
-            let (texture_index, _) = add_texture(
-                choice,
-                &mut buffer,
-                &mut buffer_views,
-                &mut images_json,
-                &mut textures_json,
-                &mut samplers_json,
-            )?;
-            let mut info = serde_json::json!({
-                "index": texture_index,
-                "texCoord": choice.uv_set,
-                "scale": choice.strength
-            });
-            if choice.tiling != glam::Vec2::ONE || choice.offset != glam::Vec2::ZERO {
-                info["extensions"] = serde_json::json!({
-                    "KHR_texture_transform": {
-                        "offset": [choice.offset.x, choice.offset.y],
-                        "scale": [choice.tiling.x, choice.tiling.y]
-                    }
-                });
-                if !extensions_used.contains(&"KHR_texture_transform") {
-                    extensions_used.push("KHR_texture_transform");
-                }
-            }
-            normal_info = Some(info);
-        }
-        let base_color = if material.base.is_some() {
-            [1.0, 1.0, 1.0, 1.0]
-        } else {
-            [
-                material.base_color.x,
-                material.base_color.y,
-                material.base_color.z,
-                1.0,
-            ]
+            info
         };
-        let mut pbr = serde_json::json!({
-            "baseColorFactor": base_color,
-            "metallicFactor": material.metallic,
-            "roughnessFactor": material.roughness
-        });
-        if let Some(info) = base_info {
-            pbr["baseColorTexture"] = info;
+        let variants: Vec<(String, Vec3, Option<&GltfTexture>, Option<&GltfTexture>)> =
+            if material.tiles.is_empty() {
+                vec![(
+                    "StreamMaterial".to_string(),
+                    material.base_color,
+                    material.base.as_ref(),
+                    material.normal.as_ref(),
+                )]
+            } else {
+                material
+                    .tiles
+                    .iter()
+                    .map(|tile| {
+                        (
+                            format!("StreamMaterial_{}", tile.number),
+                            material.base_color,
+                            tile.base.as_ref(),
+                            tile.normal.as_ref(),
+                        )
+                    })
+                    .collect()
+            };
+        for (name, factor_color, base, normal) in variants {
+            let mut base_info = None;
+            if let Some(choice) = base {
+                let (texture_index, _) = add_texture(
+                    choice,
+                    &mut buffer,
+                    &mut buffer_views,
+                    &mut images_json,
+                    &mut textures_json,
+                    &mut samplers_json,
+                )?;
+                base_info = Some(info_for(texture_index, choice, false, &mut extensions_used));
+            }
+            let mut normal_info = None;
+            if let Some(choice) = normal {
+                let (texture_index, _) = add_texture(
+                    choice,
+                    &mut buffer,
+                    &mut buffer_views,
+                    &mut images_json,
+                    &mut textures_json,
+                    &mut samplers_json,
+                )?;
+                normal_info = Some(info_for(texture_index, choice, true, &mut extensions_used));
+            }
+            let base_color = if base.is_some() {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [factor_color.x, factor_color.y, factor_color.z, 1.0]
+            };
+            let mut pbr = serde_json::json!({
+                "baseColorFactor": base_color,
+                "metallicFactor": material.metallic,
+                "roughnessFactor": material.roughness
+            });
+            if let Some(info) = base_info {
+                pbr["baseColorTexture"] = info;
+            }
+            let mut mat = serde_json::json!({
+                "name": name,
+                "pbrMetallicRoughness": pbr,
+                "doubleSided": true
+            });
+            if let Some(info) = normal_info {
+                mat["normalTexture"] = info;
+            }
+            materials_json.push(mat);
         }
-        let mut mat = serde_json::json!({
-            "name": "StreamMaterial",
-            "pbrMetallicRoughness": pbr,
-            "doubleSided": true
-        });
-        if let Some(info) = normal_info {
-            mat["normalTexture"] = info;
-        }
-        materials_json.push(mat);
     }
 
     let nodes: Vec<serde_json::Value> = sources

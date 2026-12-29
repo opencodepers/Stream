@@ -89,6 +89,8 @@ The exported document carries:
 
 The previous geometry-only glTF export (`gltf_json`) remains for callers that do not attach a material.
 
+**UDIM tiles and UV bake:** when the geometry has a multi-tile `UdimTiles` layout, the exporter splits mesh primitives by triangle tile and gives each primitive the material of its tile. With a `UvBake` result it writes one PNG per used tile beside the model (`model_1001.png`, `model_1002.png`, ...), referenced by external `uri` in `.gltf` and embedded in `.glb`, and one texture and material per tile (`StreamMaterial_1001`, ...); without a bake the scene material's textures are replicated per tile. PNG row 0 is v = 0, the same convention as Stream textures. See [docs/UV.md](UV.md).
+
 ## Proof and files
 
 - `tests/shader_textures.rs` covers real PNG and JPG pixels, base64 matching the file path, repeat/clamp/mirror sampling, a normal map changing shading, an embedded GLB with UV sets and normal texture, a MaterialX export parsed back, and missing-texture errors with the magenta placeholder.

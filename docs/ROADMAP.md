@@ -142,8 +142,10 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ### UVs, textures and surfaces
 - [x] UV toolset batch (v0.8.0): UV Project (planar, cylindrical, spherical, camera), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer, Auto Seam and Layout (shelf packing and padding), with seams kept in the persistent `seams` edge group (`src/sop_uv.rs`).
 - [x] UV View mode: island fills, seam edges and a per-island distortion heat map with a legend, plus the Shaded / Islands / Distortion view switch (`src/panes.rs`).
-- [ ] Complete UV transform, edit, texture border, UV noise, UDIM workflows, multiple UV sets, per-face texture assignment and texture baking.
-- [ ] Add texture baking, maps, cages, dilation, padding, normal/AO/curvature/position baking and export.
+- [x] UV batch: Box projection and seam control (seam angle, seam group, seam cutoff), geodesic sphere unwrap (2:1 pole-to-pole strip), even texel-density packer, selectable UV View with UDIM tile grid, UV Noise (Perlin/Worley, amplitude, frequency, axis mask), UDIM Tiles (1001+, per-tile glTF texture sets), UV Bake (scene material to 256-4096 PNG with padding, progress line and Scene View overlay) (`src/sop_uv.rs`, `src/uv_bake.rs`, `src/geometry_types.rs`, `docs/UV.md`).
+- [ ] Complete UV transform, edit, texture border, multiple UV sets and per-face texture assignment.
+- [x] Base-colour texture baking with padding, per-tile PNG export and glTF references (`UvBake`).
+- [ ] Add cage-based and normal/AO/curvature/position bakes.
 - [ ] Complete surface attribute workflows for normals, tangents, curvature, thickness, rest positions and shading groups.
 
 ### Terrain and world building

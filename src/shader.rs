@@ -813,6 +813,8 @@ enum Source {
         displacement_scale: f32,
     },
     Fixed(Shaded),
+    /// A baked UV texture, sampled per surface with repeat wrapping.
+    Baked(std::sync::Arc<crate::geometry::BakedTexture>),
 }
 
 impl SurfaceShader {
@@ -848,6 +850,13 @@ impl SurfaceShader {
     pub fn fixed(shaded: Shaded) -> SurfaceShader {
         SurfaceShader {
             source: Source::Fixed(shaded),
+        }
+    }
+
+    /// Preview and render the baked UV texture from a UV Bake node.
+    pub fn baked(texture: std::sync::Arc<crate::geometry::BakedTexture>) -> SurfaceShader {
+        SurfaceShader {
+            source: Source::Baked(texture),
         }
     }
 
@@ -900,6 +909,7 @@ impl SurfaceShader {
             Source::Graph(program) => program.steps(),
             Source::Vex { .. } => 1,
             Source::Fixed(_) => 0,
+            Source::Baked(_) => 1,
         }
     }
 
@@ -963,6 +973,15 @@ impl SurfaceShader {
             Source::Fixed(shaded) => Shaded {
                 normal: surface.normal,
                 ..*shaded
+            },
+            Source::Baked(texture) => Shaded {
+                normal: surface.normal,
+                base_color: texture.sample(surface.uv),
+                roughness: 0.65,
+                metallic: 0.0,
+                specular: 0.25,
+                emission: Vec3::ZERO,
+                opacity: 1.0,
             },
             Source::Graph(program) => {
                 let step = &program.steps[program.output];

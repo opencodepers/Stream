@@ -72,6 +72,7 @@ pub fn gltf_material(
             .map_err(|error| format!("glTF export: {error}"))?;
         Ok(crate::geometry_types::GltfTexture {
             png: texture.png_bytes(),
+            uri: None,
             tiling: choice.tiling,
             offset: choice.offset,
             uv_set: choice.uv_set,
@@ -85,6 +86,7 @@ pub fn gltf_material(
         metallic: material.metallic,
         base: material.base.as_ref().map(convert).transpose()?,
         normal: material.normal.as_ref().map(convert).transpose()?,
+        tiles: Vec::new(),
     })
 }
 

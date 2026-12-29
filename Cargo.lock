@@ -2740,6 +2740,7 @@ dependencies = [
  "openusd",
  "petgraph",
  "pyo3",
+ "regex-lite",
  "serde",
  "serde_json",
  "ttf-parser",

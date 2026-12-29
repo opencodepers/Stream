@@ -1337,6 +1337,15 @@ impl Graph {
                 stack.push(edge.source());
             }
         }
+        // Materials are scene objects: a MatNetwork that is not wired to the
+        // geometry still counts as the scene material (for example for UV Bake).
+        for id in self.g.node_indices() {
+            if let Some(node) = self.g.node_weight(id)
+                && node.kind == NodeKind::MatNetwork
+            {
+                return Some(node.resolved(frame));
+            }
+        }
         None
     }
 
@@ -1752,9 +1761,21 @@ impl Graph {
         // A CHOP network publishes its channels before any node resolves a
         // parameter, so `ch("wave")` reads the sample at this frame whatever
         // the cook order is. A child network keeps the parent's channels.
-        if external.is_none() {
-            crate::chop::clear_exports();
+        // The active MatNetwork values are published the same way so UV Bake
+        // bakes the scene material in the viewport, CLI and Python alike.
+        struct BakeMaterialScope;
+        impl Drop for BakeMaterialScope {
+            fn drop(&mut self) {
+                crate::uv_bake::set_scene_material(None);
+            }
         }
+        let _bake_material = if external.is_none() {
+            crate::chop::clear_exports();
+            crate::uv_bake::set_scene_material(self.active_material_values(self.frame));
+            Some(BakeMaterialScope)
+        } else {
+            None
+        };
         self.publish_chop_channels();
         let order = self.evaluation_order(root);
         let mut signatures: HashMap<NodeId, u64> = HashMap::new();

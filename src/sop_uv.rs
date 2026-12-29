@@ -1189,19 +1189,427 @@ fn pack_charts(
     true
 }
 
-fn write_charts(out: &mut Geometry, name: &str, islands: &[Island], charts: &[HashMap<u32, Vec2>]) {
+fn clamp_atlas(value: Vec2, atlas: Vec2) -> Vec2 {
+    if !value.is_finite() {
+        return Vec2::ZERO;
+    }
+    Vec2::new(
+        value.x.clamp(0.0, atlas.x.max(1e-6)),
+        value.y.clamp(0.0, atlas.y.max(1e-6)),
+    )
+}
+
+/// Scale an island's chart so its UV area matches its 3D surface area (one UV
+/// unit per world unit) and move its minimum to the origin. Returns the chart
+/// extent in world-length units. This is what keeps texel density even across
+/// islands of different sizes.
+fn equalise_chart(src: &Geometry, island: &Island, chart: &mut HashMap<u32, Vec2>) -> Vec2 {
+    let mut world_area = 0.0_f32;
+    let mut chart_area = 0.0_f32;
+    for &index in &island.tris {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        let (Some(a), Some(b), Some(c)) = (
+            src.positions.get(tri[0] as usize),
+            src.positions.get(tri[1] as usize),
+            src.positions.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        world_area += 0.5 * (b - a).cross(c - a).length();
+        if let (Some(ua), Some(ub), Some(uc)) = (
+            chart.get(&tri[0]).copied(),
+            chart.get(&tri[1]).copied(),
+            chart.get(&tri[2]).copied(),
+        ) {
+            chart_area +=
+                0.5 * ((ub.x - ua.x) * (uc.y - ua.y) - (uc.x - ua.x) * (ub.y - ua.y)).abs();
+        }
+    }
+    let k = if chart_area > 1e-12 && world_area > 1e-12 {
+        (world_area / chart_area).sqrt()
+    } else {
+        1.0
+    };
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for &point in &island.points {
+        if let Some(uv) = chart.get_mut(&point) {
+            *uv *= k;
+            if uv.is_finite() {
+                min = min.min(*uv);
+                max = max.max(*uv);
+            }
+        }
+    }
+    if !min.is_finite() || !max.is_finite() {
+        for value in chart.values_mut() {
+            *value = Vec2::ZERO;
+        }
+        return Vec2::splat(1e-5);
+    }
+    for value in chart.values_mut() {
+        *value -= min;
+    }
+    let size = max - min;
+    Vec2::new(size.x.max(1e-5), size.y.max(1e-5))
+}
+
+/// Shelf-place `indices` at `scale` inside `shelf_width`, writing the top-left
+/// corner of every island into `placements`. Returns the used width and height
+/// relative to `origin`, or `None` when an island is wider than the shelf.
+fn shelf_layout(
+    indices: &[usize],
+    sizes: &[Vec2],
+    scale: f32,
+    shelf_width: f32,
+    padding: f32,
+    placements: &mut [Vec2],
+    origin: Vec2,
+) -> Option<(f32, f32)> {
+    let mut order = indices.to_vec();
+    order.sort_by(|a, b| {
+        sizes[*b]
+            .y
+            .partial_cmp(&sizes[*a].y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(b))
+    });
+    if order.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let mut x = 0.0_f32;
+    let mut y = 0.0_f32;
+    let mut row_height = 0.0_f32;
+    let mut used_width = 0.0_f32;
+    for &index in &order {
+        let w = sizes[index].x * scale;
+        let h = sizes[index].y * scale;
+        if w > shelf_width + 1e-5 {
+            return None;
+        }
+        if x > 0.0 && x + w > shelf_width + 1e-5 {
+            y += row_height + padding;
+            x = 0.0;
+            row_height = 0.0;
+        }
+        placements[index] = origin + Vec2::new(x, y);
+        x += w + padding;
+        row_height = row_height.max(h);
+        used_width = used_width.max(x - padding);
+    }
+    Some((used_width.max(0.0), y + row_height))
+}
+
+fn apply_chart_placements(
+    islands: &[Island],
+    charts: &mut [HashMap<u32, Vec2>],
+    placements: &[Vec2],
+    scale: f32,
+    atlas: Vec2,
+) {
+    for (index, island) in islands.iter().enumerate() {
+        for &point in &island.points {
+            if let Some(uv) = charts[index].get_mut(&point) {
+                *uv = clamp_atlas(placements[index] + *uv * scale, atlas);
+            }
+        }
+    }
+}
+
+/// Texel-density even packer. Every island chart is first scaled to one UV
+/// unit per world unit, then one shared `scale` places all islands, so the
+/// ratio of UV area to surface area is the same for every island. Shelf packing
+/// tries several shelf widths and keeps the largest uniform scale that fits
+/// `atlas` with `padding` between islands; `grid` lays islands into equal cells
+/// with one shared scale instead.
+fn pack_charts_even(
+    src: &Geometry,
+    islands: &[Island],
+    charts: &mut [HashMap<u32, Vec2>],
+    padding: f32,
+    rotate_to_fit: bool,
+    atlas: Vec2,
+    grid: bool,
+) -> bool {
+    if islands.is_empty() || charts.len() != islands.len() {
+        return false;
+    }
+    let padding = padding.clamp(0.0, 0.45);
+    let count = islands.len();
+    let mut sizes: Vec<Vec2> = Vec::with_capacity(count);
+    for (index, island) in islands.iter().enumerate() {
+        let mut size = equalise_chart(src, island, &mut charts[index]);
+        if rotate_to_fit && size.y > size.x {
+            // Rotate the chart 90 degrees around its bounding box.
+            for value in charts[index].values_mut() {
+                *value = Vec2::new(size.y - value.y, value.x);
+            }
+            std::mem::swap(&mut size.x, &mut size.y);
+        }
+        sizes.push(Vec2::new(size.x.max(1e-5), size.y.max(1e-5)));
+    }
+    let mut placements = vec![Vec2::ZERO; count];
+    if grid {
+        let cols = (count as f32).sqrt().ceil().max(1.0) as usize;
+        let rows = count.div_ceil(cols).max(1);
+        let cell_w = atlas.x / cols as f32;
+        let cell_h = atlas.y / rows as f32;
+        let inner = padding.min(cell_w * 0.4).min(cell_h * 0.4);
+        let content_w = (cell_w - 2.0 * inner).max(1e-4);
+        let content_h = (cell_h - 2.0 * inner).max(1e-4);
+        let mut scale = f32::INFINITY;
+        for size in &sizes {
+            scale = scale.min((content_w / size.x).min(content_h / size.y));
+        }
+        let scale = if scale.is_finite() {
+            scale.max(1e-5)
+        } else {
+            1.0
+        };
+        for index in 0..count {
+            let col = index % cols;
+            let row = index / cols;
+            placements[index] = Vec2::new(
+                col as f32 * cell_w + inner + (content_w - sizes[index].x * scale).max(0.0) * 0.5,
+                row as f32 * cell_h + inner + (content_h - sizes[index].y * scale).max(0.0) * 0.5,
+            );
+        }
+        apply_chart_placements(islands, charts, &placements, scale, atlas);
+        return true;
+    }
+    let outer = padding * 0.5;
+    let usable_w = (atlas.x - 2.0 * outer).max(1e-4);
+    let usable_h = (atlas.y - 2.0 * outer).max(1e-4);
+    let max_w = sizes
+        .iter()
+        .map(|size| size.x)
+        .fold(0.0_f32, f32::max)
+        .max(1e-5);
+    let max_h = sizes
+        .iter()
+        .map(|size| size.y)
+        .fold(0.0_f32, f32::max)
+        .max(1e-5);
+    let upper = (usable_w / max_w).min(usable_h / max_h).max(1e-5);
+    let all: Vec<usize> = (0..count).collect();
+    let mut best_scale = 0.0_f32;
+    let mut best_width = usable_w;
+    let mut scratch = vec![Vec2::ZERO; count];
+    for step in 0..=20 {
+        let fraction = if count == 1 {
+            1.0
+        } else {
+            0.25 + 0.75 * step as f32 / 20.0
+        };
+        let shelf_width = (usable_w * fraction).max(1e-4);
+        let mut lo = 0.0_f32;
+        let mut hi = upper;
+        for _ in 0..26 {
+            let mid = 0.5 * (lo + hi);
+            let fit = shelf_layout(
+                &all,
+                &sizes,
+                mid,
+                shelf_width,
+                padding,
+                &mut scratch,
+                Vec2::ZERO,
+            )
+            .is_some_and(|(width, height)| width <= usable_w + 1e-5 && height <= usable_h + 1e-5);
+            if fit {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo > best_scale {
+            best_scale = lo;
+            best_width = shelf_width;
+        }
+    }
+    let scale = best_scale.max(1e-5);
+    let (used_w, used_h) = shelf_layout(
+        &all,
+        &sizes,
+        scale,
+        best_width,
+        padding,
+        &mut placements,
+        Vec2::ZERO,
+    )
+    .unwrap_or((0.0, 0.0));
+    let offset = Vec2::new(
+        (atlas.x - used_w).max(0.0) * 0.5,
+        (atlas.y - used_h).max(0.0) * 0.5,
+    );
+    for placement in &mut placements {
+        *placement += offset;
+    }
+    apply_chart_placements(islands, charts, &placements, scale, atlas);
+    true
+}
+
+/// UDIM packer: every island is equalised to world units, assigned to the
+/// least loaded tile of a `tiles_u` x `tiles_v` grid, and every tile is packed
+/// with one shared scale. Islands never cross a tile boundary, so each tile is
+/// a valid 1001+ texture set, and texel density is even across all tiles.
+fn pack_udim_charts(
+    src: &Geometry,
+    islands: &[Island],
+    charts: &mut [HashMap<u32, Vec2>],
+    padding: f32,
+    tiles_u: usize,
+    tiles_v: usize,
+) -> bool {
+    if islands.is_empty() || charts.len() != islands.len() {
+        return false;
+    }
+    let padding = padding.clamp(0.0, 0.45);
+    let count = islands.len();
+    let tiles_u = tiles_u.clamp(1, 10);
+    let tiles_v = tiles_v.clamp(1, 10);
+    let atlas = Vec2::new(tiles_u as f32, tiles_v as f32);
+    let mut sizes: Vec<Vec2> = Vec::with_capacity(count);
+    for (index, island) in islands.iter().enumerate() {
+        sizes.push(equalise_chart(src, island, &mut charts[index]));
+    }
+    let tile_count = tiles_u * tiles_v;
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|a, b| {
+        (sizes[*b].x * sizes[*b].y)
+            .partial_cmp(&(sizes[*a].x * sizes[*a].y))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(b))
+    });
+    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); tile_count];
+    let mut loads = vec![0.0_f32; tile_count];
+    for &index in &order {
+        let best = (0..tile_count)
+            .min_by(|a, b| {
+                loads[*a]
+                    .partial_cmp(&loads[*b])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(b))
+            })
+            .unwrap_or(0);
+        buckets[best].push(index);
+        loads[best] += sizes[index].x * sizes[index].y;
+    }
+    let outer = padding * 0.5;
+    let usable = (1.0 - 2.0 * outer).max(1e-4);
+    let max_w = sizes
+        .iter()
+        .map(|size| size.x)
+        .fold(0.0_f32, f32::max)
+        .max(1e-5);
+    let max_h = sizes
+        .iter()
+        .map(|size| size.y)
+        .fold(0.0_f32, f32::max)
+        .max(1e-5);
+    let fits = |scale: f32, placements: &mut [Vec2]| -> bool {
+        for bucket in &buckets {
+            if bucket.is_empty() {
+                continue;
+            }
+            let Some((used_w, used_h)) = shelf_layout(
+                bucket,
+                &sizes,
+                scale,
+                usable,
+                padding,
+                placements,
+                Vec2::ZERO,
+            ) else {
+                return false;
+            };
+            if used_w > usable + 1e-5 || used_h > usable + 1e-5 {
+                return false;
+            }
+        }
+        true
+    };
+    let mut lo = 0.0_f32;
+    let mut hi = (usable / max_w).min(usable / max_h).max(1e-5);
+    let mut scratch = vec![Vec2::ZERO; count];
+    for _ in 0..32 {
+        let mid = 0.5 * (lo + hi);
+        if fits(mid, &mut scratch) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let scale = lo.max(1e-5);
+    let mut placements = vec![Vec2::ZERO; count];
+    for (tile, bucket) in buckets.iter().enumerate() {
+        if bucket.is_empty() {
+            continue;
+        }
+        let Some((used_w, used_h)) = shelf_layout(
+            bucket,
+            &sizes,
+            scale,
+            usable,
+            padding,
+            &mut placements,
+            Vec2::ZERO,
+        ) else {
+            return false;
+        };
+        let tx = (tile % tiles_u) as f32;
+        let ty = (tile / tiles_u) as f32;
+        let origin = Vec2::new(
+            tx + outer + (usable - used_w).max(0.0) * 0.5,
+            ty + outer + (usable - used_h).max(0.0) * 0.5,
+        );
+        for &index in bucket {
+            placements[index] += origin;
+        }
+    }
+    apply_chart_placements(islands, charts, &placements, scale, atlas);
+    true
+}
+
+fn write_charts_atlas(
+    out: &mut Geometry,
+    name: &str,
+    islands: &[Island],
+    charts: &[HashMap<u32, Vec2>],
+    atlas: Vec2,
+) {
     let mut uvs = stored(out, name);
+    let mut covered = vec![false; uvs.len()];
     for (island, chart) in islands.iter().zip(charts) {
         for &point in &island.points {
             if let Some(uv) = chart.get(&point) {
-                let clamped = clamp_unit(*uv);
+                let clamped = clamp_atlas(*uv, atlas);
                 if let Some(slot) = uvs.get_mut(point as usize) {
                     *slot = Vec3::new(clamped.x, clamped.y, 0.0);
+                    covered[point as usize] = true;
                 }
             }
         }
     }
+    // Points that belong to no triangle (for example unused pole duplicates)
+    // park inside the first tile so they never sit at an arbitrary 0,0 corner.
+    let fallback = if atlas.x > 1.0 || atlas.y > 1.0 {
+        Vec2::splat(0.5)
+    } else {
+        atlas * 0.5
+    };
+    for (index, slot) in uvs.iter_mut().enumerate() {
+        if !covered[index] {
+            *slot = Vec3::new(fallback.x, fallback.y, 0.0);
+        }
+    }
     write_uvs(out, name, &uvs);
+}
+
+fn write_charts(out: &mut Geometry, name: &str, islands: &[Island], charts: &[HashMap<u32, Vec2>]) {
+    write_charts_atlas(out, name, islands, charts, Vec2::ONE);
 }
 
 // ---- UV Project ------------------------------------------------------------
@@ -1223,15 +1631,299 @@ fn transform_uv(uv: Vec2, scale: Vec2, rotation: f32) -> Vec2 {
     if out.is_finite() { out } else { Vec2::ZERO }
 }
 
-/// Project UVs from the geometry.
+fn face_bucket(normal: Vec3) -> usize {
+    let abs = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
+    let axis = if abs[0] >= abs[1] && abs[0] >= abs[2] {
+        0
+    } else if abs[1] >= abs[2] {
+        1
+    } else {
+        2
+    };
+    let positive = match axis {
+        0 => normal.x,
+        1 => normal.y,
+        _ => normal.z,
+    } >= 0.0;
+    axis * 2 + usize::from(!positive)
+}
+
+/// Planar coordinates for one of the six box-projection faces.
+fn box_planar(position: Vec3, bucket: usize) -> Vec2 {
+    match bucket {
+        0 => Vec2::new(position.z, position.y),
+        1 => Vec2::new(-position.z, position.y),
+        2 => Vec2::new(position.x, position.z),
+        3 => Vec2::new(position.x, -position.z),
+        4 => Vec2::new(position.x, position.y),
+        _ => Vec2::new(-position.x, position.y),
+    }
+}
+
+/// Atlas cell (column, row) of one box face in the 3 x 2 box layout.
+fn box_cell(bucket: usize) -> (f32, f32) {
+    ((bucket / 2) as f32 / 3.0, (bucket % 2) as f32 / 2.0)
+}
+
+fn triangle_bucket(src: &Geometry, tri: [u32; 3]) -> usize {
+    let (Some(a), Some(b), Some(c)) = (
+        src.positions.get(tri[0] as usize),
+        src.positions.get(tri[1] as usize),
+        src.positions.get(tri[2] as usize),
+    ) else {
+        return 0;
+    };
+    face_bucket((*b - *a).cross(*c - *a))
+}
+
+/// Edges between triangles of different box faces, plus optional sharp edges.
+fn box_seam_edges(
+    src: &Geometry,
+    center: Vec3,
+    sharp_angle: f32,
+    include_sharp: bool,
+) -> Vec<[u32; 2]> {
+    let mut edges: HashMap<[u32; 2], usize> = HashMap::new();
+    for index in 0..tri_count(src) {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        let bucket = triangle_bucket(src, tri);
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if u != v {
+                edges.entry(edge_key(u, v)).or_insert(bucket);
+            }
+        }
+    }
+    let mut seams: HashSet<[u32; 2]> = HashSet::new();
+    for index in 0..tri_count(src) {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        let bucket = triangle_bucket(src, tri);
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if u == v {
+                continue;
+            }
+            let key = edge_key(u, v);
+            if edges.get(&key).is_some_and(|other| *other != bucket) {
+                seams.insert(key);
+            }
+        }
+    }
+    let _ = center;
+    if include_sharp && sharp_angle < 179.0 {
+        seams.extend(auto_seams(src, sharp_angle));
+    }
+    let mut list: Vec<[u32; 2]> = seams.into_iter().collect();
+    list.sort_unstable();
+    list
+}
+
+/// Azimuth of a point around the projection axis, measured from the seam
+/// angle, in 0..TAU.
+fn seam_azimuth(position: Vec3, center: Vec3, axis: usize, mode: usize, seam_rad: f32) -> f32 {
+    let relative = position - center;
+    let angle = if mode == 1 {
+        let (r1, r2) = match axis {
+            0 => (relative.y, relative.z),
+            1 => (relative.x, relative.z),
+            _ => (relative.x, relative.y),
+        };
+        r2.atan2(r1)
+    } else {
+        let mut dir = relative;
+        if axis == 0 {
+            dir = Vec3::new(dir.y, dir.x, dir.z);
+        } else if axis == 2 {
+            dir = Vec3::new(dir.x, dir.z, dir.y);
+        }
+        let dir = dir.normalize_or_zero();
+        dir.z.atan2(dir.x)
+    };
+    (angle - seam_rad).rem_euclid(std::f32::consts::TAU)
+}
+
+/// Edges whose two points lie on opposite sides of the wrap seam.
+fn wrap_seam_edges(
+    src: &Geometry,
+    mode: usize,
+    axis: usize,
+    center: Vec3,
+    seam_rad: f32,
+) -> Vec<[u32; 2]> {
+    let azimuth: Vec<f32> = src
+        .positions
+        .iter()
+        .map(|position| seam_azimuth(*position, center, axis, mode, seam_rad))
+        .collect();
+    let mut seams = HashSet::new();
+    for index in 0..tri_count(src) {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if u == v {
+                continue;
+            }
+            let (Some(&au), Some(&av)) = (azimuth.get(u as usize), azimuth.get(v as usize)) else {
+                continue;
+            };
+            if (au - av).abs() > std::f32::consts::PI {
+                seams.insert(edge_key(u, v));
+            }
+        }
+    }
+    let mut list: Vec<[u32; 2]> = seams.into_iter().collect();
+    list.sort_unstable();
+    list
+}
+
+/// Split triangle corners whose projected u crosses the 0..1 wrap. Every
+/// triangle that spans more than half the u range gets its low-u corners
+/// shifted by +1 and duplicated where the neighbours disagree, so the result
+/// has a continuous chart with no triangle crossing the seam. Edge groups
+/// (the seam group in particular) follow the new topology.
+fn split_wrap_seam(work: &Geometry, raw: &[Vec2]) -> (Geometry, Vec<Vec2>) {
+    let tris = tri_count(work);
+    let mut shifted = vec![[false; 3]; tris];
+    for index in 0..tris {
+        let Some(tri) = tri_at(work, index) else {
+            continue;
+        };
+        let (Some(a), Some(b), Some(c)) = (
+            raw.get(tri[0] as usize),
+            raw.get(tri[1] as usize),
+            raw.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        let us = [a.x, b.x, c.x];
+        let min = us.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = us.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if max - min > 0.5 {
+            for corner in 0..3 {
+                shifted[index][corner] = us[corner] < 0.5;
+            }
+        }
+    }
+    let mut copies: HashMap<u32, u32> = HashMap::new();
+    let mut sources: Vec<usize> = (0..work.point_count()).collect();
+    let mut new_uvs: Vec<Vec2> = raw.to_vec();
+    let mut new_indices: Vec<u32> = Vec::with_capacity(tris * 3);
+    let mut remapped: Vec<Option<[u32; 3]>> = vec![None; tris];
+    for index in 0..tris {
+        let Some(tri) = tri_at(work, index) else {
+            new_indices.extend_from_slice(&[0, 0, 0]);
+            continue;
+        };
+        let mut mapped = [0_u32; 3];
+        for corner in 0..3 {
+            let old = tri[corner];
+            if shifted[index][corner] {
+                let copy = *copies.entry(old).or_insert_with(|| {
+                    let next = sources.len() as u32;
+                    sources.push(old as usize);
+                    let base = raw.get(old as usize).copied().unwrap_or(Vec2::ZERO);
+                    new_uvs.push(Vec2::new(base.x + 1.0, base.y));
+                    next
+                });
+                mapped[corner] = copy;
+            } else {
+                mapped[corner] = old;
+            }
+        }
+        new_indices.extend_from_slice(&mapped);
+        remapped[index] = Some(mapped);
+    }
+    if copies.is_empty() {
+        return (work.clone(), raw.to_vec());
+    }
+    let mut out = work.clone();
+    out.positions = sources
+        .iter()
+        .map(|old| work.positions.get(*old).copied().unwrap_or(Vec3::ZERO))
+        .collect();
+    out.normals = sources
+        .iter()
+        .map(|old| work.normals.get(*old).copied().unwrap_or(Vec3::Y))
+        .collect();
+    out.colors = sources
+        .iter()
+        .map(|old| work.colors.get(*old).copied().unwrap_or(Vec3::ONE))
+        .collect();
+    out.pscale = sources
+        .iter()
+        .map(|old| work.pscale.get(*old).copied().unwrap_or(1.0))
+        .collect();
+    out.attributes = duplicate_attributes(&work.attributes, &sources);
+    out.indices = new_indices;
+    out.topology = None;
+    let mut old_to_new: Vec<Vec<u32>> = vec![Vec::new(); work.point_count()];
+    for (new, old) in sources.iter().enumerate() {
+        if let Some(slot) = old_to_new.get_mut(*old) {
+            slot.push(new as u32);
+        }
+    }
+    out.groups.points.clear();
+    for (group, members) in &work.groups.points {
+        let mut mapped: Vec<u32> = members
+            .iter()
+            .flat_map(|old| old_to_new.get(*old as usize).cloned().unwrap_or_default())
+            .collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        if !mapped.is_empty() {
+            out.groups.points.insert(group.clone(), mapped);
+        }
+    }
+    out.edge_groups.edges.clear();
+    for (group, members) in &work.edge_groups.edges {
+        let wanted: HashSet<[u32; 2]> = members.iter().copied().collect();
+        let mut rebuilt: HashSet<[u32; 2]> = HashSet::new();
+        for index in 0..tris {
+            let (Some(old_tri), Some(new_tri)) = (tri_at(work, index), remapped[index]) else {
+                continue;
+            };
+            for corner in 0..3 {
+                let next = (corner + 1) % 3;
+                if old_tri[corner] == old_tri[next] {
+                    continue;
+                }
+                if wanted.contains(&edge_key(old_tri[corner], old_tri[next]))
+                    && new_tri[corner] != new_tri[next]
+                {
+                    rebuilt.insert(edge_key(new_tri[corner], new_tri[next]));
+                }
+            }
+        }
+        if !rebuilt.is_empty() {
+            let mut list: Vec<[u32; 2]> = rebuilt.into_iter().collect();
+            list.sort_unstable();
+            out.edge_groups.edges.insert(group.clone(), list);
+        }
+    }
+    (out, new_uvs)
+}
+
+/// Project UVs from the geometry with box projection and seam control.
 ///
 /// `mode`: 0 planar (plane perpendicular to `axis`, `center` is removed first),
 /// 1 cylindrical around `axis`, 2 spherical with the pole along `axis`
 /// (default Y), 3 camera perspective from `camera_pos` towards
-/// `camera_target` with a vertical field of view of `camera_fov` degrees.
-/// Planar, cylindrical and spherical results are normalised to 0..1, then
-/// scaled around the chart centre and rotated by `rotation` degrees.
-pub fn uv_project(
+/// `camera_target` with a vertical field of view of `camera_fov` degrees,
+/// 4 box projection into a 3 x 2 atlas of six face cells.
+///
+/// Cylindrical and spherical projections place the wrap seam at `seam_angle`
+/// degrees around the axis. With `cut_seam` the mesh is cut along the wrap
+/// seam (and edges sharper than `seam_cutoff` degrees) so no triangle crosses
+/// the seam; the cut edges are written to `seam_group`. Box projection always
+/// cuts the face boundaries, keeps each face in its own atlas cell and writes
+/// the face seams to `seam_group` when `cut_seam` is on. Planar, cylindrical,
+/// spherical and box results are normalised to 0..1, then scaled around the
+/// chart centre and rotated by `rotation` degrees.
+#[allow(clippy::too_many_arguments)]
+pub fn uv_project_with(
     src: &Geometry,
     name: &str,
     mode: usize,
@@ -1242,16 +1934,57 @@ pub fn uv_project(
     camera_pos: Vec3,
     camera_target: Vec3,
     camera_fov: f32,
+    cut_seam: bool,
+    seam_angle: f32,
+    seam_group: &str,
+    seam_cutoff: f32,
 ) -> Geometry {
-    let mut out = src.clone();
     if name.trim().is_empty() || src.point_count() == 0 {
-        return out;
+        return src.clone();
     }
     let axis = axis.min(2);
-    let mut uvs = vec![Vec2::ZERO; src.point_count()];
+    let mode = if mode == 4 { 4 } else { mode.min(3) };
+    let seam_rad = seam_angle.to_radians();
+    let seam_cutoff = if seam_cutoff.is_finite() {
+        seam_cutoff.clamp(0.0, 180.0)
+    } else {
+        45.0
+    };
+    // Seam cutting. Box projection always cuts face boundaries so each face
+    // can live in its own atlas cell; cylindrical and spherical cut only when
+    // Cut seam is on.
+    let mut work = src.clone();
+    let seam_edges = match mode {
+        4 => box_seam_edges(src, center, seam_cutoff, cut_seam),
+        1 | 2 if cut_seam => {
+            let mut edges = wrap_seam_edges(src, mode, axis, center, seam_rad);
+            if seam_cutoff < 179.0 {
+                let mut sharp = auto_seams(src, seam_cutoff);
+                sharp.extend(edges);
+                sharp.sort_unstable();
+                sharp.dedup();
+                edges = sharp;
+            }
+            edges
+        }
+        _ => Vec::new(),
+    };
+    if !seam_edges.is_empty() {
+        let group = if cut_seam {
+            seam_name(seam_group).to_string()
+        } else {
+            "__uv_project_cut".to_string()
+        };
+        let (mut cut, _mapped) = cut_along_seams(src, &group, &seam_edges);
+        if !cut_seam {
+            cut.edge_groups.edges.remove(&group);
+        }
+        work = cut;
+    }
+    let mut uvs = vec![Vec2::ZERO; work.point_count()];
     match mode {
         0 => {
-            let pairs: Vec<Vec2> = src
+            let pairs: Vec<Vec2> = work
                 .positions
                 .iter()
                 .map(|position| project_planar(*position - center, axis))
@@ -1271,7 +2004,7 @@ pub fn uv_project(
             }
         }
         1 => {
-            let relative: Vec<Vec3> = src
+            let relative: Vec<Vec3> = work
                 .positions
                 .iter()
                 .map(|position| *position - center)
@@ -1297,15 +2030,15 @@ pub fn uv_project(
                     1 => (p.x, p.z),
                     _ => (p.x, p.y),
                 };
-                let angle = r2.atan2(r1);
-                let u = angle / std::f32::consts::TAU + 0.5;
+                let angle = r2.atan2(r1) - seam_rad;
+                let u = angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
                 let v = (axis_value(*p) - low) / span;
                 let uv = Vec2::new(u, v);
                 uvs[index] = if uv.is_finite() { uv } else { Vec2::ZERO };
             }
         }
         2 => {
-            for (index, position) in src.positions.iter().enumerate() {
+            for (index, position) in work.positions.iter().enumerate() {
                 let mut dir = *position - center;
                 if axis == 0 {
                     dir = Vec3::new(dir.y, dir.x, dir.z);
@@ -1313,13 +2046,14 @@ pub fn uv_project(
                     dir = Vec3::new(dir.x, dir.z, dir.y);
                 }
                 let dir = dir.normalize_or_zero();
-                let u = dir.z.atan2(dir.x) / std::f32::consts::TAU + 0.5;
+                let azimuth = dir.z.atan2(dir.x) - seam_rad;
+                let u = azimuth.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
                 let v = dir.y.clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
                 let uv = Vec2::new(u, v);
                 uvs[index] = if uv.is_finite() { uv } else { Vec2::ZERO };
             }
         }
-        _ => {
+        3 => {
             let forward = (camera_target - camera_pos).normalize_or(Vec3::NEG_Z);
             let up = if forward.y.abs() > 0.99 {
                 Vec3::X
@@ -1330,7 +2064,7 @@ pub fn uv_project(
             let up = right.cross(forward).normalize_or(Vec3::Y);
             let fov = camera_fov.clamp(1.0, 179.0).to_radians();
             let tan = (fov * 0.5).tan().max(1e-4);
-            for (index, position) in src.positions.iter().enumerate() {
+            for (index, position) in work.positions.iter().enumerate() {
                 let relative = *position - camera_pos;
                 let depth = relative.dot(forward);
                 if depth <= EPS {
@@ -1347,6 +2081,74 @@ pub fn uv_project(
                 };
             }
         }
+        _ => {
+            // Box projection: each point belongs to one of six face buckets
+            // (cut apart above); normalise each face into its own atlas cell.
+            let mut point_bucket = vec![usize::MAX; work.point_count()];
+            for index in 0..tri_count(&work) {
+                let Some(tri) = tri_at(&work, index) else {
+                    continue;
+                };
+                let bucket = triangle_bucket(&work, tri);
+                for &point in &tri {
+                    if let Some(slot) = point_bucket.get_mut(point as usize) {
+                        *slot = bucket;
+                    }
+                }
+            }
+            let mut mins = [Vec2::splat(f32::INFINITY); 6];
+            let mut maxs = [Vec2::splat(f32::NEG_INFINITY); 6];
+            for (index, position) in work.positions.iter().enumerate() {
+                let bucket = point_bucket[index];
+                if bucket >= 6 {
+                    continue;
+                }
+                let pair = box_planar(*position - center, bucket);
+                if pair.is_finite() {
+                    mins[bucket] = mins[bucket].min(pair);
+                    maxs[bucket] = maxs[bucket].max(pair);
+                }
+            }
+            let inset = 0.01_f32;
+            for (index, position) in work.positions.iter().enumerate() {
+                let bucket = point_bucket[index];
+                let bucket = if bucket < 6 { bucket } else { 0 };
+                let pair = box_planar(*position - center, bucket);
+                let min = mins[bucket];
+                let size = (maxs[bucket] - min).max(Vec2::splat(EPS));
+                let local = if pair.is_finite() {
+                    ((pair - min) / size).clamp(Vec2::ZERO, Vec2::ONE)
+                } else {
+                    Vec2::splat(0.5)
+                };
+                let (cell_x, cell_y) = box_cell(bucket);
+                let cell_w = 1.0 / 3.0;
+                let cell_h = 0.5;
+                uvs[index] = Vec2::new(
+                    cell_x + inset + local.x * (cell_w - 2.0 * inset),
+                    cell_y + inset + local.y * (cell_h - 2.0 * inset),
+                );
+            }
+        }
+    }
+    if cut_seam && matches!(mode, 1 | 2) {
+        // Split the wrap seam into a continuous chart and fit u back to 0..1.
+        let (split, mut split_uvs) = split_wrap_seam(&work, &uvs);
+        work = split;
+        let mut min_u = f32::INFINITY;
+        let mut max_u = f32::NEG_INFINITY;
+        for uv in &split_uvs {
+            if uv.x.is_finite() {
+                min_u = min_u.min(uv.x);
+                max_u = max_u.max(uv.x);
+            }
+        }
+        if min_u.is_finite() && max_u > min_u + 1e-6 {
+            for uv in &mut split_uvs {
+                uv.x = ((uv.x - min_u) / (max_u - min_u)).clamp(0.0, 1.0);
+            }
+        }
+        uvs = split_uvs;
     }
     let column: Vec<Vec3> = uvs
         .iter()
@@ -1355,15 +2157,427 @@ pub fn uv_project(
             Vec3::new(uv.x, uv.y, 0.0)
         })
         .collect();
+    let mut out = work;
     out.attributes
         .vectors
         .insert(name.trim().to_string(), column);
     out
 }
 
+/// Project UVs from the geometry. Planar, cylindrical, spherical and camera
+/// modes without seam cuts, kept for callers that do not need the seam
+/// controls of [`uv_project_with`].
+pub fn uv_project(
+    src: &Geometry,
+    name: &str,
+    mode: usize,
+    axis: usize,
+    center: Vec3,
+    scale: Vec2,
+    rotation: f32,
+    camera_pos: Vec3,
+    camera_target: Vec3,
+    camera_fov: f32,
+) -> Geometry {
+    uv_project_with(
+        src,
+        name,
+        mode,
+        axis,
+        center,
+        scale,
+        rotation,
+        camera_pos,
+        camera_target,
+        camera_fov,
+        false,
+        180.0,
+        "",
+        45.0,
+    )
+}
+
 // ---- UV Unwrap / Flatten ---------------------------------------------------
 
+/// True when the island is closed: every triangle edge is shared by two
+/// triangles of the island.
+fn island_is_closed(src: &Geometry, island: &Island) -> bool {
+    let mut incidence: HashMap<[u32; 2], usize> = HashMap::new();
+    let mut count = 0usize;
+    for &index in &island.tris {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        count += 1;
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if u != v {
+                *incidence.entry(edge_key(u, v)).or_insert(0) += 1;
+            }
+        }
+    }
+    count >= 4 && incidence.values().all(|&uses| uses == 2)
+}
+
+/// Sphere check for the geodesic unwrap: the island's points sit on one
+/// sphere around their centroid within 20 % of the mean radius.
+fn sphere_shape(src: &Geometry, island: &Island) -> Option<(Vec3, f32)> {
+    if island.points.len() < 8 || island.tris.len() < 6 {
+        return None;
+    }
+    let mut center = Vec3::ZERO;
+    let mut count = 0.0_f32;
+    for &point in &island.points {
+        if let Some(position) = src.positions.get(point as usize) {
+            center += *position;
+            count += 1.0;
+        }
+    }
+    if count < 8.0 {
+        return None;
+    }
+    center /= count;
+    let mut radii = Vec::with_capacity(island.points.len());
+    for &point in &island.points {
+        let position = src.positions.get(point as usize).copied()?;
+        radii.push(position.distance(center));
+    }
+    let mean = radii.iter().sum::<f32>() / radii.len() as f32;
+    if !mean.is_finite() || mean < 1e-5 {
+        return None;
+    }
+    if radii
+        .iter()
+        .any(|radius| (*radius - mean).abs() > mean * 0.2)
+    {
+        return None;
+    }
+    Some((center, mean))
+}
+
+struct WeldedIsland {
+    /// Welded vertex id for every original point index (0 for points outside).
+    ids: Vec<usize>,
+    positions: Vec<Vec3>,
+    /// Original point lists for each welded vertex.
+    members: Vec<Vec<u32>>,
+}
+
+fn weld_island(src: &Geometry, island: &Island, radius: f32) -> WeldedIsland {
+    let tolerance = (radius * 1e-4).max(1e-7);
+    let mut lookup: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut ids = vec![0usize; src.point_count()];
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut members: Vec<Vec<u32>> = Vec::new();
+    for &point in &island.points {
+        let Some(position) = src.positions.get(point as usize).copied() else {
+            continue;
+        };
+        let key = (
+            (position.x / tolerance).round() as i64,
+            (position.y / tolerance).round() as i64,
+            (position.z / tolerance).round() as i64,
+        );
+        let id = *lookup.entry(key).or_insert_with(|| {
+            positions.push(position);
+            members.push(Vec::new());
+            positions.len() - 1
+        });
+        ids[point as usize] = id;
+        members[id].push(point);
+    }
+    WeldedIsland {
+        ids,
+        positions,
+        members,
+    }
+}
+
+fn welded_adjacency(
+    src: &Geometry,
+    island: &Island,
+    weld: &WeldedIsland,
+) -> Vec<Vec<(usize, f32)>> {
+    let mut adjacency: Vec<Vec<(usize, f32)>> = vec![Vec::new(); weld.positions.len()];
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    for &index in &island.tris {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        let ids = [
+            weld.ids[tri[0] as usize],
+            weld.ids[tri[1] as usize],
+            weld.ids[tri[2] as usize],
+        ];
+        for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            if !seen.insert(key) {
+                continue;
+            }
+            let weight = weld.positions[a].distance(weld.positions[b]);
+            adjacency[a].push((b, weight.max(1e-7)));
+            adjacency[b].push((a, weight.max(1e-7)));
+        }
+    }
+    adjacency
+}
+
+/// Shortest edge path over the welded island graph: returns the welded vertex
+/// path from the north pole (highest point) to its geodesic antipode plus the
+/// distance of every welded vertex from the north pole.
+fn geodesic_pole_path(
+    island: &Island,
+    weld: &WeldedIsland,
+    adjacency: &[Vec<(usize, f32)>],
+) -> Option<(Vec<usize>, Vec<f32>)> {
+    let count = weld.positions.len();
+    if count < 4 || island.tris.len() < 4 {
+        return None;
+    }
+    let north = (0..count).max_by(|a, b| {
+        weld.positions[*a]
+            .y
+            .partial_cmp(&weld.positions[*b].y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.cmp(a))
+    })?;
+    let mut distance = vec![f32::INFINITY; count];
+    let mut parent = vec![usize::MAX; count];
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize)>> =
+        std::collections::BinaryHeap::new();
+    distance[north] = 0.0;
+    heap.push(std::cmp::Reverse((0.0_f32.to_bits(), north)));
+    while let Some(std::cmp::Reverse((bits, node))) = heap.pop() {
+        let dist = f32::from_bits(bits);
+        if dist > distance[node] + 1e-7 {
+            continue;
+        }
+        for &(next, weight) in &adjacency[node] {
+            let candidate = dist + weight;
+            if candidate + 1e-6 < distance[next] {
+                distance[next] = candidate;
+                parent[next] = node;
+                heap.push(std::cmp::Reverse((candidate.to_bits(), next)));
+            }
+        }
+    }
+    let (south, &farthest) = distance
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| value.is_finite())
+        .max_by(|(a_idx, a), (b_idx, b)| {
+            a.partial_cmp(b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b_idx.cmp(a_idx))
+        })?;
+    if !farthest.is_finite() || farthest < 1e-4 {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut current = south;
+    let mut guard = 0;
+    while current != usize::MAX && guard <= count {
+        path.push(current);
+        if current == north {
+            break;
+        }
+        current = parent[current];
+        guard += 1;
+    }
+    if path.last().copied() != Some(north) {
+        return None;
+    }
+    path.reverse();
+    Some((path, distance))
+}
+
+/// Cut edges (in original point indices) along the geodesic pole-to-pole path
+/// of a closed sphere island. Writing these into the seam group and cutting
+/// turns the closed sphere into a disk before the geodesic unwrap runs.
+fn geodesic_cut_edges(src: &Geometry, island: &Island) -> Vec<[u32; 2]> {
+    let Some((_center, radius)) = sphere_shape(src, island) else {
+        return Vec::new();
+    };
+    let weld = weld_island(src, island, radius);
+    let adjacency = welded_adjacency(src, island, &weld);
+    let Some((path, _)) = geodesic_pole_path(island, &weld, &adjacency) else {
+        return Vec::new();
+    };
+    let mut path_edges: HashSet<(usize, usize)> = HashSet::new();
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        path_edges.insert(if a < b { (a, b) } else { (b, a) });
+    }
+    let mut edges: Vec<[u32; 2]> = Vec::new();
+    for &index in &island.tris {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if u == v {
+                continue;
+            }
+            let a = weld.ids[u as usize];
+            let b = weld.ids[v as usize];
+            let key = if a < b { (a, b) } else { (b, a) };
+            if path_edges.contains(&key) {
+                edges.push(edge_key(u, v));
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+}
+
+/// Geodesic sphere unwrap for one open island.
+///
+/// The island is welded by position, the north pole is the highest point, the
+/// geodesic distance from it (Dijkstra over mesh edges) gives `v` in world
+/// length units, and the azimuth around the pole axis is propagated over the
+/// island topology so `u` stays continuous across the whole chart (range
+/// 2*pi, also in world length units). The chart is therefore a 2:1 strip that
+/// the even-density packer can place with no LSCM blob and little distortion.
+fn geodesic_sphere_island(src: &Geometry, island: &Island) -> Option<HashMap<u32, Vec2>> {
+    let (center, radius) = sphere_shape(src, island)?;
+    if island_is_closed(src, island) {
+        return None;
+    }
+    let weld = weld_island(src, island, radius);
+    let adjacency_w = welded_adjacency(src, island, &weld);
+    let (_path, distance) = geodesic_pole_path(island, &weld, &adjacency_w)?;
+    let max_distance = distance
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold(0.0_f32, f32::max);
+    if max_distance < radius * 1.2 {
+        return None;
+    }
+    let north = (0..weld.positions.len())
+        .filter(|index| distance[*index].is_finite())
+        .max_by(|a, b| {
+            weld.positions[*a]
+                .y
+                .partial_cmp(&weld.positions[*b].y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.cmp(a))
+        })?;
+    let axis = (weld.positions[north] - center).normalize_or(Vec3::Y);
+    let e1 = if axis.x.abs() < 0.9 {
+        axis.cross(Vec3::X)
+    } else {
+        axis.cross(Vec3::Z)
+    }
+    .normalize_or(Vec3::X);
+    let e2 = axis.cross(e1).normalize_or(Vec3::Z);
+    let tau = std::f32::consts::TAU;
+    let half = std::f32::consts::PI;
+    let wrap = |mut delta: f32| {
+        while delta > half {
+            delta -= tau;
+        }
+        while delta <= -half {
+            delta += tau;
+        }
+        delta
+    };
+    let azimuth = |point: u32| -> f32 {
+        let relative = src.positions.get(point as usize).copied().unwrap_or(center) - center;
+        relative.dot(e2).atan2(relative.dot(e1))
+    };
+    let polar = |point: u32| -> bool {
+        let relative = src.positions.get(point as usize).copied().unwrap_or(center) - center;
+        (relative - axis * relative.dot(axis)).length() < radius * 0.02
+    };
+    // Adjacency over the original (cut) island points.
+    let mut adjacency: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &index in &island.tris {
+        let Some(tri) = tri_at(src, index) else {
+            continue;
+        };
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if a != b {
+                adjacency.entry(a).or_default().push(b);
+                adjacency.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let root = island.points.iter().copied().find(|point| !polar(*point))?;
+    let mut u: HashMap<u32, f32> = HashMap::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    u.insert(root, azimuth(root));
+    queue.push_back(root);
+    while let Some(point) = queue.pop_front() {
+        let Some(current) = u.get(&point).copied() else {
+            continue;
+        };
+        if let Some(neighbors) = adjacency.get(&point) {
+            for &next in neighbors {
+                if polar(next) || u.contains_key(&next) {
+                    continue;
+                }
+                let value = current + wrap(azimuth(next) - azimuth(point));
+                u.insert(next, value);
+                queue.push_back(next);
+            }
+        }
+    }
+    // Polar vertices (exact pole duplicates) take the mean of their non-polar
+    // neighbours so every fan triangle stays continuous.
+    for &point in &island.points {
+        if !polar(point) || u.contains_key(&point) {
+            continue;
+        }
+        if let Some(neighbors) = adjacency.get(&point) {
+            let mut sum = 0.0_f32;
+            let mut count = 0.0_f32;
+            for &next in neighbors {
+                if let Some(value) = u.get(&next) {
+                    sum += *value;
+                    count += 1.0;
+                }
+            }
+            if count > 0.0 {
+                u.insert(point, sum / count);
+            }
+        }
+    }
+    if u.len() < island.points.len() {
+        return None;
+    }
+    let mut min_u = f32::INFINITY;
+    let mut max_u = f32::NEG_INFINITY;
+    for &value in u.values() {
+        if value.is_finite() {
+            min_u = min_u.min(value);
+            max_u = max_u.max(value);
+        }
+    }
+    if !min_u.is_finite() || !max_u.is_finite() || max_u - min_u < tau * 0.6 {
+        return None;
+    }
+    let mut chart: HashMap<u32, Vec2> = HashMap::with_capacity(island.points.len());
+    for &point in &island.points {
+        let id = weld.ids[point as usize];
+        let v = distance
+            .get(id)
+            .copied()
+            .filter(|value| value.is_finite())?;
+        let arc = (u.get(&point).copied()? - min_u) * radius;
+        chart.insert(point, Vec2::new(arc, v));
+    }
+    Some(chart)
+}
+
 fn unwrap_island_chart(src: &Geometry, island: &Island, method: usize) -> HashMap<u32, Vec2> {
+    if method == 3 || method == 0 {
+        if let Some(chart) = geodesic_sphere_island(src, island) {
+            return chart;
+        }
+    }
     let lscm_ok = method != 2;
     if lscm_ok {
         if let Some(chart) = lscm_island(src, island) {
@@ -1438,8 +2652,12 @@ fn seams_or_auto(src: &Geometry, seam_group: &str) -> (Vec<[u32; 2]>, bool) {
 
 /// Unwrap UVs per island. Seams come from the edge group `seam_group`; when
 /// the group is empty an automatic seam is generated and saved. `method`:
-/// 0 LSCM with angle-based fallback, 1 LSCM preferred, 2 angle-based only.
-/// Each island is normalised and the islands are shelf-packed into 0..1.
+/// 0 geodesic sphere for sphere-like islands, then LSCM with angle fallback;
+/// 1 LSCM preferred; 2 angle-based only; 3 geodesic sphere unwrap (falls back
+/// to LSCM for other shapes). Closed sphere islands are cut pole to pole
+/// along the geodesic shortest path first. Every island keeps its texel
+/// density (UV area matches 3D area) and the packer places all islands with
+/// one shared scale into 0..1.
 pub fn uv_unwrap(src: &Geometry, name: &str, seam_group: &str, method: usize) -> Geometry {
     let mut out = src.clone();
     if name.trim().is_empty() || src.point_count() == 0 || tri_count(src) == 0 {
@@ -1447,22 +2665,51 @@ pub fn uv_unwrap(src: &Geometry, name: &str, seam_group: &str, method: usize) ->
     }
     let seam_name = seam_name(seam_group);
     let (seams, _generated) = seams_or_auto(src, seam_group);
-    let (mut cut, mapped) = cut_along_seams(src, seam_name, &seams);
+    let (mut cut, mut mapped) = cut_along_seams(src, seam_name, &seams);
     if !mapped.is_empty() {
         cut.edge_groups
             .edges
             .insert(seam_name.to_string(), mapped.clone());
     }
-    let seam_lookup: HashSet<[u32; 2]> = mapped.iter().copied().collect();
-    let islands = build_islands(&cut, &seam_lookup);
+    let mut seam_lookup: HashSet<[u32; 2]> = mapped.iter().copied().collect();
+    let mut islands = build_islands(&cut, &seam_lookup);
     if islands.is_empty() {
         return cut;
+    }
+    // Closed sphere islands have no boundary: cut them pole to pole along the
+    // geodesic path so the azimuth can be laid out continuously.
+    if matches!(method, 0 | 3) {
+        let extra: Vec<[u32; 2]> = islands
+            .iter()
+            .filter(|island| island_is_closed(&cut, island) && sphere_shape(&cut, island).is_some())
+            .flat_map(|island| geodesic_cut_edges(&cut, island))
+            .collect();
+        if !extra.is_empty() {
+            let mut all = seams.clone();
+            all.extend(extra);
+            all.sort_unstable();
+            all.dedup();
+            let (mut cut_again, mapped_again) = cut_along_seams(&cut, seam_name, &all);
+            if !mapped_again.is_empty() {
+                cut_again
+                    .edge_groups
+                    .edges
+                    .insert(seam_name.to_string(), mapped_again.clone());
+            }
+            cut = cut_again;
+            mapped = mapped_again;
+            seam_lookup = mapped.iter().copied().collect();
+            islands = build_islands(&cut, &seam_lookup);
+            if islands.is_empty() {
+                return cut;
+            }
+        }
     }
     let mut charts: Vec<HashMap<u32, Vec2>> = islands
         .iter()
         .map(|island| unwrap_island_chart(&cut, island, method))
         .collect();
-    if !pack_charts(&islands, &mut charts, 0.01, true, false) {
+    if !pack_charts_even(&cut, &islands, &mut charts, 0.01, false, Vec2::ONE, false) {
         return cut;
     }
     write_charts(&mut cut, name, &islands, &charts);
@@ -1498,7 +2745,7 @@ pub fn uv_flatten(src: &Geometry, name: &str, seam_group: &str, iterations: i32)
         .collect();
     let passes = iterations.clamp(1, 64) as usize * 2;
     island_relax(&mut charts, &islands, &cut, passes, 0.35);
-    if !pack_charts(&islands, &mut charts, 0.02, true, false) {
+    if !pack_charts_even(&cut, &islands, &mut charts, 0.02, false, Vec2::ONE, false) {
         return cut;
     }
     write_charts(&mut cut, name, &islands, &charts);
@@ -1974,14 +3221,19 @@ fn weld_points(src: &Geometry, welds: &[(u32, u32)], name: &str) -> Geometry {
 /// Find the islands of the current UV chart and pack them into 0..1.
 /// `padding` (0..0.45) is the gap between islands; `pack == true` uses shelf
 /// packing, `pack == false` a grid; `rotate_to_fit` turns tall islands 90
-/// degrees before packing. Missing UVs are unwrapped first.
-pub fn uv_layout(
+/// degrees before packing. With `keep_density` every island is first scaled to
+/// the same UV-per-world-unit density and then packed with one shared scale,
+/// so texel density stays even across islands; without it every island is
+/// normalised to the same size (the old normalise behaviour). Missing UVs are
+/// unwrapped first.
+pub fn uv_layout_density(
     src: &Geometry,
     name: &str,
     seam_group: &str,
     padding: f32,
     pack: bool,
     rotate_to_fit: bool,
+    keep_density: bool,
 ) -> Geometry {
     if name.trim().is_empty() || src.point_count() == 0 {
         return src.clone();
@@ -2009,11 +3261,290 @@ pub fn uv_layout(
             chart
         })
         .collect();
-    if !pack_charts(&islands, &mut charts, padding, pack, rotate_to_fit) {
+    let packed = if keep_density {
+        pack_charts_even(
+            &base,
+            &islands,
+            &mut charts,
+            padding,
+            rotate_to_fit,
+            Vec2::ONE,
+            !pack,
+        )
+    } else {
+        pack_charts(&islands, &mut charts, padding, pack, rotate_to_fit)
+    };
+    if !packed {
         return out;
     }
     write_charts(&mut out, name, &islands, &charts);
     out
+}
+
+/// Pack the UV islands into 0..1 with even texel density.
+pub fn uv_layout(
+    src: &Geometry,
+    name: &str,
+    seam_group: &str,
+    padding: f32,
+    pack: bool,
+    rotate_to_fit: bool,
+) -> Geometry {
+    uv_layout_density(src, name, seam_group, padding, pack, rotate_to_fit, true)
+}
+
+// ---- UV Noise ---------------------------------------------------------------
+
+fn uv_noise_offset(noise_type: usize, seed: u32, position: Vec3, frequency: f32) -> (f32, f32) {
+    use noise::NoiseFn;
+    let coords = [
+        (position.x * frequency + seed as f32 * 0.137) as f64,
+        (position.y * frequency) as f64,
+        (position.z * frequency) as f64,
+    ];
+    if noise_type == 1 {
+        let make = |offset: u32| {
+            noise::Worley::new(seed.wrapping_add(offset))
+                .set_distance_function(noise::core::worley::distance_functions::euclidean)
+                .set_return_type(noise::core::worley::ReturnType::Distance)
+        };
+        let first = 1.0 - 2.0 * (make(0).get(coords) as f32).clamp(0.0, 1.0);
+        let second = 1.0 - 2.0 * (make(211).get(coords) as f32).clamp(0.0, 1.0);
+        (first, second)
+    } else {
+        let first = noise::Perlin::new(seed).get(coords) as f32;
+        let second = noise::Perlin::new(seed.wrapping_add(211)).get(coords) as f32;
+        (first.clamp(-1.0, 1.0), second.clamp(-1.0, 1.0))
+    }
+}
+
+fn uv_cell_origin(value: f32) -> f32 {
+    let floor = value.floor();
+    if value > 0.0 && (value - floor).abs() < 1e-5 {
+        floor - 1.0
+    } else {
+        floor
+    }
+}
+
+/// Move UVs with Perlin or Worley noise. The noise is sampled at the point
+/// positions, so points at the same 3D location (seam duplicates) receive the
+/// same move and the layout stays intact. `noise_type`: 0 Perlin, 1 Worley;
+/// `amplitude` is in UV units; `frequency` scales the 3D position; `mask_u`
+/// and `mask_v` choose which UV axes move. Each UV is clamped inside the tile
+/// cell that owns it so nothing leaves its tile.
+#[allow(clippy::too_many_arguments)]
+pub fn uv_noise(
+    src: &Geometry,
+    name: &str,
+    noise_type: usize,
+    amplitude: f32,
+    frequency: f32,
+    seed: u32,
+    mask_u: bool,
+    mask_v: bool,
+) -> Geometry {
+    let mut out = src.clone();
+    let name = name.trim();
+    if name.is_empty()
+        || src.point_count() == 0
+        || !src.attributes.vectors.contains_key(name)
+        || !amplitude.is_finite()
+        || !frequency.is_finite()
+    {
+        return out;
+    }
+    if amplitude.abs() < 1e-9 {
+        return out;
+    }
+    let mut uvs = stored(src, name);
+    for (index, uv) in uvs.iter_mut().enumerate() {
+        let position = src.positions.get(index).copied().unwrap_or(Vec3::ZERO);
+        let (first, second) = uv_noise_offset(noise_type, seed, position, frequency);
+        let cell_x = uv_cell_origin(uv.x);
+        let cell_y = uv_cell_origin(uv.y);
+        let mut moved = Vec2::new(
+            if mask_u {
+                uv.x + first * amplitude
+            } else {
+                uv.x
+            },
+            if mask_v {
+                uv.y + second * amplitude
+            } else {
+                uv.y
+            },
+        );
+        if !moved.is_finite() {
+            moved = Vec2::new(uv.x, uv.y);
+        }
+        moved.x = moved.x.clamp(cell_x, cell_x + 1.0).clamp(0.0, 10.0);
+        moved.y = moved.y.clamp(cell_y, cell_y + 1.0).clamp(0.0, 10.0);
+        *uv = Vec3::new(moved.x, moved.y, 0.0);
+    }
+    write_uvs(&mut out, name, &uvs);
+    out
+}
+
+// ---- UDIM tiles -------------------------------------------------------------
+
+/// Pack island UVs into a `tiles_u` x `tiles_v` UDIM layout with one shared
+/// texel density. Each tile is numbered `1001 + tile_u + 10 * tile_v` and its
+/// UVs live in `[tile_u, tile_u + 1]` x `[tile_v, tile_v + 1]`. Islands never
+/// cross a tile boundary.
+///
+/// The point attribute `udim` (integer) stores the tile number of each point.
+/// Detail attributes record the layout for the viewport and exporter:
+/// `udim_tiles_u`, `udim_tiles_v`, `udim_tile_count` (integers) and
+/// `udim_tiles` (sorted tile numbers as strings). Missing UVs are unwrapped
+/// first.
+pub fn udim_tiles(
+    src: &Geometry,
+    name: &str,
+    seam_group: &str,
+    tiles_u: i32,
+    tiles_v: i32,
+    padding: f32,
+) -> Geometry {
+    if name.trim().is_empty() || src.point_count() == 0 {
+        return src.clone();
+    }
+    let name = name.trim();
+    let tiles_u = tiles_u.clamp(1, 10) as usize;
+    let tiles_v = tiles_v.clamp(1, 10) as usize;
+    let base = if src.attributes.vectors.contains_key(name) {
+        src.clone()
+    } else {
+        uv_unwrap(src, name, seam_group, 0)
+    };
+    let mut out = base.clone();
+    if tri_count(&base) == 0 {
+        return out;
+    }
+    let uvs = stored(&base, name);
+    let seams = seam_set(&base, seam_group);
+    let islands = build_islands(&base, &seams);
+    if islands.is_empty() {
+        return out;
+    }
+    let mut charts: Vec<HashMap<u32, Vec2>> = islands
+        .iter()
+        .map(|island| {
+            let mut chart = HashMap::new();
+            for &point in &island.points {
+                let uv = uvs.get(point as usize).copied().unwrap_or(Vec3::ZERO);
+                chart.insert(point, Vec2::new(uv.x, uv.y));
+            }
+            chart
+        })
+        .collect();
+    let atlas = Vec2::new(tiles_u as f32, tiles_v as f32);
+    if !pack_udim_charts(&base, &islands, &mut charts, padding, tiles_u, tiles_v) {
+        return out;
+    }
+    write_charts_atlas(&mut out, name, &islands, &charts, atlas);
+    let final_uvs = stored(&out, name);
+    let mut point_udim: Vec<i32> = Vec::with_capacity(out.point_count());
+    let mut used: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    for uv in &final_uvs {
+        let cell_u = (uv.x.floor() as i32).clamp(0, tiles_u as i32 - 1) as u32;
+        let cell_v = (uv.y.floor() as i32).clamp(0, tiles_v as i32 - 1) as u32;
+        let number = 1001 + cell_u + 10 * cell_v;
+        used.insert(number);
+        point_udim.push(number as i32);
+    }
+    for triangle in out.indices.chunks_exact(3) {
+        let get = |point: u32| final_uvs.get(point as usize).copied().unwrap_or(Vec3::ZERO);
+        let center = (get(triangle[0]) + get(triangle[1]) + get(triangle[2])) / 3.0;
+        used.insert(crate::uv_bake::uv_tile_number(Vec2::new(
+            center.x, center.y,
+        )));
+    }
+    out.attributes.ints.insert("udim".to_string(), point_udim);
+    let used_text: Vec<String> = used.iter().map(|number| number.to_string()).collect();
+    out.detail_attributes
+        .ints
+        .insert("udim_tiles_u".to_string(), vec![tiles_u as i32]);
+    out.detail_attributes
+        .ints
+        .insert("udim_tiles_v".to_string(), vec![tiles_v as i32]);
+    out.detail_attributes
+        .ints
+        .insert("udim_tile_count".to_string(), vec![used.len() as i32]);
+    out.detail_attributes
+        .string_arrays
+        .insert("udim_tiles".to_string(), vec![used_text]);
+    out
+}
+
+/// The UDIM tile layout of a geometry: tile counts and the used tile numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UdimLayout {
+    pub tiles_u: u32,
+    pub tiles_v: u32,
+    pub tiles: Vec<u32>,
+}
+
+/// Read the UDIM layout from the detail attributes written by `udim_tiles`,
+/// falling back to the tile numbers inferred from the UVs when the detail
+/// attributes are absent. Returns `None` for a plain single-tile UV layout.
+pub fn udim_layout(geometry: &Geometry) -> Option<UdimLayout> {
+    let declared = geometry
+        .detail_attributes
+        .string_arrays
+        .get("udim_tiles")
+        .and_then(|columns| columns.first());
+    let declared_u = geometry
+        .detail_attributes
+        .ints
+        .get("udim_tiles_u")
+        .and_then(|values| values.first())
+        .copied()
+        .unwrap_or(0)
+        .max(0) as u32;
+    let declared_v = geometry
+        .detail_attributes
+        .ints
+        .get("udim_tiles_v")
+        .and_then(|values| values.first())
+        .copied()
+        .unwrap_or(0)
+        .max(0) as u32;
+    let mut tiles: Vec<u32> = declared
+        .map(|list| {
+            list.iter()
+                .filter_map(|text| text.trim().parse::<u32>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_metadata = declared.is_some() || declared_u > 0 || declared_v > 0;
+    if !has_metadata {
+        // UVs outside 0..1 on an ordinary layout are not UDIM tiles.
+        return None;
+    }
+    if tiles.is_empty() {
+        tiles = crate::uv_bake::mesh_uv_tiles(geometry, "uv");
+    }
+    if tiles.is_empty() {
+        return None;
+    }
+    tiles.sort_unstable();
+    tiles.dedup();
+    let max_u = tiles
+        .iter()
+        .map(|number| (number.saturating_sub(1001)) % 10 + 1)
+        .max()
+        .unwrap_or(1);
+    let max_v = tiles
+        .iter()
+        .map(|number| (number.saturating_sub(1001)) / 10 + 1)
+        .max()
+        .unwrap_or(1);
+    Some(UdimLayout {
+        tiles_u: if declared_u > 0 { declared_u } else { max_u },
+        tiles_v: if declared_v > 0 { declared_v } else { max_v },
+        tiles,
+    })
 }
 
 // ---- UV Transfer -----------------------------------------------------------
@@ -2843,5 +4374,450 @@ mod tests {
         );
         let _ = uv_unwrap(&point, "uv", "seams", 0);
         let _ = uv_layout(&point, "uv", "seams", 0.05, true, false);
+    }
+
+    fn append_geometry(dst: &mut Geometry, src: &Geometry) {
+        let base = dst.point_count() as u32;
+        for index in 0..src.point_count() {
+            dst.add_point(
+                src.positions[index],
+                src.normals[index],
+                src.colors[index],
+                src.pscale[index],
+            );
+        }
+        dst.indices
+            .extend(src.indices.iter().map(|index| index + base));
+        for (name, column) in &src.attributes.vectors {
+            dst.attributes
+                .vectors
+                .entry(name.clone())
+                .or_default()
+                .extend(column.iter().copied());
+        }
+    }
+
+    #[test]
+    fn geodesic_sphere_unwrap_lays_out_a_wide_even_chart() {
+        let sphere = crate::geometry::sphere_mesh(1.0, 16);
+        let planar = |geo: &Geometry| {
+            uv_project(
+                geo,
+                "uv",
+                0,
+                1,
+                Vec3::ZERO,
+                Vec2::ONE,
+                0.0,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                60.0,
+            )
+        };
+        let _ = planar;
+        let unlocked = uv_unwrap(&sphere, "uv", "seams", 3);
+        assert!(all_in_unit(&unlocked, "uv"));
+        let uvs = unlocked.attributes.vectors.get("uv").expect("uv");
+        assert_eq!(uvs.len(), unlocked.point_count());
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = Vec2::splat(f32::NEG_INFINITY);
+        for triangle in unlocked.indices.chunks_exact(3) {
+            for &index in triangle {
+                let uv = uvs[index as usize];
+                let point = Vec2::new(uv.x, uv.y);
+                min = min.min(point);
+                max = max.max(point);
+            }
+        }
+        let size = max - min;
+        // The geodesic chart is a 2:1 strip: it spans the atlas width and
+        // about half its height, not a normalised 1x1 LSCM blob.
+        assert!(
+            size.x > 0.9,
+            "geodesic chart spans the atlas width: {size:?}"
+        );
+        assert!(
+            size.y > 0.42 && size.y < 0.58,
+            "geodesic chart keeps a 2:1 aspect: {size:?}"
+        );
+        // UV-per-world edge length is nearly constant over the sphere.
+        let mut ratios: Vec<f32> = Vec::new();
+        for triangle in unlocked.indices.chunks_exact(3) {
+            let idx = [
+                triangle[0] as usize,
+                triangle[1] as usize,
+                triangle[2] as usize,
+            ];
+            let mut uv_perimeter = 0.0_f32;
+            let mut world_perimeter = 0.0_f32;
+            for (a, b) in [(idx[0], idx[1]), (idx[1], idx[2]), (idx[2], idx[0])] {
+                let ua = Vec2::new(uvs[a].x, uvs[a].y);
+                let ub = Vec2::new(uvs[b].x, uvs[b].y);
+                uv_perimeter += ua.distance(ub);
+                world_perimeter += unlocked.positions[a].distance(unlocked.positions[b]);
+            }
+            if world_perimeter > 1e-4 {
+                ratios.push(uv_perimeter / world_perimeter);
+            }
+        }
+        ratios.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let low = ratios[ratios.len() / 10].max(1e-6);
+        let high = ratios[ratios.len() * 9 / 10];
+        assert!(
+            high / low < 3.0,
+            "geodesic chart keeps an even texel density (p90/p10 = {:.2})",
+            high / low
+        );
+        // Method 0 detects the sphere automatically and gives the same strip.
+        let automatic = uv_unwrap(&sphere, "uv", "seams", 0);
+        let auto_uvs = automatic.attributes.vectors.get("uv").expect("uv");
+        let auto_max_x = auto_uvs.iter().map(|uv| uv.x).fold(f32::MIN, f32::max);
+        let auto_min_x = auto_uvs.iter().map(|uv| uv.x).fold(f32::MAX, f32::min);
+        assert!(auto_max_x - auto_min_x > 0.9);
+        // A closed (fused) sphere is cut pole to pole before unwrapping.
+        let welded = crate::geometry::fuse(&sphere, 1e-4);
+        let cut = uv_unwrap(&welded, "uv", "seams", 3);
+        assert!(cut.attributes.vectors.contains_key("uv"));
+        assert!(all_in_unit(&cut, "uv"));
+        assert!(
+            cut.edge_groups.edges.get("seams").map_or(0, Vec::len) > 0,
+            "the closed sphere got a pole-to-pole seam cut"
+        );
+    }
+
+    #[test]
+    fn even_packer_keeps_texel_density_across_islands() {
+        let big = uv_project(
+            &crate::geometry::grid_mesh(Vec2::splat(2.0), 2),
+            "uv",
+            0,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+        );
+        let small = uv_project(
+            &crate::geometry::grid_mesh(Vec2::splat(0.5), 2),
+            "uv",
+            0,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+        );
+        let mut combined = big.clone();
+        append_geometry(&mut combined, &small);
+        let big_points = big.point_count();
+        let bbox = |geo: &Geometry, points: std::ops::Range<usize>| {
+            let mut min = Vec2::splat(f32::INFINITY);
+            let mut max = Vec2::splat(f32::NEG_INFINITY);
+            let column = &geo.attributes.vectors["uv"];
+            for point in points {
+                let uv = Vec2::new(column[point].x, column[point].y);
+                min = min.min(uv);
+                max = max.max(uv);
+            }
+            (min, max)
+        };
+        let laid = uv_layout(&combined, "uv", "seams", 0.02, true, false);
+        assert!(all_in_unit(&laid, "uv"));
+        let (big_min, big_max) = bbox(&laid, 0..big_points);
+        let (small_min, small_max) = bbox(&laid, big_points..laid.point_count());
+        let big_area = (big_max.x - big_min.x) * (big_max.y - big_min.y);
+        let small_area = (small_max.x - small_min.x) * (small_max.y - small_min.y);
+        let ratio = small_area / big_area;
+        // World area ratio is 0.25 / 4 = 0.0625; the even packer keeps it.
+        assert!(
+            (ratio - 0.0625).abs() < 0.012,
+            "UV area follows world area (ratio {ratio:.4})"
+        );
+        // The two islands stay apart with padding.
+        let separated = big_max.x + 0.01 < small_min.x
+            || small_max.x + 0.01 < big_min.x
+            || big_max.y + 0.01 < small_min.y
+            || small_max.y + 0.01 < big_min.y;
+        assert!(separated, "even shelf packing keeps islands apart");
+        // The old normalise mode gives both islands the same UV size.
+        let normalized = uv_layout_density(&combined, "uv", "seams", 0.02, true, false, false);
+        let (n_big_min, n_big_max) = bbox(&normalized, 0..big_points);
+        let (n_small_min, n_small_max) = bbox(&normalized, big_points..normalized.point_count());
+        let n_ratio = ((n_small_max.x - n_small_min.x) * (n_small_max.y - n_small_min.y))
+            / ((n_big_max.x - n_big_min.x) * (n_big_max.y - n_big_min.y));
+        assert!(
+            (n_ratio - 1.0).abs() < 0.15,
+            "normalise mode ignores world size"
+        );
+    }
+
+    #[test]
+    fn box_and_seam_cut_projections_keep_triangles_inside_their_charts() {
+        let cube = crate::geometry::box_mesh(Vec3::ONE, 1);
+        let boxed = uv_project_with(
+            &cube,
+            "uv",
+            4,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+            true,
+            180.0,
+            "seams",
+            45.0,
+        );
+        assert!(all_in_unit(&boxed, "uv"));
+        assert!(
+            boxed.point_count() >= cube.point_count(),
+            "box projection keeps per-face points"
+        );
+        assert_eq!(uv_islands(&boxed, "seams").len(), 6, "six box faces");
+        assert!(
+            boxed.edge_groups.edges.get("seams").map_or(0, Vec::len) >= 12,
+            "box face seams are written to the seam group"
+        );
+        let uvs = &boxed.attributes.vectors["uv"];
+        for cell_x in 0..3 {
+            for cell_y in 0..2 {
+                let left = cell_x as f32 / 3.0;
+                let right = (cell_x + 1) as f32 / 3.0;
+                let bottom = cell_y as f32 / 2.0;
+                let top = (cell_y + 1) as f32 / 2.0;
+                assert!(
+                    uvs.iter()
+                        .any(|uv| uv.x > left && uv.x < right && uv.y > bottom && uv.y < top),
+                    "box cell ({cell_x}, {cell_y}) holds a face"
+                );
+            }
+        }
+        // Box projection without cutting off seams still produces valid UVs
+        // and removes the temporary cut group.
+        let plain = uv_project_with(
+            &cube,
+            "uv",
+            4,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+            false,
+            180.0,
+            "myseams",
+            45.0,
+        );
+        assert!(all_in_unit(&plain, "uv"));
+        assert!(!plain.edge_groups.edges.contains_key("__uv_project_cut"));
+
+        // Cylinder: no triangle crosses the wrap seam after cutting.
+        let cylinder = crate::geometry::tube_mesh(1.0, 2.0, 24, false);
+        let cylindrical = uv_project_with(
+            &cylinder,
+            "uv",
+            1,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+            true,
+            180.0,
+            "seams",
+            45.0,
+        );
+        assert!(all_in_unit(&cylindrical, "uv"));
+        assert!(
+            cylindrical
+                .edge_groups
+                .edges
+                .get("seams")
+                .map_or(0, Vec::len)
+                > 0
+        );
+        let c_uvs = &cylindrical.attributes.vectors["uv"];
+        for triangle in cylindrical.indices.chunks_exact(3) {
+            let xs = [
+                c_uvs[triangle[0] as usize].x,
+                c_uvs[triangle[1] as usize].x,
+                c_uvs[triangle[2] as usize].x,
+            ];
+            let span = xs.iter().fold(f32::MIN, |a, b| a.max(*b))
+                - xs.iter().fold(f32::MAX, |a, b| a.min(*b));
+            assert!(
+                span < 0.5,
+                "cylinder triangle crosses the wrap seam ({span})"
+            );
+        }
+
+        // Sphere: no triangle crosses the azimuth seam after cutting.
+        let sphere = crate::geometry::sphere_mesh(1.0, 12);
+        let spherical = uv_project_with(
+            &sphere,
+            "uv",
+            2,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+            true,
+            180.0,
+            "seams",
+            45.0,
+        );
+        assert!(all_in_unit(&spherical, "uv"));
+        let s_uvs = &spherical.attributes.vectors["uv"];
+        for triangle in spherical.indices.chunks_exact(3) {
+            let xs = [
+                s_uvs[triangle[0] as usize].x,
+                s_uvs[triangle[1] as usize].x,
+                s_uvs[triangle[2] as usize].x,
+            ];
+            let span = xs.iter().fold(f32::MIN, |a, b| a.max(*b))
+                - xs.iter().fold(f32::MAX, |a, b| a.min(*b));
+            if span > 1e-6 {
+                assert!(
+                    span < 0.5,
+                    "sphere triangle crosses the azimuth seam ({span})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn uv_noise_moves_uvs_with_perlin_worley_and_axis_mask() {
+        let grid = crate::geometry::grid_mesh(Vec2::new(2.0, 2.0), 8);
+        let projected = uv_project(
+            &grid,
+            "uv",
+            0,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+        );
+        let base = &projected.attributes.vectors["uv"];
+        let perlin = uv_noise(&projected, "uv", 0, 0.05, 3.0, 7, true, true);
+        let p = &perlin.attributes.vectors["uv"];
+        assert!(all_in_unit(&perlin, "uv"));
+        let moved = p
+            .iter()
+            .zip(base)
+            .map(|(a, b)| Vec2::new(a.x - b.x, a.y - b.y).length())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            moved > 1e-3 && moved <= 0.09,
+            "Perlin noise moves UVs ({moved})"
+        );
+        // Axis mask: only U changes, V stays exactly.
+        let u_only = uv_noise(&projected, "uv", 0, 0.05, 3.0, 7, true, false);
+        let u_uvs = &u_only.attributes.vectors["uv"];
+        assert!(
+            u_uvs
+                .iter()
+                .zip(base)
+                .all(|(a, b)| (a.y - b.y).abs() < 1e-6)
+        );
+        assert!(
+            u_uvs
+                .iter()
+                .zip(base)
+                .any(|(a, b)| (a.x - b.x).abs() > 1e-3)
+        );
+        // Worley moves differently from Perlin and is finite.
+        let worley = uv_noise(&projected, "uv", 1, 0.05, 3.0, 7, true, true);
+        let w = &worley.attributes.vectors["uv"];
+        assert!(all_in_unit(&worley, "uv"));
+        assert!(w.iter().all(|uv| uv.is_finite()));
+        assert!(
+            w.iter()
+                .zip(p)
+                .any(|(a, b)| (a.x - b.x).abs() > 1e-4 || (a.y - b.y).abs() > 1e-4)
+        );
+        // Zero amplitude and missing UVs are safe no-ops.
+        let zero = uv_noise(&projected, "uv", 0, 0.0, 3.0, 7, true, true);
+        assert_eq!(
+            zero.attributes.vectors["uv"],
+            projected.attributes.vectors["uv"]
+        );
+        let missing = uv_noise(&grid, "uv", 0, 0.05, 3.0, 7, true, true);
+        assert!(!missing.attributes.vectors.contains_key("uv"));
+    }
+
+    #[test]
+    fn udim_tiles_assigns_1001_plus_tiles_and_metadata() {
+        let cube = crate::geometry::box_mesh(Vec3::ONE, 1);
+        let seamed = set_seams(&cube, "seams", &auto_seams(&cube, 60.0));
+        let waited = uv_unwrap(&seamed, "uv", "seams", 2);
+        let tiles = udim_tiles(&waited, "uv", "seams", 2, 1, 0.02);
+        let uvs = &tiles.attributes.vectors["uv"];
+        assert!(uvs.iter().all(|uv| uv.x >= 0.0 && uv.x <= 2.0 + 1e-4));
+        assert!(uvs.iter().all(|uv| uv.y >= 0.0 && uv.y <= 1.0 + 1e-4));
+        let point_udim = tiles.attributes.ints.get("udim").expect("udim point attr");
+        assert_eq!(point_udim.len(), tiles.point_count());
+        let unique: std::collections::BTreeSet<i32> = point_udim.iter().copied().collect();
+        assert!(unique.iter().all(|number| [1001, 1002].contains(number)));
+        assert_eq!(unique.len(), 2, "both U tiles are used");
+        let layout = udim_layout(&tiles).expect("udim layout");
+        assert_eq!(layout.tiles_u, 2);
+        assert_eq!(layout.tiles_v, 1);
+        assert_eq!(layout.tiles, vec![1001, 1002]);
+        let names = tiles.detail_attributes.names();
+        for name in [
+            "udim_tiles_u",
+            "udim_tiles_v",
+            "udim_tile_count",
+            "udim_tiles",
+        ] {
+            assert!(
+                names.iter().any(|entry| entry == name),
+                "detail attr {name}"
+            );
+        }
+        // No triangle straddles the tile boundary at u = 1.
+        for triangle in tiles.indices.chunks_exact(3) {
+            let cell = |point: u32| uvs[point as usize].x.floor();
+            assert_eq!(cell(triangle[0]), cell(triangle[1]));
+            assert_eq!(cell(triangle[1]), cell(triangle[2]));
+        }
+        // A single tile (1 x 1) still publishes the metadata and 1001.
+        let single = udim_tiles(&waited, "uv", "seams", 1, 1, 0.02);
+        let single_udim = &single.attributes.ints["udim"];
+        assert!(single_udim.iter().all(|number| *number == 1001));
+        assert_eq!(
+            udim_layout(&single).map(|layout| layout.tiles),
+            Some(vec![1001])
+        );
+        // A plain UV mesh without metadata is not a UDIM layout.
+        let plain = uv_project(
+            &crate::geometry::grid_mesh(Vec2::splat(2.0), 2),
+            "uv",
+            0,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+        );
+        assert!(udim_layout(&plain).is_none());
     }
 }

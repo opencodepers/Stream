@@ -134,6 +134,26 @@ pub struct Topology {
 }
 
 /// A single geometry stream: the equivalent of a Houdini detail.
+/// One baked UDIM tile: UDIM number (1001 and up), size and row-major RGBA.
+#[derive(Clone, Debug)]
+pub struct BakedTile {
+    pub number: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The complete result of one bake: one tile per used UDIM number.
+#[derive(Clone, Debug)]
+pub struct BakedTexture {
+    pub resolution: u32,
+    pub padding: u32,
+    pub source: String,
+    pub tiles: Vec<BakedTile>,
+    pub elapsed_ms: f32,
+    pub key: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Geometry {
     /// Point positions in object space.
@@ -206,6 +226,10 @@ pub struct Geometry {
     /// Packed primitive payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packed: Vec<crate::geometry_types::PackedPrim>,
+    /// Baked UV texture from a UV Bake node. Transient: recomputed by the
+    /// node, so it is not stored in scene files.
+    #[serde(skip)]
+    pub baked: Option<std::sync::Arc<BakedTexture>>,
 }
 
 impl Geometry {
@@ -239,6 +263,7 @@ impl Geometry {
             curves: Vec::new(),
             volumes: Vec::new(),
             packed: Vec::new(),
+            baked: None,
         }
     }
 

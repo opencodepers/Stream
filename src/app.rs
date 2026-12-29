@@ -5110,6 +5110,11 @@ impl App {
                 | "uv-tools"
                 | "uv-distortion"
                 | "attributes"
+                | "attribute-ops"
+                | "uv-unwrap"
+                | "uv-noise"
+                | "udim"
+                | "uv-bake"
                 | "addons"
         ) {
             return None;
@@ -5118,7 +5123,7 @@ impl App {
         // The POP Wrangle, POP VOP and VEX DOPs docs shots render their pane on
         // its own, so the table and the node parameters are both in view.
         app.about_shot = what == "about";
-        app.force_vex_overlay = what == "textures";
+        app.force_vex_overlay = what == "textures" || what == "uv-bake";
         app.docs_shot = !matches!(
             what,
             "pop-wrangle"
@@ -5343,6 +5348,299 @@ impl App {
                 app.graph.set_display(Some(layout));
                 app.selected = Some(layout);
                 Some(Pane::UvView)
+            }
+            "attribute-ops" => {
+                // Grid -> Attribute Noise (height) -> Attribute Rename -> a
+                // second noise (height_bias) -> wildcard Rename -> Swap ->
+                // Combine -> regex Remap -> Delete. Geometry Detail lists the
+                // surviving attributes and the selected Attribute Remap shows
+                // its regex and range parameters.
+                let base = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    base,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.4, 0.0, 2.4)),
+                );
+                docs_set(&mut app.graph, base, 1, Value::Int(12));
+                let noise = docs_add(
+                    &mut app.graph,
+                    "noise_height",
+                    NodeKind::AttributeNoise,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, noise, 0, Value::Text("height".to_string()));
+                docs_set(&mut app.graph, noise, 1, Value::Float(0.6));
+                docs_set(&mut app.graph, noise, 2, Value::Float(1.6));
+                docs_set(&mut app.graph, noise, 3, Value::Int(5));
+                let rename = docs_add(
+                    &mut app.graph,
+                    "rename_height",
+                    NodeKind::AttributeRename,
+                    [400.0, 0.0],
+                );
+                docs_set(&mut app.graph, rename, 0, Value::Text("height".to_string()));
+                docs_set(
+                    &mut app.graph,
+                    rename,
+                    1,
+                    Value::Text("elev_height".to_string()),
+                );
+                let bias = docs_add(
+                    &mut app.graph,
+                    "noise_bias",
+                    NodeKind::AttributeNoise,
+                    [600.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    bias,
+                    0,
+                    Value::Text("height_bias".to_string()),
+                );
+                docs_set(&mut app.graph, bias, 1, Value::Float(0.35));
+                docs_set(&mut app.graph, bias, 2, Value::Float(2.2));
+                docs_set(&mut app.graph, bias, 3, Value::Int(9));
+                let pattern = docs_add(
+                    &mut app.graph,
+                    "wildcard_rename",
+                    NodeKind::AttributeRename,
+                    [800.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    pattern,
+                    0,
+                    Value::Text("height*".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pattern,
+                    1,
+                    Value::Text("elev_*".to_string()),
+                );
+                let swap = docs_add(
+                    &mut app.graph,
+                    "swap",
+                    NodeKind::AttributeSwap,
+                    [1000.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    swap,
+                    2,
+                    Value::Text("elev_height".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    swap,
+                    3,
+                    Value::Text("elev_height_bias".to_string()),
+                );
+                let combine = docs_add(
+                    &mut app.graph,
+                    "combine",
+                    NodeKind::AttributeCombine,
+                    [1200.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    combine,
+                    2,
+                    Value::Text("elev_total".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    combine,
+                    3,
+                    Value::Text("elev_height elev_height_bias".to_string()),
+                );
+                docs_set(&mut app.graph, combine, 4, Value::Enum(1));
+                let remap = docs_add(
+                    &mut app.graph,
+                    "remap",
+                    NodeKind::AttributeRemap,
+                    [1400.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    remap,
+                    2,
+                    Value::Text("(elev)(_.*)".to_string()),
+                );
+                docs_set(&mut app.graph, remap, 3, Value::Text("$1$2_v2".to_string()));
+                docs_set(&mut app.graph, remap, 4, Value::Float(0.0));
+                docs_set(&mut app.graph, remap, 5, Value::Float(1.0));
+                docs_set(&mut app.graph, remap, 6, Value::Float(0.0));
+                docs_set(&mut app.graph, remap, 7, Value::Float(10.0));
+                let delete = docs_add(
+                    &mut app.graph,
+                    "clean_up",
+                    NodeKind::AttributeDelete,
+                    [1600.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    delete,
+                    0,
+                    Value::Text("^elev_*".to_string()),
+                );
+                docs_set(&mut app.graph, delete, 4, Value::Bool(true));
+                docs_connect(&mut app.graph, base, noise);
+                docs_connect(&mut app.graph, noise, rename);
+                docs_connect(&mut app.graph, rename, bias);
+                docs_connect(&mut app.graph, bias, pattern);
+                docs_connect(&mut app.graph, pattern, swap);
+                docs_connect(&mut app.graph, swap, combine);
+                docs_connect(&mut app.graph, combine, remap);
+                docs_connect(&mut app.graph, remap, delete);
+                app.graph.set_display(Some(delete));
+                app.selected = Some(remap);
+                app.spreadsheet_mode = SpreadsheetMode::Detail;
+                Some(Pane::GeometrySpreadsheet)
+            }
+            "uv-unwrap" => {
+                // Box -> UV Project (Box) on the left, Sphere -> UV Unwrap
+                // (Geodesic sphere) on the right, both merged and packed by
+                // UV Layout with even texel density. The selected UV Unwrap
+                // shows the geodesic method; the UV pane shows both islands.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, base, 0, Value::Vec3(glam::Vec3::splat(0.9)));
+                let project = docs_add(
+                    &mut app.graph,
+                    "box_project",
+                    NodeKind::UvProject,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, project, 1, Value::Enum(4));
+                let place_box = docs_add(
+                    &mut app.graph,
+                    "place_box",
+                    NodeKind::Transform,
+                    [400.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    place_box,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-0.8, 0.2, 0.0)),
+                );
+                let ball = docs_add(&mut app.graph, "sphere", NodeKind::Sphere, [0.0, 210.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.62));
+                docs_set(&mut app.graph, ball, 1, Value::Int(20));
+                let unwrap = docs_add(&mut app.graph, "unwrap", NodeKind::UvUnwrap, [200.0, 210.0]);
+                docs_set(&mut app.graph, unwrap, 2, Value::Enum(3));
+                let place_ball = docs_add(
+                    &mut app.graph,
+                    "place_sphere",
+                    NodeKind::Transform,
+                    [400.0, 210.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    place_ball,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.8, 0.2, 0.0)),
+                );
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [600.0, 70.0]);
+                let layout = docs_add(&mut app.graph, "layout", NodeKind::UvLayout, [800.0, 70.0]);
+                docs_set(&mut app.graph, layout, 0, Value::Float(0.02));
+                docs_connect(&mut app.graph, base, project);
+                docs_connect(&mut app.graph, project, place_box);
+                docs_connect(&mut app.graph, place_box, merge);
+                docs_connect(&mut app.graph, ball, unwrap);
+                docs_connect(&mut app.graph, unwrap, place_ball);
+                app.graph.connect(place_ball, merge, 1);
+                docs_connect(&mut app.graph, merge, layout);
+                app.graph.set_display(Some(layout));
+                app.selected = Some(unwrap);
+                Some(Pane::UvView)
+            }
+            "uv-noise" => {
+                // Box -> UV Project (Box) -> UV Noise (Perlin, amplitude 0.035,
+                // frequency 3). The UV pane shows the six islands moved inside
+                // their cells without leaving the layout.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, base, 0, Value::Vec3(glam::Vec3::ONE));
+                let project = docs_add(
+                    &mut app.graph,
+                    "box_project",
+                    NodeKind::UvProject,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, project, 1, Value::Enum(4));
+                let noise = docs_add(&mut app.graph, "uv_noise", NodeKind::UvNoise, [400.0, 0.0]);
+                docs_set(&mut app.graph, noise, 1, Value::Enum(0));
+                docs_set(&mut app.graph, noise, 2, Value::Float(0.035));
+                docs_set(&mut app.graph, noise, 3, Value::Float(3.0));
+                docs_set(&mut app.graph, noise, 4, Value::Int(3));
+                docs_connect(&mut app.graph, base, project);
+                docs_connect(&mut app.graph, project, noise);
+                app.graph.set_display(Some(noise));
+                app.selected = Some(noise);
+                Some(Pane::UvView)
+            }
+            "udim" => {
+                // Box -> UV Project (Box) -> UDIM Tiles 2 x 1. The UV pane
+                // draws the 1001/1002 tile grid with the selected tile framed,
+                // and the Scene View badge shows the same active tile.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, base, 0, Value::Vec3(glam::Vec3::splat(0.9)));
+                let project = docs_add(
+                    &mut app.graph,
+                    "box_project",
+                    NodeKind::UvProject,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, project, 1, Value::Enum(4));
+                let tiles = docs_add(&mut app.graph, "udim", NodeKind::UdimTiles, [400.0, 0.0]);
+                docs_set(&mut app.graph, tiles, 2, Value::Int(2));
+                docs_set(&mut app.graph, tiles, 3, Value::Int(1));
+                docs_set(&mut app.graph, tiles, 4, Value::Float(0.02));
+                docs_connect(&mut app.graph, base, project);
+                docs_connect(&mut app.graph, project, tiles);
+                app.graph.set_display(Some(tiles));
+                app.selected = Some(tiles);
+                Some(Pane::UvView)
+            }
+            "uv-bake" => {
+                // Box -> UV Project (Box) -> UV Bake at 512 with a VEX Surface
+                // material from the scene's MatNetwork. The Scene View paints
+                // the baked texture on the model and the Parameters pane shows
+                // the bake progress line and result summary.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, base, 0, Value::Vec3(glam::Vec3::splat(1.0)));
+                let project = docs_add(
+                    &mut app.graph,
+                    "box_project",
+                    NodeKind::UvProject,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, project, 1, Value::Enum(4));
+                let surface = docs_add(
+                    &mut app.graph,
+                    "surface",
+                    NodeKind::MatNetwork,
+                    [420.0, 200.0],
+                );
+                docs_set(&mut app.graph, surface, 2, Value::Enum(1));
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    3,
+                    Value::Text(
+                        "float bands = 0.5 + 0.5 * sin(@uv.x * 18.0 + @uv.y * 9.0);\n@Cd = { 0.55 - 0.40 * bands, 0.38 + 0.42 * bands, 0.30 + 0.35 * @uv.y };"
+                            .to_string(),
+                    ),
+                );
+                let bake = docs_add(&mut app.graph, "bake", NodeKind::UvBake, [420.0, 0.0]);
+                docs_set(&mut app.graph, bake, 2, Value::Enum(1));
+                docs_set(&mut app.graph, bake, 3, Value::Int(4));
+                docs_connect(&mut app.graph, base, project);
+                docs_connect(&mut app.graph, project, bake);
+                app.graph.set_display(Some(bake));
+                app.selected = Some(bake);
+                None
             }
             "attributes" => {
                 // Sphere -> Attribute Noise on height -> Attribute Visualise
@@ -7771,6 +8069,9 @@ impl App {
             "workbench" | "workbench-gallery" => Some(Pane::Workbench),
             "poly-tools" => Some(Pane::SceneView),
             "uv-tools" | "uv-distortion" => Some(Pane::UvView),
+            "uv-unwrap" | "uv-noise" | "udim" => Some(Pane::UvView),
+            "uv-bake" => None,
+            "attribute-ops" => Some(Pane::GeometrySpreadsheet),
             "attributes" => Some(Pane::SceneView),
             "settings"
             | "settings-appearance"
@@ -7800,6 +8101,7 @@ impl App {
     pub fn valid_shot(name: &str) -> bool {
         name == "main"
             || name == "about"
+            || name == "uv-bake"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"

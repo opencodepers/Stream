@@ -23,7 +23,7 @@ const PRIM: usize = 1;
 const DETAIL: usize = 2;
 const VERTEX: usize = 3;
 
-fn class_table(geo: &Geometry, class: usize) -> &Attributes {
+pub(crate) fn class_table(geo: &Geometry, class: usize) -> &Attributes {
     match class {
         PRIM => &geo.prim_attributes,
         DETAIL => &geo.detail_attributes,
@@ -32,7 +32,7 @@ fn class_table(geo: &Geometry, class: usize) -> &Attributes {
     }
 }
 
-fn class_table_mut(geo: &mut Geometry, class: usize) -> &mut Attributes {
+pub(crate) fn class_table_mut(geo: &mut Geometry, class: usize) -> &mut Attributes {
     match class {
         PRIM => &mut geo.prim_attributes,
         DETAIL => &mut geo.detail_attributes,
@@ -45,7 +45,7 @@ fn class_table_mut(geo: &mut Geometry, class: usize) -> &mut Attributes {
 /// (render triangles plus placeholder rows for primitive records without
 /// triangles), vertex rows are triangle corners and detail has one row for a
 /// non-empty geometry.
-fn row_count(geo: &Geometry, class: usize) -> usize {
+pub(crate) fn row_count(geo: &Geometry, class: usize) -> usize {
     match class {
         PRIM => geo.prim_storage_count(),
         DETAIL => geo.detail_count(),
@@ -55,7 +55,7 @@ fn row_count(geo: &Geometry, class: usize) -> usize {
 }
 
 /// Selected rows for a group field. An empty group or `*` selects every row.
-fn row_mask(geo: &Geometry, class: usize, group: &str) -> Vec<bool> {
+pub(crate) fn row_mask(geo: &Geometry, class: usize, group: &str) -> Vec<bool> {
     let rows = row_count(geo, class);
     let mut mask = vec![false; rows];
     let group = group.trim();
@@ -115,7 +115,7 @@ fn row_mask(geo: &Geometry, class: usize, group: &str) -> Vec<bool> {
 
 /// One attribute column with its exact storage type.
 #[derive(Clone, Debug)]
-enum Column {
+pub(crate) enum Column {
     Float(Vec<f32>),
     Int(Vec<i32>),
     Vector(Vec<Vec3>),
@@ -127,7 +127,7 @@ enum Column {
 }
 
 impl Column {
-    fn take(table: &Attributes, name: &str) -> Option<Column> {
+    pub(crate) fn take(table: &Attributes, name: &str) -> Option<Column> {
         if let Some(values) = table.floats.get(name) {
             return Some(Column::Float(values.clone()));
         }
@@ -157,7 +157,7 @@ impl Column {
 
     /// Store this column under `name`, replacing any column of another type
     /// that already used the name.
-    fn write(self, table: &mut Attributes, name: &str) {
+    pub(crate) fn write(self, table: &mut Attributes, name: &str) {
         table.remove(name);
         match self {
             Column::Float(values) => {
@@ -187,7 +187,7 @@ impl Column {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Column::Float(values) => values.len(),
             Column::Int(values) => values.len(),
@@ -251,7 +251,7 @@ impl Column {
 
 /// Copy a named attribute out of a class table, falling back to the built-in
 /// `Cd` (point colour) and `pscale` columns on the point class.
-fn take_any(geo: &Geometry, class: usize, name: &str) -> Option<Column> {
+pub(crate) fn take_any(geo: &Geometry, class: usize, name: &str) -> Option<Column> {
     if let Some(column) = Column::take(class_table(geo, class), name) {
         return Some(column);
     }

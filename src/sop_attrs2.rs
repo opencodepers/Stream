@@ -19,15 +19,8 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::AttributeComposite => {
             attribute_composite(input?, p.string(0), p.string(1), p.string(2), p.string(3))
         }
-        NodeKind::AttributeSwap => attribute_swap(input?, p.string(0), p.string(1)),
-        NodeKind::AttributeCombine => {
-            attribute_combine(slot(inputs, 0), slot(inputs, 1), p.string(0))?
-        }
         NodeKind::AttributeExpression => attribute_expression(input?, p.string(0), p.f(1), p.f(2)),
         NodeKind::AttributeFill => attribute_fill(input?, p.string(0), p.f(1), p.string(2)),
-        NodeKind::AttributeRemap => {
-            attribute_remap(input?, p.string(0), p.f(1), p.f(2), p.f(3), p.f(4))
-        }
         NodeKind::AttributeReorient => attribute_reorient(input?, p.string(0), p.v(1)),
         NodeKind::AttributeAdjustColor => attribute_color(input?, p.f(0), p.f(1)),
         NodeKind::DistanceAlongGeometry => distance_along(input?, p.iv(0), p.string(1)),
@@ -239,63 +232,6 @@ fn attribute_composite(source: &Geometry, x: &str, y: &str, z: &str, to: &str) -
     out
 }
 
-fn attribute_swap(source: &Geometry, a: &str, b: &str) -> Geometry {
-    let mut out = source.clone();
-    let a = a.trim();
-    let b = b.trim();
-    if a.is_empty() || b.is_empty() || a == b {
-        return out;
-    }
-    if let (Some(first), Some(second)) = (
-        out.attributes.floats.get(a).cloned(),
-        out.attributes.floats.get(b).cloned(),
-    ) {
-        out.attributes.floats.insert(a.to_string(), second);
-        out.attributes.floats.insert(b.to_string(), first);
-    } else if let (Some(first), Some(second)) = (
-        out.attributes.vectors.get(a).cloned(),
-        out.attributes.vectors.get(b).cloned(),
-    ) {
-        out.attributes.vectors.insert(a.to_string(), second);
-        out.attributes.vectors.insert(b.to_string(), first);
-    }
-    out
-}
-
-fn attribute_combine(
-    target: Option<&Geometry>,
-    source: Option<&Geometry>,
-    prefix: &str,
-) -> Option<Geometry> {
-    let target = target?;
-    let source = source?;
-    let mut out = target.clone();
-    let prefix = prefix.trim();
-    for (name, column) in &source.attributes.floats {
-        if column.len() != target.point_count() {
-            continue;
-        }
-        let key = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}{name}")
-        };
-        out.attributes.floats.insert(key, column.clone());
-    }
-    for (name, column) in &source.attributes.vectors {
-        if column.len() != target.point_count() {
-            continue;
-        }
-        let key = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}{name}")
-        };
-        out.attributes.vectors.insert(key, column.clone());
-    }
-    Some(out)
-}
-
 fn attribute_expression(source: &Geometry, name: &str, gain: f32, bias: f32) -> Geometry {
     let mut out = source.clone();
     let column = float_column(source, name);
@@ -332,31 +268,6 @@ fn attribute_fill(source: &Geometry, name: &str, value: f32, group: &str) -> Geo
             column[index] = value;
         }
     }
-    out
-}
-
-fn attribute_remap(
-    source: &Geometry,
-    name: &str,
-    in_min: f32,
-    in_max: f32,
-    out_min: f32,
-    out_max: f32,
-) -> Geometry {
-    let mut out = source.clone();
-    let range = (in_max - in_min).abs().max(1e-6);
-    let column = float_column(source, name);
-    let mapped: Vec<f32> = column
-        .iter()
-        .map(|value| {
-            let t =
-                ((*value - in_min) / if in_max >= in_min { range } else { -range }).clamp(0.0, 1.0);
-            out_min + (out_max - out_min) * t
-        })
-        .collect();
-    out.attributes
-        .floats
-        .insert(name.trim().to_string(), mapped);
     out
 }
 

@@ -588,6 +588,180 @@ fn linear_color(value: glam::Vec3) -> Color32 {
 
 /// Distinct island tint: cycle the Full Spectrum hues and blend variants for
 /// islands beyond the first eight.
+/// True when `p` lies inside the screen-space triangle `a`, `b`, `c`.
+fn point_in_screen_triangle(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, p: egui::Pos2) -> bool {
+    let sign = |p1: egui::Pos2, p2: egui::Pos2, p3: egui::Pos2| {
+        (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+    };
+    let d1 = sign(p, a, b);
+    let d2 = sign(p, b, c);
+    let d3 = sign(p, c, a);
+    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(negative && positive)
+}
+
+/// Progress line and result readout for a selected UV Bake node. Shows the
+/// live row progress while a bake runs and the finished bake summary after.
+fn bake_status_ui(ui: &mut egui::Ui, baked: Option<&crate::geometry::BakedTexture>) {
+    let status = crate::uv_bake::bake_status();
+    let (text, fraction, running) = match status {
+        Some(status) if !status.text.is_empty() => (status.text, status.fraction, status.running),
+        _ => match baked {
+            Some(texture) => (
+                format!(
+                    "Baked {}×{} · {} tile{} · {} · {:.0} ms",
+                    texture.resolution,
+                    texture.resolution,
+                    texture.tiles.len(),
+                    if texture.tiles.len() == 1 { "" } else { "s" },
+                    texture.source,
+                    texture.elapsed_ms
+                ),
+                if texture.tiles.is_empty() { 0.0 } else { 1.0 },
+                false,
+            ),
+            None => return,
+        },
+    };
+    ui.add_space(6.0);
+    theme::overline(ui, "Bake");
+    let width = ui.available_width().max(80.0);
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    let painter = ui.painter_at(bar);
+    painter.rect_filled(bar, CornerRadius::same(3), theme::bg_raised());
+    let fill = egui::Rect::from_min_size(
+        bar.min,
+        Vec2::new(bar.width() * fraction.clamp(0.0, 1.0), bar.height()),
+    );
+    painter.rect_filled(fill, CornerRadius::same(3), theme::accent());
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+        ui.painter().circle_filled(
+            dot.center(),
+            3.0,
+            if running {
+                theme::accent()
+            } else {
+                theme::up()
+            },
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(text)
+                    .font(theme::micro())
+                    .color(theme::text_primary()),
+            )
+            .truncate(),
+        );
+    });
+}
+
+/// UDIM tile strip in the Scene View: shows the tile grid of the displayed
+/// geometry, marks used tiles, and lets the user pick the active tile. The
+/// active tile is shared with the UV view through temp state.
+fn scene_udim_badge(
+    ui: &mut egui::Ui,
+    viewport_rect: egui::Rect,
+    geometry: &crate::geometry::Geometry,
+) {
+    let Some(layout) = crate::sop_uv::udim_layout(geometry) else {
+        return;
+    };
+    let tiles_u = layout.tiles_u.max(1);
+    let tiles_v = layout.tiles_v.max(1);
+    let tile_id = egui::Id::new("stream-uv-selected-tile");
+    let mut selected = ui
+        .data(|data| data.get_temp::<u32>(tile_id))
+        .unwrap_or(1001);
+    let chip = 15.0;
+    let gap = 3.0;
+    let grid_w = tiles_u as f32 * chip + (tiles_u.saturating_sub(1)) as f32 * gap;
+    let grid_h = tiles_v as f32 * chip + (tiles_v.saturating_sub(1)) as f32 * gap;
+    let pad = 8.0;
+    let badge_w = grid_w.max(126.0) + 2.0 * pad;
+    let badge_h = grid_h + 2.0 * pad + 15.0;
+    let badge = egui::Rect::from_min_size(
+        egui::pos2(
+            viewport_rect.right() - badge_w - 10.0,
+            viewport_rect.bottom() - badge_h - 10.0,
+        ),
+        Vec2::new(badge_w, badge_h),
+    );
+    let painter = ui.painter_at(viewport_rect);
+    painter.rect(
+        badge,
+        CornerRadius::same(theme::SHAPE_S),
+        theme::alpha(theme::bg_overlay(), 232),
+        Stroke::new(1.0, theme::border_subtle()),
+        egui::StrokeKind::Inside,
+    );
+    let grid_origin = egui::pos2(badge.left() + pad, badge.top() + pad + 15.0);
+    for row in 0..tiles_v {
+        for col in 0..tiles_u {
+            let number = 1001 + col + 10 * row;
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(
+                    grid_origin.x + col as f32 * (chip + gap),
+                    grid_origin.y + (tiles_v - 1 - row) as f32 * (chip + gap),
+                ),
+                Vec2::splat(chip),
+            );
+            let used = layout.tiles.contains(&number);
+            let is_selected = number == selected;
+            let response = ui.interact(
+                cell,
+                ui.id().with(("stream-udim-badge", number)),
+                Sense::click(),
+            );
+            if response.clicked() {
+                selected = number;
+                ui.data_mut(|data| data.insert_temp(tile_id, selected));
+            }
+            let fill = if is_selected {
+                theme::alpha(theme::accent(), 170)
+            } else if used {
+                theme::alpha(theme::accent(), 52)
+            } else {
+                theme::bg_raised()
+            };
+            painter.rect(
+                cell,
+                CornerRadius::same(2),
+                fill,
+                Stroke::new(
+                    if is_selected { 1.5 } else { 1.0 },
+                    if is_selected {
+                        theme::accent()
+                    } else {
+                        theme::border_subtle()
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                format!("{}", number % 100),
+                theme::micro(),
+                if is_selected {
+                    theme::text_primary()
+                } else {
+                    theme::text_muted()
+                },
+            );
+        }
+    }
+    painter.text(
+        badge.left_top() + Vec2::new(pad, 5.0),
+        Align2::LEFT_TOP,
+        format!("UDIM {tiles_u}×{tiles_v} · tile {selected}"),
+        theme::micro(),
+        theme::text_primary(),
+    );
+}
+
 fn uv_island_colour(index: usize) -> Color32 {
     let primary = theme::spectrum(index).ink;
     let secondary = theme::spectrum(index / 8 + 3).ink;
@@ -1736,13 +1910,16 @@ impl PaneViewer<'_> {
         // with the same CPU renderer as the headless still, cached by material,
         // lights, geometry, camera and size.
         let vex_material = self.graph.active_material(frame);
+        let baked_texture = preview_geometry
+            .as_ref()
+            .and_then(|geometry| geometry.baked.clone());
         let overlay_lights = self.graph.scene_lights(frame);
         let has_vex_lights = overlay_lights
             .iter()
             .any(|light| light.light_source.is_some() || light.shadow_source.is_some());
         if self.vex_overlay
             && !self.viewport.quad
-            && (vex_material.is_some() || has_vex_lights)
+            && (vex_material.is_some() || has_vex_lights || baked_texture.is_some())
             && let Some(geometry) = &preview_geometry
         {
             let (eye, target) = match &self.viewport.camera_override {
@@ -1767,6 +1944,9 @@ impl PaneViewer<'_> {
             }
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            if let Some(texture) = &baked_texture {
+                texture.key.hash(&mut hasher);
+            }
             key_inputs.hash(&mut hasher);
             let scene_lights = overlay_lights;
             for light in &scene_lights {
@@ -1818,7 +1998,28 @@ impl PaneViewer<'_> {
             geometry.indices.len().hash(&mut hasher);
             let key = hasher.finish();
             if key != self.vex_view_key || self.vex_texture.is_none() {
-                let colors = if let Some(material) = vex_material {
+                let colors = if let Some(texture) = &baked_texture {
+                    let material = shader::SurfaceShader::baked(texture.clone());
+                    let camera = matrender::Camera {
+                        eye,
+                        target,
+                        up: glam::Vec3::Y,
+                        fov_y: self.viewport.camera.fov_y,
+                    };
+                    let mesh = matrender::mesh_from_geometry(geometry, material);
+                    let (rendered, _) = matrender::render(
+                        &[mesh],
+                        &camera,
+                        &shader::preview_lights(),
+                        glam::Vec3::splat(0.04),
+                        render_width,
+                        render_height,
+                    );
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [rendered.width as usize, rendered.height as usize],
+                        &rendered.to_rgba8(),
+                    )
+                } else if let Some(material) = vex_material {
                     let camera = matrender::Camera {
                         eye,
                         target,
@@ -1898,6 +2099,9 @@ impl PaneViewer<'_> {
             }
         }
         self.viewport_overlay(ui, viewport_rect);
+        if let Some(geometry) = &preview_geometry {
+            scene_udim_badge(ui, viewport_rect, geometry);
+        }
         // Picking works on the pane the live camera draws into; with the
         // quad layout open that is the top-left perspective pane.
         let pick_rect = self.viewport.perspective_rect(viewport_rect);
@@ -3642,6 +3846,14 @@ impl PaneViewer<'_> {
                             nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
                         };
 
+                        if kind == NodeKind::UvBake {
+                            let baked = self
+                                .graph
+                                .evaluate_node(id)
+                                .and_then(|geometry| geometry.baked.clone());
+                            bake_status_ui(ui, baked.as_deref());
+                        }
+
                         if matches!(kind, NodeKind::Light | NodeKind::ObjLight) {
                             use crate::nodes::Value;
                             let map_index = if kind == NodeKind::Light {
@@ -4181,41 +4393,123 @@ impl PaneViewer<'_> {
             return;
         };
 
+        // UDIM atlas: a 1 x 1 grid for a plain layout, tiles_u x tiles_v for a
+        // UDIM layout written by the UDIM Tiles node.
+        let udim = crate::sop_uv::udim_layout(&geometry);
+        let (tiles_u, tiles_v) = udim
+            .as_ref()
+            .map(|layout| (layout.tiles_u.max(1), layout.tiles_v.max(1)))
+            .unwrap_or((1, 1));
+        let used_tiles: Vec<u32> = udim
+            .as_ref()
+            .map(|layout| layout.tiles.clone())
+            .unwrap_or_default();
+
         let bounds = ui.max_rect().intersect(ui.clip_rect());
         let available = ui.available_rect_before_wrap().intersect(bounds);
-        let (rect, _response) = ui.allocate_exact_size(available.size(), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
 
-        let side = (rect.width().min(rect.height()) - 48.0).max(24.0);
-        let square = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));
-        painter.rect_filled(square, CornerRadius::same(2), theme::bg_raised());
-        painter.rect_stroke(
-            square,
-            CornerRadius::same(2),
-            Stroke::new(1.0, theme::border_subtle()),
-            egui::StrokeKind::Inside,
+        let margin = 26.0;
+        let footer = 24.0;
+        let usable = Vec2::new(
+            (rect.width() - 2.0 * margin).max(32.0),
+            (rect.height() - 2.0 * margin - footer).max(32.0),
         );
-        for index in 1..4 {
-            let t = index as f32 / 4.0;
-            let x = square.left() + square.width() * t;
-            let y = square.top() + square.height() * t;
-            painter.vline(
-                x,
-                square.y_range(),
-                Stroke::new(1.0, theme::border_subtle()),
-            );
-            painter.hline(
-                square.x_range(),
-                y,
-                Stroke::new(1.0, theme::border_subtle()),
-            );
+        let cell = (usable.x / tiles_u as f32)
+            .min(usable.y / tiles_v as f32)
+            .max(8.0);
+        let atlas_size = Vec2::new(cell * tiles_u as f32, cell * tiles_v as f32);
+        let center_y = rect.top() + margin + usable.y * 0.5;
+        let atlas_rect =
+            egui::Rect::from_center_size(egui::pos2(rect.center().x, center_y), atlas_size);
+        let tile_rect = |col: u32, row: u32| {
+            egui::Rect::from_min_size(
+                egui::pos2(
+                    atlas_rect.left() + col as f32 * cell,
+                    atlas_rect.bottom() - (row + 1) as f32 * cell,
+                ),
+                Vec2::splat(cell),
+            )
+        };
+
+        let selected_island_id = egui::Id::new("stream-uv-selected-island");
+        let selected_tile_id = egui::Id::new("stream-uv-selected-tile");
+        let mut selected_island =
+            ui.data(|data| data.get_temp::<Option<usize>>(selected_island_id).flatten());
+        let mut selected_tile = ui
+            .data(|data| data.get_temp::<u32>(selected_tile_id))
+            .unwrap_or(1001);
+
+        // Tile cells with their 1001+ numbers; the selected tile carries the
+        // accent frame, unused tiles stay muted.
+        for row in 0..tiles_v {
+            for col in 0..tiles_u {
+                let cell_rect = tile_rect(col, row);
+                let number = 1001 + col + 10 * row;
+                let used = udim.is_none() || used_tiles.contains(&number);
+                painter.rect_filled(
+                    cell_rect,
+                    CornerRadius::same(2),
+                    if used {
+                        theme::bg_raised()
+                    } else {
+                        theme::bg_surface().gamma_multiply(0.55)
+                    },
+                );
+                painter.rect_stroke(
+                    cell_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, theme::border_subtle()),
+                    egui::StrokeKind::Inside,
+                );
+                for index in 1..4 {
+                    let t = index as f32 / 4.0;
+                    let x = cell_rect.left() + cell_rect.width() * t;
+                    let y = cell_rect.top() + cell_rect.height() * t;
+                    painter.vline(
+                        x,
+                        cell_rect.y_range(),
+                        Stroke::new(1.0, theme::border_subtle().gamma_multiply(0.55)),
+                    );
+                    painter.hline(
+                        cell_rect.x_range(),
+                        y,
+                        Stroke::new(1.0, theme::border_subtle().gamma_multiply(0.55)),
+                    );
+                }
+                if tiles_u > 1 || tiles_v > 1 {
+                    let selected_cell = selected_tile == number;
+                    if selected_cell {
+                        painter.rect_stroke(
+                            cell_rect.shrink(1.0),
+                            CornerRadius::same(2),
+                            Stroke::new(2.0, theme::accent()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    painter.text(
+                        cell_rect.left_top() + Vec2::new(6.0, 4.0),
+                        Align2::LEFT_TOP,
+                        number.to_string(),
+                        theme::micro(),
+                        if selected_cell {
+                            theme::accent()
+                        } else {
+                            theme::text_muted()
+                        },
+                    );
+                }
+            }
         }
 
         let to_screen = |uv: Vec2| {
             egui::pos2(
-                square.left() + uv.x.clamp(-0.1, 1.1) * square.width(),
-                square.bottom() - uv.y.clamp(-0.1, 1.1) * square.height(),
+                atlas_rect.left()
+                    + uv.x.clamp(-0.1, tiles_u as f32 + 0.1) / tiles_u as f32 * atlas_rect.width(),
+                atlas_rect.bottom()
+                    - uv.y.clamp(-0.1, tiles_v as f32 + 0.1) / tiles_v as f32 * atlas_rect.height(),
             )
         };
         let plotted: Vec<egui::Pos2> = uvs
@@ -4234,6 +4528,11 @@ impl PaneViewer<'_> {
             .cloned()
             .unwrap_or_default();
         let islands = crate::sop_uv::uv_islands(&geometry, seam_group);
+        if let Some(index) = selected_island
+            && index >= islands.len()
+        {
+            selected_island = None;
+        }
         let mut point_island = vec![usize::MAX; uvs.len()];
         for (island_index, island) in islands.iter().enumerate() {
             for &point in island {
@@ -4242,6 +4541,55 @@ impl PaneViewer<'_> {
                 }
             }
         }
+        let island_of_triangle = |triangle: &[u32]| -> usize {
+            triangle
+                .iter()
+                .map(|index| {
+                    point_island
+                        .get(*index as usize)
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                })
+                .find(|value| *value != usize::MAX)
+                .unwrap_or(usize::MAX)
+        };
+
+        // Click: pick the tile under the cursor and the island under it.
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let col = ((pos.x - atlas_rect.left()) / cell).floor();
+            let row = ((atlas_rect.bottom() - pos.y) / cell).floor();
+            if col >= 0.0 && row >= 0.0 && col < tiles_u as f32 && row < tiles_v as f32 {
+                selected_tile = 1001 + col as u32 + 10 * row as u32;
+            }
+            let mut hit: Option<usize> = None;
+            for triangle in geometry.indices.chunks_exact(3) {
+                let (a, b, c) = (
+                    triangle[0] as usize,
+                    triangle[1] as usize,
+                    triangle[2] as usize,
+                );
+                let (Some(&pa), Some(&pb), Some(&pc)) =
+                    (plotted.get(a), plotted.get(b), plotted.get(c))
+                else {
+                    continue;
+                };
+                if point_in_screen_triangle(pa, pb, pc, pos) {
+                    let island = island_of_triangle(triangle);
+                    if island != usize::MAX {
+                        hit = Some(island);
+                    }
+                    break;
+                }
+            }
+            selected_island = hit;
+        }
+        ui.data_mut(|data| {
+            data.insert_temp(selected_island_id, selected_island);
+            data.insert_temp(selected_tile_id, selected_tile);
+        });
+
         let distortion = if mode == 2 {
             crate::sop_uv::uv_distortion(&geometry, "uv", seam_group)
         } else {
@@ -4258,6 +4606,13 @@ impl PaneViewer<'_> {
             1.0
         };
 
+        let mut island_triangles = vec![0usize; islands.len()];
+        for triangle in geometry.indices.chunks_exact(3) {
+            let island = island_of_triangle(triangle);
+            if island != usize::MAX && island < island_triangles.len() {
+                island_triangles[island] += 1;
+            }
+        }
         for triangle in geometry.indices.chunks_exact(3).take(60_000) {
             let (a, b, c) = (
                 triangle[0] as usize,
@@ -4269,16 +4624,25 @@ impl PaneViewer<'_> {
             else {
                 continue;
             };
+            let island = island_of_triangle(triangle);
+            let island_index = if island == usize::MAX { 0 } else { island };
+            let selected = selected_island == Some(island_index) && island != usize::MAX;
+            let dimmed = selected_island.is_some() && !selected;
             let (fill, stroke) = match mode {
                 1 => {
-                    let island = [a, b, c]
-                        .iter()
-                        .map(|index| point_island.get(*index).copied().unwrap_or(usize::MAX))
-                        .find(|value| *value != usize::MAX)
-                        .unwrap_or(0);
+                    let colour = uv_island_colour(island_index);
+                    let dense = island_triangles.get(island_index).copied().unwrap_or(0) > 48;
                     (
-                        uv_island_colour(island),
-                        Stroke::new(0.4, theme::border_strong().gamma_multiply(0.5)),
+                        if dimmed {
+                            colour.gamma_multiply(0.55)
+                        } else {
+                            colour
+                        },
+                        if dense {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(0.4, theme::border_strong().gamma_multiply(0.5))
+                        },
                     )
                 }
                 2 => {
@@ -4291,7 +4655,11 @@ impl PaneViewer<'_> {
                     };
                     let t = ((mean(a) + mean(b) + mean(c)) / 3.0 / dist_scale).clamp(0.0, 1.0);
                     (
-                        linear_color(crate::sop_attr::ramp(0, t)),
+                        linear_color(crate::sop_attr::ramp(0, t)).gamma_multiply(if dimmed {
+                            0.6
+                        } else {
+                            1.0
+                        }),
                         Stroke::new(0.3, theme::bg_canvas().gamma_multiply(0.8)),
                     )
                 }
@@ -4301,6 +4669,41 @@ impl PaneViewer<'_> {
                 ),
             };
             painter.add(egui::Shape::convex_polygon(vec![pa, pb, pc], fill, stroke));
+            if selected && island_triangles.get(island_index).copied().unwrap_or(0) <= 48 {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pa, pb, pc],
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.6, theme::accent()),
+                ));
+            }
+        }
+
+        // A dense selected island (for example an unwrapped sphere) gets one
+        // clean outline along its boundary edges instead of every triangle.
+        if let Some(selected) = selected_island {
+            let mut edge_counts: std::collections::HashMap<(u32, u32), u32> =
+                std::collections::HashMap::new();
+            for triangle in geometry.indices.chunks_exact(3) {
+                if island_of_triangle(triangle) != selected {
+                    continue;
+                }
+                for (a, b) in [
+                    (triangle[0], triangle[1]),
+                    (triangle[1], triangle[2]),
+                    (triangle[2], triangle[0]),
+                ] {
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    *edge_counts.entry(key).or_insert(0) += 1;
+                }
+            }
+            for ((a, b), count) in edge_counts {
+                if count == 1
+                    && let (Some(&pa), Some(&pb)) =
+                        (plotted.get(a as usize), plotted.get(b as usize))
+                {
+                    painter.line_segment([pa, pb], Stroke::new(2.0, theme::accent()));
+                }
+            }
         }
 
         // Seams: draw over the fills in every mode so they stay visible.
@@ -4310,30 +4713,107 @@ impl PaneViewer<'_> {
                 painter.line_segment([pa, pb], Stroke::new(2.0, seam_colour));
             }
         }
-        if plotted.len() <= 5000 {
+        if mode != 1 && plotted.len() <= 5000 {
             for point in &plotted {
                 painter.circle_filled(*point, 1.2, theme::accent());
             }
         }
         let mode_name = ["Shaded", "Islands", "Distortion"][mode.min(2)];
+        let mut title = format!(
+            "{} UVs · {} islands · {} seams · {}",
+            uvs.len(),
+            islands.len(),
+            seams.len(),
+            mode_name
+        );
+        if let Some(layout) = &udim {
+            title.push_str(&format!(
+                " · UDIM {}×{} · tile {}",
+                tiles_u, tiles_v, selected_tile
+            ));
+            let _ = layout;
+        }
         painter.text(
-            square.left_top() + Vec2::new(8.0, 7.0),
+            rect.left_top() + Vec2::new(12.0, 6.0),
             Align2::LEFT_TOP,
-            format!(
-                "{} UVs · {} islands · {} seams · {}",
-                uvs.len(),
-                islands.len(),
-                seams.len(),
-                mode_name
-            ),
+            title,
             theme::micro(),
             theme::text_muted(),
         );
 
+        // Footer readout: selected island stats and the selected tile.
+        let footer_y = rect.bottom() - 7.0;
+        let footer_text = match selected_island {
+            Some(index) => {
+                let mut world_area = 0.0_f32;
+                let mut uv_area = 0.0_f32;
+                let mut tris = 0usize;
+                for triangle in geometry.indices.chunks_exact(3) {
+                    if island_of_triangle(triangle) != index {
+                        continue;
+                    }
+                    tris += 1;
+                    let (a, b, c) = (
+                        triangle[0] as usize,
+                        triangle[1] as usize,
+                        triangle[2] as usize,
+                    );
+                    if let (Some(&pa), Some(&pb), Some(&pc)) = (
+                        geometry.positions.get(a),
+                        geometry.positions.get(b),
+                        geometry.positions.get(c),
+                    ) {
+                        world_area += 0.5 * (pb - pa).cross(pc - pa).length();
+                    }
+                    if let (Some(&ua), Some(&ub), Some(&uc)) = (uvs.get(a), uvs.get(b), uvs.get(c))
+                    {
+                        uv_area += 0.5
+                            * ((ub.x - ua.x) * (uc.y - ua.y) - (uc.x - ua.x) * (uc.y - ua.y)).abs();
+                    }
+                }
+                let texel = if world_area > 1e-9 {
+                    (uv_area / world_area).sqrt()
+                } else {
+                    0.0
+                };
+                let points = islands.get(index).map_or(0, Vec::len);
+                format!(
+                    "Island {}/{} · {} points · {} tris · texel density {:.2} UV/unit",
+                    index + 1,
+                    islands.len(),
+                    points,
+                    tris,
+                    texel
+                )
+            }
+            None => "Click an island to select it".to_string(),
+        };
+        painter.text(
+            egui::pos2(rect.left() + 12.0, footer_y),
+            Align2::LEFT_BOTTOM,
+            footer_text,
+            theme::micro(),
+            theme::text_primary(),
+        );
+        if udim.is_some() {
+            painter.text(
+                egui::pos2(rect.right() - 12.0, footer_y),
+                Align2::RIGHT_BOTTOM,
+                format!(
+                    "Tile {} selected · {} of {} tiles used",
+                    selected_tile,
+                    used_tiles.len(),
+                    tiles_u * tiles_v
+                ),
+                theme::micro(),
+                theme::accent(),
+            );
+        }
+
         // Distortion legend: heat ramp for the current 0..max range.
         if mode == 2 {
             let legend = egui::Rect::from_min_size(
-                egui::pos2(square.left() + 8.0, square.bottom() - 48.0),
+                egui::pos2(rect.left() + 12.0, rect.bottom() - 78.0),
                 Vec2::new(196.0, 40.0),
             );
             painter.rect(

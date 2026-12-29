@@ -292,6 +292,12 @@ pub enum NodeKind {
     UvStitch,
     /// UV Transfer: copy UVs between meshes.
     UvTransfer,
+    /// UV Noise: Perlin or Worley noise displacement of UVs.
+    UvNoise,
+    /// UDIM Tiles: pack UV islands into a 1001+ tile grid.
+    UdimTiles,
+    /// UV Bake: bake the material colour into a textured UV set.
+    UvBake,
     CurveIntersect,
     ObjectMerge,
     UnpackPoints,
@@ -425,7 +431,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 270] = [
+    pub const PRIMARY: [NodeKind; 273] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -638,6 +644,9 @@ impl NodeKind {
         NodeKind::UvSmooth,
         NodeKind::UvStitch,
         NodeKind::UvTransfer,
+        NodeKind::UvNoise,
+        NodeKind::UdimTiles,
+        NodeKind::UvBake,
         NodeKind::CurveIntersect,
         NodeKind::ObjectMerge,
         NodeKind::UnpackPoints,
@@ -948,6 +957,9 @@ impl NodeKind {
             NodeKind::UvSmooth => "UV Smooth",
             NodeKind::UvStitch => "UV Stitch",
             NodeKind::UvTransfer => "UV Transfer",
+            NodeKind::UvNoise => "UV Noise",
+            NodeKind::UdimTiles => "UDIM Tiles",
+            NodeKind::UvBake => "UV Bake",
             NodeKind::CurveIntersect => "Curve Intersect",
             NodeKind::ObjectMerge => "Object Merge",
             NodeKind::UnpackPoints => "Unpack Points",
@@ -1087,6 +1099,9 @@ impl NodeKind {
             "attribcopy" | "attribute_copy" => Some(NodeKind::AttributeCopy),
             "attribnoise" | "attribute_noise" => Some(NodeKind::AttributeNoise),
             "attribrename" | "attribute_rename" => Some(NodeKind::AttributeRename),
+            "attribswap" | "attribute_swap" => Some(NodeKind::AttributeSwap),
+            "attribcombine" | "attribute_combine" => Some(NodeKind::AttributeCombine),
+            "attribremap" | "attribute_remap" => Some(NodeKind::AttributeRemap),
             "attribadjust" | "attribute_adjust" => Some(NodeKind::AttributeAdjust),
             "attribvisualize"
             | "attribvisualise"
@@ -1095,6 +1110,9 @@ impl NodeKind {
             "uv_smooth" | "uvsmooth" => Some(NodeKind::UvSmooth),
             "uv_stitch" | "uvstitch" => Some(NodeKind::UvStitch),
             "uv_transfer" | "uvtransfer" => Some(NodeKind::UvTransfer),
+            "uvnoise" | "uv_noise" => Some(NodeKind::UvNoise),
+            "udimtiles" | "udim_tiles" | "udim" => Some(NodeKind::UdimTiles),
+            "uvbake" | "uv_bake" | "bake" => Some(NodeKind::UvBake),
             "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
             "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
             "grouprange" | "group_range" => Some(NodeKind::GroupRange),
@@ -1424,8 +1442,16 @@ pub struct Param {
 }
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
-const UV_PROJECTION_MODES: [&str; 4] = ["Planar", "Cylindrical", "Spherical", "Camera"];
-const UV_UNWRAP_METHODS: [&str; 3] = ["LSCM (angle fallback)", "LSCM", "Angle based"];
+const UV_PROJECTION_MODES: [&str; 5] = ["Planar", "Cylindrical", "Spherical", "Camera", "Box"];
+const UV_UNWRAP_METHODS: [&str; 4] = [
+    "LSCM (angle fallback)",
+    "LSCM",
+    "Angle based",
+    "Geodesic sphere",
+];
+const UV_NOISE_TYPES: [&str; 2] = ["Perlin", "Worley"];
+const UV_BAKE_MATERIALS: [&str; 2] = ["Scene material", "Constant colour"];
+const UV_BAKE_RESOLUTIONS: [&str; 5] = ["256", "512", "1024", "2048", "4096"];
 const UV_TRANSFER_MODES: [&str; 3] = ["Nearest Point", "Nearest Surface", "By Distance"];
 const ATTRIBUTE_TYPES: [&str; 8] = [
     "Float",
@@ -1822,7 +1848,11 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
             .map_or(1, |spec| spec.inputs);
     }
     match kind {
-        NodeKind::DopNetwork | NodeKind::PopNetwork | NodeKind::FemNetwork | NodeKind::Cvex => 2,
+        NodeKind::DopNetwork
+        | NodeKind::PopNetwork
+        | NodeKind::FemNetwork
+        | NodeKind::Cvex
+        | NodeKind::AttributeDelete => 2,
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
         NodeKind::Flip | NodeKind::Pyro => 0,
         NodeKind::Crowd => 1,
@@ -1914,6 +1944,12 @@ pub fn evaluate(kind: NodeKind, inputs: &[Option<&Geometry>], values: &Values) -
     if let NodeKind::Extra(id) = kind {
         let id = (id as usize).min(sop_presets::EXTRA.len().saturating_sub(1)) as u16;
         return sop_presets::run(id, inputs, values);
+    }
+    if let Some(out) = crate::attr_ops::run(kind, inputs, values) {
+        return out;
+    }
+    if let Some(out) = crate::uv_bake::run(kind, inputs, values) {
+        return out;
     }
     (def(kind).eval)(inputs, values)
 }
@@ -2383,23 +2419,11 @@ fn eval_python_sop(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_attribute_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute
-    let Some(geometry) = primary(inputs) else {
-        return Geometry::new();
-    };
-    let mut out = geometry.clone();
-    out.remove_attribute_everywhere(p.string(0).trim());
-    out
+    crate::attr_ops::run(NodeKind::AttributeDelete, inputs, p).unwrap_or_default()
 }
 
 fn eval_attribute_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 from, 1 to
-    let Some(geometry) = primary(inputs) else {
-        return Geometry::new();
-    };
-    let mut out = geometry.clone();
-    out.rename_attribute_everywhere(p.string(0), p.string(1));
-    out
+    crate::attr_ops::run(NodeKind::AttributeRename, inputs, p).unwrap_or_default()
 }
 
 fn eval_attribute_noise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3413,7 +3437,7 @@ fn eval_uv_project_v2(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    crate::sop_uv::uv_project(
+    crate::sop_uv::uv_project_with(
         geometry,
         p.string(9),
         p.ev(1),
@@ -3424,6 +3448,10 @@ fn eval_uv_project_v2(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         p.v(6),
         p.v(7),
         p.f(8),
+        p.bv(10),
+        p.f(11),
+        p.string(12),
+        p.f(13),
     )
 }
 
@@ -4276,6 +4304,10 @@ fn build_defs() -> Vec<NodeDef> {
                 vector("Camera target", Vec3::ZERO),
                 float("Camera FOV", 45.0, 1.0, 170.0),
                 text("UV Attribute", "uv"),
+                boolean("Cut seam", true),
+                float("Seam angle", 180.0, -180.0, 180.0),
+                text("Seam group", "seams"),
+                float("Seam cutoff", 45.0, 0.0, 180.0),
             ],
             eval: eval_uv_project_v2,
         },
@@ -4920,14 +4952,31 @@ for point in geo.points():
             kind: NodeKind::AttributeDelete,
             label: "Attribute Delete",
             category: Category::Modifier,
-            params: vec![text("Attribute", "height")],
+            params: vec![
+                text("Point Attributes", "height"),
+                text("Vertex Attributes", ""),
+                text("Primitive Attributes", ""),
+                text("Detail Attributes", ""),
+                boolean("Delete Non Selected", false),
+                boolean("Prepend Reference", false),
+            ],
             eval: eval_attribute_delete,
         },
         NodeDef {
             kind: NodeKind::AttributeRename,
             label: "Attribute Rename",
             category: Category::Modifier,
-            params: vec![text("From", "height"), text("To", "elevation")],
+            params: vec![
+                text("From", "height"),
+                text("To", "elevation"),
+                choice("Mode", 0, &["To Name", "Add Prefix", "Add Suffix"]),
+                choice(
+                    "Class",
+                    0,
+                    &["All classes", "Point", "Primitive", "Detail", "Vertex"],
+                ),
+                boolean("Overwrite Existing", true),
+            ],
             eval: eval_attribute_rename,
         },
         NodeDef {
@@ -6020,13 +6069,43 @@ for point in geo.points():
             AttributeSwap,
             "Attribute Swap",
             Modifier,
-            vec![text("A", "height"), text("B", "width")]
+            vec![
+                choice("Method", 0, &["Swap", "Move", "Copy"]),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Source", "left_*"),
+                text("Destination", "right_*")
+            ]
         ),
         extra_def!(
             AttributeCombine,
             "Attribute Combine",
             Combiner,
-            vec![text("Prefix", "")]
+            vec![
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Group", ""),
+                text("Destination", "combined"),
+                text("Sources", "height width"),
+                choice(
+                    "Operation",
+                    1,
+                    &[
+                        "Copy",
+                        "Add",
+                        "Subtract",
+                        "Multiply",
+                        "Divide",
+                        "Average",
+                        "Maximum",
+                        "Minimum",
+                        "Join Text"
+                    ]
+                ),
+                float("Scale", 1.0, -100.0, 100.0),
+                float("Add", 0.0, -100.0, 100.0),
+                float("Blend", 1.0, 0.0, 1.0),
+                text("Separator", ", "),
+                boolean("Delete Sources", false)
+            ]
         ),
         extra_def!(
             AttributeExpression,
@@ -6053,11 +6132,15 @@ for point in geo.points():
             "Attribute Remap",
             Modifier,
             vec![
-                text("Attribute", "height"),
-                float("In Min", 0.0, -100.0, 100.0),
-                float("In Max", 1.0, -100.0, 100.0),
-                float("Out Min", 0.0, -100.0, 100.0),
-                float("Out Max", 1.0, -100.0, 100.0)
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Group", ""),
+                text("Original Name", "height"),
+                text("New Name", ""),
+                float("Input Min", 0.0, -100.0, 100.0),
+                float("Input Max", 1.0, -100.0, 100.0),
+                float("Output Min", 0.0, -100.0, 100.0),
+                float("Output Max", 1.0, -100.0, 100.0),
+                choice("Out of Range", 0, &["Clamp", "Repeat", "Extrapolate"])
             ]
         ),
         extra_def!(
@@ -6356,8 +6439,54 @@ for point in geo.points():
                 text("Seam group", "seams"),
                 boolean("Pack", true),
                 boolean("Rotate to fit", true),
+                choice(
+                    "Texel density",
+                    0,
+                    &["Even texel density", "Normalize islands"],
+                ),
             ],
             eval: eval_uv_layout,
+        },
+        NodeDef {
+            kind: NodeKind::UvNoise,
+            label: "UV Noise",
+            category: Category::Modifier,
+            params: vec![
+                text("UV Attribute", "uv"),
+                choice("Noise", 0, &UV_NOISE_TYPES),
+                float("Amplitude", 0.05, 0.0, 0.5),
+                float("Frequency", 4.0, 0.01, 100.0),
+                int("Seed", 1, 0, 9999),
+                boolean("Move U", true),
+                boolean("Move V", true),
+            ],
+            eval: eval_uv_noise,
+        },
+        NodeDef {
+            kind: NodeKind::UdimTiles,
+            label: "UDIM Tiles",
+            category: Category::Modifier,
+            params: vec![
+                text("UV Attribute", "uv"),
+                text("Seam group", "seams"),
+                int("Tiles U", 2, 1, 10),
+                int("Tiles V", 1, 1, 10),
+                float("Padding", 0.02, 0.0, 0.45),
+            ],
+            eval: eval_udim_tiles,
+        },
+        NodeDef {
+            kind: NodeKind::UvBake,
+            label: "UV Bake",
+            category: Category::Modifier,
+            params: vec![
+                choice("Material", 0, &UV_BAKE_MATERIALS),
+                color("Colour", Vec3::new(0.86, 0.42, 0.18)),
+                choice("Resolution", 2, &UV_BAKE_RESOLUTIONS),
+                int("Padding", 2, 0, 32),
+                text("UV Attribute", "uv"),
+            ],
+            eval: eval_uv_bake,
         },
         extra_def!(
             UvTexture,
@@ -7893,7 +8022,45 @@ fn eval_uv_layout(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    crate::sop_uv::uv_layout(geometry, p.string(1), p.string(2), p.f(0), p.bv(3), p.bv(4))
+    crate::sop_uv::uv_layout_density(
+        geometry,
+        p.string(1),
+        p.string(2),
+        p.f(0),
+        p.bv(3),
+        p.bv(4),
+        p.ev(5) == 0,
+    )
+}
+
+fn eval_uv_noise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_noise(
+        geometry,
+        p.string(0),
+        p.ev(1),
+        p.f(2),
+        p.f(3),
+        p.iv(4).max(0) as u32,
+        p.bv(5),
+        p.bv(6),
+    )
+}
+
+fn eval_udim_tiles(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::udim_tiles(geometry, p.string(0), p.string(1), p.iv(2), p.iv(3), p.f(4))
+}
+
+fn eval_uv_bake(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::uv_bake::run(NodeKind::UvBake, &[Some(geometry)], p).unwrap_or_else(|| geometry.clone())
 }
 
 fn eval_uv_auto_seam(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -8257,17 +8424,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_570_kinds_and_566_geometry_sops() {
+    fn the_library_has_573_kinds_and_569_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 570);
-        assert_eq!(NodeKind::PRIMARY.len(), 270);
+        assert_eq!(all.len(), 573);
+        assert_eq!(NodeKind::PRIMARY.len(), 273);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            566
+            569
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 570, "node labels must be unique");
+        assert_eq!(labels.len(), 573, "node labels must be unique");
     }
 
     #[test]
@@ -8601,6 +8768,10 @@ mod tests {
                 "Camera target",
                 "Camera FOV",
                 "UV Attribute",
+                "Cut seam",
+                "Seam angle",
+                "Seam group",
+                "Seam cutoff",
             ]
         );
         assert_eq!(

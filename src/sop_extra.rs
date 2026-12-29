@@ -13,6 +13,9 @@ use crate::nodes::{NodeKind, Values};
 use crate::{sop_attrs2, sop_curves2, sop_deform2};
 
 pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    if let Some(out) = crate::attr_ops::run(kind, inputs, p) {
+        return out;
+    }
     if let Some(out) = sop_curves2::run(kind, inputs, p) {
         return out;
     }
