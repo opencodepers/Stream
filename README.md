@@ -12,6 +12,8 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
 
+**Version 0.8.1** adds attribute Delete, Rename, Swap, Combine and Remap, geodesic sphere and box UV unwrap with a 2D UV View, UV noise, UDIM tiles 1001 to 1110 and UV bake to PNG and glTF ([CHANGELOG.md](CHANGELOG.md), [docs/UV.md](docs/UV.md)).
+
 ## Networks
 
 ### SOP (Surface Operators)

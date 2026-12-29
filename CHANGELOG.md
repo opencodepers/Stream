@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.1] - 2026-12-29
 
 ### Attribute operators
 
@@ -17,6 +17,10 @@
 - **UDIM Tiles SOP:** `UdimTiles` packs islands into a `Tiles U` x `Tiles V` grid, numbers tiles 1001+ (`1001 + column + 10 * row`), writes the point integer `udim`, detail `udim_tiles_u`, `udim_tiles_v`, `udim_tile_count` and `udim_tiles` attributes. The glTF exporter splits mesh primitives by triangle tile and writes one material per tile; with a bake it writes one PNG per tile (`model_1001.png`, ...) and one texture per tile with external URIs in `.gltf` (embedded in `.glb`).
 - **UV Bake SOP:** `UvBake` bakes the active scene material (graph, VEX Surface, textures) or a constant colour into a square RGBA texture at 256, 512, 1024, 2048 or 4096 pixels per tile, with padding and average-colour fill for uncovered texels. The Scene View overlays the baked texture on the model; the Parameters pane shows the bake progress line (`Baking ...` then `Baked 512x512 · N tile(s) · source · N ms`); the exporter writes the PNGs beside the model and references them from the glTF material. Native row bands bake in parallel; wasm bakes sequentially.
 - **Docs scenes, shots and tests:** `--ui-shot attribute-ops|uv-unwrap|uv-noise|udim|uv-bake` and `?pane=...` open five docs scenes; desktop and browser shots are under `docs/shots/{attribute-ops,uv-unwrap,uv-noise,udim,uv-bake}/`. `sop_uv::tests` adds geodesic, even-pack, box/seam, UV noise and UDIM tests; `uv_bake::tests` adds three; `tests/attr_uv_batch.rs` proves the nodes through hython and the glTF export. The library now has 573 kinds (273 primary entries, 300 breadth presets) and 569 geometry SOPs. See `docs/UV.md`.
+
+### Release tooling
+
+- **Version:** `Cargo.toml` and `Cargo.lock` are bumped to 0.8.1 and this changelog adds the `## [0.8.1]` section; the annotated tag `v0.8.1` drives the release workflow that builds the Windows, Linux and macOS archives, the standalone `Stream-0.8.1-windows-x64.exe`, the source archives and `SHA256SUMS.txt`.
 
 ## [0.8.0] - 2026-12-28
 

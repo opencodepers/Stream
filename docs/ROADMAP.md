@@ -132,7 +132,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 
 ### Attributes, groups and procedural logic
 - [x] Attribute operations batch (v0.8.0): Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between classes, Blur, Noise and Visualise (viewport colour plus legend), keeping dictionary, string-array and numeric array types through every node (`src/sop_attr.rs`).
-- [ ] Complete attribute delete, rename, swap, combine, composite, remap, fade, expression and type-conversion operations.
+- [x] Attribute Delete, Rename, Swap, Combine and Remap batch (v0.8.1): wildcard, rename-mode, swap-pair, combine-op and regex remap panels, exposed in the viewport, CLI, hython and browser (`src/attr_ops.rs`).
+- [ ] Complete attribute composite, fade, expression and type-conversion operations.
 - [ ] Attribute expressions, ramps, string/dictionary/array attributes, metadata, type conversion and per-element evaluation.
 - [ ] Complete group create, combine, expand, shrink, promote, transfer, delete, expression and visualisation tools.
 - [ ] Full For-Each, feedback loops, compile blocks, block begin/end, metadata, piece iteration, feedback and nested subnet behavior.
@@ -142,7 +143,7 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ### UVs, textures and surfaces
 - [x] UV toolset batch (v0.8.0): UV Project (planar, cylindrical, spherical, camera), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer, Auto Seam and Layout (shelf packing and padding), with seams kept in the persistent `seams` edge group (`src/sop_uv.rs`).
 - [x] UV View mode: island fills, seam edges and a per-island distortion heat map with a legend, plus the Shaded / Islands / Distortion view switch (`src/panes.rs`).
-- [x] UV batch: Box projection and seam control (seam angle, seam group, seam cutoff), geodesic sphere unwrap (2:1 pole-to-pole strip), even texel-density packer, selectable UV View with UDIM tile grid, UV Noise (Perlin/Worley, amplitude, frequency, axis mask), UDIM Tiles (1001+, per-tile glTF texture sets), UV Bake (scene material to 256-4096 PNG with padding, progress line and Scene View overlay) (`src/sop_uv.rs`, `src/uv_bake.rs`, `src/geometry_types.rs`, `docs/UV.md`).
+- [x] UV batch (v0.8.1): Box projection and seam control (seam angle, seam group, seam cutoff), geodesic sphere unwrap (2:1 pole-to-pole strip), even texel-density packer, selectable UV View with UDIM tile grid, UV Noise (Perlin/Worley, amplitude, frequency, axis mask), UDIM Tiles (1001+, per-tile glTF texture sets), UV Bake (scene material to 256-4096 PNG with padding, progress line and Scene View overlay) (`src/sop_uv.rs`, `src/uv_bake.rs`, `src/geometry_types.rs`, `docs/UV.md`).
 - [ ] Complete UV transform, edit, texture border, multiple UV sets and per-face texture assignment.
 - [x] Base-colour texture baking with padding, per-tile PNG export and glTF references (`UvBake`).
 - [ ] Add cage-based and normal/AO/curvature/position bakes.
@@ -413,6 +414,8 @@ The browser application is already linked from the project README. It is a produ
 - [ ] Track desktop and browser status separately in [PARITY.md](PARITY.md).
 
 > Note (v0.8.0): the polygon, UV and attribute docs scenes, the UV View mode and the restyled Settings and Workbench screens ship in the browser build and were checked at 1440x900 and 1280x800 in dark and light; this verifies shared UI only and closes no browser parity item above.
+
+> Note (v0.8.1): the attribute operator batch and the UV batch above ship in the desktop and browser builds as release 0.8.1; the browser build was checked with the docs scenes (`?pane=attribute-ops|uv-unwrap|uv-noise|udim|uv-bake`), and this closes no browser parity item above.
 
 ## 18. Quality, compatibility and definition of complete parity
 
