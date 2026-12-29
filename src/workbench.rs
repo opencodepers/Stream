@@ -1511,37 +1511,71 @@ fn preview_header(ui: &mut Ui, t: &tokens::Tokens) {
 }
 
 fn preview_grid(ui: &mut Ui, state: &mut WorkbenchState, t: &tokens::Tokens) {
+    preview_grid_columns(ui, state, t, 3);
+}
+
+fn preview_grid_columns(
+    ui: &mut Ui,
+    state: &mut WorkbenchState,
+    t: &tokens::Tokens,
+    columns: usize,
+) {
     let gutter = gutter_for(t);
-    let width = cell_width(ui, t);
-    grid_row(ui, t, |ui| {
-        cell(ui, width, |ui| {
+    let columns = columns.max(1);
+    let width = ((ui.available_width() - gutter * (columns - 1) as f32) / columns as f32)
+        .floor()
+        .max(0.0);
+    for row in 0..6_usize.div_ceil(columns) {
+        grid_row(ui, t, |ui| {
+            for column in 0..columns {
+                let index = row * columns + column;
+                if index >= 6 {
+                    break;
+                }
+                cell(ui, width, |ui| {
+                    preview_cell(ui, index, state, width, t);
+                });
+            }
+        });
+        if row + 1 < 6_usize.div_ceil(columns) {
+            ui.add_space(gutter);
+        }
+    }
+}
+
+fn preview_cell(
+    ui: &mut Ui,
+    index: usize,
+    state: &mut WorkbenchState,
+    width: f32,
+    t: &tokens::Tokens,
+) {
+    match index {
+        0 => {
             cell_title(ui, "Buttons");
             preview_buttons(ui, state);
-        });
-        cell(ui, width, |ui| {
+        }
+        1 => {
             cell_title(ui, "Fields and toggle");
             preview_fields(ui, state, width, t);
-        });
-        cell(ui, width, |ui| {
+        }
+        2 => {
             cell_title(ui, "Tags and keys");
             preview_tags(ui);
-        });
-    });
-    ui.add_space(gutter);
-    grid_row(ui, t, |ui| {
-        cell(ui, width, |ui| {
+        }
+        3 => {
             cell_title(ui, "Colour");
             preview_colour(ui, t);
-        });
-        cell(ui, width, |ui| {
+        }
+        4 => {
             cell_title(ui, "Type");
             preview_type(ui, t);
-        });
-        cell(ui, width, |ui| {
+        }
+        _ => {
             cell_title(ui, "Panel header");
             preview_header(ui, t);
-        });
-    });
+        }
+    }
 }
 
 fn settings_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
@@ -1670,6 +1704,13 @@ fn settings_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = tb.gap;
+                                    // At 150 % type the stacked rows plus the
+                                    // preview are taller than a 1280x800 pane
+                                    // leaves after the chrome. Split the right
+                                    // column into settings and a two-column
+                                    // preview instead so the page still fits
+                                    // without a scroll.
+                                    let split = t.font_scale >= 1.4 && active.is_some();
                                     match active {
                                         None => {
                                             ui.add(
@@ -1685,6 +1726,60 @@ fn settings_view(ui: &mut Ui, state: &mut WorkbenchState, salt: &str) -> bool {
                                                 )
                                                 .wrap(),
                                             );
+                                        }
+                                        Some(category) if split => {
+                                            let gap = tb.gap * 2.0;
+                                            let total = ui.available_width();
+                                            let left_w = ((total - gap) * 0.40).max(0.0).floor();
+                                            let right_w = (total - gap - left_w).max(0.0).floor();
+                                            ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(left_w, 0.0),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(left_w);
+                                                        ui.spacing_mut().item_spacing.y = tb.gap;
+                                                        section_header(
+                                                            ui,
+                                                            category.label(),
+                                                            &mut state.category_open,
+                                                        );
+                                                        if state.category_open {
+                                                            let rows = filtered_settings(
+                                                                &state.query,
+                                                                category,
+                                                            );
+                                                            for setting in rows {
+                                                                draw_setting(
+                                                                    ui,
+                                                                    setting,
+                                                                    &mut current,
+                                                                    &mut changed,
+                                                                    &t,
+                                                                );
+                                                                ui.add_space(tb.gap);
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(right_w, 0.0),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(right_w);
+                                                        ui.spacing_mut().item_spacing.y = tb.gap;
+                                                        section_header(
+                                                            ui,
+                                                            "Live preview",
+                                                            &mut state.preview_open,
+                                                        );
+                                                        if state.preview_open {
+                                                            preview_grid_columns(ui, state, &t, 3);
+                                                        }
+                                                    },
+                                                );
+                                            });
                                         }
                                         Some(category) => {
                                             section_header(

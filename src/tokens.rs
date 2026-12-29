@@ -1687,7 +1687,7 @@ pub fn components(sem: &Semantic) -> Components {
         // The menu bar holds the kit segmented workspace switch and icon
         // buttons; the tab strip and toolbar keep a small inset around the
         // control-height buttons; the shelf holds one tool cell.
-        menu: (BAR_DENSE.menu + extra).max(segmented_h + 2.0),
+        menu: (BAR_DENSE.menu + extra).max(control + 2.0),
         shelf_tabs: (BAR_DENSE.shelf_tabs + extra).max(control + 4.0),
         shelf: (BAR_DENSE.shelf + extra).max(BAR_DENSE.shelf_cell + extra + 4.0),
         toolbar: BAR_DENSE.toolbar + extra,
@@ -2200,8 +2200,7 @@ fn scale_metrics(
 
     let base = components.bars;
     let bars = &mut components.bars;
-    let segmented = control + 2.0 * (semantic.scale.pad_x * 0.6).round();
-    bars.menu = round(base.menu).max(segmented + 2.0);
+    bars.menu = round(base.menu).max(control + 2.0);
     bars.shelf_tabs = round(base.shelf_tabs).max(control + 4.0);
     bars.shelf_icon = round(base.shelf_icon).clamp(10.0, 40.0);
     let cell_floor = space::S1 * 2.0 + bars.shelf_icon + (cap.line_height - 1.0);

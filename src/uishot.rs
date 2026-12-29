@@ -90,14 +90,28 @@ pub fn shot(app: &mut App, what: &str, width: u32, height: u32) -> Result<Shot, 
     // Docs shots render the default tokens for the requested theme and density,
     // never the user's saved settings overrides. The 125 % type shot is the one
     // exception: it shows the Settings screen at a 1.25 font scale.
-    if what == "settings-font125" {
+    if what == "settings-font125" || what == "settings-font150" {
         let overrides = crate::tokens::Overrides {
-            font_scale: Some(1.25),
+            font_scale: Some(if what == "settings-font150" {
+                1.5
+            } else {
+                1.25
+            }),
             ..Default::default()
         };
         theme::apply_with_overrides(&ctx, theme::mode(), theme::density(), &overrides);
     } else {
         theme::apply_for(&ctx, theme::mode(), theme::density());
+    }
+    if what == "uv-tools" || what == "uv-distortion" {
+        // Pick the UV viewport shading mode before the first frame so the
+        // distortion heat-map shot opens on the heat map.
+        let mode = if what == "uv-distortion" {
+            2usize
+        } else {
+            1usize
+        };
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("stream-uv-view-mode"), mode));
     }
     ctx.set_pixels_per_point(1.0);
     // Settings and Workbench shots pick their category, search or collapsed

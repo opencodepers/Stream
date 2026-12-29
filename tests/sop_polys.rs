@@ -131,12 +131,16 @@ fn poly_split_keeps_a_quad_grid_all_quads() {
 obj = hou.node("/obj")
 grid = obj.createNode("Grid", "grid")
 split = obj.createNode("PolySplit", "split")
+split.parm("Position").set(0.7)
+split.parm("Axis").set(2)
 split.setInput(0, grid)
 split.setDisplayFlag(True)
 "#,
     );
-    assert_eq!(cook(&home, &scene), "points 441 prims 400");
-    assert_rings(&home, &scene, "split", 441, 400, 0, 400);
+    // Plane z = 0.7 cuts the ten quads of the middle row in half: eleven new
+    // points along the cut, ten extra quads, every polygon still a quad.
+    assert_eq!(cook(&home, &scene), "points 132 prims 110");
+    assert_rings(&home, &scene, "split", 132, 110, 0, 110);
     let _ = std::fs::remove_dir_all(home);
 }
 

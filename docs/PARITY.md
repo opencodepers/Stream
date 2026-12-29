@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-12.
+- Audited: 2026-12-12; counts refreshed 2026-12-28 for v0.8.0.
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 258 primary entries, 300 breadth presets, 558 node kinds total
+# 270 primary entries, 300 breadth presets, 570 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -67,8 +67,8 @@ sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 Result at audit time: 256 primary node entries + 300 presets = **556 node
 kinds**. Camera and Light are scene objects, so **552 are geometry SOPs**.
 
-After phase 3 and Fur CVEX: 258 primary node entries + 300 presets = **558 node
-kinds**; Camera and Light are scene objects, so **554 are geometry SOPs**.
+After the v0.8.0 batch: 270 primary node entries + 300 presets = **570 node
+kinds**; Camera and Light are scene objects, so **566 are geometry SOPs**.
 **300 of those names share eight implementations** (`Family` in
 `src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
 `src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
@@ -78,7 +78,8 @@ pair in `src/sop_labs.rs`, the heightfield node family in
 and `src/rigid.rs`; **72 VEX functions**; **16 expression functions**;
 **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
 COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **894 tests**.
+graphs, channel graphs, USD stages and image graphs); **744 test functions**;
+the full `cargo test --locked` run reports 1,641 passed and 3 ignored.
 
 ---
 
@@ -103,6 +104,7 @@ triangle meshes.
 | Font/text | Text with holes and extrusion | `src/text.rs`, Font SOP | Done | - |
 | Platonic solids | Platonic Solid SOP | Done | Done | - |
 | Boolean, extrude, sweep, revolve | Core modeling | `src/nodes.rs`, `sop_ops.rs`, `src/geometry.rs` (Boolean keeps polygon rings; quads stay quads where cuts allow) | Done | - |
+| Polygon editing SOPs | Extrude, bevel, bridge, split, cut, cap, repair | PolyExtrude (group, distance, inset, divisions, twist, front translate/rotate/scale, side/front groups), PolyBevel (distance, group, segments, profile, angle limit, hard corners), PolyBridge (two groups, divisions, smoothness, twist), PolySplit (point/edge modes), PolyCut (plane axis and position, viewport plane gizmo, persistent `cut` edge group), PolyCap (group, mode, min area, `cap` prim group) and PolyDoctor (weld distance, normal check, fix, report attributes) in `src/sop_poly.rs`, wired in `src/nodes.rs`; `nodes::tests::new_polygon_sops_are_wired_with_full_parameters_and_cook` and `app::history_tests::poly_plane_gizmo_drag_moves_the_cut_and_is_one_undo_step` | Done | - |
 | Subdivide and Catmull-Clark | Subdivision surfaces with creases | `geometry.rs`, `sop_labs.rs` | Done | - |
 | Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
 | Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
@@ -111,12 +113,13 @@ triangle meshes.
 | Heightfield sculpting | Interactive heightfield paint and sculpt brushes | None | Missing | M |
 | Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
 | Hair and fur | Grooming, guides, dynamics | Ribbon guide generation (`sop_labs.rs`) and Fur CVEX over guides (`src/cvex.rs`); no comb/brush grooming or hair dynamics | Missing | L |
-| UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `geometry.rs`, `sop_ops.rs`, `sop_labs.rs` | Done | - |
-| UV noise and texture border | UV Noise, Texture Border | None | Missing | M |
+| UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `src/sop_uv.rs`: UV Project (planar, cylindrical, spherical, camera), Auto Seam (dihedral angle on position-welded topology, boundary/spanning-tree cut fallback, writes the persistent `seams` edge group), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer and Layout (shelf packing, padding, optional rotate); older UV nodes call it from `src/nodes.rs` | Done | - |
+| UV viewport inspect and distortion heat map | UV View with islands, seams, distortion | UV View pane draws Shaded / Islands / Distortion modes, per-island fills, seam edges from the persistent edge group, a per-island area-distortion heat map and its legend; docs scenes `uv-tools` and `uv-distortion` (`src/panes.rs`, `src/app.rs`, `src/web.rs`) | Done | - |
+| UV noise and texture border | UV Noise, Texture Border | None (UV noise node, texture border and UDIM workflows not yet added) | Missing | M |
 | KineFX rigging | Skeleton, skin weights and bind pose | Automatic bone chain and linear blend skin (`sop_fx.rs`) | Done | - |
 | APEX rig graph and retargeting | APEX graph, joint tagging, retarget | None | Missing | XL |
 | Crowd agents as a primitive | Agent primitive with clips and layers | Steering point solver (`sop_fx.rs`) | Missing | L |
-| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `sop_attrs2.rs`, `sop_presets.rs` | Done | - |
+| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `src/sop_attr.rs` adds Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between point/vertex/primitive/detail, Blur, Noise and Visualise (viewport colour, palette and range legend); dictionary, string-array, vector-array and numeric-array columns keep their types through every node; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes`; older operators in `sop_attrs2.rs`, `sop_presets.rs` | Done | - |
 | Group operators | Point, prim, edge, vertex groups | All four classes (`src/attributes.rs`) | Done | - |
 | 300 breadth SOP names | Full nodes with full parameter sets | Names exist, eight shared implementations (`sop_presets.rs`) | Missing | XL |
 | Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |

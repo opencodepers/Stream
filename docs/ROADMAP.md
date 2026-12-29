@@ -103,7 +103,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 
 ### Core modelling and topology
 - [ ] Audit and implement the full documented SOP catalogue with real independent behavior and complete parameter sets.
-- [ ] Complete polygon editing: PolyDraw, PolyExtrude, PolyBevel, PolyBridge, PolySplit, PolyCut, PolyDoctor, PolyFill, PolyCap, PolyFrame, PolyExpand2D, PolyPath, PolyKnit and related topology tools.
+- [x] Polygon editing batch (v0.8.0): PolyExtrude (groups, inset, divisions, twist, front translate/rotate/scale), PolyBevel (segments, profile, angle limit, hard corners), PolyBridge, PolySplit (point/edge modes), PolyCut with a viewport plane gizmo, PolyCap and PolyDoctor (report attributes, fix), in `src/sop_poly.rs`.
+- [ ] Complete polygon editing: PolyDraw, PolyFill, PolyFrame, PolyExpand2D, PolyPath, PolyKnit and related topology tools.
 - [ ] Complete remeshing: adaptive remesh, quad remesh, target edge length, hard-edge preservation, symmetry, CAD-friendly topology and organic flow.
 - [ ] Complete subdivision workflows: Catmull-Clark, Loop, creases, limit-surface display/editing, cage display and interactive refinement.
 - [ ] Add metaballs, implicit surfaces, surface meshing and conversion workflows.
@@ -118,7 +119,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [ ] Curve animation and morphing with stable topology, tangent interpolation and profile blending.
 
 ### Attributes, groups and procedural logic
-- [ ] Complete attribute create/adjust/copy/transfer/promote/delete/rename/swap/combine/composite/remap/noise/blur/fade/visualise operations.
+- [x] Attribute operations batch (v0.8.0): Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between classes, Blur, Noise and Visualise (viewport colour plus legend), keeping dictionary, string-array and numeric array types through every node (`src/sop_attr.rs`).
+- [ ] Complete attribute delete, rename, swap, combine, composite, remap, fade, expression and type-conversion operations.
 - [ ] Attribute expressions, ramps, string/dictionary/array attributes, metadata, type conversion and per-element evaluation.
 - [ ] Complete group create, combine, expand, shrink, promote, transfer, delete, expression and visualisation tools.
 - [ ] Full For-Each, feedback loops, compile blocks, block begin/end, metadata, piece iteration, feedback and nested subnet behavior.
@@ -126,8 +128,9 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [ ] Add node recipes, reusable presets, operator help, searchable parameter documentation and node versioning.
 
 ### UVs, textures and surfaces
-- [ ] Complete UV project, unwrap, flatten, layout, pack, transform, edit, seam, stitch, relax, smooth, transfer and inspect tools.
-- [ ] Add UV distortion, texture border, UV noise, UDIM workflows, multiple UV sets and per-face texture assignment.
+- [x] UV toolset batch (v0.8.0): UV Project (planar, cylindrical, spherical, camera), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer, Auto Seam and Layout (shelf packing and padding), with seams kept in the persistent `seams` edge group (`src/sop_uv.rs`).
+- [x] UV View mode: island fills, seam edges and a per-island distortion heat map with a legend, plus the Shaded / Islands / Distortion view switch (`src/panes.rs`).
+- [ ] Complete UV transform, edit, texture border, UV noise, UDIM workflows, multiple UV sets, per-face texture assignment and texture baking.
 - [ ] Add texture baking, maps, cages, dilation, padding, normal/AO/curvature/position baking and export.
 - [ ] Complete surface attribute workflows for normals, tangents, curvature, thickness, rest positions and shading groups.
 
@@ -395,7 +398,7 @@ The browser application is already linked from the project README. It is a produ
 - [ ] Keep desktop functionality independent; browser restrictions must never silently remove or downgrade native capabilities.
 - [ ] Track desktop and browser status separately in [PARITY.md](PARITY.md).
 
-> Note (current batch): both restyled screens ship in the browser build and were checked at 1440x900 and 1280x800 in dark and light; this verifies shared UI only and closes no browser parity item above.
+> Note (v0.8.0): the polygon, UV and attribute docs scenes, the UV View mode and the restyled Settings and Workbench screens ship in the browser build and were checked at 1440x900 and 1280x800 in dark and light; this verifies shared UI only and closes no browser parity item above.
 
 ## 18. Quality, compatibility and definition of complete parity
 
@@ -472,6 +475,8 @@ Known limits that remain roadmap work:
 - [ ] Add asset help, type properties, versioning, dependency management and a complete asset browser.
 - [ ] Add Python-defined nodes, viewer states and the Stream plugin SDK.
 - [ ] Add an Engine/HAPI-style integration or a documented equivalent.
+
+> Note (v0.8.0): the polygon, UV and attribute batches above, the UV View mode, the 24 px menu bar at 100 % and the 150 % Settings split preview ship in the desktop and browser builds; only the specific sub-rows ticked above are complete, the wider rows stay open.
 
 ## Houdini interaction and keyboard parity
 

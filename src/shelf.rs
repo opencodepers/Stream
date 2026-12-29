@@ -592,7 +592,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 266] = [
+const NEW: [ShelfTool; 270] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -706,6 +706,11 @@ const NEW: [ShelfTool; 266] = [
     tool("UV Transform", Icon::Grid, NodeKind::UvTransform),
     tool("UV Flatten", Icon::Grid, NodeKind::UvFlatten),
     tool("Attribute Create", Icon::Tree, NodeKind::AttributeCreate),
+    tool(
+        "Attribute Visualise",
+        Icon::Shaded,
+        NodeKind::AttributeVisualise,
+    ),
     tool(
         "Attribute Randomize",
         Icon::Spray,
@@ -864,6 +869,9 @@ const NEW: [ShelfTool; 266] = [
     tool("UV Relax", Icon::Grid, NodeKind::UvRelax),
     tool("UV Pelt", Icon::Circle, NodeKind::UvPelt),
     tool("UV Auto Seam", Icon::Frame, NodeKind::UvAutoSeam),
+    tool("UV Smooth", Icon::Grid, NodeKind::UvSmooth),
+    tool("UV Stitch", Icon::Frame, NodeKind::UvStitch),
+    tool("UV Transfer", Icon::Grid, NodeKind::UvTransfer),
     tool("Curve Intersect", Icon::Line, NodeKind::CurveIntersect),
     tool("Object Merge", Icon::Group, NodeKind::ObjectMerge),
     tool("Unpack Points", Icon::Polyhedron, NodeKind::UnpackPoints),
@@ -1117,6 +1125,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::UvTransform => Icon::Grid,
         NodeKind::UvFlatten => Icon::Grid,
         NodeKind::AttributeCreate => Icon::Tree,
+        NodeKind::AttributeVisualise => Icon::Shaded,
         NodeKind::AttributeRandomize => Icon::Spray,
         NodeKind::Connectivity => Icon::Group,
         NodeKind::Group => Icon::Group,
@@ -1219,6 +1228,9 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::UvRelax => Icon::Grid,
         NodeKind::UvPelt => Icon::Circle,
         NodeKind::UvAutoSeam => Icon::Frame,
+        NodeKind::UvSmooth => Icon::Grid,
+        NodeKind::UvStitch => Icon::Frame,
+        NodeKind::UvTransfer => Icon::Grid,
         NodeKind::CurveIntersect => Icon::Line,
         NodeKind::ObjectMerge => Icon::Group,
         NodeKind::UnpackPoints => Icon::Polyhedron,

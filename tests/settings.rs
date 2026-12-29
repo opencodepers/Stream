@@ -626,11 +626,12 @@ fn settings_frame_stays_fixed_while_the_right_pane_scrolls() {
         return;
     }
 
-    let cases: [(Density, f32, f32, f32); 4] = [
+    let cases: [(Density, f32, f32, f32); 5] = [
         (Density::Dense, 1280.0, 800.0, 1.0),
         (Density::Dense, 1280.0, 800.0, 1.25),
         (Density::Comfortable, 1440.0, 900.0, 1.0),
         (Density::Comfortable, 1440.0, 900.0, 1.25),
+        (Density::Dense, 1280.0, 800.0, 1.5),
     ];
     for (density, width, height, scale) in cases {
         activate(Settings {
@@ -690,6 +691,16 @@ fn settings_frame_stays_fixed_while_the_right_pane_scrolls() {
             assert!(
                 rect.top() >= title.bottom(),
                 "{what}: the {label} row overlaps the title bar"
+            );
+        }
+        if scale >= 1.5 {
+            assert!(
+                content.y <= viewport.y + 0.5 && content.x <= viewport.x + 0.5,
+                "{what}: the Settings page must fit without scrolling at 150 % ({:.1}x{:.1} content in {:.1}x{:.1} viewport)",
+                content.x,
+                content.y,
+                viewport.x,
+                viewport.y
             );
         }
         // Controls share the right edge of the content column.

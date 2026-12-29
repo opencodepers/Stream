@@ -145,6 +145,8 @@ mod sim;
 #[cfg(test)]
 #[path = "../src/sim_scenarios.rs"]
 mod sim_scenarios;
+#[path = "../src/sop_attr.rs"]
+mod sop_attr;
 #[path = "../src/sop_attrs2.rs"]
 mod sop_attrs2;
 #[path = "../src/sop_curves2.rs"]
@@ -159,8 +161,12 @@ mod sop_fx;
 mod sop_labs;
 #[path = "../src/sop_ops.rs"]
 mod sop_ops;
+#[path = "../src/sop_poly.rs"]
+mod sop_poly;
 #[path = "../src/sop_presets.rs"]
 mod sop_presets;
+#[path = "../src/sop_uv.rs"]
+mod sop_uv;
 #[path = "../src/stage.rs"]
 mod stage;
 #[cfg(test)]

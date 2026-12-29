@@ -38,7 +38,6 @@ mod ui;
 
 use egui::{Pos2, Rect, Shape, Vec2};
 use icons::Icon;
-use opencodepers_ui::{Segment, Segmented};
 use tokens::{Density, Mode, Overrides};
 use ui::Tone;
 
@@ -219,7 +218,7 @@ fn paint_at(mode: Mode, density: Density, scale: f32) -> Measured {
 
     // Menu bar: text, the kit workspace segmented switch and an icon button.
     let mut segment = 0usize;
-    let segments = [Segment::new("Build"), Segment::new("Main")];
+    let segments = ["Build", "Main"];
     let (rect, painted) = pass(&ctx, &input, |ui, out| {
         *out = strip(
             ui,
@@ -228,7 +227,7 @@ fn paint_at(mode: Mode, density: Density, scale: f32) -> Measured {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.label(egui::RichText::new("File").font(theme::regular(12.0)));
-                ui.add(Segmented::new(&mut segment, &segments));
+                theme::compact_segmented(ui, &mut segment, &segments, bars.menu - 2.0);
                 icons::icon_button(ui, Icon::Help, false, "Help");
             },
         );
@@ -376,8 +375,8 @@ fn token_expectations(mode: Mode, density: Density, scale: f32) {
     // Every bar holds its content; the floors are the clamps at 75 %.
     let b = t.components.bars;
     assert!(
-        b.menu >= segmented + 2.0 - 0.01,
-        "{label}: menu bar {} clips the {segmented:.0} px workspace switch",
+        b.menu >= control + 2.0 - 0.01,
+        "{label}: menu bar {} clips the {control:.0} px menu controls",
         b.menu
     );
     assert!(
@@ -426,8 +425,8 @@ fn token_expectations(mode: Mode, density: Density, scale: f32) {
     // At 100 % the values are the documented defaults.
     if (scale - 1.0).abs() < 0.001 {
         let (menu, tabs, shelf, toolbar, status) = match density {
-            Density::Dense => (34.0, 26.0, 44.0, 28.0, 24.0),
-            Density::Comfortable => (42.0, 32.0, 50.0, 34.0, 30.0),
+            Density::Dense => (24.0, 26.0, 44.0, 28.0, 24.0),
+            Density::Comfortable => (30.0, 32.0, 50.0, 34.0, 30.0),
         };
         near(b.menu, menu, &format!("{label}: menu"));
         near(b.shelf_tabs, tabs, &format!("{label}: shelf tabs"));

@@ -1,6 +1,38 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.0] - 2026-12-28
+
+### Polygon modelling SOPs
+
+- **Real operators:** `src/sop_poly.rs` implements PolyExtrude (group, distance, inset, divisions, twist, front translate/rotate/scale, side and front primitive groups), PolyBevel (distance, group, segments, profile, angle limit, hard corners, open-edge handling), PolyBridge (two groups, divisions, smoothness, twist), PolySplit (Point Cuts and Edge Cuts modes, axis, position, face group), PolyCut (plane axis and position, persistent `cut` edge group), PolyCap (group, cap mode, minimum area, `cap` primitive group) and PolyDoctor (weld distance, normal check, fix, report attributes for points before/after, primitives, open edges, non-manifold edges, degenerate primitives, repaired elements and manifold state). Every tool has its full parameter list in the inspector and the shelf.
+- **Plane gizmo and undo:** a selected PolySplit or PolyCut draws a plane quad, normal arrow, diamond handle and label in the Scene View; dragging the handle moves the Position parameter with viewport snapping and records one undo step for the whole drag, and Ctrl+Z restores the starting plane (`app::history_tests::poly_plane_gizmo_drag_moves_the_cut_and_is_one_undo_step`).
+- **Wiring and tests:** the seven SOPs are real `NodeKind` definitions in `src/nodes.rs` with evaluation wrappers; `nodes::tests::new_polygon_sops_are_wired_with_full_parameters_and_cook` checks all parameter labels and that each node changes geometry, writes its groups and reports; the library now has 570 kinds (270 primary entries, 300 breadth presets) and 566 geometry SOPs.
+- **Shots:** `--ui-shot poly-tools` and `?pane=poly-tools` open a Grid → PolyExtrude → PolyBevel → PolyCut docs scene with the plane gizmo; desktop and browser shots under `docs/shots/poly-tools/`.
+
+### UV toolset and UV View
+
+- **Operators:** `src/sop_uv.rs` implements UV Project (planar, cylindrical, spherical and camera projection with axis, centre, scale, rotate, camera position/target/FOV), Auto Seam (dihedral-angle edges found on position-welded topology so primitives with duplicated per-face points still get their hard edges, plus boundary and spanning-tree cut fallback), Unwrap (LSCM with angle-based fallback and optional LSCM-only/angle-only mode), Flatten, Relax, Smooth, Stitch, Transfer (nearest point, nearest surface and by distance with falloff) and Layout (shelf packing, padding, optional rotate to fit). Seams are a persistent edge group (`seams` by default) that survives unwrap, flatten, relax, smooth, stitch and layout.
+- **Packing and distortion:** shelf packing uses a near-square shelf width, scales the whole shelf block into 0..1 and keeps the requested padding between islands; the UV distortion map measures each island against its own median log triangle-area scale, so normalisation does not saturate the heat map.
+- **UV View:** the UV View pane has Shaded / Islands / Distortion chips; Islands draws per-island fills and seam edges, Distortion draws the per-island heat map and legend, and the header line reports UV count, island count, seam count and mode.
+- **Tests and shots:** `sop_uv::tests` covers projection modes, auto seams, seam cutting, unwrap methods, flatten, relax, smooth, stitch, transfer, layout padding and distortion; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes` checks the node wiring; desktop and browser shots are in `docs/shots/uv-tools/` and `docs/shots/uv-distortion/` (`--ui-shot uv-tools|uv-distortion`, `?pane=uv-tools|uv-distortion`).
+
+### Attribute operators and Attribute Visualise
+
+- **Operators:** `src/sop_attr.rs` implements Attribute Create (float, integer, vector, string, dictionary, float array, vector array and string array in every class), Adjust (add, subtract, multiply, divide, set; float, vector and integer targets), Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between point, vertex, primitive and detail classes, Blur, Noise and Visualise (point, vertex or primitive class; Heat, Viridis, Grayscale and Hue palettes; manual or automatic range).
+- **Type preservation:** dictionary, string-array, vector-array and numeric-array columns keep their types and rows through Create, Adjust, Copy, Transfer, Promote, Blur, Noise and Visualise; only the targeted numeric attribute changes.
+- **Viewport legend:** Attribute Visualise writes the point/vertex colours and detail attributes for the active attribute name, palette, range and range flag; the Scene View draws a bottom-left legend card with the attribute name, palette strip and minimum/maximum values.
+- **Tests and shots:** `sop_attr::tests` covers every attribute type and class; the node test above checks the wired nodes and typed preservation; `--ui-shot attributes` and `?pane=attributes` open Sphere → Attribute Noise → Attribute Visualise with the Heat ramp and legend; shots are in `docs/shots/attributes/`.
+
+### Menu bar height at 100 % and Settings at 150 % type
+
+- **Menu bar:** the dense menu bar is now 24 px at 100 % (30 px comfortable; 36 px dense / 45 px comfortable at 150 %) instead of 34/42 px. `components.bars.menu` and `scale_metrics` clamp to `control + 2` rather than the kit segmented height, and the workspace Build/Main switch is drawn by `theme::compact_segmented` at the bar's inner height. `tests/font_scale.rs` checks the new heights and paints the compact switch inside the bar.
+- **Settings at 150 %:** at `font_scale >= 1.4` with a live preview open, `workbench.rs::settings_view` splits the right column into the settings rows (40 % width) and a three-column live preview side by side, so the dense 1280x800 window has no vertical scroll at 150 %. `tests/settings.rs` adds the `(Dense, 1280, 800, 1.5)` case with a no-scroll fit assertion; `--ui-shot settings-font150` and the `settings-font150-*` shots (desktop and browser) show the split layout.
+
+### Release tooling
+
+- **Version validation:** `scripts/resolve-version.sh` wraps `tools/resolve-version.sh`; it accepts an explicit `vX.Y.Z` tag (or HEAD tag / `GITHUB_REF_NAME`), requires `Cargo.toml` to hold the same version and `CHANGELOG.md` to have a matching `## [X.Y.Z]` section, and prints `<tag> <version>`.
+- **Version:** `Cargo.toml` is bumped to 0.8.0 and this changelog adds the `## [0.8.0]` section; tag `v0.8.0` drives the release workflow that builds the Windows, Linux and macOS bundles, the standalone `Stream-0.8.0-windows-x64.exe`, source archives and `SHA256SUMS.txt`.
+
 
 ### Regrouped Workbench gallery in the same style
 

@@ -81,6 +81,7 @@ mod shelf;
 mod sim;
 #[cfg(test)]
 mod sim_scenarios;
+mod sop_attr;
 mod sop_attrs2;
 mod sop_curves2;
 mod sop_deform2;
@@ -88,7 +89,9 @@ mod sop_extra;
 mod sop_fx;
 mod sop_labs;
 mod sop_ops;
+mod sop_poly;
 mod sop_presets;
+mod sop_uv;
 mod stage;
 #[cfg(test)]
 mod test_harness;

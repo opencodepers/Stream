@@ -717,6 +717,101 @@ pub fn menu_surface<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) 
 }
 
 /// Kit menu row with an optional trailing shortcut.
+/// A compact segmented switch sized for the menu bar. The kit segmented
+/// control carries the full control height plus its well padding; inside a
+/// 24 px menu bar that would push the bar 10 px taller than its token. This
+/// two-or-more segment switch draws at the bar's inner height with the same
+/// palette and radius so the menu bar keeps its 24 px dense height.
+pub fn compact_segmented(
+    ui: &mut egui::Ui,
+    value: &mut usize,
+    options: &[&str],
+    height: f32,
+) -> bool {
+    let t = tokens_for(ui);
+    let s = &t.components.segmented;
+    let height = height.clamp(16.0, 64.0);
+    let font = label_medium();
+    let pad = 2.0_f32;
+    let inner_h = (height - pad * 2.0).max(10.0);
+    let text_pad = 10.0_f32;
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|label| {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap((*label).to_owned(), font.clone(), s.segment_ink);
+            (galley.size().x + text_pad * 2.0).max(38.0)
+        })
+        .collect();
+    let width: f32 = widths.iter().sum::<f32>() + pad * 2.0;
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let radius = egui::CornerRadius::same(s.radius);
+    ui.painter().rect(
+        bar,
+        radius,
+        s.track,
+        egui::Stroke::new(1.0, s.border),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = bar.left() + pad;
+    let mut before = *value;
+    for (index, label) in options.iter().enumerate() {
+        let w = widths[index];
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(x, bar.top() + pad), egui::vec2(w, inner_h));
+        x += w;
+        let response = ui.interact(
+            rect,
+            ui.id().with(("compact-segmented", label, index)),
+            egui::Sense::click(),
+        );
+        if response.clicked() {
+            *value = index;
+        }
+        let selected = *value == index;
+        let fill = if selected {
+            s.selected_fill
+        } else if response.hovered() || response.is_pointer_button_down_on() {
+            s.segment_hover
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(s.radius.saturating_sub(1)),
+                fill,
+            );
+        }
+        if selected && s.selected_border != egui::Color32::TRANSPARENT {
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(s.radius.saturating_sub(1)),
+                egui::Stroke::new(tokens::stroke::HAIRLINE, s.selected_border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let ink = if selected {
+            s.selected_ink
+        } else {
+            s.segment_ink
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap((*label).to_owned(), font.clone(), ink);
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ink,
+        );
+    }
+    *value != before
+}
+
 pub fn menu_item(ui: &mut egui::Ui, text: &str) -> bool {
     ui.add(MenuItem::new(text)).clicked()
 }

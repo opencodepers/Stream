@@ -175,18 +175,22 @@ radius 0 and 18 px at radius 16. Key chips (`ui::kbd`) stay at 2 px
 (`radius::XS`).
 
 The chrome bar heights live in Tier 3 as `components.bars` (`BarTokens`):
-the dense base plus the density control delta (menu 34, shelf tabs 26, shelf
+the dense base plus the density control delta (menu 24, shelf tabs 26, shelf
 44, pane toolbar 28, status 24, timeline 84, shelf cell 40, shelf icon 20,
-timeline transport row 32 at dense 100 %), scaled by the font factor and
-clamped so each bar holds its tallest content: the kit segmented workspace
-switch in the menu bar, control-height tab and toolbar buttons, a shelf tool
+timeline transport row 32 at dense 100 %; the comfortable menu is 30 px),
+scaled by the font factor and clamped so each bar holds its tallest content:
+controls in the menu bar, control-height tab and toolbar buttons, a shelf tool
 cell, the caption line in the status bar, and the transport row plus ruler in
-the timeline. At 150 % the bars grow by about 1.5x (menu 51, shelf tabs 39,
-shelf 66, toolbar 42, status 36, timeline 126 at dense); at 75 % they clamp
-to the content floor instead of shrinking under their buttons. Icons clamp
-to `control - 6` (16 px in a 22 px dense control, 22 px in a 28 px comfortable
-control), badges clamp to the micro line + 6 px (18 -> 27 px, 14 px at 75 %)
-and pills likewise (20 -> 30 px, 15 px at 75 %).
+the timeline. The menu bar draws its workspace switch with
+`theme::compact_segmented` at the bar's inner height instead of the kit
+`Segmented`, so at 100 % the dense menu bar is 24 px tall (30 px comfortable)
+and the switch no longer clips. At 150 % the bars grow by about 1.5x (menu 36,
+shelf tabs 39, shelf 66, toolbar 42, status 36, timeline 126 at dense; 45 px
+menu comfortable); at 75 % they clamp to the content floor instead of
+shrinking under their buttons. Icons clamp to `control - 6` (16 px in a 22 px
+dense control, 22 px in a 28 px comfortable control), badges clamp to the
+micro line + 6 px (18 -> 27 px, 14 px at 75 %) and pills likewise (20 -> 30 px,
+15 px at 75 %).
 
 Settings layout: the screen follows a workstation Project Settings reference.
 A slim title bar holds "Stream Settings" on the left and Reset to defaults on
@@ -196,7 +200,10 @@ Shape, Spacing, Components) with a `selection` highlight on the active item.
 The right column starts with the search field, which filters both the sidebar
 categories and the rows below, then the selected category heading and its rows
 in the shared collapsible section header (chevron plus heading, one thin rule,
-open by default), then the Live preview section. Every row has its label and
+open by default), then the Live preview section. At 150 % type with a live
+preview open, the right column splits into the settings rows on the left
+(about 40 % of the width) and the Live preview in a three-column grid on the
+right, so a 1280x800 window needs no vertical scroll. Every row has its label and
 one short caption help line on the left and its control in the shared control
 column (2.5 × `scale.label_col`) on the right; all controls end on the same
 right edge, and the control block pins right while laying its children left to
@@ -527,7 +534,7 @@ overrides above) shows the same token-driven primitives in its Live preview;
 shots: `docs/shots/visual-system/settings-<state>-{dark,light}-{1440x900,1280x800}.png`
 and `settings-<state>-browser-{dark,light}-{1440x900,1280x800}.png` where
 `<state>` is `appearance`, `colour`, `shape`, `spacing`, `components`,
-`search`, `collapsed` or `font125`.
+`search`, `collapsed`, `font125` or `font150`.
 
 ## Contrast and accessibility rules
 

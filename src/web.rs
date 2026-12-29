@@ -59,6 +59,30 @@ pub fn start() -> Result<(), JsValue> {
                         app.open_settings();
                     } else if search.contains("pane=addons") {
                         app.open_addons();
+                    } else if search.contains("pane=poly-tools") {
+                        // `?pane=poly-tools` opens the polygon modelling docs
+                        // scene: PolyExtrude, PolyBevel and the PolyCut plane
+                        // gizmo, the same view as the desktop shots.
+                        app = crate::app::App::docs("poly-tools").unwrap_or(app);
+                    } else if search.contains("pane=uv-distortion") {
+                        // `?pane=uv-distortion` opens the UV docs scene with the
+                        // UV pane on its distortion heat map.
+                        app = crate::app::App::docs("uv-distortion").unwrap_or(app);
+                        cc.egui_ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("stream-uv-view-mode"), 2usize);
+                        });
+                    } else if search.contains("pane=uv-tools") {
+                        // `?pane=uv-tools` opens the same UV scene on the island
+                        // shading mode.
+                        app = crate::app::App::docs("uv-tools").unwrap_or(app);
+                        cc.egui_ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize);
+                        });
+                    } else if search.contains("pane=attributes") {
+                        // `?pane=attributes` opens the Attribute Visualise docs
+                        // scene: noise height painted through the Heat ramp
+                        // with the legend in the Scene View.
+                        app = crate::app::App::docs("attributes").unwrap_or(app);
                     } else if search.contains("pane=vop-vex") {
                         // `?pane=vop-vex` opens the docs VOP network scene with
                         // its compiled VEX panel shown, the same view as the

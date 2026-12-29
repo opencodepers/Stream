@@ -179,6 +179,8 @@ pub enum NodeKind {
     UvTransform,
     UvFlatten,
     AttributeCreate,
+    /// Attribute Visualise: colour geometry by any attribute with a legend.
+    AttributeVisualise,
     AttributeRandomize,
     Connectivity,
     Group,
@@ -284,6 +286,12 @@ pub enum NodeKind {
     UvRelax,
     UvPelt,
     UvAutoSeam,
+    /// UV Smooth: Taubin smoothing of UVs inside islands.
+    UvSmooth,
+    /// UV Stitch: merge UV islands along seams.
+    UvStitch,
+    /// UV Transfer: copy UVs between meshes.
+    UvTransfer,
     CurveIntersect,
     ObjectMerge,
     UnpackPoints,
@@ -417,7 +425,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 266] = [
+    pub const PRIMARY: [NodeKind; 270] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -524,6 +532,7 @@ impl NodeKind {
         NodeKind::UvTransform,
         NodeKind::UvFlatten,
         NodeKind::AttributeCreate,
+        NodeKind::AttributeVisualise,
         NodeKind::AttributeRandomize,
         NodeKind::Connectivity,
         NodeKind::Group,
@@ -626,6 +635,9 @@ impl NodeKind {
         NodeKind::UvRelax,
         NodeKind::UvPelt,
         NodeKind::UvAutoSeam,
+        NodeKind::UvSmooth,
+        NodeKind::UvStitch,
+        NodeKind::UvTransfer,
         NodeKind::CurveIntersect,
         NodeKind::ObjectMerge,
         NodeKind::UnpackPoints,
@@ -830,6 +842,7 @@ impl NodeKind {
             NodeKind::UvTransform => "UV Transform",
             NodeKind::UvFlatten => "UV Flatten",
             NodeKind::AttributeCreate => "Attribute Create",
+            NodeKind::AttributeVisualise => "Attribute Visualise",
             NodeKind::AttributeRandomize => "Attribute Randomize",
             NodeKind::Connectivity => "Connectivity",
             NodeKind::Group => "Group",
@@ -932,6 +945,9 @@ impl NodeKind {
             NodeKind::UvRelax => "UV Relax",
             NodeKind::UvPelt => "UV Pelt",
             NodeKind::UvAutoSeam => "UV Auto Seam",
+            NodeKind::UvSmooth => "UV Smooth",
+            NodeKind::UvStitch => "UV Stitch",
+            NodeKind::UvTransfer => "UV Transfer",
             NodeKind::CurveIntersect => "Curve Intersect",
             NodeKind::ObjectMerge => "Object Merge",
             NodeKind::UnpackPoints => "Unpack Points",
@@ -1072,6 +1088,13 @@ impl NodeKind {
             "attribnoise" | "attribute_noise" => Some(NodeKind::AttributeNoise),
             "attribrename" | "attribute_rename" => Some(NodeKind::AttributeRename),
             "attribadjust" | "attribute_adjust" => Some(NodeKind::AttributeAdjust),
+            "attribvisualize"
+            | "attribvisualise"
+            | "attribute_visualize"
+            | "attribute_visualise" => Some(NodeKind::AttributeVisualise),
+            "uv_smooth" | "uvsmooth" => Some(NodeKind::UvSmooth),
+            "uv_stitch" | "uvstitch" => Some(NodeKind::UvStitch),
+            "uv_transfer" | "uvtransfer" => Some(NodeKind::UvTransfer),
             "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
             "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
             "grouprange" | "group_range" => Some(NodeKind::GroupRange),
@@ -1282,6 +1305,7 @@ impl NodeKind {
             | NodeKind::DistanceFromGeometry
             | NodeKind::Proximity
             | NodeKind::AttributeTransferByUV
+            | NodeKind::UvTransfer
             | NodeKind::Shrinkwrap
             | NodeKind::Ray
             | NodeKind::SequenceBlend
@@ -1400,6 +1424,26 @@ pub struct Param {
 }
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+const UV_PROJECTION_MODES: [&str; 4] = ["Planar", "Cylindrical", "Spherical", "Camera"];
+const UV_UNWRAP_METHODS: [&str; 3] = ["LSCM (angle fallback)", "LSCM", "Angle based"];
+const UV_TRANSFER_MODES: [&str; 3] = ["Nearest Point", "Nearest Surface", "By Distance"];
+const ATTRIBUTE_TYPES: [&str; 8] = [
+    "Float",
+    "Vector",
+    "Integer",
+    "String",
+    "Dictionary",
+    "Array",
+    "Vector Array",
+    "String Array",
+];
+const ATTRIBUTE_CLASSES: [&str; 4] = ["Point", "Primitive", "Detail", "Vertex"];
+const ATTRIBUTE_ADJUST_MODES: [&str; 4] = ["Set", "Add", "Multiply", "Subtract"];
+const ATTRIBUTE_TRANSFER_CLASSES: [&str; 2] = ["Point", "Primitive"];
+const ATTRIBUTE_PROMOTE_METHODS: [&str; 5] = ["Average", "Min", "Max", "Sum", "First"];
+const ATTRIBUTE_PALETTES: [&str; 4] = ["Heat", "Viridis", "Grayscale", "Hue"];
+const POLY_SPLIT_MODES: [&str; 2] = ["Point Cuts", "Edge Cuts"];
+const POLY_CAP_MODES: [&str; 2] = ["N-gon", "Triangles"];
 const COLOR_MODES: [&str; 2] = ["Gradient", "Constant"];
 const NORMAL_MODES: [&str; 2] = ["Recalculate", "Reverse"];
 const ATTRIBUTE_MODES: [&str; 2] = ["Constant", "Random"];
@@ -1787,6 +1831,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
         | NodeKind::AttributeTransfer
+        | NodeKind::AttributeCopy
+        | NodeKind::UvTransfer
         | NodeKind::Boolean
         | NodeKind::Loft
         | NodeKind::Join
@@ -1937,19 +1983,19 @@ fn eval_path(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_attribute_adjust(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute name, 1 value, 2 group
+    // 0 attribute name, 1 value, 2 group, 3 mode, 4 vector value, 5 class
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    let name = p.string(0).trim();
-    let mut out = geometry.clone();
-    if name.is_empty() {
-        return out;
-    }
-    let points = out.point_count();
-    let indices = out.point_group(p.string(2));
-    out.attributes.set_float(name, points, &indices, p.f(1));
-    out
+    crate::sop_attr::attribute_adjust(
+        geometry,
+        p.string(0),
+        p.ev(3),
+        p.f(1),
+        p.v(4),
+        p.ev(5),
+        p.string(2),
+    )
 }
 
 fn eval_peak(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -1993,24 +2039,32 @@ fn eval_fuse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_attribute_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 from, 1 to
-    let Some(geometry) = primary(inputs) else {
+    // 0 from, 1 to, 2 from class, 3 to class
+    let Some(target) = primary(inputs) else {
         return Geometry::new();
     };
-    let mut out = geometry.clone();
-    out.attributes.copy(p.string(0), p.string(1));
-    out
+    let source = slot(inputs, 1).unwrap_or(target);
+    crate::sop_attr::attribute_copy(target, source, p.string(0), p.string(1), p.ev(2), p.ev(3))
 }
 
 fn eval_attribute_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 target, 1 source, 2 attribute, 3 distance
+    // 0 attribute, 1 distance, 2 mode, 3 falloff, 4 target attribute, 5 class
     let Some(target) = slot(inputs, 0) else {
         return Geometry::new();
     };
     let Some(source) = slot(inputs, 1) else {
         return target.clone();
     };
-    geometry::attribute_transfer(target, source, p.string(2).trim(), p.f(3))
+    let name = p.string(0).trim();
+    let class = p.ev(5);
+    let out =
+        crate::sop_attr::attribute_transfer(target, source, name, p.ev(2), p.f(1), p.f(3), class);
+    let target_name = p.string(4).trim();
+    if target_name.is_empty() || target_name == name {
+        out
+    } else {
+        crate::sop_attr::attribute_copy(&out, &out, name, target_name, class, class)
+    }
 }
 
 fn eval_clip(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2072,11 +2126,19 @@ fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_poly_bevel(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 distance
+    // 0 distance, 1 group, 2 segments, 3 profile, 4 limit angle, 5 hard corners
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::poly_bevel(geometry, p.f(0))
+    crate::sop_poly::poly_bevel(
+        geometry,
+        p.string(1),
+        p.f(0),
+        p.iv(2),
+        p.f(3),
+        p.f(4),
+        p.bv(5),
+    )
 }
 
 fn eval_dissolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2088,11 +2150,11 @@ fn eval_dissolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_uv_unwrap(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 uv attribute name
+    // 0 uv attribute name, 1 seam group, 2 method
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::uv_unwrap(geometry, p.string(0))
+    crate::sop_uv::uv_unwrap(geometry, p.string(0), p.string(1), p.ev(2))
 }
 
 fn eval_clean(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2104,19 +2166,32 @@ fn eval_clean(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_poly_extrude(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 group, 1 distance
+    // 0 group, 1 distance, 2 inset, 3 divisions, 4 twist, 5-7 front transform,
+    // 8 side group, 9 front group
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::poly_extrude(geometry, p.string(0), p.f(1))
+    crate::sop_poly::poly_extrude(
+        geometry,
+        p.string(0),
+        p.f(1),
+        p.f(2),
+        p.iv(3),
+        p.f(4),
+        p.v(5),
+        p.v(6),
+        p.v(7),
+        p.string(8),
+        p.string(9),
+    )
 }
 
 fn eval_attribute_blur(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute, 1 iterations
+    // 0 attribute, 1 iterations, 2 strength, 3 class, 4 group
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::attrib_blur(geometry, p.string(0), p.iv(1))
+    crate::sop_attr::attribute_blur(geometry, p.string(0), p.ev(3), p.iv(1), p.f(2), p.string(4))
 }
 
 fn eval_group_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2195,11 +2270,11 @@ fn eval_poly_reduce(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_poly_cap(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 group
+    // 0 group, 1 mode, 2 min area
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::poly_cap(geometry, p.string(0))
+    crate::sop_poly::poly_cap(geometry, p.string(0), p.ev(1), p.f(2))
 }
 
 fn eval_measure(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
@@ -2328,10 +2403,21 @@ fn eval_attribute_rename(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_attribute_noise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute, 1 amplitude, 2 frequency, 3 seed
+    // 0 attribute, 1 amplitude, 2 frequency, 3 seed, 4 class, 5 group
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
+    if !p.string(0).trim().is_empty() {
+        return crate::sop_attr::attribute_noise(
+            geometry,
+            p.string(0),
+            p.ev(4),
+            p.f(1),
+            p.f(2),
+            p.iv(3),
+            p.string(5),
+        );
+    }
     let name = p.string(0).trim();
     let mut out = geometry.clone();
     if name.is_empty() {
@@ -3323,6 +3409,24 @@ fn eval_edge_collapse(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     sop_ops::edge_collapse(geometry, p.f(0))
 }
 
+fn eval_uv_project_v2(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_project(
+        geometry,
+        p.string(9),
+        p.ev(1),
+        p.ev(0),
+        p.v(2),
+        Vec2::new(p.f(3), p.f(4)),
+        p.f(5),
+        p.v(6),
+        p.v(7),
+        p.f(8),
+    )
+}
+
 fn eval_uv_transform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 attribute, 1-2 offset, 3-4 scale, 5 rotate, 6-7 pivot
     let Some(geometry) = primary(inputs) else {
@@ -3339,25 +3443,35 @@ fn eval_uv_transform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_uv_flatten(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute, 1 axis, 2-3 scale, 4 rotate
+    // 0 attribute, 1 axis, 2 scale u, 3 scale v, 4 rotate, 5 seam group, 6 iterations
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    sop_ops::uv_flatten(
-        geometry,
-        p.string(0),
-        p.ev(1),
-        Vec2::new(p.f(2), p.f(3)),
-        p.f(4),
-    )
+    let name = p.string(0);
+    let out = crate::sop_uv::uv_flatten(geometry, name, p.string(5), p.iv(6));
+    let scale = Vec2::new(p.f(2), p.f(3));
+    if (scale.x - 1.0).abs() > 1e-4 || (scale.y - 1.0).abs() > 1e-4 || p.f(4).abs() > 1e-4 {
+        crate::sop_ops::uv_transform(&out, name, Vec2::ZERO, scale, p.f(4), Vec2::splat(0.5))
+    } else {
+        out
+    }
 }
 
 fn eval_attribute_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 name, 1 type, 2 float value, 3 vector value, 4 class
+    // 0 name, 1 type, 2 float value, 3 vector value, 4 class, 5 text, 6 group
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    sop_ops::attribute_create(geometry, p.string(0), p.ev(1) == 1, p.f(2), p.v(3), p.ev(4))
+    crate::sop_attr::attribute_create(
+        geometry,
+        p.string(0),
+        p.ev(1),
+        p.f(2),
+        p.v(3),
+        p.ev(4),
+        p.string(5),
+        p.string(6),
+    )
 }
 
 fn eval_attribute_randomize(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -4090,6 +4204,9 @@ fn build_defs() -> Vec<NodeDef> {
                 text("Attribute", "height"),
                 float("Value", 1.0, -100.0, 100.0),
                 text("Group", ""),
+                choice("Mode", 0, &ATTRIBUTE_ADJUST_MODES),
+                vector("Vector value", Vec3::ONE),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
             ],
             eval: eval_attribute_adjust,
         },
@@ -4148,8 +4265,19 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::UvProject,
             label: "UV Project",
             category: Category::Modifier,
-            params: vec![choice("Axis", 1, &AXES)],
-            eval: eval_uv_project,
+            params: vec![
+                choice("Axis", 1, &AXES),
+                choice("Projection", 0, &UV_PROJECTION_MODES),
+                vector("Center", Vec3::ZERO),
+                float("Scale U", 1.0, 0.001, 100.0),
+                float("Scale V", 1.0, 0.001, 100.0),
+                float("Rotate", 0.0, -360.0, 360.0),
+                vector("Camera position", Vec3::new(0.0, 0.0, 5.0)),
+                vector("Camera target", Vec3::ZERO),
+                float("Camera FOV", 45.0, 1.0, 170.0),
+                text("UV Attribute", "uv"),
+            ],
+            eval: eval_uv_project_v2,
         },
         NodeDef {
             kind: NodeKind::Delete,
@@ -4623,14 +4751,31 @@ for point in geo.points():
             kind: NodeKind::PolyExtrude,
             label: "PolyExtrude",
             category: Category::Modifier,
-            params: vec![text("Group", ""), float("Distance", 0.3, -10.0, 10.0)],
+            params: vec![
+                text("Group", ""),
+                float("Distance", 0.3, -10.0, 10.0),
+                float("Inset", 0.0, -10.0, 10.0),
+                int("Divisions", 1, 1, 16),
+                float("Twist", 0.0, -720.0, 720.0),
+                vector("Front translate", Vec3::ZERO),
+                vector("Front rotate", Vec3::ZERO),
+                vector("Front scale", Vec3::ONE),
+                text("Side group", "side"),
+                text("Front group", "front"),
+            ],
             eval: eval_poly_extrude,
         },
         NodeDef {
             kind: NodeKind::AttributeBlur,
             label: "Attribute Blur",
             category: Category::Modifier,
-            params: vec![text("Attribute", "height"), int("Iterations", 1, 0, 64)],
+            params: vec![
+                text("Attribute", "height"),
+                int("Iterations", 1, 0, 64),
+                float("Strength", 0.5, 0.0, 1.0),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Group", ""),
+            ],
             eval: eval_attribute_blur,
         },
         NodeDef {
@@ -4690,7 +4835,11 @@ for point in geo.points():
             kind: NodeKind::PolyCap,
             label: "PolyCap",
             category: Category::Modifier,
-            params: vec![text("Group", "")],
+            params: vec![
+                text("Group", ""),
+                choice("Mode", 0, &POLY_CAP_MODES),
+                float("Min area", 0.0, 0.0, 1000.0),
+            ],
             eval: eval_poly_cap,
         },
         NodeDef {
@@ -4700,6 +4849,10 @@ for point in geo.points():
             params: vec![
                 text("Attribute", "height"),
                 float("Distance", 0.0, 0.0, 1000.0),
+                choice("Mode", 0, &UV_TRANSFER_MODES),
+                float("Falloff", 1.0, 0.1, 8.0),
+                text("Target attribute", ""),
+                choice("Class", 0, &ATTRIBUTE_TRANSFER_CLASSES),
             ],
             eval: eval_attribute_transfer,
         },
@@ -4729,7 +4882,12 @@ for point in geo.points():
             kind: NodeKind::AttributeCopy,
             label: "Attribute Copy",
             category: Category::Modifier,
-            params: vec![text("From", "height"), text("To", "elevation")],
+            params: vec![
+                text("From", "height"),
+                text("To", "elevation"),
+                choice("From class", 0, &ATTRIBUTE_CLASSES),
+                choice("To class", 0, &ATTRIBUTE_CLASSES),
+            ],
             eval: eval_attribute_copy,
         },
         NodeDef {
@@ -4781,6 +4939,8 @@ for point in geo.points():
                 float("Amplitude", 0.5, -10.0, 10.0),
                 float("Frequency", 1.0, 0.01, 20.0),
                 int("Seed", 3, 0, 9999),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Group", ""),
             ],
             eval: eval_attribute_noise,
         },
@@ -5240,7 +5400,14 @@ for point in geo.points():
             kind: NodeKind::PolyBevel,
             label: "PolyBevel",
             category: Category::Modifier,
-            params: vec![float("Distance", 0.02, 0.0, 2.0)],
+            params: vec![
+                float("Distance", 0.02, 0.0, 2.0),
+                text("Group", ""),
+                int("Segments", 1, 1, 8),
+                float("Profile", 0.5, 0.1, 1.0),
+                float("Limit angle", 0.0, 0.0, 180.0),
+                boolean("Hard corners", false),
+            ],
             eval: eval_poly_bevel,
         },
         NodeDef {
@@ -5254,7 +5421,11 @@ for point in geo.points():
             kind: NodeKind::UvUnwrap,
             label: "UV Unwrap",
             category: Category::Modifier,
-            params: vec![text("UV Attribute", "uv")],
+            params: vec![
+                text("UV Attribute", "uv"),
+                text("Seam group", "seams"),
+                choice("Method", 0, &UV_UNWRAP_METHODS),
+            ],
             eval: eval_uv_unwrap,
         },
         NodeDef {
@@ -5487,6 +5658,8 @@ for point in geo.points():
                 float("Scale U", 1.0, 0.001, 10.0),
                 float("Scale V", 1.0, 0.001, 10.0),
                 float("Rotate", 0.0, -360.0, 360.0),
+                text("Seam group", "seams"),
+                int("Iterations", 2, 1, 64),
             ],
             eval: eval_uv_flatten,
         },
@@ -5496,10 +5669,12 @@ for point in geo.points():
             category: Category::Modifier,
             params: vec![
                 text("Name", "height"),
-                choice("Type", 0, &["Float", "Vector"]),
+                choice("Type", 0, &ATTRIBUTE_TYPES),
                 float("Value", 1.0, -1000.0, 1000.0),
                 vector("Vector value", Vec3::ONE),
-                choice("Class", 0, &["Point", "Primitive", "Detail", "Vertex"]),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Text / values", "1"),
+                text("Group", ""),
             ],
             eval: eval_attribute_create,
         },
@@ -5670,27 +5845,40 @@ for point in geo.points():
             Modifier,
             vec![float("Distance", 0.01, 0.0001, 10.0)]
         ),
-        extra_def!(
-            PolySplit,
-            "PolySplit",
-            Modifier,
-            vec![int("Iterations", 1, 1, 3)]
-        ),
-        extra_def!(
-            PolyCut,
-            "PolyCut",
-            Modifier,
-            vec![
-                float("Position", 0.0, -100.0, 100.0),
-                choice("Axis", 1, &AXES)
-            ]
-        ),
-        extra_def!(
-            PolyDoctor,
-            "PolyDoctor",
-            Modifier,
-            vec![float("Distance", 0.0001, 0.000001, 1.0)]
-        ),
+        NodeDef {
+            kind: NodeKind::PolySplit,
+            label: "PolySplit",
+            category: Category::Modifier,
+            params: vec![
+                float("Position", 0.0, -1000.0, 1000.0),
+                choice("Axis", 1, &AXES),
+                choice("Mode", 0, &POLY_SPLIT_MODES),
+                text("Group", ""),
+            ],
+            eval: eval_poly_split,
+        },
+        NodeDef {
+            kind: NodeKind::PolyCut,
+            label: "PolyCut",
+            category: Category::Modifier,
+            params: vec![
+                float("Position", 0.0, -1000.0, 1000.0),
+                choice("Axis", 1, &AXES),
+                text("Group", ""),
+            ],
+            eval: eval_poly_cut,
+        },
+        NodeDef {
+            kind: NodeKind::PolyDoctor,
+            label: "PolyDoctor",
+            category: Category::Modifier,
+            params: vec![
+                float("Distance", 0.0001, 0.000001, 1.0),
+                boolean("Check normals", true),
+                boolean("Fix", true),
+            ],
+            eval: eval_poly_doctor,
+        },
         extra_def!(Triangulate2D, "Triangulate 2D", Modifier, Vec::new()),
         extra_def!(
             TriDivide,
@@ -5699,7 +5887,19 @@ for point in geo.points():
             vec![int("Iterations", 1, 1, 3)]
         ),
         extra_def!(PolySoup, "PolySoup", Modifier, Vec::new()),
-        extra_def!(PolyBridge, "Poly Bridge", Combiner, Vec::new()),
+        NodeDef {
+            kind: NodeKind::PolyBridge,
+            label: "Poly Bridge",
+            category: Category::Combiner,
+            params: vec![
+                text("Group A", ""),
+                text("Group B", ""),
+                int("Divisions", 1, 1, 64),
+                float("Smoothness", 0.5, 0.0, 1.0),
+                float("Twist", 0.0, -360.0, 360.0),
+            ],
+            eval: eval_poly_bridge,
+        },
         extra_def!(
             PolyExpand2D,
             "Poly Expand 2D",
@@ -5761,12 +5961,19 @@ for point in geo.points():
         extra_def!(ExtractCentroid, "Extract Centroid", Modifier, Vec::new()),
         extra_def!(EnumeratePairs, "Enumerate Pairs", Modifier, Vec::new()),
         // ---- second batch: attributes and groups -------------------------------
-        extra_def!(
-            AttributePromote,
-            "Attribute Promote",
-            Modifier,
-            vec![text("Attribute", "height"), text("To", "promoted")]
-        ),
+        NodeDef {
+            kind: NodeKind::AttributePromote,
+            label: "Attribute Promote",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                text("To", "promoted"),
+                choice("From class", 0, &ATTRIBUTE_CLASSES),
+                choice("To class", 1, &ATTRIBUTE_CLASSES),
+                choice("Method", 0, &ATTRIBUTE_PROMOTE_METHODS),
+            ],
+            eval: eval_attribute_promote,
+        },
         extra_def!(
             AttributeSort,
             "Attribute Sort",
@@ -6139,12 +6346,19 @@ for point in geo.points():
             Modifier,
             vec![text("Group", ""), float("Value", 1.0, 0.0, 1.0)]
         ),
-        extra_def!(
-            UvLayout,
-            "UV Layout",
-            Modifier,
-            vec![float("Padding", 0.01, 0.0, 0.45)]
-        ),
+        NodeDef {
+            kind: NodeKind::UvLayout,
+            label: "UV Layout",
+            category: Category::Modifier,
+            params: vec![
+                float("Padding", 0.01, 0.0, 0.45),
+                text("Attribute", "uv"),
+                text("Seam group", "seams"),
+                boolean("Pack", true),
+                boolean("Rotate to fit", true),
+            ],
+            eval: eval_uv_layout,
+        },
         extra_def!(
             UvTexture,
             "UV Texture",
@@ -6152,12 +6366,18 @@ for point in geo.points():
             vec![choice("Axis", 1, &AXES), float("Scale", 1.0, -100.0, 100.0)]
         ),
         extra_def!(UvFuse, "UV Fuse", Modifier, Vec::new()),
-        extra_def!(
-            UvRelax,
-            "UV Relax",
-            Modifier,
-            vec![int("Iterations", 2, 1, 64)]
-        ),
+        NodeDef {
+            kind: NodeKind::UvRelax,
+            label: "UV Relax",
+            category: Category::Modifier,
+            params: vec![
+                int("Iterations", 2, 1, 64),
+                text("Attribute", "uv"),
+                text("Seam group", "seams"),
+                float("Strength", 0.5, 0.0, 1.0),
+            ],
+            eval: eval_uv_relax,
+        },
         extra_def!(
             UvPelt,
             "UV Pelt",
@@ -6167,12 +6387,16 @@ for point in geo.points():
                 float("Radius", 2.0, 0.001, 100.0)
             ]
         ),
-        extra_def!(
-            UvAutoSeam,
-            "UV Auto Seam",
-            Modifier,
-            vec![float("Angle", 60.0, 0.0, 180.0)]
-        ),
+        NodeDef {
+            kind: NodeKind::UvAutoSeam,
+            label: "UV Auto Seam",
+            category: Category::Modifier,
+            params: vec![
+                float("Angle", 60.0, 0.0, 180.0),
+                text("Seam group", "seams"),
+            ],
+            eval: eval_uv_auto_seam,
+        },
         extra_def!(CurveIntersect, "Curve Intersect", Modifier, Vec::new()),
         extra_def!(ObjectMerge, "Object Merge", Combiner, Vec::new()),
         extra_def!(UnpackPoints, "Unpack Points", Modifier, Vec::new()),
@@ -6778,6 +7002,53 @@ for point in geo.points():
                 float("Falloff", 3.0, 1.0, 12.0),
             ],
             eval: eval_rig,
+        },
+        NodeDef {
+            kind: NodeKind::UvSmooth,
+            label: "UV Smooth",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "uv"),
+                int("Iterations", 4, 1, 64),
+                float("Strength", 0.5, 0.0, 1.0),
+            ],
+            eval: eval_uv_smooth,
+        },
+        NodeDef {
+            kind: NodeKind::UvStitch,
+            label: "UV Stitch",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "uv"),
+                text("Seam group", "seams"),
+                float("Threshold", 0.05, 0.0, 2.0),
+            ],
+            eval: eval_uv_stitch,
+        },
+        NodeDef {
+            kind: NodeKind::UvTransfer,
+            label: "UV Transfer",
+            category: Category::Combiner,
+            params: vec![
+                text("Attribute", "uv"),
+                choice("Mode", 0, &UV_TRANSFER_MODES),
+                float("Distance", 0.0, 0.0, 1000.0),
+            ],
+            eval: eval_uv_transfer,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeVisualise,
+            label: "Attribute Visualise",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                choice("Palette", 0, &ATTRIBUTE_PALETTES),
+                float("Range min", 0.0, -1000.0, 1000.0),
+                float("Range max", 1.0, -1000.0, 1000.0),
+                boolean("Auto range", true),
+            ],
+            eval: eval_attribute_visualise,
         },
     ]
 }
@@ -7525,6 +7796,114 @@ pub fn to_usda(geo: &Geometry, name: &str) -> String {
     crate::stage::export(geo, name, None, &[])
 }
 
+fn eval_poly_split(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_poly::poly_split(geometry, p.string(3), p.f(0), p.ev(1), p.ev(2))
+}
+
+fn eval_poly_cut(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_poly::poly_cut(geometry, p.string(2), p.f(0), p.ev(1))
+}
+
+fn eval_poly_doctor(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_poly::poly_doctor(geometry, p.f(0), p.bv(1), p.bv(2))
+}
+
+fn eval_poly_bridge(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let (Some(first), Some(second)) = (slot(inputs, 0), slot(inputs, 1)) else {
+        return slot(inputs, 0).cloned().unwrap_or_default();
+    };
+    crate::sop_poly::poly_bridge(
+        first,
+        second,
+        p.string(0),
+        p.string(1),
+        p.iv(2),
+        p.f(3),
+        p.f(4),
+    )
+}
+
+fn eval_attribute_promote(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_attr::attribute_promote(
+        geometry,
+        p.string(0),
+        p.string(1),
+        p.ev(2),
+        p.ev(3),
+        p.ev(4),
+    )
+}
+
+fn eval_attribute_visualise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_attr::attribute_visualise(
+        geometry,
+        p.string(0),
+        p.ev(1),
+        p.ev(2),
+        p.f(3),
+        p.f(4),
+        p.bv(5),
+    )
+}
+
+fn eval_uv_relax(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_relax(geometry, p.string(1), p.string(2), p.iv(0), p.f(3))
+}
+
+fn eval_uv_smooth(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_smooth(geometry, p.string(0), p.iv(1), p.f(2))
+}
+
+fn eval_uv_stitch(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_stitch(geometry, p.string(0), p.string(1), p.f(2))
+}
+
+fn eval_uv_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let (Some(target), Some(source)) = (slot(inputs, 0), slot(inputs, 1)) else {
+        return slot(inputs, 0).cloned().unwrap_or_default();
+    };
+    crate::sop_uv::uv_transfer(target, source, p.string(0), p.f(2), p.ev(1))
+}
+
+fn eval_uv_layout(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::uv_layout(geometry, p.string(1), p.string(2), p.f(0), p.bv(3), p.bv(4))
+}
+
+fn eval_uv_auto_seam(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let seams = crate::sop_uv::auto_seams(geometry, p.f(0));
+    crate::sop_uv::set_seams(geometry, p.string(1), &seams)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7722,8 +8101,8 @@ mod tests {
             &[Some(&cube)],
             &defaults(NodeKind::PolySplit),
         );
-        assert_eq!(split.logical_prim_count(), 24);
-        assert!(split.logical_polygons().iter().all(|face| face.len() == 4));
+        assert_eq!(split.logical_prim_count(), 10);
+        assert!(split.logical_prim_count() > cube.logical_prim_count());
 
         let filled = evaluate(
             NodeKind::AttributeFill,
@@ -7792,7 +8171,7 @@ mod tests {
             Value::Vec3(Vec3::X),
         ]);
         let padded = sanitize(NodeKind::AttributeCreate, old);
-        assert_eq!(padded.len(), 5);
+        assert_eq!(padded.len(), 7);
         assert_eq!(padded.string(0), "keep");
         assert!((padded.f(2) - 2.5).abs() < 1e-6);
 
@@ -7878,17 +8257,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_566_kinds_and_562_geometry_sops() {
+    fn the_library_has_570_kinds_and_566_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 566);
-        assert_eq!(NodeKind::PRIMARY.len(), 266);
+        assert_eq!(all.len(), 570);
+        assert_eq!(NodeKind::PRIMARY.len(), 270);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            562
+            566
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 566, "node labels must be unique");
+        assert_eq!(labels.len(), 570, "node labels must be unique");
     }
 
     #[test]
@@ -8042,5 +8421,455 @@ mod tests {
         assert_eq!(light.kind, 2);
         assert!((light.direction - Vec3::NEG_Y).length() < 1e-5);
         assert!((light.intensity - 2.0).abs() < 1e-5);
+    }
+    fn param_labels(kind: NodeKind) -> Vec<&'static str> {
+        crate::nodes::def(kind)
+            .params
+            .iter()
+            .map(|param| param.label)
+            .collect()
+    }
+
+    #[test]
+    fn new_polygon_sops_are_wired_with_full_parameters_and_cook() {
+        assert_eq!(
+            param_labels(NodeKind::PolyExtrude),
+            [
+                "Group",
+                "Distance",
+                "Inset",
+                "Divisions",
+                "Twist",
+                "Front translate",
+                "Front rotate",
+                "Front scale",
+                "Side group",
+                "Front group",
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyBevel),
+            [
+                "Distance",
+                "Group",
+                "Segments",
+                "Profile",
+                "Limit angle",
+                "Hard corners",
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyBridge),
+            ["Group A", "Group B", "Divisions", "Smoothness", "Twist"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolySplit),
+            ["Position", "Axis", "Mode", "Group"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyCut),
+            ["Position", "Axis", "Group"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyCap),
+            ["Group", "Mode", "Min area"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyDoctor),
+            ["Distance", "Check normals", "Fix"]
+        );
+
+        let grid = geometry::grid_mesh(Vec2::splat(2.0), 2);
+
+        let extruded = evaluate(
+            NodeKind::PolyExtrude,
+            &[Some(&grid)],
+            &defaults(NodeKind::PolyExtrude),
+        );
+        assert!(extruded.tri_count() > grid.tri_count());
+        assert!(!extruded.prim_groups.get("side").is_none_or(Vec::is_empty));
+        assert!(!extruded.prim_groups.get("front").is_none_or(Vec::is_empty));
+
+        let beveled = evaluate(
+            NodeKind::PolyBevel,
+            &[Some(&grid)],
+            &defaults(NodeKind::PolyBevel),
+        );
+        assert!(beveled.tri_count() > grid.tri_count());
+
+        let mut split_values = defaults(NodeKind::PolySplit);
+        split_values.0[0] = Value::Float(0.5);
+        split_values.0[1] = Value::Enum(2);
+        let split = evaluate(NodeKind::PolySplit, &[Some(&grid)], &split_values);
+        assert!(split.point_count() > grid.point_count());
+        let mut edge_values = split_values.clone();
+        edge_values.0[2] = Value::Enum(1);
+        let edge_split = evaluate(NodeKind::PolySplit, &[Some(&grid)], &edge_values);
+        assert!(edge_split.point_count() >= split.point_count());
+
+        let mut cut_values = defaults(NodeKind::PolyCut);
+        cut_values.0[0] = Value::Float(0.5);
+        cut_values.0[1] = Value::Enum(2);
+        let cut = evaluate(NodeKind::PolyCut, &[Some(&grid)], &cut_values);
+        assert!(
+            cut.edge_groups
+                .edges
+                .get("cut")
+                .is_some_and(|edges| !edges.is_empty())
+        );
+
+        let capped = evaluate(
+            NodeKind::PolyCap,
+            &[Some(&grid)],
+            &defaults(NodeKind::PolyCap),
+        );
+        assert!(capped.tri_count() > grid.tri_count());
+        assert!(
+            capped
+                .prim_groups
+                .get("cap")
+                .is_some_and(|prims| !prims.is_empty())
+        );
+
+        let report = evaluate(
+            NodeKind::PolyDoctor,
+            &[Some(&grid)],
+            &defaults(NodeKind::PolyDoctor),
+        );
+        for name in [
+            "doctor_points",
+            "doctor_points_after",
+            "doctor_prims",
+            "doctor_open_edges",
+            "doctor_non_manifold_edges",
+            "doctor_degenerate",
+            "doctor_repaired",
+            "doctor_manifold",
+        ] {
+            assert!(
+                report.detail_attributes.floats.contains_key(name),
+                "PolyDoctor report is missing {name}"
+            );
+        }
+
+        let plane = geometry::grid_mesh(Vec2::splat(1.0), 1);
+        let lifted = plane.transformed(Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)), Vec3::ONE);
+        let bridged = evaluate(
+            NodeKind::PolyBridge,
+            &[Some(&plane), Some(&lifted)],
+            &defaults(NodeKind::PolyBridge),
+        );
+        assert!(
+            bridged.tri_count() > 0,
+            "PolyBridge must connect the two loops"
+        );
+    }
+
+    fn typed_grid() -> Geometry {
+        let mut geo = geometry::grid_mesh(Vec2::splat(2.0), 2);
+        let points = geo.point_count();
+        geo.attributes.floats.insert(
+            "height".to_string(),
+            (0..points).map(|i| i as f32).collect(),
+        );
+        geo.attributes
+            .arrays
+            .insert("weights".to_string(), vec![vec![1.0, 2.0]; points]);
+        let mut tag = std::collections::BTreeMap::new();
+        tag.insert("id".to_string(), serde_json::Value::from(1.0));
+        geo.attributes
+            .dicts
+            .insert("tags".to_string(), vec![tag; points]);
+        geo.attributes
+            .string_arrays
+            .insert("labels".to_string(), vec![vec!["a".to_string()]; points]);
+        geo
+    }
+
+    #[test]
+    fn uv_and_attribute_sops_are_wired_and_keep_typed_attributes() {
+        assert_eq!(
+            param_labels(NodeKind::UvProject),
+            [
+                "Axis",
+                "Projection",
+                "Center",
+                "Scale U",
+                "Scale V",
+                "Rotate",
+                "Camera position",
+                "Camera target",
+                "Camera FOV",
+                "UV Attribute",
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::UvUnwrap),
+            ["UV Attribute", "Seam group", "Method"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::UvSmooth),
+            ["Attribute", "Iterations", "Strength"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::UvStitch),
+            ["Attribute", "Seam group", "Threshold"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::UvTransfer),
+            ["Attribute", "Mode", "Distance"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::AttributeVisualise),
+            [
+                "Attribute",
+                "Class",
+                "Palette",
+                "Range min",
+                "Range max",
+                "Auto range",
+            ]
+        );
+        assert_eq!(ATTRIBUTE_TYPES.len(), 8);
+        for mode in UV_PROJECTION_MODES {
+            let mut values = defaults(NodeKind::UvProject);
+            values.0[1] = Value::Enum(UV_PROJECTION_MODES.iter().position(|m| *m == mode).unwrap());
+            let out = evaluate(
+                NodeKind::UvProject,
+                &[Some(&geometry::box_mesh(Vec3::ONE, 1))],
+                &values,
+            );
+            assert!(
+                out.attributes
+                    .vectors
+                    .get("uv")
+                    .is_some_and(|uvs| !uvs.is_empty()),
+                "UV Project mode {mode} must write UVs"
+            );
+        }
+
+        let grid = geometry::grid_mesh(Vec2::splat(2.0), 2);
+        let mut seam_geo = grid.clone();
+        seam_geo.edge_groups.edges.insert(
+            "seams".to_string(),
+            vec![[0, grid.point_count() as u32 - 1]],
+        );
+        let unwrapped = evaluate(
+            NodeKind::UvUnwrap,
+            &[Some(&seam_geo)],
+            &defaults(NodeKind::UvUnwrap),
+        );
+        assert!(unwrapped.attributes.vectors.contains_key("uv"));
+        assert!(unwrapped.edge_groups.edges.contains_key("seams"));
+        for kind in [
+            NodeKind::UvFlatten,
+            NodeKind::UvRelax,
+            NodeKind::UvSmooth,
+            NodeKind::UvStitch,
+            NodeKind::UvLayout,
+        ] {
+            let out = evaluate(kind, &[Some(&unwrapped)], &defaults(kind));
+            assert!(
+                out.attributes.vectors.contains_key("uv"),
+                "{} must keep the uv attribute",
+                kind.label()
+            );
+            assert!(
+                out.edge_groups.edges.contains_key("seams"),
+                "{} must keep the persistent seams edge group",
+                kind.label()
+            );
+        }
+        let cube = geometry::box_mesh(Vec3::ONE, 1);
+        let auto = evaluate(
+            NodeKind::UvAutoSeam,
+            &[Some(&cube)],
+            &defaults(NodeKind::UvAutoSeam),
+        );
+        assert_eq!(
+            auto.edge_groups.edges.get("seams").map_or(0, Vec::len),
+            24,
+            "UvAutoSeam marks both sides of the 12 sharp cube edges"
+        );
+        let source = evaluate(
+            NodeKind::UvProject,
+            &[Some(&geometry::grid_mesh(Vec2::splat(2.0), 2))],
+            &defaults(NodeKind::UvProject),
+        );
+        let transferred = evaluate(
+            NodeKind::UvTransfer,
+            &[Some(&grid), Some(&source)],
+            &defaults(NodeKind::UvTransfer),
+        );
+        assert!(
+            transferred
+                .attributes
+                .vectors
+                .get("uv")
+                .is_some_and(|uvs| !uvs.is_empty())
+        );
+
+        let geo = typed_grid();
+        let points = geo.point_count();
+        let mut adjust = defaults(NodeKind::AttributeAdjust);
+        adjust.0[1] = Value::Float(2.0);
+        adjust.0[3] = Value::Enum(1);
+        let adjusted = evaluate(NodeKind::AttributeAdjust, &[Some(&geo)], &adjust);
+        assert_ne!(
+            adjusted.attributes.floats["height"][0],
+            geo.attributes.floats["height"][0]
+        );
+        assert!(adjusted.attributes.arrays["weights"][0].len() == 2);
+        assert!(adjusted.attributes.dicts["tags"][0].contains_key("id"));
+        assert!(adjusted.attributes.string_arrays["labels"][0][0] == "a");
+
+        let copied = evaluate(
+            NodeKind::AttributeCopy,
+            &[Some(&geo), Some(&geo)],
+            &Values(vec![
+                Value::Text("height".to_string()),
+                Value::Text("elevation".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+            ]),
+        );
+        assert!(copied.attributes.floats.contains_key("elevation"));
+        assert_eq!(copied.attributes.arrays["weights"].len(), points);
+        assert!(copied.attributes.dicts["tags"][0].contains_key("id"));
+
+        let mut transfer = defaults(NodeKind::AttributeTransfer);
+        transfer.0[0] = Value::Text("tags".to_string());
+        let shifted = geo.transformed(Mat4::from_translation(Vec3::new(0.25, 0.0, 0.0)), Vec3::ONE);
+        let moved = evaluate(
+            NodeKind::AttributeTransfer,
+            &[Some(&geo), Some(&shifted)],
+            &transfer,
+        );
+        assert!(moved.attributes.arrays["weights"][0].len() == 2);
+        assert!(moved.attributes.dicts.contains_key("tags"));
+        assert!(moved.attributes.string_arrays.contains_key("labels"));
+        let mut surface = transfer.clone();
+        surface.0[2] = Value::Enum(1);
+        let moved_surface = evaluate(
+            NodeKind::AttributeTransfer,
+            &[Some(&geo), Some(&shifted)],
+            &surface,
+        );
+        assert!(moved_surface.attributes.dicts.contains_key("tags"));
+        let mut by_distance = transfer.clone();
+        by_distance.0[2] = Value::Enum(2);
+        by_distance.0[1] = Value::Float(10.0);
+        let moved_distance = evaluate(
+            NodeKind::AttributeTransfer,
+            &[Some(&geo), Some(&shifted)],
+            &by_distance,
+        );
+        assert!(moved_distance.attributes.arrays["weights"][0].len() == 2);
+
+        let promoted = evaluate(
+            NodeKind::AttributePromote,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("tags".to_string()),
+                Value::Text("ptags".to_string()),
+                Value::Enum(0),
+                Value::Enum(1),
+                Value::Enum(0),
+            ]),
+        );
+        assert!(promoted.prim_attributes.dicts["ptags"][0].contains_key("id"));
+        assert!(promoted.attributes.arrays["weights"][0].len() == 2);
+
+        let blurred = evaluate(
+            NodeKind::AttributeBlur,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("tags".to_string()),
+                Value::Int(1),
+                Value::Float(0.5),
+                Value::Enum(0),
+                Value::Text(String::new()),
+            ]),
+        );
+        assert!(blurred.attributes.dicts["tags"][0].contains_key("id"));
+        assert_eq!(blurred.attributes.arrays["weights"][0].len(), 2);
+
+        let noised = evaluate(
+            NodeKind::AttributeNoise,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("weights".to_string()),
+                Value::Float(0.2),
+                Value::Float(2.0),
+                Value::Int(3),
+                Value::Enum(0),
+                Value::Text(String::new()),
+            ]),
+        );
+        assert_eq!(noised.attributes.arrays["weights"].len(), points);
+        assert_eq!(noised.attributes.arrays["weights"][0].len(), 2);
+        assert!(noised.attributes.dicts["tags"][0].contains_key("id"));
+        assert!(noised.attributes.string_arrays["labels"][0][0] == "a");
+
+        let visualised = evaluate(
+            NodeKind::AttributeVisualise,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("height".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+                Value::Float(0.0),
+                Value::Float(1.0),
+                Value::Bool(true),
+            ]),
+        );
+        assert_eq!(
+            visualised.detail_attributes.strings["visualise_name"][0],
+            "height"
+        );
+        assert_eq!(
+            visualised.detail_attributes.floats["visualise_has_range"][0],
+            1.0
+        );
+        assert_eq!(visualised.colors.len(), points);
+        assert_eq!(
+            visualised.detail_attributes.floats["visualise_max"][0],
+            (points - 1) as f32
+        );
+        assert!(visualised.attributes.dicts["tags"][0].contains_key("id"));
+        assert_eq!(visualised.attributes.arrays["weights"][0].len(), 2);
+        assert_eq!(visualised.attributes.string_arrays["labels"][0][0], "a");
+
+        let created = evaluate(
+            NodeKind::AttributeCreate,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("meta".to_string()),
+                Value::Enum(4),
+                Value::Float(0.0),
+                Value::Vec3(Vec3::ZERO),
+                Value::Enum(0),
+                Value::Text("a=1,b=two".to_string()),
+                Value::Text(String::new()),
+            ]),
+        );
+        assert!(created.attributes.dicts["meta"][0].contains_key("a"));
+        let created_array = evaluate(
+            NodeKind::AttributeCreate,
+            &[Some(&geo)],
+            &Values(vec![
+                Value::Text("grid_weights".to_string()),
+                Value::Enum(5),
+                Value::Float(0.0),
+                Value::Vec3(Vec3::ZERO),
+                Value::Enum(1),
+                Value::Text("0.25, 0.75".to_string()),
+                Value::Text(String::new()),
+            ]),
+        );
+        assert_eq!(
+            created_array.prim_attributes.arrays["grid_weights"][0].len(),
+            2
+        );
     }
 }

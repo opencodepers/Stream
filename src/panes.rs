@@ -580,6 +580,21 @@ impl TabViewer for PaneViewer<'_> {
     }
 }
 
+/// Encode a linear colour from the visualise ramps for egui's sRGB painter.
+fn linear_color(value: glam::Vec3) -> Color32 {
+    let c = value.clamp(glam::Vec3::ZERO, glam::Vec3::ONE);
+    theme::srgb([c.x, c.y, c.z])
+}
+
+/// Distinct island tint: cycle the Full Spectrum hues and blend variants for
+/// islands beyond the first eight.
+fn uv_island_colour(index: usize) -> Color32 {
+    let primary = theme::spectrum(index).ink;
+    let secondary = theme::spectrum(index / 8 + 3).ink;
+    let blend = ((index / 8) as f32 * 0.25).min(0.75);
+    theme::alpha(theme::mix(primary, secondary, blend), 185)
+}
+
 impl PaneViewer<'_> {
     fn frame(&self) -> f32 {
         self.timeline.frame
@@ -1894,6 +1909,7 @@ impl PaneViewer<'_> {
                 .paint_selection(ui.painter(), pick_rect, geometry);
         }
         self.draw_handles(ui, pick_rect);
+        let plane_active = self.poly_plane_gizmo(ui, pick_rect, &response);
 
         let pointer_in_view = ui.input(|input| {
             input
@@ -1987,7 +2003,7 @@ impl PaneViewer<'_> {
             self.active_tool,
             ViewportTool::Move | ViewportTool::Rotate | ViewportTool::Scale
         );
-        if pointer_in_view && !alt && !shift && transform_mode {
+        if pointer_in_view && !alt && !shift && transform_mode && !plane_active {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.transform_drag_started = true;
                 self.ensure_transform_target();
@@ -2062,6 +2078,7 @@ impl PaneViewer<'_> {
             && self.viewport.mode.is_component()
             && pointer_in_view
             && !alt
+            && !plane_active
         {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.viewport.marquee = ui.input(|input| input.pointer.interact_pos());
@@ -2285,6 +2302,212 @@ impl PaneViewer<'_> {
             egui::StrokeKind::Middle,
         );
     }
+
+    /// Cutting-plane handle for the selected PolySplit or PolyCut operator.
+    /// The plane follows the operator's Position and Axis parameters; drag the
+    /// centre handle along the axis to move the cut. The drag uses the same
+    /// `transform_drag_started` / `transform_drag_stopped` flags as the
+    /// viewport transform handles, so one drag is one undo step.
+    fn poly_plane_gizmo(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        response: &egui::Response,
+    ) -> bool {
+        let Some(id) = *self.selected else {
+            return false;
+        };
+        let Some(node) = self.graph.node(id) else {
+            return false;
+        };
+        let kind = node.kind;
+        if !matches!(kind, NodeKind::PolySplit | NodeKind::PolyCut) {
+            return false;
+        }
+        let resolved = node.resolved(self.frame());
+        let mut axis = resolved.ev(1).min(2);
+        let mut position = resolved.f(0);
+        let Some(geometry) = self.geometry.clone() else {
+            return false;
+        };
+        if geometry.point_count() == 0 {
+            return false;
+        }
+        let bounds = geometry.bounds();
+        let center = bounds.center();
+        let size = bounds.size().max(glam::Vec3::splat(0.2));
+        let mut plane_center = center;
+        plane_center[axis] = position;
+        let axis_vector = |index: usize| match index {
+            0 => glam::Vec3::X,
+            1 => glam::Vec3::Y,
+            _ => glam::Vec3::Z,
+        };
+        let (ua, va) = match axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let hu = (size[ua] * 0.62).max(0.3);
+        let hv = (size[va] * 0.62).max(0.3);
+        let u = axis_vector(ua);
+        let v = axis_vector(va);
+        let corners = [
+            plane_center - u * hu - v * hv,
+            plane_center + u * hu - v * hv,
+            plane_center + u * hu + v * hv,
+            plane_center - u * hu + v * hv,
+        ];
+        let projected: Option<Vec<egui::Pos2>> = corners
+            .iter()
+            .map(|corner| self.viewport.screen_position(rect, *corner))
+            .collect();
+        let Some(center_screen) = self.viewport.screen_position(rect, plane_center) else {
+            return false;
+        };
+        let Some(tip_screen) = self
+            .viewport
+            .screen_position(rect, plane_center + axis_vector(axis))
+        else {
+            return false;
+        };
+        let axis_delta = tip_screen - center_screen;
+        let px_per_unit = axis_delta.length();
+        if px_per_unit < 1e-3 {
+            return false;
+        }
+        let screen_dir = axis_delta / px_per_unit;
+        let axis_colours = [theme::down(), theme::up(), theme::info()];
+        let colour = axis_colours[axis];
+        let painter = ui.painter();
+        if let Some(corners) = projected
+            && corners.len() == 4
+        {
+            painter.add(egui::Shape::convex_polygon(
+                corners.clone(),
+                theme::alpha(colour, 26),
+                Stroke::new(1.2, theme::alpha(colour, 190)),
+            ));
+        }
+        // Normal arrow from the plane centre along the cut axis.
+        let arrow_len = (size.length() * 0.28).clamp(0.35, 2.0);
+        if let Some(arrow_tip) = self
+            .viewport
+            .screen_position(rect, plane_center + axis_vector(axis) * arrow_len)
+        {
+            painter.line_segment([center_screen, arrow_tip], Stroke::new(2.0, colour));
+            let direction = (arrow_tip - center_screen).normalized();
+            let normal = Vec2::new(-direction.y, direction.x);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    arrow_tip,
+                    arrow_tip - direction * 9.0 + normal * 4.0,
+                    arrow_tip - direction * 9.0 - normal * 4.0,
+                ],
+                colour,
+                Stroke::NONE,
+            ));
+        }
+        // Centre handle: a diamond that reads as a draggable plane grip.
+        let handle = 7.5;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                center_screen + Vec2::new(0.0, -handle),
+                center_screen + Vec2::new(handle, 0.0),
+                center_screen + Vec2::new(0.0, handle),
+                center_screen + Vec2::new(-handle, 0.0),
+            ],
+            theme::accent(),
+            Stroke::new(1.2, theme::on_accent()),
+        ));
+        let label = format!(
+            "{} {} = {:.2}",
+            kind.label(),
+            ["X", "Y", "Z"][axis],
+            position
+        );
+        let galley = painter.layout_no_wrap(label, theme::micro(), theme::text_primary());
+        let label_rect = egui::Rect::from_center_size(
+            center_screen + Vec2::new(0.0, -handle - 12.0),
+            galley.size() + Vec2::new(10.0, 4.0),
+        );
+        painter.rect_filled(
+            label_rect,
+            CornerRadius::same(theme::SHAPE_S),
+            theme::alpha(theme::bg_overlay(), 230),
+        );
+        painter.rect_stroke(
+            label_rect,
+            CornerRadius::same(theme::SHAPE_S),
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            egui::pos2(
+                label_rect.center().x - galley.size().x * 0.5,
+                label_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            theme::text_primary(),
+        );
+
+        let drag_id = egui::Id::new("stream-poly-plane-drag");
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let pointer_in_view =
+            pointer.is_some_and(|pos| rect.contains(pos) && pos.y > rect.top() + 38.0);
+        let near_handle = pointer.is_some_and(|pos| {
+            let to_center = pos - center_screen;
+            let along = to_center.dot(screen_dir);
+            let perpendicular = (to_center - screen_dir * along).length();
+            to_center.length() <= 15.0 || (along >= 0.0 && along <= 82.0 && perpendicular <= 8.0)
+        });
+        let mut dragging = false;
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && pointer_in_view
+            && near_handle
+            && let Some(pointer) = pointer
+        {
+            ui.data_mut(|data| {
+                data.insert_temp(drag_id, (position, pointer, px_per_unit, screen_dir, axis));
+            });
+            self.transform_drag_started = true;
+        }
+        let active = ui.data(|data| data.get_temp::<(f32, egui::Pos2, f32, Vec2, usize)>(drag_id));
+        if let Some((start_position, start_pointer, start_scale, start_dir, start_axis)) = active {
+            if ui.input(|input| input.pointer.primary_down())
+                && let Some(pointer) = pointer
+            {
+                dragging = true;
+                let delta = (pointer - start_pointer).dot(start_dir) / start_scale.max(1e-3);
+                let mut new_position = start_position + delta;
+                if self.viewport.snap {
+                    new_position = (new_position * 2.0).round() * 0.5;
+                }
+                if (new_position - position).abs() > 1e-5 {
+                    axis = start_axis;
+                    position = new_position;
+                    if let Some(node) = self.graph.node_mut(id) {
+                        if node.params.0.is_empty() {
+                            node.params = nodes::defaults(kind);
+                        }
+                        if let Some(slot) = node.params.0.get_mut(0) {
+                            *slot = Value::Float(new_position);
+                        }
+                    }
+                    self.graph.touch(id);
+                    self.mutated = true;
+                    self.selection_plane_changed(id, axis, new_position);
+                }
+            } else {
+                ui.data_mut(|data| data.remove::<(f32, egui::Pos2, f32, Vec2, usize)>(drag_id));
+                self.transform_drag_stopped = true;
+            }
+        }
+        dragging
+    }
+
+    /// Keep the node's selection/handle label in sync when the plane drag ends.
+    fn selection_plane_changed(&mut self, _id: NodeId, _axis: usize, _position: f32) {}
 
     fn drag_transform(&mut self, delta: Vec2, constraint: Option<(usize, Vec2, f32)>) {
         let Some(target) = *self.selected else {
@@ -3071,6 +3294,113 @@ impl PaneViewer<'_> {
 
         self.viewport_toolbar(ui, rect);
         axis_gizmo(ui, rect);
+        self.visualise_legend(ui, rect);
+    }
+
+    /// Legend for the Attribute Visualise SOP: the displayed geometry's
+    /// `visualise_name` / `visualise_min` / `visualise_max` / palette detail
+    /// attributes drive a compact colour ramp in the bottom-left corner.
+    fn visualise_legend(&self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let Some(geometry) = self.geometry.as_deref() else {
+            return;
+        };
+        let name = geometry
+            .detail_attributes
+            .strings
+            .get("visualise_name")
+            .and_then(|values| values.first())
+            .map(String::as_str)
+            .unwrap_or("");
+        if name.trim().is_empty() {
+            return;
+        }
+        let has_range = geometry
+            .detail_attributes
+            .floats
+            .get("visualise_has_range")
+            .and_then(|values| values.first())
+            .copied()
+            .unwrap_or(0.0)
+            > 0.5;
+        if !has_range {
+            return;
+        }
+        let low = geometry
+            .detail_attributes
+            .floats
+            .get("visualise_min")
+            .and_then(|values| values.first())
+            .copied()
+            .unwrap_or(0.0);
+        let high = geometry
+            .detail_attributes
+            .floats
+            .get("visualise_max")
+            .and_then(|values| values.first())
+            .copied()
+            .unwrap_or(1.0);
+        let palette = geometry
+            .detail_attributes
+            .floats
+            .get("visualise_palette")
+            .and_then(|values| values.first())
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 3.0) as usize;
+        let palette_name = ["Heat", "Viridis", "Grayscale", "Hue"][palette];
+        let legend = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 12.0, rect.bottom() - 56.0),
+            Vec2::new(216.0, 44.0),
+        );
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            legend,
+            CornerRadius::same(theme::SHAPE_S),
+            theme::alpha(theme::bg_overlay(), 235),
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            legend.left_top() + Vec2::new(8.0, 5.0),
+            Align2::LEFT_TOP,
+            format!("{} · {}", name.trim(), palette_name),
+            theme::micro(),
+            theme::text_muted(),
+        );
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(legend.left() + 8.0, legend.top() + 19.0),
+            Vec2::new(200.0, 9.0),
+        );
+        let steps = 28;
+        for step in 0..steps {
+            let t = step as f32 / (steps - 1) as f32;
+            let color = linear_color(crate::sop_attr::ramp(palette, t));
+            let left = bar.left() + bar.width() * step as f32 / steps as f32;
+            let right = bar.left() + bar.width() * (step + 1) as f32 / steps as f32;
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(left, bar.top()),
+                    egui::pos2(right, bar.bottom()),
+                ),
+                CornerRadius::same(0),
+                color,
+            );
+        }
+        painter.text(
+            egui::pos2(legend.left() + 8.0, bar.bottom() + 4.0),
+            Align2::LEFT_TOP,
+            format!("{low:.3}"),
+            theme::micro(),
+            theme::text_muted(),
+        );
+        painter.text(
+            egui::pos2(legend.right() - 8.0, bar.bottom() + 4.0),
+            Align2::RIGHT_TOP,
+            format!("{high:.3}"),
+            theme::micro(),
+            theme::text_muted(),
+        );
     }
 
     /// Houdini's floating viewport toolbar: transform tools, snapping and the
@@ -3814,18 +4144,29 @@ impl PaneViewer<'_> {
     // ---- uv view -----------------------------------------------------------
 
     fn uv_view(&mut self, ui: &mut egui::Ui) {
+        let mode_id = egui::Id::new("stream-uv-view-mode");
+        let mut mode = ui
+            .data(|data| data.get_temp::<usize>(mode_id))
+            .unwrap_or(1)
+            .min(2);
         pane_toolbar(ui, |ui| {
             disabled_icon(ui, Icon::ChevronLeft, "Back");
             disabled_icon(ui, Icon::ChevronRight, "Forward");
             path_pill(ui, self.graph, self.selected, 190.0, "obj");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new("uv attribute")
-                        .font(theme::mono(theme::FONT_MONO))
-                        .color(theme::text_muted()),
-                );
+                // Right-to-left layout: add the rightmost chip first.
+                if theme::chip(ui, "Distortion", mode == 2) {
+                    mode = 2;
+                }
+                if theme::chip(ui, "Islands", mode == 1) {
+                    mode = 1;
+                }
+                if theme::chip(ui, "Shaded", mode == 0) {
+                    mode = 0;
+                }
             });
         });
+        ui.data_mut(|data| data.insert_temp(mode_id, mode));
 
         let geometry = self.geometry.clone().or_else(|| {
             let display = self.graph.display;
@@ -3881,20 +4222,92 @@ impl PaneViewer<'_> {
             .iter()
             .map(|uv| to_screen(Vec2::new(uv.x, uv.y)))
             .collect();
+
+        // Seams stay in the persistent `seams` edge group; fall back to the
+        // first edge group so any user-named seam group still draws.
+        let seam_group = "seams";
+        let seams: Vec<[u32; 2]> = geometry
+            .edge_groups
+            .edges
+            .get(seam_group)
+            .or_else(|| geometry.edge_groups.edges.values().next())
+            .cloned()
+            .unwrap_or_default();
+        let islands = crate::sop_uv::uv_islands(&geometry, seam_group);
+        let mut point_island = vec![usize::MAX; uvs.len()];
+        for (island_index, island) in islands.iter().enumerate() {
+            for &point in island {
+                if let Some(slot) = point_island.get_mut(point as usize) {
+                    *slot = island_index;
+                }
+            }
+        }
+        let distortion = if mode == 2 {
+            crate::sop_uv::uv_distortion(&geometry, "uv", seam_group)
+        } else {
+            Vec::new()
+        };
+        let max_distortion = distortion
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .fold(0.0_f32, f32::max);
+        let dist_scale = if max_distortion > 1e-6 {
+            max_distortion
+        } else {
+            1.0
+        };
+
         for triangle in geometry.indices.chunks_exact(3).take(60_000) {
             let (a, b, c) = (
                 triangle[0] as usize,
                 triangle[1] as usize,
                 triangle[2] as usize,
             );
-            if let (Some(&pa), Some(&pb), Some(&pc)) =
+            let (Some(&pa), Some(&pb), Some(&pc)) =
                 (plotted.get(a), plotted.get(b), plotted.get(c))
-            {
-                painter.add(egui::Shape::convex_polygon(
-                    vec![pa, pb, pc],
+            else {
+                continue;
+            };
+            let (fill, stroke) = match mode {
+                1 => {
+                    let island = [a, b, c]
+                        .iter()
+                        .map(|index| point_island.get(*index).copied().unwrap_or(usize::MAX))
+                        .find(|value| *value != usize::MAX)
+                        .unwrap_or(0);
+                    (
+                        uv_island_colour(island),
+                        Stroke::new(0.4, theme::border_strong().gamma_multiply(0.5)),
+                    )
+                }
+                2 => {
+                    let mean = |index: usize| {
+                        distortion
+                            .get(index)
+                            .copied()
+                            .filter(|value| value.is_finite())
+                            .unwrap_or(0.0)
+                    };
+                    let t = ((mean(a) + mean(b) + mean(c)) / 3.0 / dist_scale).clamp(0.0, 1.0);
+                    (
+                        linear_color(crate::sop_attr::ramp(0, t)),
+                        Stroke::new(0.3, theme::bg_canvas().gamma_multiply(0.8)),
+                    )
+                }
+                _ => (
                     theme::alpha(theme::spectrum(1).ink, 10),
                     Stroke::new(0.5, theme::accent().gamma_multiply(0.35)),
-                ));
+                ),
+            };
+            painter.add(egui::Shape::convex_polygon(vec![pa, pb, pc], fill, stroke));
+        }
+
+        // Seams: draw over the fills in every mode so they stay visible.
+        let seam_colour = theme::warning();
+        for &[a, b] in &seams {
+            if let (Some(&pa), Some(&pb)) = (plotted.get(a as usize), plotted.get(b as usize)) {
+                painter.line_segment([pa, pb], Stroke::new(2.0, seam_colour));
             }
         }
         if plotted.len() <= 5000 {
@@ -3902,13 +4315,75 @@ impl PaneViewer<'_> {
                 painter.circle_filled(*point, 1.2, theme::accent());
             }
         }
+        let mode_name = ["Shaded", "Islands", "Distortion"][mode.min(2)];
         painter.text(
-            square.left_top() + Vec2::new(6.0, 6.0),
+            square.left_top() + Vec2::new(8.0, 7.0),
             Align2::LEFT_TOP,
-            format!("{} UVs", uvs.len()),
+            format!(
+                "{} UVs · {} islands · {} seams · {}",
+                uvs.len(),
+                islands.len(),
+                seams.len(),
+                mode_name
+            ),
             theme::micro(),
             theme::text_muted(),
         );
+
+        // Distortion legend: heat ramp for the current 0..max range.
+        if mode == 2 {
+            let legend = egui::Rect::from_min_size(
+                egui::pos2(square.left() + 8.0, square.bottom() - 48.0),
+                Vec2::new(196.0, 40.0),
+            );
+            painter.rect(
+                legend,
+                CornerRadius::same(theme::SHAPE_S),
+                theme::alpha(theme::bg_overlay(), 235),
+                Stroke::new(1.0, theme::border_subtle()),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                legend.left_top() + Vec2::new(8.0, 5.0),
+                Align2::LEFT_TOP,
+                "UV distortion",
+                theme::micro(),
+                theme::text_muted(),
+            );
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(legend.left() + 8.0, legend.top() + 19.0),
+                Vec2::new(180.0, 8.0),
+            );
+            let steps = 24;
+            for step in 0..steps {
+                let t = step as f32 / (steps - 1) as f32;
+                let color = linear_color(crate::sop_attr::ramp(0, t));
+                let left = bar.left() + bar.width() * step as f32 / steps as f32;
+                let right = bar.left() + bar.width() * (step + 1) as f32 / steps as f32;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(left, bar.top()),
+                        egui::pos2(right, bar.bottom()),
+                    ),
+                    CornerRadius::same(0),
+                    color,
+                );
+            }
+            painter.text(
+                egui::pos2(legend.left() + 8.0, bar.bottom() + 4.0),
+                Align2::LEFT_TOP,
+                "0",
+                theme::micro(),
+                theme::text_muted(),
+            );
+            painter.text(
+                egui::pos2(legend.right() - 8.0, bar.bottom() + 4.0),
+                Align2::RIGHT_TOP,
+                format!("{:.3}", max_distortion),
+                theme::micro(),
+                theme::text_muted(),
+            );
+        }
     }
 
     // ---- digital assets ----------------------------------------------------

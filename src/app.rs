@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath};
-use opencodepers_ui::{Button, NumberInput, Segment, Segmented, TextInput};
+use opencodepers_ui::{Button, NumberInput, TextInput};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::anim::{Anim, Channel, Playback};
@@ -2606,8 +2606,9 @@ impl App {
                     WorkspaceTab::Build => 0usize,
                     WorkspaceTab::Main => 1usize,
                 };
-                let segments = [Segment::new("Build"), Segment::new("Main")];
-                if ui.add(Segmented::new(&mut workspace, &segments)).changed() {
+                let segments = ["Build", "Main"];
+                let switch_height = (t.components.bars.menu - 2.0).max(16.0);
+                if crate::theme::compact_segmented(ui, &mut workspace, &segments, switch_height) {
                     self.workspace_tab = if workspace == 0 {
                         WorkspaceTab::Build
                     } else {
@@ -5105,6 +5106,10 @@ impl App {
                 | "queue"
                 | "workbench"
                 | "settings"
+                | "poly-tools"
+                | "uv-tools"
+                | "uv-distortion"
+                | "attributes"
                 | "addons"
         ) {
             return None;
@@ -5255,6 +5260,118 @@ impl App {
                 app.network.fit = true;
                 app.spreadsheet_mode = SpreadsheetMode::Detail;
                 Some(Pane::GeometrySpreadsheet)
+            }
+            "poly-tools" => {
+                // Grid -> PolyExtrude -> PolyBevel -> PolyCut. The selected
+                // PolyCut shows its plane gizmo, position, axis and mode.
+                let base = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    base,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.5, 0.0, 1.5)),
+                );
+                docs_set(&mut app.graph, base, 1, Value::Int(8));
+                let extrude = docs_add(
+                    &mut app.graph,
+                    "extrude",
+                    NodeKind::PolyExtrude,
+                    [220.0, 0.0],
+                );
+                docs_set(&mut app.graph, extrude, 1, Value::Float(0.46));
+                docs_set(&mut app.graph, extrude, 2, Value::Float(0.1));
+                docs_set(&mut app.graph, extrude, 3, Value::Int(2));
+                docs_set(&mut app.graph, extrude, 4, Value::Float(28.0));
+                docs_set(
+                    &mut app.graph,
+                    extrude,
+                    7,
+                    Value::Vec3(glam::Vec3::new(0.82, 0.82, 0.82)),
+                );
+                let bevel = docs_add(&mut app.graph, "bevel", NodeKind::PolyBevel, [440.0, 0.0]);
+                docs_set(&mut app.graph, bevel, 0, Value::Float(0.025));
+                docs_set(&mut app.graph, bevel, 2, Value::Int(2));
+                let cut = docs_add(&mut app.graph, "cut", NodeKind::PolyCut, [660.0, 0.0]);
+                docs_set(&mut app.graph, cut, 0, Value::Float(0.42));
+                docs_set(&mut app.graph, cut, 1, Value::Enum(1));
+                docs_connect(&mut app.graph, base, extrude);
+                docs_connect(&mut app.graph, extrude, bevel);
+                docs_connect(&mut app.graph, bevel, cut);
+                app.graph.set_display(Some(cut));
+                app.selected = Some(cut);
+                None
+            }
+            "uv-tools" | "uv-distortion" => {
+                // Box and Sphere merged: UvAutoSeam writes the persistent
+                // `seams` edge group, UvUnwrap builds island UVs and UvLayout
+                // packs them with padding. The UvView pane shows islands or
+                // the distortion heat map.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    base,
+                    0,
+                    Value::Vec3(glam::Vec3::splat(0.85)),
+                );
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 210.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.55));
+                docs_set(&mut app.graph, ball, 1, Value::Int(24));
+                let place = docs_add(&mut app.graph, "place", NodeKind::Transform, [200.0, 210.0]);
+                docs_set(
+                    &mut app.graph,
+                    place,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.1, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, ball, place);
+                let merge = docs_add(&mut app.graph, "merge", NodeKind::Merge, [200.0, 0.0]);
+                docs_connect(&mut app.graph, base, merge);
+                app.graph.connect(place, merge, 1);
+                let seams = docs_add(&mut app.graph, "seams", NodeKind::UvAutoSeam, [400.0, 0.0]);
+                docs_set(&mut app.graph, seams, 0, Value::Float(60.0));
+                docs_set(&mut app.graph, seams, 1, Value::Text("seams".to_string()));
+                let unwrap = docs_add(&mut app.graph, "unwrap", NodeKind::UvUnwrap, [600.0, 0.0]);
+                docs_set(&mut app.graph, unwrap, 1, Value::Text("seams".to_string()));
+                docs_set(&mut app.graph, unwrap, 2, Value::Enum(1));
+                let layout = docs_add(&mut app.graph, "layout", NodeKind::UvLayout, [800.0, 0.0]);
+                docs_set(&mut app.graph, layout, 0, Value::Float(0.02));
+                docs_set(&mut app.graph, layout, 1, Value::Text("uv".to_string()));
+                docs_set(&mut app.graph, layout, 2, Value::Text("seams".to_string()));
+                docs_connect(&mut app.graph, merge, seams);
+                docs_connect(&mut app.graph, seams, unwrap);
+                docs_connect(&mut app.graph, unwrap, layout);
+                app.graph.set_display(Some(layout));
+                app.selected = Some(layout);
+                Some(Pane::UvView)
+            }
+            "attributes" => {
+                // Sphere -> Attribute Noise on height -> Attribute Visualise
+                // (Heat ramp, auto range). The viewport colours the mesh and
+                // the legend reads height 0..max.
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, ball, 1, Value::Int(32));
+                let noise = docs_add(
+                    &mut app.graph,
+                    "noise",
+                    NodeKind::AttributeNoise,
+                    [220.0, 0.0],
+                );
+                docs_set(&mut app.graph, noise, 1, Value::Float(1.4));
+                docs_set(&mut app.graph, noise, 2, Value::Float(1.8));
+                docs_set(&mut app.graph, noise, 3, Value::Int(7));
+                let vis = docs_add(
+                    &mut app.graph,
+                    "visualise",
+                    NodeKind::AttributeVisualise,
+                    [440.0, 0.0],
+                );
+                docs_set(&mut app.graph, vis, 0, Value::Text("height".to_string()));
+                docs_connect(&mut app.graph, ball, noise);
+                docs_connect(&mut app.graph, noise, vis);
+                app.graph.set_display(Some(vis));
+                app.selected = Some(vis);
+                None
             }
             "cvex-fur" => {
                 // A sphere covered with ribbon hair guides. A Fur CVEX node
@@ -7652,6 +7769,9 @@ impl App {
             "render-output" | "render" => Some(Pane::Render),
             "queue" => Some(Pane::Queue),
             "workbench" | "workbench-gallery" => Some(Pane::Workbench),
+            "poly-tools" => Some(Pane::SceneView),
+            "uv-tools" | "uv-distortion" => Some(Pane::UvView),
+            "attributes" => Some(Pane::SceneView),
             "settings"
             | "settings-appearance"
             | "settings-colour"
@@ -7660,7 +7780,8 @@ impl App {
             | "settings-components"
             | "settings-search"
             | "settings-collapsed"
-            | "settings-font125" => Some(Pane::Settings),
+            | "settings-font125"
+            | "settings-font150" => Some(Pane::Settings),
             "addons" => Some(Pane::Addons),
             "spreadsheet" => Some(Pane::GeometrySpreadsheet),
             "parameters" => Some(Pane::Parameters),
@@ -9006,6 +9127,122 @@ mod history_tests {
         ) {
             (Value::Vec3(t), Value::Vec3(r), Value::Vec3(s), Value::Float(u)) => (*t, *r, *s, *u),
             other => panic!("unexpected Transform parameters: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn poly_plane_gizmo_drag_moves_the_cut_and_is_one_undo_step() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(1.0);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut time = 0.0;
+        for kind in [NodeKind::PolyCut, NodeKind::PolySplit] {
+            let mut app = App::headless();
+            app.graph = Graph::new();
+            let grid = app.graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+            let cut = app.graph.add_node(kind, [240.0, 0.0]);
+            assert!(app.graph.connect(grid, cut, 0));
+            if let Some(node) = app.graph.node_mut(cut) {
+                // Cut through the grid at z = 0.35 along the Z axis.
+                node.params.0[0] = Value::Float(0.35);
+                node.params.0[1] = Value::Enum(2);
+            }
+            app.graph.set_display(Some(cut));
+            app.selected = Some(cut);
+            app.active_tool = ViewportTool::Select;
+            workspace_frame(&ctx, &mut app, &mut time, Vec::new());
+            let rect = app.viewport.last_rect.expect("viewport rectangle");
+            let geometry = app.graph.evaluate().expect("grid through cut");
+            let bounds = geometry.bounds();
+            let mut center = bounds.center();
+            center.z = 0.35;
+            let from = app
+                .viewport
+                .screen_position(rect, center)
+                .expect("plane centre on screen");
+            let tip = app
+                .viewport
+                .screen_position(rect, center + glam::Vec3::Z)
+                .expect("Z axis tip on screen");
+            let direction = (tip - from).normalized();
+            let points = [
+                from,
+                from + direction * 6.0,
+                from + direction * 14.0,
+                from + direction * 24.0,
+            ];
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![egui::Event::PointerMoved(points[0])],
+            );
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![primary_button(points[0], true)],
+            );
+            for point in &points[1..] {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    &mut time,
+                    vec![egui::Event::PointerMoved(*point)],
+                );
+            }
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![primary_button(points[3], false)],
+            );
+            let after = match &app.graph.node(cut).unwrap().params.0[0] {
+                Value::Float(value) => *value,
+                other => panic!("unexpected position value: {other:?}"),
+            };
+            assert_ne!(
+                after, 0.35,
+                "{kind:?}: dragging the plane handle must move the cut position"
+            );
+            assert_eq!(
+                app.undo.len(),
+                1,
+                "{kind:?}: one plane drag must record one undo snapshot"
+            );
+            assert!(!app.transform_drag_active, "the drag must end on release");
+            let command = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    egui::Event::ModifiersChanged(command),
+                    key_event(egui::Key::Z, true, command),
+                ],
+            );
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![
+                    key_event(egui::Key::Z, false, command),
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
+            );
+            let restored = match &app.graph.node(cut).unwrap().params.0[0] {
+                Value::Float(value) => *value,
+                other => panic!("unexpected position value: {other:?}"),
+            };
+            assert!(
+                (restored - 0.35).abs() < 1e-6,
+                "{kind:?}: Ctrl+Z must restore the start position, got {restored}"
+            );
         }
     }
 
