@@ -159,6 +159,8 @@ mod sim_scenarios;
 mod sop_attr;
 #[path = "../src/sop_attrs2.rs"]
 mod sop_attrs2;
+#[path = "../src/sop_curve_tools.rs"]
+mod sop_curve_tools;
 #[path = "../src/sop_curves2.rs"]
 mod sop_curves2;
 #[path = "../src/sop_data.rs"]
@@ -183,6 +185,10 @@ mod sop_poly;
 mod sop_polyedit;
 #[path = "../src/sop_presets.rs"]
 mod sop_presets;
+#[path = "../src/sop_spline.rs"]
+mod sop_spline;
+#[path = "../src/sop_subdiv.rs"]
+mod sop_subdiv;
 #[path = "../src/sop_uv.rs"]
 mod sop_uv;
 #[path = "../src/stage.rs"]

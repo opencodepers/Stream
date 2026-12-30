@@ -88,6 +88,7 @@ mod sim;
 mod sim_scenarios;
 mod sop_attr;
 mod sop_attrs2;
+mod sop_curve_tools;
 mod sop_curves2;
 mod sop_data;
 mod sop_deform2;
@@ -100,6 +101,8 @@ mod sop_ops;
 mod sop_poly;
 mod sop_polyedit;
 mod sop_presets;
+mod sop_spline;
+mod sop_subdiv;
 mod sop_uv;
 mod stage;
 #[cfg(test)]

@@ -1907,6 +1907,9 @@ impl PaneViewer<'_> {
         );
         let response = inner.inner;
 
+        // Subdivision cage display and `[` / `]` refinement keys.
+        self.subdivision_cage(ui, viewport_rect, response.hovered());
+
         // An active VEX Surface material or VEX light paints the Scene View
         // with the same CPU renderer as the headless still, cached by material,
         // lights, geometry, camera and size.
@@ -1927,11 +1930,16 @@ impl PaneViewer<'_> {
                 Some(pose) => (pose.eye, pose.target),
                 None => (self.viewport.camera.eye(), self.viewport.camera.target),
             };
-            let render_width = 240u32;
-            let render_height = ((viewport_rect.height() / viewport_rect.width().max(1.0))
-                * render_width as f32)
-                .round()
-                .clamp(1.0, 1024.0) as u32;
+            // The live preview covers the whole pane, so it renders at the
+            // pane's physical pixel size: points x pixels_per_point. A fixed
+            // 240 px wide target looked blocky on every larger pane, and
+            // ignoring the scale factor made it blurry at 125 % and 150 %.
+            let [full_width, full_height] = preview_render_size(
+                viewport_rect.width(),
+                viewport_rect.height(),
+                ui.ctx().pixels_per_point(),
+                PREVIEW_MAX_WIDTH,
+            );
             let mut key_inputs = Vec::new();
             if let Some(node) = self
                 .graph
@@ -1986,8 +1994,8 @@ impl PaneViewer<'_> {
                 target.y,
                 target.z,
                 self.viewport.camera.fov_y,
-                render_width as f32,
-                render_height as f32,
+                full_width as f32,
+                full_height as f32,
             ] {
                 value.to_bits().hash(&mut hasher);
             }
@@ -1998,7 +2006,23 @@ impl PaneViewer<'_> {
             }
             geometry.indices.len().hash(&mut hasher);
             let key = hasher.finish();
-            if key != self.vex_view_key || self.vex_texture.is_none() {
+            let now = ui.input(|input| input.time);
+            if key != self.vex_preview.key {
+                self.vex_preview.key = key;
+                self.vex_preview.changed_at = now;
+            }
+            let since = (now - self.vex_preview.changed_at).max(0.0);
+            // Draw a half-size draft while the camera or scene moves, then
+            // refine to the full physical pixel size once it settles.
+            let settled = self.docs_shot || since >= PREVIEW_SETTLE_SECONDS;
+            let [render_width, render_height] = if settled {
+                [full_width, full_height]
+            } else {
+                preview_draft_size([full_width, full_height])
+            };
+            if self.vex_preview.rendered != Some((key, render_width, render_height))
+                || self.vex_preview.texture.is_none()
+            {
                 let colors = if let Some(texture) = &baked_texture {
                     let material = shader::SurfaceShader::baked(texture.clone());
                     let camera = matrender::Camera {
@@ -2076,21 +2100,27 @@ impl PaneViewer<'_> {
                         &output.beauty,
                     )
                 };
-                match &mut self.vex_texture {
+                match &mut self.vex_preview.texture {
                     Some(handle) => {
                         handle.set(colors, egui::TextureOptions::LINEAR);
                     }
                     None => {
-                        self.vex_texture = Some(ui.ctx().load_texture(
+                        self.vex_preview.texture = Some(ui.ctx().load_texture(
                             "vex-view-preview",
                             colors,
                             egui::TextureOptions::LINEAR,
                         ));
                     }
                 }
-                self.vex_view_key = key;
+                self.vex_preview.rendered = Some((key, render_width, render_height));
             }
-            if let Some(handle) = &self.vex_texture {
+            if !settled {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (PREVIEW_SETTLE_SECONDS - since).max(0.01),
+                    ));
+            }
+            if let Some(handle) = &self.vex_preview.texture {
                 ui.painter().image(
                     handle.id(),
                     viewport_rect,
@@ -2278,6 +2308,9 @@ impl PaneViewer<'_> {
         }
         if pointer_in_view && *self.active_tool == ViewportTool::PolyDraw {
             self.poly_draw_edit(ui, pick_rect, &response, shift);
+        }
+        if pointer_in_view && *self.active_tool == ViewportTool::SplinePen {
+            self.spline_pen_edit(ui, pick_rect, &response);
         }
 
         // Houdini's marquee selection: drag a box with the Select tool and
@@ -2905,6 +2938,14 @@ impl PaneViewer<'_> {
         let Some(id) = *self.selected else {
             return;
         };
+        // A Spline Network (or the Spline Patches node over it) is edited the
+        // same way: empty click places a lone point, drag moves a point,
+        // Shift-click removes one. The Curve tool and the Pen tool share the
+        // network; the Pen tool draws curves through the points.
+        if self.spline_target().is_some() {
+            self.spline_point_edit(ui, rect, response, shift);
+            return;
+        }
         let Some(list) = self
             .graph
             .node(id)
@@ -3099,6 +3140,351 @@ impl PaneViewer<'_> {
         self.set_feedback(format!("{} polygon points", points.len()));
     }
 
+    /// The Spline Network node the Curve and Pen tools edit: the selected
+    /// network, or the network wired into a selected Spline Patches node so
+    /// patches update live while its curves are edited.
+    fn spline_target(&mut self) -> Option<NodeId> {
+        let selected = (*self.selected)?;
+        let kind = self.graph.node(selected)?.kind;
+        match kind {
+            NodeKind::SplineNetwork => Some(selected),
+            NodeKind::SplinePatches => {
+                let upstream = self.graph.input(selected, 0)?;
+                self.graph
+                    .node(upstream)
+                    .filter(|node| node.kind == NodeKind::SplineNetwork)
+                    .map(|_| upstream)
+            }
+            _ => None,
+        }
+    }
+
+    fn read_spline_network(&self, id: NodeId) -> Option<(Vec<glam::Vec3>, Vec<Vec<u32>>)> {
+        let node = self
+            .graph
+            .node(id)
+            .filter(|node| node.kind == NodeKind::SplineNetwork)?;
+        Some((
+            crate::sop_spline::parse_points(node.params.string(0)),
+            crate::sop_spline::parse_curves(node.params.string(1)),
+        ))
+    }
+
+    fn write_spline_network(
+        &mut self,
+        id: NodeId,
+        points: &[glam::Vec3],
+        curves: &[Vec<u32>],
+        message: String,
+    ) {
+        if let Some(node) = self.graph.node_mut(id) {
+            node.params.0[0] = Value::Text(crate::sop_spline::format_points(points));
+            node.params.0[1] = Value::Text(crate::sop_spline::format_curves(curves));
+        }
+        self.graph.touch(id);
+        *self.selected = Some(id);
+        self.set_feedback(message);
+        self.mutated = true;
+    }
+
+    /// Curve tool on a Spline Network: click empty space to place a lone
+    /// point, drag a point to move it, Shift-click a point to remove it and
+    /// every curve that used it.
+    fn spline_point_edit(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        response: &egui::Response,
+        shift: bool,
+    ) {
+        let Some(id) = self.spline_target() else {
+            return;
+        };
+        let Some((mut points, mut curves)) = self.read_spline_network(id) else {
+            return;
+        };
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            *self.curve_drag = pointer
+                .and_then(|pos| nearest_screen_point(&self.viewport, rect, &points, pos))
+                .map(|index| (id, index));
+            if self.curve_drag.is_some() {
+                self.transform_drag_started = true;
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let Some((drag_id, index)) = *self.curve_drag
+            && drag_id == id
+            && index < points.len()
+            && let Some(pos) = pointer
+            && let Some(world) = self.viewport.plane_position(rect, pos, 0.0)
+        {
+            points[index] = world;
+            self.write_spline_network(
+                id,
+                &points,
+                &curves,
+                format!("{} control points", points.len()),
+            );
+        }
+        if response.drag_stopped() {
+            if self.curve_drag.take().is_some() {
+                self.transform_drag_stopped = true;
+            }
+        }
+
+        if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = pointer
+        {
+            match nearest_screen_point(&self.viewport, rect, &points, pos) {
+                Some(index) if shift && index < points.len() => {
+                    points.remove(index);
+                    let mut kept = Vec::new();
+                    for curve in &curves {
+                        let closed = curve.len() >= 4 && curve.first() == curve.last();
+                        let mut controls: Vec<u32> = if closed {
+                            curve[..curve.len() - 1].to_vec()
+                        } else {
+                            curve.clone()
+                        };
+                        controls.retain(|&control| control as usize != index);
+                        for control in &mut controls {
+                            if *control as usize > index {
+                                *control -= 1;
+                            }
+                        }
+                        if controls.len() >= 2 {
+                            if closed && controls.len() >= 3 {
+                                let first = controls[0];
+                                controls.push(first);
+                            }
+                            kept.push(controls);
+                        }
+                    }
+                    curves = kept;
+                    if self
+                        .spline_pen
+                        .as_ref()
+                        .is_some_and(|(pen_id, _)| *pen_id == id)
+                    {
+                        *self.spline_pen = None;
+                    }
+                    self.write_spline_network(
+                        id,
+                        &points,
+                        &curves,
+                        format!(
+                            "Removed point · {} points, {} curves",
+                            points.len(),
+                            curves.len()
+                        ),
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(world) = self.viewport.plane_position(rect, pos, 0.0) {
+                        points.push(world);
+                        self.write_spline_network(
+                            id,
+                            &points,
+                            &curves,
+                            format!(
+                                "Placed point · {} points (Pen tool draws curves through them)",
+                                points.len()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Spline Pen tool: click placed points (or empty ground to place one) to
+    /// draw a smooth curve through them. Click the first point of the curve
+    /// again or press Enter to finish it; Esc cancels the curve in progress.
+    /// With no Spline Network selected the first click creates one.
+    fn spline_pen_edit(&mut self, ui: &mut egui::Ui, rect: egui::Rect, response: &egui::Response) {
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let Some(id) = self.spline_target().or_else(|| {
+            if !response.clicked_by(egui::PointerButton::Primary) {
+                return None;
+            }
+            let id = self.graph.add_node(NodeKind::SplineNetwork, [40.0, 40.0]);
+            self.graph.set_display(Some(id));
+            *self.selected = Some(id);
+            Some(id)
+        }) else {
+            return;
+        };
+        let Some((mut points, mut curves)) = self.read_spline_network(id) else {
+            return;
+        };
+
+        // Finish (Enter) or cancel (Esc) the curve in progress.
+        if self
+            .spline_pen
+            .as_ref()
+            .is_some_and(|(pen_id, _)| *pen_id == id)
+            && let Some(key) = ui.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    Some(egui::Key::Escape)
+                } else if input.key_pressed(egui::Key::Enter) {
+                    Some(egui::Key::Enter)
+                } else {
+                    None
+                }
+            })
+        {
+            if key == egui::Key::Enter {
+                let count = self
+                    .spline_pen
+                    .as_ref()
+                    .map(|(_, controls)| controls.len())
+                    .unwrap_or(0);
+                *self.spline_pen = None;
+                self.set_feedback(format!("Curve finished · {count} control points"));
+            } else {
+                // Cancel: drop the curve in progress; its placed points stay.
+                curves.pop();
+                *self.spline_pen = None;
+                self.write_spline_network(
+                    id,
+                    &points,
+                    &curves,
+                    format!("Curve cancelled · {} curves", curves.len()),
+                );
+            }
+            return;
+        }
+
+        if !response.clicked_by(egui::PointerButton::Primary) {
+            return;
+        }
+        let Some(pos) = pointer else {
+            return;
+        };
+        // Snap to a placed point, or place a new point on the ground plane.
+        let index = match nearest_screen_point(&self.viewport, rect, &points, pos) {
+            Some(index) => index,
+            None => {
+                let Some(world) = self.viewport.plane_position(rect, pos, 0.0) else {
+                    return;
+                };
+                points.push(world);
+                points.len() - 1
+            }
+        };
+        let index = index as u32;
+
+        // The pen state tracks the control points of the curve in progress;
+        // that curve is always the last entry of `curves`.
+        let active = self
+            .spline_pen
+            .as_ref()
+            .filter(|(pen_id, _)| *pen_id == id)
+            .map(|(_, controls)| controls.clone());
+        let message;
+        match active {
+            None => {
+                curves.push(vec![index]);
+                *self.spline_pen = Some((id, vec![index]));
+                message = format!(
+                    "Pen · click placed points to draw · {} points",
+                    points.len()
+                );
+            }
+            Some(mut controls) => {
+                if controls.len() >= 2 && controls[0] == index {
+                    // Back on the first point: close the loop.
+                    let first = controls[0];
+                    controls.push(first);
+                    if let Some(curve) = curves.last_mut() {
+                        *curve = controls.clone();
+                    }
+                    *self.spline_pen = None;
+                    message = format!("Closed curve · {} control points", controls.len() - 1);
+                } else if controls.last() == Some(&index) {
+                    return;
+                } else {
+                    controls.push(index);
+                    if let Some(curve) = curves.last_mut() {
+                        *curve = controls.clone();
+                    }
+                    *self.spline_pen = Some((id, controls));
+                    message = format!(
+                        "Pen · {} points on this curve · click the first point or press Enter to finish",
+                        curves.last().map_or(0, Vec::len)
+                    );
+                }
+            }
+        }
+        self.write_spline_network(id, &points, &curves, message);
+    }
+
+    /// Cage overlay and interactive refinement for the display Subdivision
+    /// node. "Smooth + Cage" draws the input cage edges over the smooth
+    /// surface; `[` and `]` change the subdivision level live while the
+    /// pointer is over the Scene View.
+    fn subdivision_cage(&mut self, ui: &mut egui::Ui, rect: egui::Rect, hovered: bool) {
+        let Some(id) = self.graph.display else {
+            return;
+        };
+        let Some(node) = self.graph.node(id) else {
+            return;
+        };
+        if node.kind != NodeKind::Subdivision {
+            return;
+        }
+        let display_mode = node.params.ev(7);
+        let current = node.params.iv(1).clamp(1, 6);
+        let upstream = self.graph.input(id, 0);
+
+        if hovered && display_mode != 1 {
+            let delta = ui.input(|input| {
+                i32::from(input.key_pressed(egui::Key::CloseBracket))
+                    - i32::from(input.key_pressed(egui::Key::OpenBracket))
+            });
+            if delta != 0 {
+                let next = (current + delta).clamp(1, 6);
+                if next != current {
+                    if let Some(node) = self.graph.node_mut(id) {
+                        node.params.0[1] = Value::Int(next);
+                    }
+                    self.graph.touch(id);
+                    self.set_feedback(format!("Subdivision iterations: {next}"));
+                    self.mutated = true;
+                }
+            }
+        }
+        if display_mode != 2 {
+            return;
+        }
+        let Some(upstream) = upstream else {
+            return;
+        };
+        let Some(cage) = self.graph.evaluate_node(upstream) else {
+            return;
+        };
+        let painter = ui.painter_at(rect);
+        let stroke = Stroke::new(1.25, theme::accent());
+        for (a, b) in cage.logical_edges() {
+            let (Some(&from), Some(&to)) = (
+                cage.positions.get(a as usize),
+                cage.positions.get(b as usize),
+            ) else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (
+                self.viewport.screen_position(rect, from),
+                self.viewport.screen_position(rect, to),
+            ) else {
+                continue;
+            };
+            painter.line_segment([from, to], stroke);
+        }
+    }
+
     fn scene_left_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
@@ -3145,6 +3531,7 @@ impl PaneViewer<'_> {
                     ViewportTool::Line,
                     ViewportTool::Curve,
                     ViewportTool::PolyDraw,
+                    ViewportTool::SplinePen,
                     ViewportTool::Null,
                 ] {
                     if icons::icon_button_sized(
@@ -14225,10 +14612,135 @@ fn color32(color: [f32; 3]) -> Color32 {
     theme::srgb(color)
 }
 
+/// Index of the point nearest to `pos` within 14 screen pixels.
+fn nearest_screen_point(
+    viewport: &crate::viewport::Viewport,
+    rect: egui::Rect,
+    points: &[glam::Vec3],
+    pos: egui::Pos2,
+) -> Option<usize> {
+    points
+        .iter()
+        .enumerate()
+        .filter_map(|(index, point)| {
+            let screen = viewport.screen_position(rect, *point)?;
+            Some((index, screen.distance(pos)))
+        })
+        .filter(|(_, distance)| *distance <= 14.0)
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(index, _)| index)
+}
+
+/// Cap for the live preview texture width in physical pixels. Larger panes
+/// keep their aspect ratio and are ordered down to this width.
+pub(crate) const PREVIEW_MAX_WIDTH: u32 = 2048;
+/// How long the view must hold still before the preview is redrawn at the
+/// full physical pixel size instead of the half-size draft.
+pub(crate) const PREVIEW_SETTLE_SECONDS: f64 = 0.18;
+const PREVIEW_DRAFT_MIN: u32 = 240;
+const PREVIEW_DRAFT_MAX: u32 = 512;
+
+/// Texture the Scene View live preview keeps between frames.
+#[derive(Default)]
+pub(crate) struct PreviewCache {
+    /// Hash of the scene state: geometry, camera, lights, material and bake.
+    pub key: u64,
+    /// Input time when `key` last changed.
+    pub changed_at: f64,
+    /// `(key, width, height)` of the image currently in `texture`.
+    pub rendered: Option<(u64, u32, u32)>,
+    pub texture: Option<egui::TextureHandle>,
+}
+
+/// Pixel size of the Scene View live CPU preview for a pane that is
+/// `width_pt` x `height_pt` egui points at `pixels_per_point` physical pixels
+/// per point. The preview fills the whole pane, so it renders at the pane's
+/// physical pixel size. Width is capped at `cap`; height keeps the pane's
+/// aspect ratio.
+pub(crate) fn preview_render_size(
+    width_pt: f32,
+    height_pt: f32,
+    pixels_per_point: f32,
+    cap: u32,
+) -> [u32; 2] {
+    let width_pt = if width_pt.is_finite() {
+        width_pt.max(1.0)
+    } else {
+        1.0
+    };
+    let height_pt = if height_pt.is_finite() {
+        height_pt.max(1.0)
+    } else {
+        1.0
+    };
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    let width = ((width_pt * scale).round() as u32).clamp(1, cap.max(1));
+    let height = (((height_pt / width_pt) * width as f32).round() as u32).max(1);
+    [width, height]
+}
+
+/// Draft size while the camera or scene is moving: half the full width,
+/// clamped so feedback stays quick on large panes and still beats a fixed
+/// tiny target on small ones.
+pub(crate) fn preview_draft_size(full: [u32; 2]) -> [u32; 2] {
+    let full = [full[0].max(1), full[1].max(1)];
+    let target = (full[0] / 2).max(PREVIEW_DRAFT_MIN).min(PREVIEW_DRAFT_MAX);
+    let width = target.min(full[0]).max(1);
+    let height = ((full[1] as f32) * (width as f32 / full[0] as f32))
+        .round()
+        .max(1.0) as u32;
+    [width, height]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graph::Graph;
+
+    #[test]
+    fn preview_render_size_matches_the_pane_physical_pixels() {
+        // A 960 x 400 point pane at 100 %, 125 % and 150 % display scaling.
+        assert_eq!(preview_render_size(960.0, 400.0, 1.0, 2048), [960, 400]);
+        assert_eq!(preview_render_size(960.0, 400.0, 1.25, 2048), [1200, 500]);
+        assert_eq!(preview_render_size(960.0, 400.0, 1.5, 2048), [1440, 600]);
+        assert_eq!(preview_render_size(640.0, 300.0, 2.0, 2048), [1280, 600]);
+        // The old fixed 240 px wide preview fails all three scaled checks.
+        for scale in [1.0f32, 1.25, 1.5] {
+            let [width, height] = preview_render_size(960.0, 400.0, scale, 2048);
+            assert!(width >= 950, "a 960 pt pane must not render at 240 px");
+            let ratio = width as f32 / height as f32;
+            assert!((ratio - 2.4).abs() < 0.02, "aspect {ratio}");
+        }
+    }
+
+    #[test]
+    fn preview_render_size_caps_huge_panes_and_survives_bad_input() {
+        // 4K wide pane: width is capped, height keeps the aspect ratio.
+        assert_eq!(preview_render_size(3000.0, 1000.0, 1.5, 2048), [2048, 683]);
+        assert_eq!(preview_render_size(0.0, 0.0, 1.0, 2048), [1, 1]);
+        assert_eq!(preview_render_size(-50.0, 20.0, 0.0, 0), [1, 20]);
+        assert_eq!(preview_render_size(20.0, 0.0, 1.0, 2048), [20, 1]);
+        let [width, height] = preview_render_size(f32::NAN, 200.0, f32::INFINITY, 2048);
+        assert!(width >= 1 && height >= 1);
+    }
+
+    #[test]
+    fn preview_draft_stays_between_240_and_512_pixels_while_moving() {
+        assert_eq!(preview_draft_size([1000, 350]), [500, 175]);
+        assert_eq!(preview_draft_size([960, 400]), [480, 200]);
+        assert_eq!(preview_draft_size([1600, 500]), [512, 160]);
+        assert_eq!(preview_draft_size([300, 100]), [240, 80]);
+        // The settled preview is always sharper than the draft.
+        for full in [[300u32, 100], [960, 400], [1440, 600], [2048, 700]] {
+            let draft = preview_draft_size(full);
+            assert!(draft[0] <= full[0], "{draft:?} vs {full:?}");
+            assert!(draft[0] >= 240);
+        }
+    }
 
     fn resolve_scene(
         cache: &mut SceneGeometryCache,

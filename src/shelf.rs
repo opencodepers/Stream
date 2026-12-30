@@ -593,7 +593,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 283] = [
+const NEW: [ShelfTool; 288] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -985,6 +985,11 @@ const NEW: [ShelfTool; 283] = [
     tool("Cam", Icon::Camera, NodeKind::ObjCam),
     tool("Light Object", Icon::PointLight, NodeKind::ObjLight),
     tool("Render ROP", Icon::Frame, NodeKind::RenderRop),
+    tool("Spline Primitives", Icon::Curve, NodeKind::SplinePrimitive),
+    tool("Spline Network", Icon::Path, NodeKind::SplineNetwork),
+    tool("Spline Patches", Icon::Grid, NodeKind::SplinePatches),
+    tool("Curve Edit", Icon::Curve, NodeKind::CurveEdit),
+    tool("Subdivision", Icon::Shaded, NodeKind::Subdivision),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1052,6 +1057,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::AttributeAdjust => Icon::Tree,
         NodeKind::GroupCreate => Icon::Group,
         NodeKind::Resample => Icon::Grid,
+        NodeKind::SplinePrimitive => Icon::Curve,
+        NodeKind::SplineNetwork => Icon::Path,
+        NodeKind::SplinePatches => Icon::Grid,
+        NodeKind::CurveEdit => Icon::Curve,
+        NodeKind::Subdivision => Icon::Shaded,
         NodeKind::Carve => Icon::Curve,
         NodeKind::Reverse => Icon::Line,
         NodeKind::Delete => Icon::Close,

@@ -418,6 +418,20 @@ pub enum NodeKind {
     ObjCam,
     /// An object node that is a light.
     ObjLight,
+    /// A spline-network version of a polygon primitive (closed or open
+    /// spline curves through placed control points).
+    SplinePrimitive,
+    /// A spline network: placed control points and pen curves through them.
+    SplineNetwork,
+    /// Fills the 3, 4 and 5-sided loops of a spline network with patches and
+    /// freezes them to logical polygons.
+    SplinePatches,
+    /// One curve toolset: draw, edit, append, extend, close, join, reverse,
+    /// resample, smooth, refine, carve, trim, project and convert to polygons.
+    CurveEdit,
+    /// Catmull-Clark and Loop subdivision with creases, limit surface, cage
+    /// display and interactive refinement.
+    Subdivision,
     /// An operator created from an installed Houdini add-on. Its definition
     /// snapshot lives on the node (`Node.addon`), not in the static table.
     Addon,
@@ -450,7 +464,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 283] = [
+    pub const PRIMARY: [NodeKind; 288] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -734,6 +748,11 @@ impl NodeKind {
         NodeKind::ObjNull,
         NodeKind::ObjCam,
         NodeKind::ObjLight,
+        NodeKind::SplinePrimitive,
+        NodeKind::SplineNetwork,
+        NodeKind::SplinePatches,
+        NodeKind::CurveEdit,
+        NodeKind::Subdivision,
     ];
 
     /// Every node kind: the 250 primary kinds and the breadth batch.
@@ -1006,6 +1025,11 @@ impl NodeKind {
             NodeKind::Topology => "Topology",
             NodeKind::Repair => "Repair",
             NodeKind::CatmullClark => "Catmull-Clark",
+            NodeKind::SplinePrimitive => "Spline Primitives",
+            NodeKind::SplineNetwork => "Spline Network",
+            NodeKind::SplinePatches => "Spline Patches",
+            NodeKind::CurveEdit => "Curve Edit",
+            NodeKind::Subdivision => "Subdivision",
             NodeKind::UvPack => "UV Pack",
             NodeKind::Heightfield => "Heightfield",
             NodeKind::Erode => "Erode",
@@ -3719,6 +3743,80 @@ fn eval_catmull_clark(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         return Geometry::new();
     };
     crate::sop_labs::catmull_clark(geometry, p.iv(0).max(1) as u32, p.string(1))
+}
+
+fn eval_spline_primitive(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    const SHAPES: [&str; 7] = [
+        "Square", "Circle", "Triangle", "Pentagon", "Grid", "Star", "Line",
+    ];
+    let shape = SHAPES.get(p.ev(0)).copied().unwrap_or("Square");
+    crate::sop_spline::primitive(shape, p.f(1))
+}
+
+fn eval_spline_network(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let points = crate::sop_spline::parse_points(p.string(0));
+    let curves = crate::sop_spline::parse_curves(p.string(1));
+    crate::sop_spline::network(&points, &curves)
+}
+
+fn eval_spline_patches(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    let divisions = p.iv(0).clamp(2, 16) as usize;
+    if p.bv(1) {
+        crate::sop_spline::freeze(geometry, divisions)
+    } else {
+        crate::sop_spline::preview(geometry, divisions)
+    }
+}
+
+fn eval_curve_edit(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let empty = Geometry::new();
+    let geometry = primary(inputs).unwrap_or(&empty);
+    let request = crate::sop_curve_tools::Request {
+        operation: p.ev(0),
+        curve: p.iv(1),
+        points: p.string(2),
+        closed: p.bv(3),
+        segments: p.iv(4),
+        first: p.f(5),
+        last: p.f(6),
+        iterations: p.iv(7),
+        strength: p.f(8),
+        tolerance: p.f(9),
+        length: p.f(10),
+        axis: p.ev(11),
+        plane: p.f(12),
+    };
+    crate::sop_curve_tools::apply(geometry, &request)
+}
+
+fn eval_subdivision(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    if p.ev(7) == 1 {
+        return crate::sop_subdiv::cage(geometry);
+    }
+    let options = crate::sop_subdiv::Options {
+        scheme: if p.ev(0) == 1 {
+            crate::sop_subdiv::Scheme::Loop
+        } else {
+            crate::sop_subdiv::Scheme::CatmullClark
+        },
+        iterations: p.iv(1).clamp(1, 6) as u32,
+        edge_crease_group: p.string(3).to_string(),
+        edge_crease_weight: p.f(4),
+        vertex_crease_group: p.string(5).to_string(),
+        vertex_crease_weight: p.f(6),
+        output: if p.ev(2) == 1 {
+            crate::sop_subdiv::Output::Limit
+        } else {
+            crate::sop_subdiv::Output::Subdivided
+        },
+    };
+    crate::sop_subdiv::subdivide(geometry, &options)
 }
 
 fn eval_uv_pack(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -6945,6 +7043,79 @@ for point in geo.points():
             eval: eval_catmull_clark,
         },
         NodeDef {
+            kind: NodeKind::SplinePrimitive,
+            label: "Spline Primitives",
+            category: Category::Generator,
+            params: vec![
+                choice(
+                    "Shape",
+                    0,
+                    &[
+                        "Square", "Circle", "Triangle", "Pentagon", "Grid", "Star", "Line",
+                    ],
+                ),
+                float("Size", 1.5, 0.01, 100.0),
+            ],
+            eval: eval_spline_primitive,
+        },
+        NodeDef {
+            kind: NodeKind::SplineNetwork,
+            label: "Spline Network",
+            category: Category::Generator,
+            params: vec![
+                text(
+                    "Points",
+                    "0.0, 0.0, 0.0; 1.6, 0.0, 0.3; 3.2, 0.0, 0.0; 3.4, 0.0, 1.6; 3.2, 0.0, 3.2; 1.6, 0.0, 2.8; 0.0, 0.0, 3.2; 0.1, 0.0, 1.5",
+                ),
+                text("Curves", "0, 1, 2; 2, 3, 4; 4, 5, 6; 6, 7, 0"),
+            ],
+            eval: eval_spline_network,
+        },
+        NodeDef {
+            kind: NodeKind::SplinePatches,
+            label: "Spline Patches",
+            category: Category::Modifier,
+            params: vec![int("Divisions", 4, 2, 16), boolean("Freeze", false)],
+            eval: eval_spline_patches,
+        },
+        NodeDef {
+            kind: NodeKind::CurveEdit,
+            label: "Curve Edit",
+            category: Category::Modifier,
+            params: vec![
+                choice("Operation", 1, &crate::sop_curve_tools::OPERATIONS),
+                int("Curve", -1, -1, 999),
+                text("Points", ""),
+                boolean("Closed", false),
+                int("Segments", 8, 1, 256),
+                float("First", 0.0, 0.0, 1.0),
+                float("Last", 1.0, 0.0, 1.0),
+                int("Iterations", 2, 1, 64),
+                float("Strength", 0.5, 0.0, 1.0),
+                float("Tolerance", 0.1, 0.0, 10.0),
+                float("Length", 1.0, -100.0, 100.0),
+                choice("Axis", 1, &AXES),
+                float("Plane", 0.0, -1000.0, 1000.0),
+            ],
+            eval: eval_curve_edit,
+        },
+        NodeDef {
+            kind: NodeKind::Subdivision,
+            label: "Subdivision",
+            category: Category::Modifier,
+            params: vec![
+                choice("Scheme", 0, &["Catmull-Clark", "Loop"]),
+                int("Iterations", 2, 1, 6),
+                choice("Output", 0, &["Subdivided", "Limit"]),
+                text("Edge Creases", ""),
+                float("Crease Weight", 1.0, 0.0, 1.0),
+                text("Vertex Creases", ""),
+                float("Vertex Weight", 1.0, 0.0, 1.0),
+                choice("Display", 0, &["Smooth", "Cage", "Smooth + Cage"]),
+            ],
+            eval: eval_subdivision,
+        },
+        NodeDef {
             kind: NodeKind::UvPack,
             label: "UV Pack",
             category: Category::Modifier,
@@ -7922,9 +8093,23 @@ fn params_ui_inner(
                         return false;
                     }
                     let mut selected = (*value).min(options.len() - 1);
-                    let segments: Vec<Segment> =
-                        options.iter().map(|label| Segment::new(label)).collect();
-                    let changed = ui.add(Segmented::new(&mut selected, &segments)).changed();
+                    // Short option lists stay a segmented bar. Long lists such
+                    // as the Curve Edit Operation menu use the searchable
+                    // dropdown, because a segmented bar clips them in the
+                    // narrow Parameters pane.
+                    let changed = if options.len() > 6 {
+                        ui::select(
+                            ui,
+                            &format!("node-enum-{index}"),
+                            &mut selected,
+                            options,
+                            (ui.available_width() - 4.0).clamp(100.0, 180.0),
+                        )
+                    } else {
+                        let segments: Vec<Segment> =
+                            options.iter().map(|label| Segment::new(label)).collect();
+                        ui.add(Segmented::new(&mut selected, &segments)).changed()
+                    };
                     if changed {
                         *value = selected;
                     }
@@ -9073,17 +9258,136 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_583_kinds_and_579_geometry_sops() {
+    fn spline_curve_edit_and_subdivision_nodes_work_end_to_end() {
+        // Spline Primitives (Grid, four 4 sided patches) -> Spline Patches.
+        let mut grid_values = defaults(NodeKind::SplinePrimitive);
+        grid_values.0[0] = Value::Enum(4);
+        grid_values.0[1] = Value::Float(2.0);
+        let grid = evaluate(NodeKind::SplinePrimitive, &[None], &grid_values);
+        assert_eq!(crate::sop_spline::find_patches(&grid).len(), 4);
+        let mut patch_values = defaults(NodeKind::SplinePatches);
+        patch_values.0[0] = Value::Int(4);
+        let preview = evaluate(NodeKind::SplinePatches, &[Some(&grid)], &patch_values);
+        assert!(preview.active_topology().is_some());
+        assert_eq!(preview.logical_polygons().len(), 64);
+        assert!(
+            preview
+                .topology
+                .as_ref()
+                .unwrap()
+                .prims
+                .iter()
+                .any(|prim| prim.kind == "spline"),
+            "the live preview keeps the editable splines"
+        );
+        patch_values.0[1] = Value::Bool(true);
+        let frozen = evaluate(NodeKind::SplinePatches, &[Some(&grid)], &patch_values);
+        assert!(frozen.active_topology().is_some());
+        let faces = frozen.logical_polygons();
+        assert_eq!(faces.len(), 64);
+        assert!(
+            faces.iter().all(|face| face.len() == 4),
+            "frozen patches are logical quads"
+        );
+        let prims = &frozen.topology.as_ref().unwrap().prims;
+        assert!(prims.iter().all(|prim| prim.kind != "spline"));
+        assert!(
+            prims.iter().any(|prim| prim.kind == "polyline"),
+            "splines become edges"
+        );
+        assert_eq!(frozen.prim_storage_count(), frozen.tri_count() + 12);
+
+        // Curve Edit Resample and Convert to Polygons on a square spline loop.
+        let square = evaluate(
+            NodeKind::SplinePrimitive,
+            &[None],
+            &defaults(NodeKind::SplinePrimitive),
+        );
+        let mut curve_values = defaults(NodeKind::CurveEdit);
+        curve_values.0[0] = Value::Enum(7);
+        curve_values.0[4] = Value::Int(12);
+        let resampled = evaluate(NodeKind::CurveEdit, &[Some(&square)], &curve_values);
+        let curves = crate::sop_spline::curve_controls(&resampled);
+        assert_eq!(curves.len(), 1);
+        assert_eq!(curves[0].0.len(), 12);
+        assert!(curves[0].1);
+        curve_values.0[0] = Value::Enum(13);
+        curve_values.0[4] = Value::Int(8);
+        let converted = evaluate(NodeKind::CurveEdit, &[Some(&square)], &curve_values);
+        let faces = converted.logical_polygons();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(
+            faces[0].len(),
+            32,
+            "a closed 4 point spline sampled 8 times per span"
+        );
+        assert!(converted.active_topology().is_some());
+
+        // Subdivision: display modes, limit, Loop and creases.
+        let cube = geometry::box_mesh(Vec3::splat(2.0), 1);
+        let mut sub_values = defaults(NodeKind::Subdivision);
+        sub_values.0[1] = Value::Int(1);
+        let smooth = evaluate(NodeKind::Subdivision, &[Some(&cube)], &sub_values);
+        assert!(smooth.active_topology().is_some());
+        assert_eq!(smooth.logical_polygons().len(), 24);
+        assert!(smooth.logical_polygons().iter().all(|face| face.len() == 4));
+        let mut cage_values = defaults(NodeKind::Subdivision);
+        cage_values.0[7] = Value::Enum(1);
+        let cage = evaluate(NodeKind::Subdivision, &[Some(&cube)], &cage_values);
+        assert_eq!(cage.logical_polygons().len(), 6);
+        assert_eq!(cage.point_count(), 8);
+        sub_values.0[7] = Value::Enum(2);
+        let both = evaluate(NodeKind::Subdivision, &[Some(&cube)], &sub_values);
+        assert_eq!(both.logical_polygons().len(), 24);
+        let mut loop_values = defaults(NodeKind::Subdivision);
+        loop_values.0[0] = Value::Enum(1);
+        loop_values.0[1] = Value::Int(1);
+        let looped = evaluate(NodeKind::Subdivision, &[Some(&cube)], &loop_values);
+        assert_eq!(looped.logical_polygons().len(), 48);
+        assert!(looped.logical_polygons().iter().all(|face| face.len() == 3));
+        // Vertex creases from a point group pin cage corners on the limit surface.
+        let mut crease_values = defaults(NodeKind::Subdivision);
+        crease_values.0[1] = Value::Int(3);
+        crease_values.0[2] = Value::Enum(1);
+        crease_values.0[5] = Value::Text("corners".to_string());
+        let mut corners = cube.clone();
+        corners
+            .groups
+            .points
+            .insert("corners".to_string(), (0..24).collect());
+        let limit = evaluate(NodeKind::Subdivision, &[Some(&corners)], &crease_values);
+        assert!(limit.positions.iter().all(|p| p.is_finite()));
+        // 6 welded cage quads, 4 children per quad per level, 3 levels.
+        assert_eq!(limit.logical_polygons().len(), 6 * 4 * 4 * 4);
+        for corner in [
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(-1.0, 1.0, 1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ] {
+            assert!(
+                limit.positions.iter().any(|p| p.distance(corner) < 1e-4),
+                "pinned corner {corner:?} stays on the limit surface"
+            );
+        }
+    }
+
+    #[test]
+    fn the_library_has_588_kinds_and_584_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 583);
-        assert_eq!(NodeKind::PRIMARY.len(), 283);
+        assert_eq!(all.len(), 588);
+        assert_eq!(NodeKind::PRIMARY.len(), 288);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            579
+            584
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 583, "node labels must be unique");
+        assert_eq!(labels.len(), 588, "node labels must be unique");
     }
 
     #[test]

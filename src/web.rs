@@ -2,6 +2,7 @@
 //! with the browser file picker and save files as browser downloads.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -10,6 +11,55 @@ thread_local! {
     static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
     static PICKED: RefCell<Vec<(PickedFile, String, String)>> = const { RefCell::new(Vec::new()) };
     static REPAINT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+    static SHARP_LOOP: RefCell<Option<Rc<RefCell<Option<Closure<dyn FnMut()>>>>>> =
+        const { RefCell::new(None) };
+}
+
+/// Keep the canvas backing store at the physical pixel size of its CSS box.
+///
+/// eframe sizes the canvas from the ResizeObserver device pixel content box.
+/// When that reports CSS pixels (some browsers and zoom levels do), the canvas
+/// stays at CSS resolution while the browser stretches it over the physical
+/// pixels of the window: the UI and the 3D viewport look pixelated at 125 %,
+/// 150 % and other non-100 % zoom levels. On a correctly sized canvas this is
+/// two integer compares per frame; when the size is wrong it fixes the
+/// backing store and asks egui to repaint so the surface is reconfigured at
+/// the new size.
+fn keep_canvas_sharp(canvas: web_sys::HtmlCanvasElement, ctx: egui::Context) {
+    SHARP_LOOP.with(|slot| {
+        if slot.borrow().is_some() {
+            return;
+        }
+        let holder: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+        let next = Rc::clone(&holder);
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            let dpr = web_sys::window()
+                .map(|window| window.device_pixel_ratio())
+                .unwrap_or(1.0);
+            let dpr = if dpr > 0.0 && dpr.is_finite() {
+                dpr
+            } else {
+                1.0
+            };
+            let rect = canvas.get_bounding_client_rect();
+            let width = ((rect.width() * dpr).round() as u32).max(1);
+            let height = ((rect.height() * dpr).round() as u32).max(1);
+            if canvas.width() != width || canvas.height() != height {
+                canvas.set_width(width);
+                canvas.set_height(height);
+                ctx.request_repaint();
+            }
+            let repeat = next.borrow();
+            if let (Some(closure), Some(window)) = (repeat.as_ref(), web_sys::window()) {
+                let _ = window.request_animation_frame(closure.as_ref().unchecked_ref());
+            }
+        });
+        *holder.borrow_mut() = Some(closure);
+        if let (Some(closure), Some(window)) = (holder.borrow().as_ref(), web_sys::window()) {
+            let _ = window.request_animation_frame(closure.as_ref().unchecked_ref());
+        }
+        *slot.borrow_mut() = Some(holder);
+    });
 }
 
 #[wasm_bindgen(start)]
@@ -23,6 +73,7 @@ pub fn start() -> Result<(), JsValue> {
 
     let runner = eframe::WebRunner::new();
     RUNNER.with(|slot| *slot.borrow_mut() = Some(runner.clone()));
+    let watched_canvas = canvas.clone();
 
     wasm_bindgen_futures::spawn_local(async move {
         let mut options = eframe::WebOptions::default();
@@ -76,6 +127,28 @@ pub fn start() -> Result<(), JsValue> {
                             "data-flow"
                         } else {
                             "help-recipes"
+                        };
+                        app = crate::app::App::docs(scene).unwrap_or(app);
+                    } else if search.contains("pane=spline-draw")
+                        || search.contains("pane=spline-preview")
+                        || search.contains("pane=spline-frozen")
+                        || search.contains("pane=curve-tools")
+                        || search.contains("pane=subdivision-cage")
+                        || search.contains("pane=subdivision-smooth")
+                    {
+                        // The batch 12 docs scenes open straight from the URL.
+                        let scene = if search.contains("pane=spline-draw") {
+                            "spline-draw"
+                        } else if search.contains("pane=spline-preview") {
+                            "spline-preview"
+                        } else if search.contains("pane=spline-frozen") {
+                            "spline-frozen"
+                        } else if search.contains("pane=curve-tools") {
+                            "curve-tools"
+                        } else if search.contains("pane=subdivision-cage") {
+                            "subdivision-cage"
+                        } else {
+                            "subdivision-smooth"
                         };
                         app = crate::app::App::docs(scene).unwrap_or(app);
                     } else if search.contains("pane=poly-tools") {
@@ -162,8 +235,13 @@ pub fn start() -> Result<(), JsValue> {
                 }),
             )
             .await;
-        if let Err(error) = result {
-            web_sys::console::error_1(&error);
+        match result {
+            Ok(()) => REPAINT.with(|slot| {
+                if let Some(ctx) = slot.borrow().clone() {
+                    keep_canvas_sharp(watched_canvas, ctx);
+                }
+            }),
+            Err(error) => web_sys::console::error_1(&error),
         }
     });
     Ok(())

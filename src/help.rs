@@ -332,6 +332,26 @@ fn extra_mode_help(family: Family, mode: u8) -> &'static str {
 
 const OP_HELP: &[(&str, &str)] = &[
     (
+        "Spline Primitives",
+        "Makes spline-network versions of the polygon primitives: closed spline loops (Square, Circle, Triangle, Pentagon, Star), a Grid of four 4 sided patches, or an open Line, ready to edit and patch.",
+    ),
+    (
+        "Spline Network",
+        "Holds lone control points and the pen curves drawn through them. Use the Pen tool in the Scene View to draw curves and the Curve tool to drag points, then feed the network into Spline Patches.",
+    ),
+    (
+        "Spline Patches",
+        "Fills every closed loop of 3, 4 or 5 curves with a smooth patch that follows the curves live while the network is edited. Freeze turns the patches into logical polygon surfaces and bakes the splines to edges.",
+    ),
+    (
+        "Curve Edit",
+        "One curve toolset: draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, project and convert to polygons. Closed curves stay closed where the operation makes sense, and point groups and attributes follow the curve.",
+    ),
+    (
+        "Subdivision",
+        "Subdivides polygon meshes with Catmull-Clark quads or Loop triangles, with edge and vertex creases, limit surface output, cage display and interactive refinement. Logical polygons, point and prim attributes are kept.",
+    ),
+    (
         "File",
         "Loads geometry from a file path on disk, or returns an empty stream when no path is set. OBJ, STL, GLB, glTF, FBX, .bgeo and .bgeo.sc inputs are read through the shared importer.",
     ),
@@ -1480,6 +1500,141 @@ const OP_HELP: &[(&str, &str)] = &[
 ];
 
 const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
+    (
+        "Spline Primitives",
+        "Shape",
+        "Which spline-network primitive to build: Square, Circle, Triangle, Pentagon, Grid (four 4 sided patches), Star or Line.",
+    ),
+    (
+        "Spline Primitives",
+        "Size",
+        "Radius or half extent of the primitive, in world units.",
+    ),
+    (
+        "Spline Network",
+        "Points",
+        "Control points as x, y, z triples separated by semicolons. Every point is a shared vertex for the curves; points no curve uses stay as lone vertices.",
+    ),
+    (
+        "Spline Network",
+        "Curves",
+        "Curves as lists of control point indices separated by commas, with curves separated by semicolons. Repeat the first index at the end to close a curve.",
+    ),
+    (
+        "Spline Patches",
+        "Divisions",
+        "Cells per side of every patch. Higher values follow the curves with a smoother surface and make more polygons when frozen.",
+    ),
+    (
+        "Spline Patches",
+        "Freeze",
+        "Off keeps the live preview of patches plus editable spline curves. On freezes the patches to logical polygon surfaces and bakes every spline to polyline edges.",
+    ),
+    (
+        "Curve Edit",
+        "Operation",
+        "The curve tool to run: Draw, Edit, Append, Extend, Close, Join, Reverse, Resample, Smooth, Refine, Carve, Trim, Project or Convert to Polygons.",
+    ),
+    (
+        "Curve Edit",
+        "Curve",
+        "Which curve the operation targets, counted from 0. -1 targets every curve; Edit and Append then use the first or last curve.",
+    ),
+    (
+        "Curve Edit",
+        "Points",
+        "Control points for Draw, Edit and Append as x, y, z triples separated by semicolons.",
+    ),
+    (
+        "Curve Edit",
+        "Closed",
+        "Draw closes the new curve into a loop.",
+    ),
+    (
+        "Curve Edit",
+        "Segments",
+        "Resample point count, Refine segments per span, or Convert to Polygons samples per span.",
+    ),
+    (
+        "Curve Edit",
+        "First",
+        "Start of the Carve or Trim range: 0 is the start of the curve and 1 is its end.",
+    ),
+    (
+        "Curve Edit",
+        "Last",
+        "End of the Carve or Trim range: 0 is the start of the curve and 1 is its end.",
+    ),
+    (
+        "Curve Edit",
+        "Iterations",
+        "Number of Smooth passes over the control points.",
+    ),
+    (
+        "Curve Edit",
+        "Strength",
+        "How far each Smooth pass moves a point toward the average of its neighbours, from 0 to 1.",
+    ),
+    (
+        "Curve Edit",
+        "Tolerance",
+        "Join welds curve endpoints that are closer together than this distance.",
+    ),
+    (
+        "Curve Edit",
+        "Length",
+        "Extend distance along the end tangent of open curves in world units; a negative value pulls the end back.",
+    ),
+    (
+        "Curve Edit",
+        "Axis",
+        "Axis of the plane that Project flattens the selected curves onto.",
+    ),
+    (
+        "Curve Edit",
+        "Plane",
+        "Coordinate of the projection plane along the chosen axis.",
+    ),
+    (
+        "Subdivision",
+        "Scheme",
+        "Subdivision scheme: Catmull-Clark makes quads from any polygon; Loop makes triangles and triangulates other faces first.",
+    ),
+    (
+        "Subdivision",
+        "Iterations",
+        "Subdivision levels from 1 to 6. Both Subdivided and Limit output use this count.",
+    ),
+    (
+        "Subdivision",
+        "Output",
+        "Subdivided outputs the subdivided control mesh; Limit moves its points onto the limit surface.",
+    ),
+    (
+        "Subdivision",
+        "Edge Creases",
+        "Edge group of the input whose edges stay sharp, blended by Crease Weight. Open borders are always sharp.",
+    ),
+    (
+        "Subdivision",
+        "Crease Weight",
+        "How sharp the edge crease group is: 0 smooths like ordinary edges and 1 keeps every crease fully sharp.",
+    ),
+    (
+        "Subdivision",
+        "Vertex Creases",
+        "Point group of the input whose vertices stay pinned, blended by Vertex Weight.",
+    ),
+    (
+        "Subdivision",
+        "Vertex Weight",
+        "How strongly vertex creases hold their original point: 0 smooths like any vertex and 1 pins the corner.",
+    ),
+    (
+        "Subdivision",
+        "Display",
+        "Smooth shows the subdivided surface only; Cage shows the control cage only; Smooth + Cage draws the cage edges over the smooth surface in the Scene View.",
+    ),
     (
         "Attribute Expression",
         "Attribute",

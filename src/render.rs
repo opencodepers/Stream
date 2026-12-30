@@ -586,6 +586,51 @@ pub fn write_png(
     )
 }
 
+/// Add thin unlit ribbons for every display curve of the geometry (spline
+/// networks, curve edits, frozen spline edges). The ribbon is lifted a little
+/// toward the camera so it stays readable where it lies on a patch surface.
+fn push_display_curves(out: &mut Vec<Triangle>, geometry: &Geometry, forward: Vec3, right: Vec3) {
+    let chains = geometry.display_curves();
+    if chains.is_empty() {
+        return;
+    }
+    let normal = -forward;
+    let radius = geometry.bounds().radius();
+    let width = (radius * 0.012).clamp(0.006, 0.05);
+    let lift = -forward * (radius * 0.004).clamp(0.002, 0.02);
+    let color = Vec3::new(0.96, 0.62, 0.22);
+    let tri = |a: Vec3, b: Vec3, c: Vec3| Triangle {
+        a,
+        b,
+        c,
+        na: normal,
+        nb: normal,
+        nc: normal,
+        color,
+        uv_a: Vec2::ZERO,
+        uv_b: Vec2::ZERO,
+        uv_c: Vec2::ZERO,
+        has_uv: false,
+        object_id: 0.0,
+        light_link_mask: 0b1111,
+    };
+    for chain in chains {
+        for pair in chain.windows(2) {
+            let dir = pair[1] - pair[0];
+            if dir.length_squared() < 1e-12 {
+                continue;
+            }
+            let side = dir.cross(normal).normalize_or(right) * width;
+            let a0 = pair[0] - side + lift;
+            let a1 = pair[0] + side + lift;
+            let b0 = pair[1] - side + lift;
+            let b1 = pair[1] + side + lift;
+            out.push(tri(a0, b0, b1));
+            out.push(tri(a0, b1, a1));
+        }
+    }
+}
+
 fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
     if !geometry.volumes.is_empty() {
         if let Some(proxy) = geometry.display_proxy() {
@@ -656,14 +701,26 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
     if geometry.indices.is_empty() && !geometry.positions.is_empty() {
         let normal = -forward;
         let mut out = Vec::with_capacity(geometry.point_count() * 2);
+        // Spline networks are point-only geometry whose points are control
+        // vertices, so draw them at a small fixed size relative to the
+        // network instead of the point-cloud pscale (which is 1.0 for them).
+        let curve_handles = geometry
+            .topology
+            .as_ref()
+            .is_some_and(|topology| topology.prims.iter().any(|prim| prim.kind == "spline"));
+        let handle_size = (geometry.bounds().radius() * 0.022).clamp(0.01, 0.08);
         for (index, position) in geometry.positions.iter().enumerate() {
-            let size = geometry
-                .pscale
-                .get(index)
-                .copied()
-                .unwrap_or(0.05)
-                .max(0.01)
-                * 1.5;
+            let size = if curve_handles {
+                handle_size
+            } else {
+                geometry
+                    .pscale
+                    .get(index)
+                    .copied()
+                    .unwrap_or(0.05)
+                    .max(0.01)
+                    * 1.5
+            };
             let color = geometry.colors.get(index).copied().unwrap_or(Vec3::ONE);
             let corners = [
                 *position - right * size - up * size,
@@ -689,6 +746,9 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 });
             }
         }
+        // A spline network has no triangles: draw its curves as well as the
+        // point crosses so curves are visible without polygons.
+        push_display_curves(&mut out, geometry, forward, right);
         return out;
     }
     let uv_column = geometry.attributes.vectors.get("uv");
@@ -713,7 +773,7 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
             .map(|value| value.round() as u32)
             .unwrap_or(0b1111)
     };
-    geometry
+    let mut out: Vec<Triangle> = geometry
         .indices
         .chunks_exact(3)
         .filter_map(|tri| {
@@ -766,7 +826,11 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
                 light_link_mask: mask_at(tri[0]),
             })
         })
-        .collect()
+        .collect();
+    // Curve primitives draw over the polygons, so a spline network on its
+    // patches and frozen spline edges stay visible in stills.
+    push_display_curves(&mut out, geometry, forward, right);
+    out
 }
 
 fn build_bvh(triangles: &[Triangle]) -> Option<Bvh> {

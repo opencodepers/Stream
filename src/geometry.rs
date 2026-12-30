@@ -60,7 +60,7 @@ impl TopologyPrim {
     pub fn is_polyline(&self) -> bool {
         matches!(
             self.kind.as_str(),
-            "polyline" | "line" | "nurbs" | "bezier" | "curve"
+            "polyline" | "line" | "nurbs" | "bezier" | "curve" | "spline"
         )
     }
 
@@ -304,13 +304,8 @@ impl Geometry {
         let mut placeholders = 0usize;
         if let Some(topology) = self.active_topology() {
             for record in &topology.prims {
-                match record.kind.as_str() {
-                    "polyline" | "line" | "point" => placeholders += 1,
-                    _ => {
-                        if record.triangle_count() == 0 {
-                            placeholders += 1;
-                        }
-                    }
+                if record.is_polyline() || record.kind == "point" || record.triangle_count() == 0 {
+                    placeholders += 1;
                 }
             }
         }
@@ -817,6 +812,46 @@ impl Geometry {
             edges.insert([a, b]);
         }
         edges.into_iter().collect()
+    }
+
+    /// Smooth display curves of the geometry: every `spline` primitive of the
+    /// active topology sampled through its control points, and every other
+    /// curve primitive as its point chain. Polygon and point primitives are
+    /// skipped. The viewport and the still renderer draw these even when
+    /// shading is on, so spline networks and frozen spline edges stay visible.
+    pub fn display_curves(&self) -> Vec<Vec<Vec3>> {
+        let Some(topology) = self.active_topology() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for prim in &topology.prims {
+            let chain = |indices: &[u32]| -> Vec<Vec3> {
+                indices
+                    .iter()
+                    .filter_map(|&index| self.positions.get(index as usize).copied())
+                    .collect()
+            };
+            if prim.triangles.is_empty() && prim.kind == "spline" {
+                let controls = chain(&prim.points);
+                if controls.len() < 2 {
+                    continue;
+                }
+                let closed = prim.points.len() > 2 && prim.points.first() == prim.points.last();
+                let sampled = crate::sop_spline::sample_spline(&controls, closed, 8);
+                if sampled.len() >= 2 {
+                    out.push(sampled);
+                }
+            } else if prim.triangles.is_empty()
+                && prim.is_polyline()
+                && !matches!(prim.kind.as_str(), "nurbs" | "bezier")
+            {
+                let points = chain(&prim.points);
+                if points.len() >= 2 {
+                    out.push(points);
+                }
+            }
+        }
+        out
     }
 
     pub fn wireframe_indices(&self) -> Vec<u32> {

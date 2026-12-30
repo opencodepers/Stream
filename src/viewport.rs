@@ -1161,6 +1161,10 @@ pub(crate) struct MeshPrep {
     vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
     wire_indices: Vec<u32>,
+    /// Line list segments of curve primitives (spline networks, frozen spline
+    /// edges, polylines), drawn in shaded and wireframe views. They index the
+    /// vertices appended after the geometry points.
+    curve_indices: Vec<u32>,
     marker_vertices: Vec<MeshVertex>,
     marker_indices: Vec<u32>,
     /// Rebuild count; one rebuild equals one buffer upload.
@@ -1202,6 +1206,27 @@ impl MeshPrep {
             .collect();
         self.indices = shown.indices.clone();
         self.wire_indices = shown.wireframe_indices();
+        // Curve primitives draw as smooth lines even when shading is on, so
+        // spline networks and frozen spline edges stay visible on surfaces.
+        self.curve_indices.clear();
+        for chain in shown.display_curves() {
+            if chain.len() < 2 {
+                continue;
+            }
+            let base = self.vertices.len() as u32;
+            for point in &chain {
+                self.vertices.push(MeshVertex {
+                    position: [point.x, point.y, point.z],
+                    normal: [0.0, 1.0, 0.0],
+                    color: [0.96, 0.62, 0.22],
+                    mask: 15.0,
+                });
+            }
+            for step in 0..chain.len() as u32 - 1 {
+                self.curve_indices.push(base + step);
+                self.curve_indices.push(base + step + 1);
+            }
+        }
         let markers = if shown.indices.is_empty() {
             shown.marker_geometry()
         } else {
@@ -1233,8 +1258,10 @@ struct MeshBuffers {
     vertex: Option<wgpu::Buffer>,
     index: Option<wgpu::Buffer>,
     wire: Option<wgpu::Buffer>,
+    curve: Option<wgpu::Buffer>,
     index_count: u32,
     wire_count: u32,
+    curve_count: u32,
     marker_vertex: Option<wgpu::Buffer>,
     marker_index: Option<wgpu::Buffer>,
     marker_count: u32,
@@ -1687,6 +1714,21 @@ impl ViewportResources {
             Some(buffer)
         };
 
+        let curve_indices = &self.prep.curve_indices;
+        let curve_buffer = if curve_indices.is_empty() {
+            None
+        } else {
+            let bytes: &[u8] = bytemuck::cast_slice(&curve_indices[..]);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh curve indices"),
+                size: bytes.len().max(4) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            Some(buffer)
+        };
+
         let marker_vertex = if self.prep.marker_vertices.is_empty() {
             None
         } else {
@@ -1719,8 +1761,10 @@ impl ViewportResources {
             vertex: vertex_buffer,
             index: index_buffer,
             wire: wire_buffer,
+            curve: curve_buffer,
             index_count: self.prep.indices.len() as u32,
             wire_count: self.prep.wire_indices.len() as u32,
+            curve_count: self.prep.curve_indices.len() as u32,
             marker_vertex,
             marker_index,
             marker_count: self.prep.marker_indices.len() as u32,
@@ -1879,6 +1923,16 @@ impl ViewportResources {
             pass.set_vertex_buffer(0, vertex.slice(..));
             pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.mesh.index_count, 0, 0..1);
+        }
+
+        // Curve primitives (splines, polylines, frozen spline edges) draw in
+        // shaded and wireframe views: without this a spline network on top of
+        // its patches, or a frozen spline edge, would be invisible in shading.
+        if let (Some(vertex), Some(curve)) = (&self.mesh.vertex, &self.mesh.curve) {
+            pass.set_pipeline(&self.wire_pipeline);
+            pass.set_vertex_buffer(0, vertex.slice(..));
+            pass.set_index_buffer(curve.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.mesh.curve_count, 0, 0..1);
         }
 
         if callback.wireframe {

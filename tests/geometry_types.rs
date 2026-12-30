@@ -38,6 +38,8 @@ mod rigid {
 mod geometry;
 #[path = "../src/geometry_types.rs"]
 mod geometry_types;
+#[path = "../src/sop_spline.rs"]
+mod sop_spline;
 
 use geometry::Geometry;
 use geometry_types::{

@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-12; counts refreshed 2026-12-28 for v0.8.0.
+- Audited: 2026-12-12; counts refreshed 2026-12-30 for batch 12.
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 273 primary entries, 300 breadth presets, 573 node kinds total
+# 288 primary entries, 300 breadth presets, 588 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -67,19 +67,19 @@ sed -n '/pub enum Family/,/^}/p' src/sop_presets.rs | grep -c '^    [A-Z]'
 Result at audit time: 256 primary node entries + 300 presets = **556 node
 kinds**. Camera and Light are scene objects, so **552 are geometry SOPs**.
 
-After the UV / attribute batch: 273 primary node entries + 300 presets = **573
-node kinds**; Camera and Light are scene objects, so **569 are geometry SOPs**.
-**300 of those names share eight implementations** (`Family` in
-`src/sop_presets.rs`). There are **9 solver or deformation SOPs** in
-`src/sim.rs` and `src/sop_fx.rs`, plus Wire, Ocean, Hair Guides and the terrain
-pair in `src/sop_labs.rs`, the heightfield node family in
-`src/heightfield.rs`, the fluid and cloth solvers in `src/fluid.rs` and
-`src/cloth.rs`, and the fracture and rigid body solvers in `src/fracture.rs`
-and `src/rigid.rs`; **72 VEX functions**; **16 expression functions**;
-**18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and
-COP network nodes that hold solver objects, particles, tetrahedral bodies, node
-graphs, channel graphs, USD stages and image graphs); **744 test functions**;
-the full `cargo test --locked` run reports 1,641 passed and 3 ignored.
+After batch 12: 288 primary node entries + 300 presets = **588 node kinds**;
+Camera and Light are scene objects, so **584 are geometry SOPs**. **300 of those
+names share eight implementations** (`Family` in `src/sop_presets.rs`). There
+are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
+Wire, Ocean, Hair Guides and the terrain pair in `src/sop_labs.rs`, the
+heightfield node family in `src/heightfield.rs`, the fluid and cloth solvers in
+`src/fluid.rs` and `src/cloth.rs`, and the fracture and rigid body solvers in
+`src/fracture.rs` and `src/rigid.rs`; **72 VEX functions**; **16 expression
+functions**; **18 UI panes**; **1 node context** (SOP, with DOP, POP, FEM, VOP,
+CHOP, LOP and COP network nodes that hold solver objects, particles,
+tetrahedral bodies, node graphs, channel graphs, USD stages and image graphs);
+**756 test functions**; the full `cargo test --locked` run reports 1,922 passed
+and 3 ignored.
 
 ---
 
@@ -105,7 +105,9 @@ triangle meshes.
 | Platonic solids | Platonic Solid SOP | Done | Done | - |
 | Boolean, extrude, sweep, revolve | Core modeling | `src/nodes.rs`, `sop_ops.rs`, `src/geometry.rs` (Boolean keeps polygon rings; quads stay quads where cuts allow) | Done | - |
 | Polygon editing SOPs | Extrude, bevel, bridge, split, cut, cap, repair, draw, fill, frame, expand, path, knit | PolyExtrude (group, distance, inset, divisions, twist, front translate/rotate/scale, side/front groups), PolyBevel (distance, group, segments, profile, angle limit, hard corners), PolyBridge (two groups, divisions, smoothness, twist), PolySplit (point/edge modes), PolyCut (plane axis and position, viewport plane gizmo, persistent `cut` edge group), PolyCap (group, mode, min area, `cap` prim group), PolyDoctor (weld distance, normal check, fix, report attributes) in `src/sop_poly.rs`; PolyDraw (plane, height, points, closed, fill, divisions, group; interactive Poly Draw viewport tool), PolyFill (group, Polygon/Triangle fan, keep original, reverse), PolyFrame (N/tangentu/tangentv names, normal source, edge, orthogonal), PolyExpand2D (group, distance, plane, walls, keep original, output group), PolyPath (start, end, follow edges, divisions, closed, reverse) and PolyKnit (group, close, flip alternate, divisions, keep curves) in `src/sop_polyedit.rs`, logical polygons kept; `nodes::tests::{new_polygon_sops_are_wired_with_full_parameters_and_cook,poly_edit_sops_are_wired_with_full_parameters_and_cook}` and `app::history_tests::poly_plane_gizmo_drag_moves_the_cut_and_is_one_undo_step`; docs scene `poly-edit` | Done | - |
-| Subdivide and Catmull-Clark | Subdivision surfaces with creases | `geometry.rs`, `sop_labs.rs` | Done | - |
+| Subdivide and Catmull-Clark | Subdivision surfaces with creases | `geometry.rs`, `sop_labs.rs`; the **Subdivision** SOP (`src/sop_subdiv.rs`) adds Catmull-Clark and Loop schemes, Iterations 1 to 6, Subdivided and Limit output, vertex and edge crease groups with crease weights, open borders, triangles and n-gons, with logical polygons kept; Scene View Display is Smooth, Cage or Smooth + Cage and `[` / `]` refine the displayed node (`panes.rs::subdivision_cage`); `sop_subdiv::tests` (17), `nodes::tests::spline_curve_edit_and_subdivision_nodes_work_end_to_end`, `app::tests::spline_pen_and_subdivision_keys_work_in_the_scene_view`; scenes `subdivision-cage`, `subdivision-smooth` with shots in `docs/shots/subdivision-*/` | Done | - |
+| Curve toolset | Draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, fillet, project and convert curves | `CurveEdit` SOP (`src/sop_curve_tools.rs`) with 14 operations: Draw, Edit, Append, Extend, Close, Join, Reverse, Resample, Smooth, Refine, Carve, Trim, Project and Convert to Polygons, on an input curve or point list, with Points, Closed, Segments, First, Last, Iterations, Strength, Tolerance, Length, Axis and Plane parameters, open and closed curve handling, and point, primitive and detail attributes and groups kept where the elements survive. The viewport **Curve** tool edits spline networks (place, drag, Shift-click remove) and **Spline Pen** draws pen curves. `sop_curve_tools::tests` (15), `nodes::tests::spline_curve_edit_and_subdivision_nodes_work_end_to_end`; scene `curve-tools` with shots in `docs/shots/curve-tools/`. Fillet is not implemented yet | Partial | M |
+| Spline patch modelling | Place lone vertices, draw pen curves through them as editable control points, fill 3 to 5 sided patches with live previews, freeze patches to polygons and splines to edges, spline-network primitives | **Spline Primitives** (Square, Circle, Triangle, Pentagon, Grid 3 x 3, Star, Line), **Spline Network** (control points with `spline` curve prims) and **Spline Patches** (`src/sop_spline.rs`): the live preview fills every closed 3, 4 or 5-sided loop (Divisions 1 to 12) and follows edits; Freeze turns patches into logical polygon surfaces and splines into polyline edges, and frozen patches are real n-gons in the Geometry Spreadsheet. The viewport **Spline Pen** places lone points and draws pen curves through placed or new points; the **Curve** tool drags, adds and removes controls; each edit is one undo step. Desktop and browser; `sop_spline::tests` (15), `app::tests::{batch_12_docs_scenes_evaluate, spline_pen_and_subdivision_keys_work_in_the_scene_view}`; scenes `spline-draw`, `spline-preview`, `spline-frozen` with shots in `docs/shots/spline-*/`. Fills with more than 5 sides and NURBS patches are not implemented | Done | - |
 | Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
 | Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
 | Terrain heightfield | Noise heightfield and thermal erosion | `sop_labs.rs` | Done | - |
@@ -387,6 +389,7 @@ per-vertex colour and one viewport image texture.
 | Hydra delegate | Render delegate interface | None | Missing | XL |
 | Vulkan viewport | Houdini's Vulkan renderer | wgpu rasterizer (`src/viewport.rs`) | Missing | L |
 | OpenGL viewport option | Houdini GL | None; wgpu chooses a backend | Missing | M |
+| Scene View preview sharpness | Live shaded viewport that stays sharp at 100 %, 125 % and 150 % display scale and at browser zoom | The Scene View live CPU preview overlay renders at the pane's physical pixel size (`panes::preview_render_size`, width capped at 2048, aspect kept) instead of a fixed 240 px wide buffer, with a half-size draft while the camera moves (`panes::preview_draft_size`, 240 to 512 px) and the full size 0.18 s after it settles; the browser build keeps the canvas backing store at CSS size x `devicePixelRatio` (`web.rs::keep_canvas_sharp`); wgpu draws `display_curves()` and the CPU still renderer draws them as ribbons. Tests `panes::tests::{preview_render_size_matches_the_pane_physical_pixels, preview_render_size_caps_huge_panes_and_survives_bad_input, preview_draft_stays_between_240_and_512_pixels_while_moving}`; before and after shots in `docs/shots/viewport-hidpi/` and `docs/shots/uv-bake/` | Done | - |
 | Viewport shadows and AO | Shadows, AO, environment light | wgpu viewport has fixed key/fill only; the CPU preview overlay for VEX materials and VEX lights traces scene-light shadow rays, with no ambient occlusion or environment lighting | Missing | M |
 | Texture formats | EXR, HDR, RAT, PIC | PNG and PPM only | Missing | M |
 
@@ -580,25 +583,25 @@ The order is chosen by daily use and by what unblocks the most later work.
 
 ## Bottom line
 
-| Area | Done | Missing |
-| --- | --- | --- |
-| SOPs | 16 | 14 |
-| DOPs and simulation | 18 | 16 |
-| VEX | 23 | 2 |
-| Python and expressions | 8 | 12 |
-| LOPs and USD | 10 | 11 |
-| COPs | 5 | 7 |
-| CHOPs | 4 | 7 |
-| TOPs and the farm | 6 | 10 |
-| Materials and shaders | 9 | 17 |
-| Render output | 9 | 16 |
-| Animation | 7 | 9 |
-| UI | 25 | 18 |
-| HDA and SDK | 3 | 10 |
-| File formats | 15 | 10 |
-| **Total** | **160** | **156** |
+| Area | Done | Partial | Missing |
+| --- | --- | --- | --- |
+| SOPs | 23 | 4 | 9 |
+| DOPs and simulation | 20 | 0 | 14 |
+| VEX | 24 | 1 | 0 |
+| Python and expressions | 12 | 0 | 9 |
+| LOPs and USD | 10 | 1 | 10 |
+| COPs | 8 | 0 | 5 |
+| CHOPs | 4 | 0 | 7 |
+| TOPs and the farm | 7 | 0 | 9 |
+| Materials and shaders | 10 | 3 | 13 |
+| Render output | 15 | 1 | 11 |
+| Animation | 7 | 0 | 9 |
+| UI | 30 | 0 | 12 |
+| HDA and SDK | 3 | 0 | 10 |
+| File formats | 15 | 1 | 8 |
+| **Total** | **188** | **11** | **126** |
 
-Total rows: **316**. Done: **160**. Missing: **156**.
+Total rows: **325**. Done: **188**. Partial: **11**. Missing: **126**.
 
 The five largest gaps in plain terms:
 

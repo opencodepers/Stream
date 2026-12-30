@@ -356,6 +356,8 @@ pub enum ViewportTool {
     Curve,
     /// Draw polygon points on the construction plane with a PolyDraw node.
     PolyDraw,
+    /// Draw pen curves through placed vertices on a Spline Network node.
+    SplinePen,
     Null,
     Orbit,
     Dolly,
@@ -378,6 +380,7 @@ impl ViewportTool {
             ViewportTool::Line => "Line",
             ViewportTool::Curve => "Curve",
             ViewportTool::PolyDraw => "Poly Draw",
+            ViewportTool::SplinePen => "Spline Pen",
             ViewportTool::Null => "Null",
             ViewportTool::Orbit => "Orbit view",
             ViewportTool::Dolly => "Dolly view",
@@ -400,6 +403,7 @@ impl ViewportTool {
             ViewportTool::Line => Icon::Curve,
             ViewportTool::Curve => Icon::Curve,
             ViewportTool::PolyDraw => Icon::Pencil,
+            ViewportTool::SplinePen => Icon::Pencil,
             ViewportTool::Null => Icon::Null,
             ViewportTool::Orbit => Icon::Compass,
             ViewportTool::Dolly => Icon::Search,
@@ -717,6 +721,8 @@ pub struct App {
     parameters_window: bool,
     // The Path node and control point currently dragged by the Curve tool.
     curve_drag: Option<(NodeId, usize)>,
+    /// The spline network and control points of the pen curve in progress.
+    spline_pen: Option<(NodeId, Vec<u32>)>,
     /// The axis handle under a transform drag, or held down via X/C/V.
     handle_axis: Option<usize>,
     /// True while a viewport Move/Rotate/Scale drag is in progress. All graph
@@ -750,6 +756,8 @@ pub struct App {
     docs_shot: bool,
     /// Draw the live CPU material overlay in documentation shots too.
     pub(crate) force_vex_overlay: bool,
+    /// Cached Scene View live CPU preview (texture, key and settle time).
+    pub(crate) vex_preview: crate::panes::PreviewCache,
     /// Open the Help/About popup for its offscreen shot.
     about_shot: bool,
     /// Warnings from pythonrc, ready and uiready startup scripts.
@@ -849,6 +857,91 @@ fn redo_step(
     *timeline = snapshot.timeline;
     graph.set_frame(timeline.frame);
     true
+}
+
+/// Control points and curve routes of the docs spline network: one 4 sided,
+/// one 3 sided and one 5 sided patch loop with curved sides.
+fn docs_spline_patch_network() -> (String, String) {
+    fn patch_loop(
+        points: &mut Vec<glam::Vec3>,
+        curves: &mut Vec<Vec<u32>>,
+        corners: &[glam::Vec3],
+        mids: &[&[glam::Vec3]],
+    ) {
+        let base = points.len() as u32;
+        let sides = corners.len();
+        points.extend_from_slice(corners);
+        for (side, side_mids) in mids.iter().enumerate() {
+            let mut ring = vec![base + side as u32];
+            for &mid in *side_mids {
+                points.push(mid);
+                ring.push(points.len() as u32 - 1);
+            }
+            ring.push(base + ((side + 1) % sides) as u32);
+            curves.push(ring);
+        }
+    }
+    let v = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
+    // Mid-side control points sit above the corners so every patch becomes a
+    // curved dome that shows the live surface shading.
+    let m = |x: f32, z: f32| glam::Vec3::new(x, 0.38, z);
+    let mut points = Vec::new();
+    let mut curves = Vec::new();
+    // 4 sided patch on the left.
+    patch_loop(
+        &mut points,
+        &mut curves,
+        &[v(-3.4, -0.4), v(-0.6, -0.4), v(-0.6, 2.0), v(-3.4, 2.0)],
+        &[
+            &[m(-2.0, -0.95)],
+            &[m(-0.02, 0.8)],
+            &[m(-2.0, 2.58)],
+            &[m(-3.98, 0.8)],
+        ],
+    );
+    // 3 sided patch on the right back.
+    patch_loop(
+        &mut points,
+        &mut curves,
+        &[v(1.7, -1.9), v(0.5, 0.15), v(2.9, 0.15)],
+        &[&[m(0.62, -1.15)], &[m(1.7, 0.74)], &[m(2.78, -1.15)]],
+    );
+    // 5 sided patch on the right front.
+    patch_loop(
+        &mut points,
+        &mut curves,
+        &[
+            v(1.7, 1.3),
+            v(0.18, 2.41),
+            v(0.76, 4.19),
+            v(2.64, 4.19),
+            v(3.22, 2.41),
+        ],
+        &[
+            &[m(0.65, 1.45)],
+            &[m(0.0, 3.47)],
+            &[m(1.7, 4.73)],
+            &[m(3.4, 3.47)],
+            &[m(2.75, 1.45)],
+        ],
+    );
+    (
+        crate::sop_spline::format_points(&points),
+        crate::sop_spline::format_curves(&curves),
+    )
+}
+
+/// A wavy open curve in the XZ plane on the row at `z`.
+fn docs_wave_points(z: f32) -> String {
+    let points = [
+        glam::Vec3::new(0.0, 0.0, z),
+        glam::Vec3::new(0.85, 0.0, z - 0.7),
+        glam::Vec3::new(1.7, 0.0, z + 0.6),
+        glam::Vec3::new(2.55, 0.0, z - 0.6),
+        glam::Vec3::new(3.4, 0.0, z + 0.5),
+        glam::Vec3::new(4.25, 0.0, z),
+    ];
+    crate::sop_spline::format_points(&points)
 }
 
 /// Add a node with a readable title, used only by the docs scenes.
@@ -1001,6 +1094,7 @@ impl App {
             display_options: false,
             parameters_window: false,
             curve_drag: None,
+            spline_pen: None,
             handle_axis: None,
             transform_drag_active: false,
             transform_drag_recorded: false,
@@ -1018,6 +1112,7 @@ impl App {
             vop_vex_copied: 0.0,
             docs_shot: false,
             force_vex_overlay: false,
+            vex_preview: crate::panes::PreviewCache::default(),
             about_shot: false,
             startup_warnings: Vec::new(),
             ui_ready_done: false,
@@ -5048,6 +5143,7 @@ impl App {
             graph: &mut self.graph,
             subnet_labels: &mut self.subnet_labels,
             curve_drag: &mut self.curve_drag,
+            spline_pen: &mut self.spline_pen,
             handle_axis: &mut self.handle_axis,
             selected: &mut self.selected,
             viewport: &mut self.viewport,
@@ -5084,8 +5180,8 @@ impl App {
             mat_selected: 0,
             mat_texture: None,
             mat_preview_key: 0,
-            vex_texture: None,
-            vex_view_key: 0,
+            vex_preview: &mut self.vex_preview,
+            docs_shot: self.docs_shot,
             vex_overlay: !self.docs_shot || self.force_vex_overlay,
             top_selected: 0,
             top_node: 0,
@@ -5364,6 +5460,12 @@ impl App {
                 | "group-expr"
                 | "loops"
                 | "data-flow"
+                | "spline-draw"
+                | "spline-preview"
+                | "spline-frozen"
+                | "curve-tools"
+                | "subdivision-cage"
+                | "subdivision-smooth"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -8585,6 +8687,196 @@ impl App {
                 app.addons_message = "Installed stream_trial.hda from examples/addons".to_string();
                 Some(Pane::Addons)
             }
+            "spline-draw" => {
+                // A spline network being drawn: placed lone vertices first,
+                // then pen curves through them. The Pen tool is active and the
+                // network node is selected so its Points and Curves show.
+                let net = docs_add(
+                    &mut app.graph,
+                    "spline_net",
+                    NodeKind::SplineNetwork,
+                    [0.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    net,
+                    0,
+                    Value::Text(
+                        "0.0, 0.0, 0.0; 1.5, 0.5, 0.6; 3.0, 0.0, 0.0; 3.4, 0.45, 1.7; 3.0, 0.0, 3.4; 1.4, 0.5, 3.0; 0.0, 0.0, 3.4; 0.6, 0.35, 1.2; 4.4, 0.35, 1.6; 4.6, 0.6, 3.0; 1.2, 0.0, 4.6; 2.8, 0.0, 4.8".to_string(),
+                    ),
+                );
+                docs_set(
+                    &mut app.graph,
+                    net,
+                    1,
+                    Value::Text("0, 1, 2; 2, 3, 4; 4, 5, 6; 6, 7, 0; 2, 8, 9".to_string()),
+                );
+                app.graph.set_display(Some(net));
+                app.selected = Some(net);
+                app.active_tool = ViewportTool::SplinePen;
+                app.hint = "Spline Pen · click placed points to draw · click the first point again to close".to_string();
+                None
+            }
+            "spline-preview" | "spline-frozen" => {
+                // A spline network with 3, 4 and 5 sided loops under Spline
+                // Patches: live preview (patches and splines) or frozen
+                // (logical polygon surfaces and baked spline edges).
+                let net = docs_add(
+                    &mut app.graph,
+                    "spline_net",
+                    NodeKind::SplineNetwork,
+                    [0.0, 0.0],
+                );
+                let (points, curves) = docs_spline_patch_network();
+                docs_set(&mut app.graph, net, 0, Value::Text(points));
+                docs_set(&mut app.graph, net, 1, Value::Text(curves));
+                let patches = docs_add(
+                    &mut app.graph,
+                    "patches",
+                    NodeKind::SplinePatches,
+                    [260.0, 0.0],
+                );
+                docs_set(&mut app.graph, patches, 0, Value::Int(6));
+                docs_set(
+                    &mut app.graph,
+                    patches,
+                    1,
+                    Value::Bool(what == "spline-frozen"),
+                );
+                docs_connect(&mut app.graph, net, patches);
+                app.graph.set_display(Some(patches));
+                app.selected = Some(patches);
+                if what == "spline-frozen" {
+                    app.spreadsheet_mode = SpreadsheetMode::Primitives;
+                    Some(Pane::GeometrySpreadsheet)
+                } else {
+                    None
+                }
+            }
+            "curve-tools" => {
+                // Three Curve Edit tools in one viewport: Smooth, Carve and
+                // Convert to Polygons, each fed by its own spline row.
+                let wave_a = docs_add(&mut app.graph, "wave", NodeKind::SplineNetwork, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    wave_a,
+                    0,
+                    Value::Text(docs_wave_points(0.4)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    wave_a,
+                    1,
+                    Value::Text("0, 1, 2, 3, 4, 5".to_string()),
+                );
+                let smooth = docs_add(&mut app.graph, "smooth", NodeKind::CurveEdit, [230.0, 0.0]);
+                docs_set(&mut app.graph, smooth, 0, Value::Enum(8));
+                docs_set(&mut app.graph, smooth, 7, Value::Int(3));
+                docs_set(&mut app.graph, smooth, 8, Value::Float(0.75));
+                docs_connect(&mut app.graph, wave_a, smooth);
+                let wave_b = docs_add(
+                    &mut app.graph,
+                    "wave_cut",
+                    NodeKind::SplineNetwork,
+                    [0.0, 170.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    wave_b,
+                    0,
+                    Value::Text(docs_wave_points(2.7)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    wave_b,
+                    1,
+                    Value::Text("0, 1, 2, 3, 4, 5".to_string()),
+                );
+                let carve = docs_add(&mut app.graph, "carve", NodeKind::CurveEdit, [230.0, 170.0]);
+                docs_set(&mut app.graph, carve, 0, Value::Enum(10));
+                docs_set(&mut app.graph, carve, 5, Value::Float(0.18));
+                docs_set(&mut app.graph, carve, 6, Value::Float(0.78));
+                docs_connect(&mut app.graph, wave_b, carve);
+                let square = docs_add(
+                    &mut app.graph,
+                    "square_spline",
+                    NodeKind::SplinePrimitive,
+                    [0.0, 340.0],
+                );
+                docs_set(&mut app.graph, square, 0, Value::Enum(0));
+                docs_set(&mut app.graph, square, 1, Value::Float(1.0));
+                let move_square = docs_add(
+                    &mut app.graph,
+                    "place_square",
+                    NodeKind::Transform,
+                    [230.0, 340.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    move_square,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.6, 0.0, -2.8)),
+                );
+                docs_connect(&mut app.graph, square, move_square);
+                let to_polygons = docs_add(
+                    &mut app.graph,
+                    "to_polygons",
+                    NodeKind::CurveEdit,
+                    [460.0, 340.0],
+                );
+                docs_set(&mut app.graph, to_polygons, 0, Value::Enum(13));
+                docs_set(&mut app.graph, to_polygons, 4, Value::Int(4));
+                docs_connect(&mut app.graph, move_square, to_polygons);
+                let merge = docs_add(&mut app.graph, "show", NodeKind::Merge, [700.0, 150.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(3));
+                app.graph.connect(smooth, merge, 0);
+                app.graph.connect(carve, merge, 1);
+                app.graph.connect(to_polygons, merge, 2);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(smooth);
+                None
+            }
+            "subdivision-cage" => {
+                // Box under Catmull-Clark subdivision with Smooth + Cage
+                // display: the smooth surface with the control cage over it.
+                let cube = docs_add(&mut app.graph, "cage", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, cube, 0, Value::Vec3(glam::Vec3::splat(2.4)));
+                let subdiv = docs_add(
+                    &mut app.graph,
+                    "subdiv",
+                    NodeKind::Subdivision,
+                    [250.0, 0.0],
+                );
+                docs_set(&mut app.graph, subdiv, 0, Value::Enum(0));
+                docs_set(&mut app.graph, subdiv, 1, Value::Int(2));
+                docs_set(&mut app.graph, subdiv, 2, Value::Enum(0));
+                docs_set(&mut app.graph, subdiv, 7, Value::Enum(2));
+                docs_connect(&mut app.graph, cube, subdiv);
+                app.graph.set_display(Some(subdiv));
+                app.selected = Some(subdiv);
+                None
+            }
+            "subdivision-smooth" => {
+                // Box under Catmull-Clark subdivision on its limit surface
+                // with the plain Smooth display: the cage is gone and the
+                // surface has settled on the limit shape.
+                let cube = docs_add(&mut app.graph, "cage", NodeKind::Box, [0.0, 0.0]);
+                docs_set(&mut app.graph, cube, 0, Value::Vec3(glam::Vec3::splat(2.6)));
+                let subdiv = docs_add(
+                    &mut app.graph,
+                    "subdiv",
+                    NodeKind::Subdivision,
+                    [250.0, 0.0],
+                );
+                docs_set(&mut app.graph, subdiv, 0, Value::Enum(0));
+                docs_set(&mut app.graph, subdiv, 1, Value::Int(3));
+                docs_set(&mut app.graph, subdiv, 2, Value::Enum(1));
+                docs_set(&mut app.graph, subdiv, 7, Value::Enum(0));
+                docs_connect(&mut app.graph, cube, subdiv);
+                app.graph.set_display(Some(subdiv));
+                app.selected = Some(subdiv);
+                None
+            }
             _ => unreachable!(),
         };
 
@@ -8609,6 +8901,18 @@ impl App {
         }
         if let Some(geometry) = app.graph.evaluate() {
             app.viewport.camera.frame(&geometry);
+        }
+        // The spline and curve scenes are wide and flat, so frame them closer.
+        if matches!(
+            what,
+            "spline-draw" | "spline-preview" | "spline-frozen" | "curve-tools"
+        ) {
+            app.viewport.camera.zoom(300.0);
+        }
+        // A higher camera shows the 3, 4 and 5 sided patch outlines clearly.
+        if matches!(what, "spline-preview" | "spline-frozen") {
+            app.viewport.camera.pitch = 0.82;
+            app.viewport.camera.yaw = 0.42;
         }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
@@ -8954,6 +9258,12 @@ impl App {
             || name == "data-depth"
             || name == "loops"
             || name == "data-flow"
+            || name == "spline-draw"
+            || name == "spline-preview"
+            || name == "spline-frozen"
+            || name == "curve-tools"
+            || name == "subdivision-cage"
+            || name == "subdivision-smooth"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -9216,6 +9526,7 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) graph: &'a mut Graph,
     pub(crate) subnet_labels: &'a mut Vec<String>,
     pub(crate) curve_drag: &'a mut Option<(NodeId, usize)>,
+    pub(crate) spline_pen: &'a mut Option<(NodeId, Vec<u32>)>,
     pub(crate) handle_axis: &'a mut Option<usize>,
     pub(crate) selected: &'a mut Option<NodeId>,
     pub(crate) viewport: &'a mut Viewport,
@@ -9273,10 +9584,11 @@ pub(crate) struct PaneViewer<'a> {
     /// The graph the preview texture was made from, so it is only rebuilt when
     /// the graph changes.
     pub(crate) mat_preview_key: u64,
-    /// The CPU preview texture of an active VEX Surface material in the Scene
-    /// View, and the key it was made from.
-    pub(crate) vex_texture: Option<egui::TextureHandle>,
-    pub(crate) vex_view_key: u64,
+    /// The cached CPU preview of an active VEX Surface material, VEX light or
+    /// baked texture in the Scene View.
+    pub(crate) vex_preview: &'a mut crate::panes::PreviewCache,
+    /// Documentation shots draw the preview at its full physical size at once.
+    pub(crate) docs_shot: bool,
     /// False for documentation shots, where the offscreen shot fills the
     /// Scene View at full size instead of the live CPU preview overlay.
     pub(crate) vex_overlay: bool,
@@ -9309,6 +9621,205 @@ pub(crate) struct PaneViewer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_12_docs_scenes_evaluate() {
+        // Batch 12 docs scenes build, evaluate and frame without panics.
+        for (scene, min_faces) in [
+            ("spline-draw", 0usize),
+            ("spline-preview", 3),
+            ("spline-frozen", 3),
+            ("curve-tools", 0),
+            ("subdivision-cage", 24),
+            ("subdivision-smooth", 24),
+        ] {
+            let mut app = App::docs(scene).unwrap_or_else(|| panic!("{scene} docs scene"));
+            let geometry = app
+                .graph
+                .evaluate()
+                .unwrap_or_else(|| panic!("{scene} evaluates"));
+            assert!(
+                geometry.positions.iter().all(|point| point.is_finite()),
+                "{scene} has finite points"
+            );
+            assert!(
+                geometry.logical_polygons().len() >= min_faces,
+                "{scene}: {} polygons",
+                geometry.logical_polygons().len()
+            );
+            if scene.starts_with("spline-") || scene == "curve-tools" {
+                assert!(
+                    !geometry.display_curves().is_empty(),
+                    "{scene} shows its spline curves"
+                );
+            }
+            if scene == "subdivision-smooth" {
+                assert!(
+                    app.graph
+                        .node(app.graph.display.unwrap())
+                        .is_some_and(|node| {
+                            node.kind == NodeKind::Subdivision
+                                && node.params.ev(2) == 1
+                                && node.params.ev(7) == 0
+                                && node.params.iv(1) == 3
+                        }),
+                    "subdivision-smooth uses Limit output and Smooth display"
+                );
+            }
+            if scene == "spline-frozen" {
+                let faces = geometry.logical_polygons();
+                assert!(faces.iter().all(|face| face.len() == 3 || face.len() == 4));
+                let prims = &geometry.topology.as_ref().unwrap().prims;
+                assert!(prims.iter().all(|prim| prim.kind != "spline"));
+                assert!(prims.iter().any(|prim| prim.kind == "polyline"));
+            }
+            if scene == "spline-preview" {
+                let prims = &geometry.topology.as_ref().unwrap().prims;
+                assert!(prims.iter().any(|prim| prim.kind == "spline"));
+            }
+            if scene == "spline-draw" {
+                assert_eq!(app.active_tool, ViewportTool::SplinePen);
+                assert_eq!(geometry.point_count(), 12);
+            }
+            if scene == "curve-tools" {
+                let prims = &geometry.topology.as_ref().unwrap().prims;
+                assert!(prims.iter().any(|prim| prim.kind == "polygon"));
+                assert!(prims.iter().filter(|prim| prim.kind == "spline").count() >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn spline_pen_and_subdivision_keys_work_in_the_scene_view() {
+        use egui_kittest::Harness;
+
+        fn scene_harness(scene: &'static str) -> Harness<'static, App> {
+            let app = App::docs(scene).expect("docs scene");
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(1440.0, 900.0))
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    move |ui, app: &mut App| {
+                        if ui.ctx().cumulative_pass_nr() == 0 {
+                            crate::theme::apply(ui.ctx());
+                            return;
+                        }
+                        app.shot_ui(scene, ui);
+                    },
+                    app,
+                );
+            harness.run();
+            harness
+        }
+
+        // Spline pen: a click on empty ground in the spline-draw scene places
+        // a control point on the selected spline network and starts a curve.
+        let mut harness = scene_harness("spline-draw");
+        let net = harness
+            .state()
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                harness
+                    .state()
+                    .graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::SplineNetwork)
+            })
+            .expect("spline network node");
+        let before = harness
+            .state_mut()
+            .graph
+            .evaluate_node(net)
+            .expect("network")
+            .point_count();
+        assert_eq!(before, 12);
+        let empty_ground = egui::pos2(950.0, 430.0);
+        harness.hover_at(empty_ground);
+        harness.step();
+        harness.drag_at(empty_ground);
+        harness.step();
+        harness.drop_at(empty_ground);
+        harness.run();
+        let placed = harness
+            .state_mut()
+            .graph
+            .evaluate_node(net)
+            .expect("network")
+            .point_count();
+        assert_eq!(placed, before + 1, "the click places one control point");
+        let pen = harness
+            .state()
+            .spline_pen
+            .clone()
+            .expect("the pen holds the curve in progress");
+        assert_eq!(pen.0, net);
+        assert_eq!(pen.1.len(), 1);
+        // Enter finishes the curve: the pen closes and the point stays.
+        harness.hover_at(empty_ground);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(
+            harness.state().spline_pen.is_none(),
+            "Enter finishes the curve"
+        );
+        let node = harness.state().graph.node(net).expect("network").clone();
+        let controls = node.params.string(0);
+        assert!(
+            controls.starts_with("0, 0, 0; 1.5, 0.5, 0.6;") && controls.matches(';').count() == 12,
+            "existing control points stay and the placed point is added: {controls}"
+        );
+
+        // Subdivision: `]` and `[` refine the displayed node while the pointer
+        // is over the Scene View, and the refined mesh gets denser.
+        let mut harness = scene_harness("subdivision-cage");
+        let subdiv = harness.state().graph.display.expect("subdivision display");
+        assert_eq!(harness.state().graph.node(subdiv).unwrap().params.iv(1), 2);
+        let coarse = harness
+            .state_mut()
+            .graph
+            .evaluate_node(subdiv)
+            .expect("subdivision")
+            .point_count();
+        let over_cage = egui::pos2(760.0, 420.0);
+        harness.hover_at(over_cage);
+        harness.run();
+        harness.key_press(egui::Key::CloseBracket);
+        harness.run();
+        assert_eq!(
+            harness.state().graph.node(subdiv).unwrap().params.iv(1),
+            3,
+            "] raises the subdivision level"
+        );
+        let refined = harness
+            .state_mut()
+            .graph
+            .evaluate_node(subdiv)
+            .expect("subdivision")
+            .point_count();
+        assert!(
+            refined > coarse,
+            "one more iteration refines the mesh: {coarse} -> {refined}"
+        );
+        harness.hover_at(over_cage);
+        harness.run();
+        harness.key_press(egui::Key::OpenBracket);
+        harness.run();
+        assert_eq!(
+            harness.state().graph.node(subdiv).unwrap().params.iv(1),
+            2,
+            "[ lowers the subdivision level"
+        );
+        let lowered = harness
+            .state_mut()
+            .graph
+            .evaluate_node(subdiv)
+            .expect("subdivision")
+            .point_count();
+        assert_eq!(lowered, coarse, "lowering returns the coarser mesh");
+    }
 
     #[test]
     fn compile_to_vex_button_opens_the_read_only_panel_and_copy_copies_the_source() {
