@@ -127,6 +127,7 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ### Curves and surfaces
 - [ ] Full curve toolset: draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, fillet, project and convert.
 - [ ] Full NURBS/Bezier surface workflows: loft, sweep, revolve, skin, birail, boundary, stitch, trim, detach, extend and tessellate.
+- [ ] Spline patch modelling (from issue #46): place lone vertices first, then draw pen curves through them as editable control points to form a spline network, fill 3, 4 and up to 5-sided patches with live patch previews that follow the curves in real time, freeze the shape to polygons (patches become polygon surfaces, splines become edges), and add spline-network versions of the polygon primitives. Curves and surfaces work in desktop and browser builds.
 - [ ] Curve/surface intersections, closest-point queries, UV/parameter evaluation, frames, curvature and arc-length tools.
 - [ ] Curve animation and morphing with stable topology, tangent interpolation and profile blending.
 
