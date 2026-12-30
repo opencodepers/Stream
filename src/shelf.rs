@@ -352,7 +352,7 @@ const CREATE: [ShelfTool; 27] = [
     light("Ambient Light", Icon::AmbientLight, 4),
 ];
 
-const MODIFY: [ShelfTool; 51] = [
+const MODIFY: [ShelfTool; 52] = [
     tool("Transform", Icon::Move, NodeKind::Transform),
     tool("Bend", Icon::Curve, NodeKind::Bend),
     tool("Twist", Icon::Rotate, NodeKind::Twist),
@@ -395,6 +395,7 @@ const MODIFY: [ShelfTool; 51] = [
     ),
     tool("Clip", Icon::Box, NodeKind::Clip),
     tool("Group Expand", Icon::Group, NodeKind::GroupExpand),
+    tool("Group Shrink", Icon::Group, NodeKind::GroupShrink),
     tool("Topology", Icon::Group, NodeKind::Topology),
     tool("Repair", Icon::Polyhedron, NodeKind::Repair),
     tool("Catmull-Clark", Icon::Grid, NodeKind::CatmullClark),
@@ -592,7 +593,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 273] = [
+const NEW: [ShelfTool; 278] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -652,6 +653,7 @@ const NEW: [ShelfTool; 273] = [
     ),
     tool("Clip", Icon::Box, NodeKind::Clip),
     tool("Group Expand", Icon::Group, NodeKind::GroupExpand),
+    tool("Group Shrink", Icon::Group, NodeKind::GroupShrink),
     tool("Divide", Icon::Grid, NodeKind::Divide),
     tool("PolyReduce", Icon::Polyhedron, NodeKind::PolyReduce),
     tool("PolyCap", Icon::Frame, NodeKind::PolyCap),
@@ -698,6 +700,7 @@ const NEW: [ShelfTool; 273] = [
     tool("Refine", Icon::Grid, NodeKind::Refine),
     tool("Debride", Icon::Close, NodeKind::Debride),
     tool("PolyFill", Icon::Frame, NodeKind::PolyFill),
+    tool("PolyDraw", Icon::Pencil, NodeKind::PolyDraw),
     tool("PolyWire", Icon::Curve, NodeKind::PolyWire),
     tool("Hole", Icon::Circle, NodeKind::Hole),
     tool("Wave", Icon::Curve, NodeKind::Wave),
@@ -733,6 +736,7 @@ const NEW: [ShelfTool; 273] = [
     tool("Draw Curve", Icon::Curve, NodeKind::DrawCurve),
     tool("L-System", Icon::Tree, NodeKind::LSystem),
     tool("PolyPath", Icon::Path, NodeKind::PolyPath),
+    tool("PolyKnit", Icon::Grid, NodeKind::PolyKnit),
     tool("PolySpline", Icon::Curve, NodeKind::PolySpline),
     tool("Tri Bezier", Icon::Polyhedron, NodeKind::TriBezier),
     tool("Circle from Edges", Icon::Circle, NodeKind::CircleFromEdges),
@@ -875,6 +879,8 @@ const NEW: [ShelfTool; 273] = [
     tool("UV Noise", Icon::Grid, NodeKind::UvNoise),
     tool("UDIM Tiles", Icon::Frame, NodeKind::UdimTiles),
     tool("UV Bake", Icon::Material, NodeKind::UvBake),
+    tool("Texture Border", Icon::Frame, NodeKind::TextureBorder),
+    tool("Material Assign", Icon::Material, NodeKind::MaterialAssign),
     tool("Curve Intersect", Icon::Line, NodeKind::CurveIntersect),
     tool("Object Merge", Icon::Group, NodeKind::ObjectMerge),
     tool("Unpack Points", Icon::Polyhedron, NodeKind::UnpackPoints),
@@ -1072,6 +1078,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::AttributeTransfer => Icon::Tree,
         NodeKind::Clip => Icon::Box,
         NodeKind::GroupExpand => Icon::Group,
+        NodeKind::GroupShrink => Icon::Group,
         NodeKind::Divide => Icon::Grid,
         NodeKind::PolyReduce => Icon::Polyhedron,
         NodeKind::PolyCap => Icon::Frame,
@@ -1120,6 +1127,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Refine => Icon::Grid,
         NodeKind::Debride => Icon::Close,
         NodeKind::PolyFill => Icon::Frame,
+        NodeKind::PolyDraw => Icon::Pencil,
         NodeKind::PolyWire => Icon::Curve,
         NodeKind::Hole => Icon::Circle,
         NodeKind::Wave => Icon::Curve,
@@ -1143,6 +1151,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::DrawCurve => Icon::Curve,
         NodeKind::LSystem => Icon::Tree,
         NodeKind::PolyPath => Icon::Path,
+        NodeKind::PolyKnit => Icon::Grid,
         NodeKind::PolySpline => Icon::Curve,
         NodeKind::TriBezier => Icon::Polyhedron,
         NodeKind::CircleFromEdges => Icon::Circle,
@@ -1237,6 +1246,8 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::UvNoise => Icon::Grid,
         NodeKind::UdimTiles => Icon::Frame,
         NodeKind::UvBake => Icon::Material,
+        NodeKind::TextureBorder => Icon::Frame,
+        NodeKind::MaterialAssign => Icon::Material,
         NodeKind::CurveIntersect => Icon::Line,
         NodeKind::ObjectMerge => Icon::Group,
         NodeKind::UnpackPoints => Icon::Polyhedron,

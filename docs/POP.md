@@ -202,7 +202,9 @@ particle count, not with the source size.
   curve or volume rendering, no split, no drag, no turbulence and no pop
   replicate.
 - The POP Wrangle and POP VOP run VEX over particles; there is no Python POP
-  node. The VOP network has fifteen node types only, no subnetwork and no
+  node. Source and collision volumes are carried on the POP state and exposed
+  to particle VEX as read-only float bindings (`@density`) and through
+  `volumesample("density", @P)`; POP snippets cannot write back into a volume. The VOP network has fifteen node types only, no subnetwork and no
   Constant node.
 - Particles do not collide with each other, and they do not collide with the
   DOP objects.

@@ -80,6 +80,7 @@ pub(super) struct Interp<'a> {
     bindings: Vec<Binding>,
     functions: &'a HashMap<String, Function>,
     structs: &'a HashMap<String, Vec<(String, Type)>>,
+    methods: &'a HashMap<String, HashMap<String, super::ast::Method>>,
     scopes: Vec<HashMap<String, Var>>,
     depth: usize,
     pub(super) iterations: u64,
@@ -141,6 +142,7 @@ pub(super) fn run_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: Vec::new(),
         depth: 0,
         iterations: 0,
@@ -154,6 +156,87 @@ pub(super) fn run_program(
         exec_top(&mut interp, &program)?;
     }
     Ok(interp.out)
+}
+
+/// Run a snippet once per voxel over every dense volume in `geometry`.
+/// `@<field>` reads the voxel value of that field at the current grid point,
+/// `@P` is the voxel centre in volume space, and writes to `@<field>` go back
+/// into the volume samples. A write to a field that does not exist yet creates
+/// a new volume with the same grid.
+pub(super) fn run_volume_program(
+    program: &Program,
+    geometry: &Geometry,
+    context: &RunContext,
+    node: &str,
+) -> Result<Geometry, VexError> {
+    if geometry.volumes.is_empty() {
+        return Err(VexError::Runtime {
+            message: "no volume data on the selected objects".to_string(),
+            node: node.to_string(),
+            element: None,
+        });
+    }
+    let mut out = geometry.clone();
+    let original = geometry.volumes.clone();
+    let mut created: Vec<crate::geometry_types::VolumeData> = Vec::new();
+    for (volume_index, volume) in original.iter().enumerate() {
+        let [nx, ny, nz] = volume.node_count();
+        let count = nx.saturating_mul(ny).saturating_mul(nz);
+        if count == 0 || volume.values.len() < count {
+            continue;
+        }
+        let mut grid = Geometry::with_capacity(count, 0);
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let position = volume.origin
+                        + Vec3::new(
+                            x as f32 * volume.voxel_size.x,
+                            y as f32 * volume.voxel_size.y,
+                            z as f32 * volume.voxel_size.z,
+                        );
+                    grid.add_point(position, Vec3::Y, Vec3::ONE, 1.0);
+                }
+            }
+        }
+        for field in &original {
+            let column: Vec<f32> = if field.name == volume.name && field.values.len() >= count {
+                field.values[..count].to_vec()
+            } else {
+                grid.positions
+                    .iter()
+                    .map(|position| field.sample(*position))
+                    .collect()
+            };
+            grid.attributes.floats.insert(field.name.clone(), column);
+        }
+        let evaluated = run_program(program, &grid, RunMode::Points, context, node)?;
+        if let Some(column) = evaluated.attributes.floats.get(&volume.name)
+            && column.len() >= count
+        {
+            out.volumes[volume_index].values = column[..count].to_vec();
+        }
+        for (name, column) in &evaluated.attributes.floats {
+            if column.len() < count {
+                continue;
+            }
+            let exists = out.volumes.iter().any(|field| &field.name == name)
+                || created.iter().any(|field| &field.name == name);
+            if !exists {
+                created.push(crate::geometry_types::VolumeData {
+                    name: name.clone(),
+                    shape: volume.shape.clone(),
+                    origin: volume.origin,
+                    voxel_size: volume.voxel_size,
+                    resolution: volume.resolution,
+                    values: column[..count].to_vec(),
+                    display: volume.display.clone(),
+                });
+            }
+        }
+    }
+    out.volumes.extend(created);
+    Ok(out)
 }
 
 /// Values of one point before a CVEX run, so a failed run can put every column
@@ -408,6 +491,7 @@ pub(super) fn run_cvex_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: Vec::new(),
         depth: 0,
         iterations: 0,
@@ -465,6 +549,7 @@ pub(super) fn run_cvex_fur_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: Vec::new(),
         depth: 0,
         iterations: 0,
@@ -574,6 +659,7 @@ pub(super) fn run_surface_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: vec![HashMap::new()],
         depth: 0,
         iterations: 0,
@@ -681,6 +767,7 @@ pub(super) fn run_light_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: vec![HashMap::new()],
         depth: 0,
         iterations: 0,
@@ -758,6 +845,7 @@ pub(super) fn run_cop_program(
                 bindings,
                 functions: &program.functions,
                 structs: &program.structs,
+                methods: &program.methods,
                 scopes: vec![HashMap::new()],
                 depth: 0,
                 iterations: 0,
@@ -822,6 +910,7 @@ pub(super) fn run_chop_program(
         bindings,
         functions: &program.functions,
         structs: &program.structs,
+        methods: &program.methods,
         scopes: Vec::new(),
         depth: 0,
         iterations: 0,
@@ -1509,6 +1598,21 @@ impl<'a> Interp<'a> {
             Expr::Member(base, name) => {
                 let base = self.eval_expr(base)?;
                 self.component(&base, name)
+            }
+            Expr::MethodCall(base, name, arguments) => {
+                let mut receiver = self.eval_expr(base)?;
+                let values = arguments
+                    .iter()
+                    .map(|argument| self.eval_expr(argument))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let result = self.call_method(&mut receiver, name, values)?;
+                if matches!(
+                    base.as_ref(),
+                    Expr::Var(_) | Expr::Attr(_) | Expr::Member(_, _) | Expr::Index(_, _)
+                ) {
+                    self.assign_target(base, receiver)?;
+                }
+                Ok(result)
             }
             Expr::Call(name, arguments) if name == "intersect" || name == "xyzdist" => {
                 self.call_with_references(name, arguments)
@@ -2254,6 +2358,116 @@ impl<'a> Interp<'a> {
         self.scopes = saved;
         self.depth -= 1;
         match flow? {
+            Flow::Return(value) => Ok(value),
+            _ => Ok(Value::Int(0)),
+        }
+    }
+
+    /// Call a struct method on `receiver`. Fields and `this` are in scope in
+    /// the body; both `this.field = ...` and `field = ...` write back to the
+    /// receiver. This one path serves the interpreter and the bytecode VM.
+    pub(super) fn call_method(
+        &mut self,
+        receiver: &mut Value,
+        name: &str,
+        arguments: Vec<Value>,
+    ) -> Result<Value, VexError> {
+        let struct_name = match &*receiver {
+            Value::Struct(struct_name, _) => struct_name.clone(),
+            other => {
+                return Err(self.rt(format!(
+                    "cannot call method {name} on {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let method = self
+            .methods
+            .get(&struct_name)
+            .and_then(|methods| methods.get(name))
+            .cloned()
+            .ok_or_else(|| self.rt(format!("struct {struct_name} has no method {name}")))?;
+        if arguments.len() > method.params.len() {
+            return Err(self.rt(format!(
+                "{struct_name}.{name} takes {} arguments, got {}",
+                method.params.len(),
+                arguments.len()
+            )));
+        }
+        self.depth += 1;
+        if self.depth > MAX_CALL_DEPTH {
+            self.depth -= 1;
+            return Err(self.rt(format!("{struct_name}.{name} recursed too deeply")));
+        }
+        let original = match &*receiver {
+            Value::Struct(_, fields) => fields.clone(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        let mut scope = HashMap::new();
+        for (field, value) in &original {
+            scope.insert(
+                field.clone(),
+                Var {
+                    ty: Type::from_value(value),
+                    value: value.clone(),
+                },
+            );
+        }
+        scope.insert(
+            "this".to_string(),
+            Var {
+                ty: Type::Struct(struct_name.clone()),
+                value: receiver.clone(),
+            },
+        );
+        // Defaults evaluate in the caller scope, like free function calls.
+        let mut bound = Vec::with_capacity(method.params.len());
+        for (index, param) in method.params.iter().enumerate() {
+            let value = if let Some(value) = arguments.get(index) {
+                value.clone()
+            } else if let Some(default) = &param.default {
+                self.eval_expr(default)?
+            } else {
+                self.depth -= 1;
+                return Err(self.rt(format!(
+                    "{struct_name}.{name} is missing argument {}",
+                    param.name
+                )));
+            };
+            let value = value
+                .coerce(&param.ty)
+                .map_err(|message| self.rt(format!("{struct_name}.{name}: {message}")))?;
+            bound.push((param.name.clone(), param.ty.clone(), value));
+        }
+        for (param, ty, value) in bound {
+            scope.insert(param, Var { ty, value });
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![scope]);
+        let flow = self.exec_block(&method.body);
+        let scope_after = self.scopes.first().cloned().unwrap_or_default();
+        self.scopes = saved;
+        self.depth -= 1;
+        let flow = flow?;
+        if let Value::Struct(_, fields) = receiver {
+            let this_fields = scope_after.get("this").and_then(|var| match &var.value {
+                Value::Struct(_, fields) => Some(fields.clone()),
+                _ => None,
+            });
+            for (field, original_value) in &original {
+                if let Some(updated) = this_fields
+                    .as_ref()
+                    .and_then(|fields| fields.get(field))
+                    .filter(|updated| *updated != original_value)
+                {
+                    fields.insert(field.clone(), updated.clone());
+                } else if let Some(var) = scope_after.get(field)
+                    && &var.value != original_value
+                {
+                    fields.insert(field.clone(), var.value.clone());
+                }
+            }
+        }
+        match flow {
             Flow::Return(value) => Ok(value),
             _ => Ok(Value::Int(0)),
         }

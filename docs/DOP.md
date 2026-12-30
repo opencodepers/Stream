@@ -109,8 +109,12 @@ uses the same VEX interpreter as the Attribute Wrangle SOP and the POP nodes.
 - **VEXpression** holds the snippet.
 - **VEX run over** selects **Points**, **Primitives** or **Volumes**. Points
   and Primitives read the object geometry that the solver already has. Volumes
-  is selectable for parity, but the DOP solver has no volume fields yet, so a
-  volume run reports that error and changes nothing.
+  runs once per voxel over every dense volume in each selected object: each
+  field binds as `@<field>` (`@density`), `@P` is the voxel centre, writes go
+  back to the grid and a write to a new float name creates a new volume field.
+  Objects without volumes are skipped; when no selected object has a volume
+  the run reports `no volume data on the selected objects` and changes
+  nothing.
 - **VEX group** filters the objects: **All**, **Rigid**, **Wire**, **Ripple** or
   **Static**.
 
@@ -249,8 +253,8 @@ and back on every frame.
 - No gas fields, no volume collision, no SDF colliders.
 - No POPs: the chain has objects, not particles. There is no birth, event or
   stream operator.
-- No VEX volume data (gas fields) yet, so the VEX Microsolver's Volumes run
-  over reports an error; no Python microsolver.
+- Dense Volume SOP volumes only: no sparse VDB or gas simulation fields, no
+  volume collision and no Python microsolver.
 - No subdata, no data bindings between objects, no simulation groups or
   takes.
 - State files are JSON, not Houdini's binary `.sim`, and a resume needs the

@@ -317,7 +317,18 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         return None;
     }
     let src = slot(inputs, 0).cloned().unwrap_or_default();
-    Some(bake(&src, p.ev(0), p.v(1), p.ev(2), p.iv(3), p.string(4)))
+    Some(bake_with_map(
+        &src,
+        p.ev(0),
+        p.v(1),
+        p.ev(2),
+        p.iv(3),
+        p.string(4),
+        p.ev(5),
+        p.iv(6),
+        p.f(7),
+        p.f(8),
+    ))
 }
 
 fn now_ms() -> f64 {
@@ -357,7 +368,40 @@ fn bake(
     padding: i32,
     uv_name: &str,
 ) -> Geometry {
+    bake_with_map(
+        src,
+        material_mode,
+        color,
+        resolution_choice,
+        padding,
+        uv_name,
+        0,
+        16,
+        1.0,
+        1.0,
+    )
+}
+
+const BAKE_MAPS: [&str; 4] = ["Base Colour", "Normal", "Ambient Occlusion", "Curvature"];
+
+#[allow(clippy::too_many_arguments)]
+fn bake_with_map(
+    src: &Geometry,
+    material_mode: usize,
+    color: Vec3,
+    resolution_choice: usize,
+    padding: i32,
+    uv_name: &str,
+    map_choice: usize,
+    samples: i32,
+    distance: f32,
+    strength: f32,
+) -> Geometry {
     let mut out = src.clone();
+    let map = map_choice.min(BAKE_MAPS.len() - 1);
+    let samples = samples.clamp(1, 64) as usize;
+    let distance = distance.clamp(0.01, 1000.0);
+    let strength = strength.clamp(0.0, 10.0);
     let uv_name = if uv_name.trim().is_empty() {
         "uv"
     } else {
@@ -405,12 +449,31 @@ fn bake(
         set_status("UV Bake: no UV triangles", false);
         return out;
     }
+    let source_label = if map == 0 {
+        source_label
+    } else {
+        format!("{} · {source_label}", BAKE_MAPS[map])
+    };
+    let vertex_ao = if map == 2 {
+        compute_ao(src, samples, distance)
+    } else {
+        Vec::new()
+    };
+    let vertex_curvature = if map == 3 {
+        compute_curvature(src)
+    } else {
+        Vec::new()
+    };
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     resolution.hash(&mut hasher);
     padding.hash(&mut hasher);
     source_label.hash(&mut hasher);
     uv_name.hash(&mut hasher);
+    map.hash(&mut hasher);
+    samples.hash(&mut hasher);
+    hash_f32(&mut hasher, distance);
+    hash_f32(&mut hasher, strength);
     for value in [color.x, color.y, color.z] {
         hash_f32(&mut hasher, value);
     }
@@ -509,19 +572,58 @@ fn bake(
             // Gram-Schmidt against the first vertex normal.
             tangent = (tangent - normal[0] * normal[0].dot(tangent)).normalize_or(Vec3::X);
             bitangent = bitangent.normalize_or(normal[0].cross(tangent));
+            // Face tangent frame for the tangent-space normal map.
+            let fallback_tangent = if face.x.abs() < 0.9 {
+                face.cross(Vec3::X)
+            } else {
+                face.cross(Vec3::Z)
+            }
+            .normalize_or(Vec3::X);
+            let face_tangent = (tangent - face * face.dot(tangent)).normalize_or(fallback_tangent);
+            let mut face_bitangent = face.cross(face_tangent).normalize_or(Vec3::Z);
+            if face_bitangent.dot(bitangent) < 0.0 {
+                face_bitangent = -face_bitangent;
+            }
             let mut corner_color = [[0.0_f32; 3]; 3];
             for corner in 0..3 {
                 let uv = Vec2::new(local[corner].x, local[corner].y);
-                let surface = Surface {
-                    position: pos[corner],
-                    normal: normal[corner],
-                    view: Vec3::Z,
-                    uv,
-                    uv2: uv,
-                    tangent,
-                    bitangent,
+                corner_color[corner] = match map {
+                    1 => {
+                        let n = normal[corner].normalize_or(face);
+                        [
+                            (0.5 + 0.5 * n.dot(face_tangent) * strength).clamp(0.0, 1.0),
+                            (0.5 + 0.5 * n.dot(face_bitangent) * strength).clamp(0.0, 1.0),
+                            (0.5 + 0.5 * n.dot(face) * strength).clamp(0.0, 1.0),
+                        ]
+                    }
+                    2 => {
+                        let ao = vertex_ao
+                            .get(triangle[corner] as usize)
+                            .copied()
+                            .unwrap_or(1.0);
+                        [ao, ao, ao]
+                    }
+                    3 => {
+                        let k = vertex_curvature
+                            .get(triangle[corner] as usize)
+                            .copied()
+                            .unwrap_or(0.0);
+                        let value = (0.5 + 0.5 * k * strength).clamp(0.0, 1.0);
+                        [value, value, value]
+                    }
+                    _ => {
+                        let surface = Surface {
+                            position: pos[corner],
+                            normal: normal[corner],
+                            view: Vec3::Z,
+                            uv,
+                            uv2: uv,
+                            tangent,
+                            bitangent,
+                        };
+                        shader.eval(&surface).base_color.to_array()
+                    }
                 };
-                corner_color[corner] = shader.eval(&surface).base_color.to_array();
             }
             triangles.push(BakeTriangle {
                 uv: local,
@@ -565,6 +667,140 @@ fn bake(
     out.baked = Some(baked);
     DONE_ROWS.store(TOTAL_ROWS.load(Ordering::Relaxed), Ordering::Relaxed);
     set_status(text, false);
+    out
+}
+
+/// Baked per-vertex ambient occlusion: fraction of a cosine-weighted
+/// hemisphere around the point normal that escapes the mesh within
+/// `distance`. One on open planes and convex shapes, darker in corners.
+fn compute_ao(src: &Geometry, samples: usize, distance: f32) -> Vec<f32> {
+    let count = src.point_count();
+    let mut out = vec![1.0_f32; count];
+    let mut fallback = vec![Vec3::ZERO; count];
+    let mut triangles: Vec<[Vec3; 3]> = Vec::new();
+    for tri in src.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= count || b >= count || c >= count {
+            continue;
+        }
+        let (pa, pb, pc) = (src.positions[a], src.positions[b], src.positions[c]);
+        let cross = (pb - pa).cross(pc - pa);
+        fallback[a] += cross;
+        fallback[b] += cross;
+        fallback[c] += cross;
+        triangles.push([pa, pb, pc]);
+    }
+    let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    for point in 0..count {
+        let position = src.positions[point];
+        let mut normal = src
+            .normals
+            .get(point)
+            .copied()
+            .filter(|normal| normal.length_squared() > 1e-8)
+            .unwrap_or_else(|| fallback[point]);
+        if normal.length_squared() < 1e-12 {
+            normal = Vec3::Y;
+        } else {
+            normal = normal.normalize();
+        }
+        let helper = if normal.x.abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Z
+        };
+        let tangent = (helper - normal * helper.dot(normal)).normalize_or(Vec3::X);
+        let bitangent = normal.cross(tangent).normalize_or(Vec3::Z);
+        let origin = position + normal * 1e-3;
+        let mut blocked = 0usize;
+        for sample in 0..samples {
+            let radius = ((sample as f32 + 0.5) / samples as f32).sqrt();
+            let angle = sample as f32 * golden;
+            let (sin, cos) = angle.sin_cos();
+            let direction = (tangent * (radius * cos)
+                + bitangent * (radius * sin)
+                + normal * (1.0 - radius * radius).max(0.0).sqrt())
+            .normalize_or(normal);
+            if triangles
+                .iter()
+                .any(|tri| ray_hits_triangle(origin, direction, tri, distance))
+            {
+                blocked += 1;
+            }
+        }
+        out[point] = 1.0 - blocked as f32 / samples.max(1) as f32;
+    }
+    out
+}
+
+fn ray_hits_triangle(origin: Vec3, direction: Vec3, tri: &[Vec3; 3], max_t: f32) -> bool {
+    let [a, b, c] = *tri;
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = direction.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let tvec = origin - a;
+    let u = tvec.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = tvec.cross(e1);
+    let v = direction.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    let t = e2.dot(q) * inv;
+    t > 1e-4 && t < max_t
+}
+
+/// Signed mean curvature per point from the Laplacian: positive on convex
+/// edges and domes, negative in concave corners, zero on flat faces.
+fn compute_curvature(src: &Geometry) -> Vec<f32> {
+    let count = src.point_count();
+    let mut sum = vec![Vec3::ZERO; count];
+    let mut length = vec![0.0_f32; count];
+    let mut neighbours = vec![0_u32; count];
+    let mut add = |a: usize, b: usize| {
+        if a < count && b < count && a != b {
+            let delta = src.positions[b] - src.positions[a];
+            sum[a] += delta;
+            length[a] += delta.length();
+            neighbours[a] += 1;
+        }
+    };
+    for tri in src.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        add(a, b);
+        add(b, a);
+        add(b, c);
+        add(c, b);
+        add(c, a);
+        add(a, c);
+    }
+    let mut out = vec![0.0_f32; count];
+    for point in 0..count {
+        if neighbours[point] == 0 {
+            continue;
+        }
+        let lap = sum[point] / neighbours[point] as f32;
+        let mean_edge = (length[point] / neighbours[point] as f32).max(1e-5);
+        let mut normal = src
+            .normals
+            .get(point)
+            .copied()
+            .filter(|normal| normal.length_squared() > 1e-8)
+            .unwrap_or(Vec3::Y);
+        if normal.length_squared() < 1e-12 {
+            normal = Vec3::Y;
+        } else {
+            normal = normal.normalize();
+        }
+        out[point] = (-lap.dot(normal) / mean_edge).clamp(-1.0, 1.0);
+    }
     out
 }
 
@@ -823,5 +1059,167 @@ mod tests {
         let local = tile_local_uv(Vec2::new(1.25, 0.75), 1002);
         assert!((local.x - 0.25).abs() < 1e-6);
         assert!((local.y - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn normal_bake_writes_a_tangent_space_normal_map() {
+        let mut geo = grid_with_uvs(4);
+        for normal in &mut geo.normals {
+            *normal = Vec3::new(0.4, 1.0, 0.0).normalize();
+        }
+        let out = bake_with_map(&geo, 1, Vec3::ONE, 0, 2, "uv", 1, 16, 1.0, 1.0);
+        let baked = out.baked.expect("baked normal map");
+        assert!(baked.source.contains("Normal"), "{}", baked.source);
+        let pixel = baked.tile(1001).unwrap().pixel(128, 128);
+        assert_eq!(pixel[3], 255);
+        assert!(pixel[2] > 180, "tangent-space Z is mostly blue: {pixel:?}");
+        assert!(
+            (pixel[0] as i32 - 128).abs() > 10,
+            "tilted normals give tangent-space X detail: {pixel:?}"
+        );
+    }
+
+    fn corner_geometry() -> Geometry {
+        let mut geo = Geometry::new();
+        let floor = [
+            geo.add_point(Vec3::new(-1.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(-1.0, 0.0, 1.0), Vec3::Y, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(1.0, 0.0, 1.0), Vec3::Y, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(1.0, 0.0, 0.0), Vec3::Y, Vec3::ONE, 1.0),
+        ];
+        let wall = [
+            geo.add_point(Vec3::new(-1.0, 0.0, 0.0), Vec3::Z, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(1.0, 0.0, 0.0), Vec3::Z, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(1.0, 1.0, 0.0), Vec3::Z, Vec3::ONE, 1.0),
+            geo.add_point(Vec3::new(-1.0, 1.0, 0.0), Vec3::Z, Vec3::ONE, 1.0),
+        ];
+        geo.add_polygon(&floor);
+        geo.add_polygon(&wall);
+        let uvs = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        geo.attributes.vectors.insert("uv".to_string(), uvs);
+        geo.compute_normals();
+        geo
+    }
+
+    #[test]
+    fn ambient_occlusion_bake_is_white_on_a_plane_and_darker_in_a_corner() {
+        let flat = grid_with_uvs(4);
+        let flat_baked = bake_with_map(&flat, 1, Vec3::ONE, 0, 2, "uv", 2, 24, 2.0, 1.0);
+        let flat_texture = flat_baked.baked.expect("plane AO");
+        assert!(flat_texture.source.contains("Ambient Occlusion"));
+        let open = flat_texture.tile(1001).unwrap().pixel(128, 128);
+        assert_eq!(open[0], open[1]);
+        assert_eq!(open[1], open[2]);
+        assert!(open[0] > 245, "an open plane is unoccluded: {open:?}");
+
+        let corner = corner_geometry();
+        let corner_baked = bake_with_map(&corner, 1, Vec3::ONE, 0, 2, "uv", 2, 32, 2.0, 1.0);
+        let texture = corner_baked.baked.expect("corner AO");
+        let tile = texture.tile(1001).unwrap();
+        let mut minimum = 255_u8;
+        let mut maximum = 0_u8;
+        for y in 0..tile.height {
+            for x in 0..tile.width {
+                let pixel = tile.pixel(x, y);
+                assert_eq!(pixel[0], pixel[1]);
+                assert_eq!(pixel[1], pixel[2]);
+                minimum = minimum.min(pixel[0]);
+                maximum = maximum.max(pixel[0]);
+            }
+        }
+        assert!(minimum < 245, "the corner must darken AO, min {minimum}");
+        assert!(maximum > 200, "open directions stay bright, max {maximum}");
+    }
+
+    #[test]
+    fn curvature_bake_is_mid_grey_on_flat_and_bright_on_convex_surfaces() {
+        let flat = grid_with_uvs(4);
+        let flat_baked = bake_with_map(&flat, 1, Vec3::ONE, 0, 2, "uv", 3, 16, 1.0, 1.0);
+        let flat_texture = flat_baked.baked.expect("flat curvature");
+        assert!(flat_texture.source.contains("Curvature"));
+        let flat_pixel = flat_texture.tile(1001).unwrap().pixel(128, 128);
+        assert_eq!(flat_pixel[0], flat_pixel[1]);
+        assert_eq!(flat_pixel[1], flat_pixel[2]);
+        assert!(
+            (100..=156).contains(&flat_pixel[0]),
+            "flat faces are mid grey: {flat_pixel:?}"
+        );
+
+        let mut dome = grid_with_uvs(8);
+        for point in &mut dome.positions {
+            point.y = 1.0 - (point.x * point.x + point.z * point.z);
+        }
+        dome.compute_normals();
+        let dome_baked = bake_with_map(&dome, 1, Vec3::ONE, 0, 2, "uv", 3, 16, 1.0, 1.0);
+        let texture = dome_baked.baked.expect("dome curvature");
+        let tile = texture.tile(1001).unwrap();
+        let mut maximum = 0_u8;
+        for y in 0..tile.height {
+            for x in 0..tile.width {
+                let pixel = tile.pixel(x, y);
+                assert_eq!(pixel[0], pixel[1]);
+                assert_eq!(pixel[1], pixel[2]);
+                maximum = maximum.max(pixel[0]);
+            }
+        }
+        assert!(maximum > 160, "convex curvature is bright, max {maximum}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn normal_ao_and_curvature_maps_export_pngs() {
+        let geo = grid_with_uvs(4);
+        let dir = std::env::temp_dir().join(format!("stream-bake-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let maps = [
+            (0usize, "Constant colour"),
+            (1, "Normal"),
+            (2, "Ambient Occlusion"),
+            (3, "Curvature"),
+        ];
+        let mut signatures: Vec<Vec<u8>> = Vec::new();
+        for (map, label) in maps {
+            let out = bake_with_map(
+                &geo,
+                1,
+                Vec3::new(0.8, 0.4, 0.2),
+                0,
+                2,
+                "uv",
+                map,
+                8,
+                2.0,
+                1.0,
+            );
+            let baked = out.baked.clone().expect("baked map");
+            assert!(baked.source.contains(label), "map {map}: {}", baked.source);
+            let model = dir.join(format!("model_{map}.glb"));
+            let names = write_baked_pngs(&out, &model).unwrap().expect("baked pngs");
+            assert_eq!(names.len(), 1);
+            let bytes = std::fs::read(dir.join(&names[0].1)).unwrap();
+            assert!(
+                bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]),
+                "map {map} is not a PNG"
+            );
+            assert_eq!(baked.tile(1001).unwrap().png_bytes(), bytes);
+            signatures.push(bytes);
+        }
+        assert_ne!(signatures[0], signatures[1], "base and normal maps differ");
+        assert_ne!(signatures[0], signatures[2], "base and AO maps differ");
+        assert_ne!(
+            signatures[0], signatures[3],
+            "base and curvature maps differ"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

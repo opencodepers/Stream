@@ -144,6 +144,10 @@ resolution:
 | Resolution | 1024 | 256, 512, 1024, 2048 or 4096 pixels square per tile. |
 | Padding | 2 | Pixels dilated around covered UV shells (0..32); uncovered pixels are filled with the average baked colour so the PNG is opaque. |
 | UV Attribute | `uv` | UV set to bake. |
+| Map | Base Colour | Base Colour, Normal (tangent space), Ambient Occlusion or Curvature. |
+| Samples | 16 | Hemisphere rays per point for Ambient Occlusion (1..64). |
+| Distance | 1.0 | Occlusion ray length for Ambient Occlusion. |
+| Strength | 1.0 | Contrast of Ambient Occlusion and Curvature (0..4). |
 
 How it works (`src/uv_bake.rs`):
 
@@ -161,10 +165,48 @@ How it works (`src/uv_bake.rs`):
 - The Parameters pane shows the bake progress line under the parameters: a
   progress bar with `Baking 512×512 · N tiles…` while it runs, then
   `Baked 512×512 · N tile(s) · Scene material · N ms` with a green status dot.
+- **Normal** writes a tangent-space normal map (RGB = N * 0.5 + 0.5) from
+  the interpolated corner normals. **Ambient Occlusion** (Samples, Distance,
+  Strength) casts a seeded ray hemisphere per point against the mesh and
+  writes white where nothing is blocked and darker in corners. **Curvature**
+  uses the mean Laplacian curvature around each point, mid-grey on flat
+  surfaces and brighter on convex edges and corners.
 - PNGs are written only by the exporter (`write_baked_pngs`), not by the node,
   so cooking and the browser stay file-system free. The PNG row 0 is v = 0
-  (the same convention as Stream textures) and RGB values are the shader base
-  colour clamped to 0..1.
+  (the same convention as Stream textures); every map writes RGBA PNG tiles
+  beside the exported model and glTF references them per tile.
+
+## Multiple UV sets
+
+A UV set is any point vector attribute whose name starts with `uv` (`uv`,
+`uv2`, `uv3`, ...). `uv_set_names` lists them for the UV View and the UV
+nodes. **UV Texture** writes `uv` and `uv2` from different planar axes; the
+UV Project, Unwrap, Noise, Relax, Smooth, Stitch, Transfer, Transform, Flatten,
+Layout, Pack, UDIM Tiles and UV Bake nodes take a UV Attribute name, and
+UV Fuse / UV Pelt take a source UV attribute. The UV View shows a **UV Set**
+selector when a geometry has more than one set and draws islands, seams,
+distortion and the footer for the chosen set.
+
+## Texture Border
+
+**Texture Border** adds border quads around the selected UV islands (UV
+Attribute, Width, Segments, Group). Each boundary edge is extruded `Width`
+outside the island in `Segments` steps; border quads keep the island's 3D
+position and get extended UVs only in the chosen UV attribute. Other UV sets
+keep their values on the copied points.
+
+## Material Assign
+
+**Material Assign** (Group, Material, Texture, UV Set) writes per-face string
+attributes `shop_materialpath`, `texture` and `uvset` on the selected
+primitives. The glTF exporter splits primitives by assigned `texture`, adds
+one image, texture and material per distinct texture URI, and sets
+`TEXCOORD_1` on primitives that pick `uv2`.
+
+## UDIM range
+
+`UdimTiles` packs up to 10 x 10 tiles (1001 through 1100); a 100-island 10 x 10
+layout reaches tile 1100. Larger tile counts are clamped to the 10 x 10 grid.
 
 ## Proof and files
 

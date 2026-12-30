@@ -384,6 +384,7 @@ fn load_hou(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(_hom_flush, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_load_scene, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_geometry, py)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_vex, py)?)?;
     Ok(module)
 }
 
@@ -460,6 +461,34 @@ fn _hom_geometry(py: Python<'_>, path: &str) -> PyResult<Option<Py<PyAny>>> {
         Some(geometry) => Ok(Some(geometry_to_py(py, &geometry)?.into_any().unbind())),
         None => Ok(None),
     }
+}
+
+/// Run a VEX snippet on a HOM geometry dictionary and return the result.
+#[pyfunction]
+fn _hom_vex(
+    py: Python<'_>,
+    snippet: &str,
+    data: &Bound<'_, PyAny>,
+    run_over: &str,
+) -> PyResult<Py<PyAny>> {
+    let base = Geometry::new();
+    let geometry =
+        geometry_from_py(py, data, &base).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let mode_name = run_over.trim().to_ascii_lowercase();
+    let result = match mode_name.as_str() {
+        "volumes" | "volume" => crate::vex::run_volumes(snippet, &geometry),
+        _ => {
+            let mode = match mode_name.as_str() {
+                "primitives" | "primitive" | "prims" => crate::vex::RunMode::Primitives,
+                "vertices" | "vertex" | "verts" => crate::vex::RunMode::Vertices,
+                "detail" => crate::vex::RunMode::Detail,
+                _ => crate::vex::RunMode::Points,
+            };
+            crate::vex::run_mode(snippet, &geometry, mode)
+        }
+    }
+    .map_err(|error| pyo3::exceptions::PyRuntimeError::new_err(error.to_string()))?;
+    Ok(geometry_to_py(py, &result)?.into_any().unbind())
 }
 
 /// Replace the live hython scene from a scene JSON file and return its HOM state.
@@ -1118,6 +1147,29 @@ fn geometry_to_py<'py>(py: Python<'py>, geometry: &Geometry) -> PyResult<Bound<'
     }
     groups.set_item("edge", edge_groups)?;
     data.set_item("groups", groups)?;
+    let volumes = PyList::empty(py);
+    for volume in &geometry.volumes {
+        let row = PyDict::new(py);
+        row.set_item("name", volume.name.as_str())?;
+        row.set_item("shape", volume.shape.as_str())?;
+        row.set_item(
+            "origin",
+            (volume.origin.x, volume.origin.y, volume.origin.z),
+        )?;
+        row.set_item(
+            "voxel_size",
+            (
+                volume.voxel_size.x,
+                volume.voxel_size.y,
+                volume.voxel_size.z,
+            ),
+        )?;
+        row.set_item("resolution", volume.resolution)?;
+        row.set_item("values", volume.values.clone())?;
+        row.set_item("display", volume.display.as_str())?;
+        volumes.append(row)?;
+    }
+    data.set_item("volumes", volumes)?;
     Ok(data)
 }
 
@@ -1513,6 +1565,74 @@ fn geometry_from_py(
                 out.edge_groups.edges.insert(name, members);
             }
         }
+    }
+    if let Some(volumes) = data.get_item("volumes").map_err(|e| e.to_string())? {
+        let items = volumes.cast::<PyList>().map_err(|e| e.to_string())?;
+        let mut parsed = Vec::with_capacity(items.len());
+        for item in items {
+            let row = item.cast::<PyDict>().map_err(|e| e.to_string())?;
+            let string = |key: &str| -> Result<String, String> {
+                row.get_item(key)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("volume record has no {key}"))?
+                    .extract::<String>()
+                    .map_err(|e| e.to_string())
+            };
+            let origin: Vec<f32> = row
+                .get_item("origin")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "volume record has no origin".to_string())?
+                .extract::<Vec<f32>>()
+                .map_err(|e| e.to_string())?;
+            let voxel: Vec<f32> = row
+                .get_item("voxel_size")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "volume record has no voxel_size".to_string())?
+                .extract::<Vec<f32>>()
+                .map_err(|e| e.to_string())?;
+            let resolution: Vec<u32> = row
+                .get_item("resolution")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "volume record has no resolution".to_string())?
+                .extract::<Vec<u32>>()
+                .map_err(|e| e.to_string())?;
+            let values: Vec<f32> = row
+                .get_item("values")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "volume record has no values".to_string())?
+                .extract::<Vec<f32>>()
+                .map_err(|e| e.to_string())?;
+            parsed.push(crate::geometry_types::VolumeData {
+                name: string("name")?,
+                shape: row
+                    .get_item("shape")
+                    .map_err(|e| e.to_string())?
+                    .and_then(|value| value.extract::<String>().ok())
+                    .unwrap_or_else(|| "Box".to_string()),
+                origin: Vec3::new(
+                    origin.first().copied().unwrap_or(0.0),
+                    origin.get(1).copied().unwrap_or(0.0),
+                    origin.get(2).copied().unwrap_or(0.0),
+                ),
+                voxel_size: Vec3::new(
+                    voxel.first().copied().unwrap_or(1.0),
+                    voxel.get(1).copied().unwrap_or(1.0),
+                    voxel.get(2).copied().unwrap_or(1.0),
+                ),
+                resolution: [
+                    resolution.first().copied().unwrap_or(2),
+                    resolution.get(1).copied().unwrap_or(2),
+                    resolution.get(2).copied().unwrap_or(2),
+                ],
+                values,
+                display: row
+                    .get_item("display")
+                    .map_err(|e| e.to_string())?
+                    .and_then(|value| value.extract::<String>().ok())
+                    .unwrap_or_else(|| "Slice".to_string()),
+            });
+        }
+        out.volumes = parsed;
     }
     if !out.positions.is_empty()
         && (normals_missing
@@ -2425,6 +2545,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn vex_runs_from_hom_and_updates_geometry() {
+        init();
+        assert!(available(), "{}", status_text());
+        set_context(test_context());
+        let script = "import hou\ngeo = hou.pwd().geometry()\ngeo.addAttrib(hou.attribType.Point, 'height', 0.0)\nfor point in geo.points():\n    point.setAttribValue('height', point.position()[0] * 2.0 + 1.0)\nresult = hou.vex('@height += 2.0; @P.y += @height * 0.05;', geo, 'points')\nassert result is not geo\nfor source, target in zip(result.points(), geo.points()):\n    assert abs(source.attribValue('height') - (target.attribValue('height') + 2.0)) < 1e-4\n    target.setAttribValue('height', source.attribValue('height'))\n    target.setPosition(source.position())\ntry:\n    hou.vex('missing_function();', geo, 'points')\nexcept hou.OperationError:\n    pass\nelse:\n    raise AssertionError('a bad VEX snippet must raise OperationError')\n";
+        let out = run_sop(script, &fixture()).expect("python run");
+        clear_context();
+        assert_eq!(
+            out.attributes.floats.get("height"),
+            Some(&vec![3.0, 5.0, 3.0])
+        );
+        assert!((out.positions[0].y - 0.15).abs() < 1e-4);
+        assert!((out.positions[1].y - 0.25).abs() < 1e-4);
+        assert!((out.positions[2].y - 1.15).abs() < 1e-4);
+
+        set_context(test_context());
+        let volume_script = "import hou\ngeo = hou.pwd().geometry()\ndata = geo._data()\ndata['volumes'] = [{'name': 'density', 'shape': 'Box', 'origin': [0.0, 0.0, 0.0], 'voxel_size': [1.0, 1.0, 1.0], 'resolution': [2, 2, 2], 'values': [0.25] * 27, 'display': 'Slice'}]\nresult = hou.vex('@density *= 2.0; @heat = @density + 1.0;', data, 'volumes')\nvalues = result._data()['volumes'][0]['values']\nassert len(result._data()['volumes']) == 2\nassert all(abs(value - 0.5) < 1e-5 for value in values)\nassert all(abs(value - 1.5) < 1e-5 for value in result._data()['volumes'][1]['values'])\n";
+        run_sop(volume_script, &fixture()).expect("volume vex run");
+        clear_context();
     }
 
     #[test]

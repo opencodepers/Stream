@@ -190,6 +190,12 @@ pub(crate) enum Instr {
         name: String,
         args: Vec<u32>,
     },
+    MethodCall {
+        dst: u32,
+        receiver: u32,
+        name: String,
+        args: Vec<u32>,
+    },
     Error {
         message: String,
     },
@@ -318,6 +324,12 @@ impl Instr {
             Instr::StructNew { dst, name, args } => {
                 format!("r{dst} = struct {name}({})", list(args))
             }
+            Instr::MethodCall {
+                dst,
+                receiver,
+                name,
+                args,
+            } => format!("r{dst} = r{receiver}.{name}({})", list(args)),
             Instr::Error { message } => format!("error {message:?}"),
             Instr::Return { src } => match src {
                 Some(src) => format!("return r{src}"),
@@ -910,6 +922,27 @@ impl<'a> Compiler<'a> {
                     base,
                     name: name.clone(),
                 });
+                dst
+            }
+            Expr::MethodCall(base, name, arguments) => {
+                let receiver = self.compile_expr(base);
+                let args: Vec<u32> = arguments
+                    .iter()
+                    .map(|argument| self.compile_expr(argument))
+                    .collect();
+                let dst = self.temp();
+                self.emit(Instr::MethodCall {
+                    dst,
+                    receiver,
+                    name: name.clone(),
+                    args,
+                });
+                if matches!(
+                    base.as_ref(),
+                    Expr::Var(_) | Expr::Attr(_) | Expr::Member(_, _) | Expr::Index(_, _)
+                ) {
+                    self.store_lvalue(base, receiver);
+                }
                 dst
             }
             Expr::Call(name, arguments) => self.compile_call(name, arguments),
@@ -1616,6 +1649,26 @@ fn execute(
                 let fields = bytecode.structs.get(name).cloned().unwrap_or_default();
                 let value = interp.build_struct(name, &fields, values)?;
                 frames.last_mut().expect("frame").regs[*dst as usize] = value;
+            }
+            Instr::MethodCall {
+                dst,
+                receiver,
+                name,
+                args,
+            } => {
+                let (mut receiver_value, values) = {
+                    let frame = frames.last().expect("frame");
+                    (
+                        frame.regs[*receiver as usize].clone(),
+                        args.iter()
+                            .map(|reg| frame.regs[*reg as usize].clone())
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let result = interp.call_method(&mut receiver_value, name, values)?;
+                let frame = frames.last_mut().expect("frame");
+                frame.regs[*receiver as usize] = receiver_value;
+                frame.regs[*dst as usize] = result;
             }
             Instr::Error { message } => {
                 return Err(interp.rt(message.clone()));

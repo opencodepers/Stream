@@ -1150,6 +1150,12 @@ impl Geometry {
         self.groups.rename_group(from, to);
         self.vertex_groups.rename_group(from, to);
         self.edge_groups.rename_group(from, to);
+        let (from, to) = (from.trim(), to.trim());
+        if !from.is_empty() && !to.is_empty() && from != to {
+            if let Some(members) = self.prim_groups.remove(from) {
+                self.prim_groups.insert(to.to_string(), members);
+            }
+        }
     }
 
     /// Remove a group from every class that holds the name.
@@ -1157,6 +1163,7 @@ impl Geometry {
         self.groups.delete_group(name);
         self.vertex_groups.delete_group(name);
         self.edge_groups.delete_group(name);
+        self.prim_groups.remove(name.trim());
     }
 
     /// Copy a group on every class that holds the name.
@@ -1164,6 +1171,12 @@ impl Geometry {
         self.groups.copy_group(from, to);
         self.vertex_groups.copy_group(from, to);
         self.edge_groups.copy_group(from, to);
+        let (from, to) = (from.trim(), to.trim());
+        if !from.is_empty() && !to.is_empty() && from != to {
+            if let Some(members) = self.prim_groups.get(from).cloned() {
+                self.prim_groups.insert(to.to_string(), members);
+            }
+        }
     }
 
     /// Remove a named attribute from every class.

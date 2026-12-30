@@ -315,6 +315,9 @@ pub struct Viewport {
     pub grid: bool,
     /// Snap viewport transforms to coarse increments, like Houdini's magnet.
     pub snap: bool,
+    /// Draw the displayed geometry's point, primitive, vertex and edge groups
+    /// as coloured overlays with a legend, Houdini's group visualisation.
+    pub show_groups: bool,
     /// A Camera node selected in the scene-view menu. It takes over the
     /// projection until the user chooses "No cam".
     pub camera_override: Option<CameraPose>,
@@ -353,6 +356,7 @@ impl Default for Viewport {
             wireframe: false,
             grid: true,
             snap: false,
+            show_groups: false,
             camera_override: None,
             lights: Vec::new(),
             radial: None,
@@ -556,6 +560,49 @@ impl Viewport {
             return None;
         }
         let distance = (plane_y - origin.y) / direction.y;
+        (distance > 0.0).then(|| origin + direction * distance)
+    }
+
+    /// Unproject `pointer` onto a construction plane: 0 is ground XZ at
+    /// `height` on Y, 1 is XY at `height` on Z, 2 is YZ at `height` on X.
+    pub fn construction_position(
+        &self,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+        plane: usize,
+        height: f32,
+    ) -> Option<Vec3> {
+        let (normal, anchor) = match plane {
+            1 => (Vec3::Z, Vec3::new(0.0, 0.0, height)),
+            2 => (Vec3::X, Vec3::new(height, 0.0, 0.0)),
+            _ => (Vec3::Y, Vec3::new(0.0, height, 0.0)),
+        };
+        let camera = self.snapshot();
+        let eye = camera.eye();
+        let forward = (camera.target - eye).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Y);
+        let ndc_x = (pointer.x - rect.left()) / rect.width().max(1.0) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (pointer.y - rect.top()) / rect.height().max(1.0) * 2.0;
+        let aspect = rect.width() / rect.height().max(1.0);
+        let half_height = (camera.fov_y * 0.5).tan();
+        let direction = if camera.ortho {
+            forward
+        } else {
+            (forward + right * (ndc_x * half_height * aspect) + up * (ndc_y * half_height))
+                .normalize_or(forward)
+        };
+        let origin = if camera.ortho {
+            eye + right * (ndc_x * half_height * aspect * camera.distance)
+                + up * (ndc_y * half_height * camera.distance)
+        } else {
+            eye
+        };
+        let denominator = direction.dot(normal);
+        if denominator.abs() < 1e-4 {
+            return None;
+        }
+        let distance = (anchor - origin).dot(normal) / denominator;
         (distance > 0.0).then(|| origin + direction * distance)
     }
 
@@ -909,6 +956,95 @@ impl Viewport {
         }
     }
 
+    /// Draw the displayed geometry's groups over the shaded image. Point
+    /// groups are rings, primitive groups are tinted hulls, vertex groups are
+    /// squares on their logical vertices and edge groups are thick segments.
+    pub fn paint_groups(&self, painter: &egui::Painter, rect: egui::Rect, geometry: &Geometry) {
+        let entries = group_legend_entries(geometry);
+        for (name, class, colour) in &entries {
+            match *class {
+                0 => {
+                    if let Some(members) = geometry.groups.points.get(name) {
+                        for point in members.iter().take(4000) {
+                            let Some(position) = geometry.positions.get(*point as usize) else {
+                                continue;
+                            };
+                            if let Some(screen) = self.screen_position(rect, *position) {
+                                painter.circle_stroke(screen, 5.0, egui::Stroke::new(2.0, *colour));
+                                painter.circle_filled(screen, 1.8, *colour);
+                            }
+                        }
+                    }
+                }
+                1 => {
+                    if let Some(members) = geometry.prim_groups.get(name) {
+                        for prim in members.iter().take(4000) {
+                            let Some(corners) = self.prim_corners(rect, geometry, *prim) else {
+                                continue;
+                            };
+                            if corners.len() >= 3 {
+                                painter.add(egui::Shape::convex_polygon(
+                                    corners,
+                                    colour.gamma_multiply(0.22),
+                                    egui::Stroke::new(1.8, *colour),
+                                ));
+                            } else if corners.len() == 2 {
+                                painter.line_segment(
+                                    [corners[0], corners[1]],
+                                    egui::Stroke::new(2.5, *colour),
+                                );
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    if let Some(members) = geometry.vertex_groups.corners.get(name) {
+                        for vertex in members.iter().take(4000) {
+                            let Some(point) = geometry.logical_vertex_point(*vertex as usize)
+                            else {
+                                continue;
+                            };
+                            let Some(position) = geometry.positions.get(point as usize) else {
+                                continue;
+                            };
+                            if let Some(screen) = self.screen_position(rect, *position) {
+                                let square =
+                                    egui::Rect::from_center_size(screen, egui::Vec2::splat(6.0));
+                                painter.rect_stroke(
+                                    square,
+                                    egui::CornerRadius::same(1),
+                                    egui::Stroke::new(1.8, *colour),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(members) = geometry.edge_groups.edges.get(name) {
+                        for pair in members.iter().take(4000) {
+                            let (Some(first), Some(second)) = (
+                                geometry.positions.get(pair[0] as usize),
+                                geometry.positions.get(pair[1] as usize),
+                            ) else {
+                                continue;
+                            };
+                            let (Some(start), Some(end)) = (
+                                self.screen_position(rect, *first),
+                                self.screen_position(rect, *second),
+                            ) else {
+                                continue;
+                            };
+                            painter.line_segment([start, end], egui::Stroke::new(2.5, *colour));
+                            painter.circle_filled(start, 2.2, *colour);
+                            painter.circle_filled(end, 2.2, *colour);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Drop the component selection, Houdini clears it with the display.
     pub fn clear_picked(&mut self) {
         self.picked.clear();
@@ -917,6 +1053,45 @@ impl Viewport {
         self.picked_vertices.clear();
         self.picked_geometry = None;
     }
+}
+
+/// Colours for the group visualisation legend, cycled by group index.
+pub(crate) fn group_colour(index: usize) -> egui::Color32 {
+    const PALETTE: [(u8, u8, u8); 8] = [
+        (79, 195, 247),
+        (255, 183, 77),
+        (129, 199, 132),
+        (229, 115, 115),
+        (186, 104, 200),
+        (77, 208, 225),
+        (220, 231, 117),
+        (255, 138, 101),
+    ];
+    let (r, g, b) = PALETTE[index % PALETTE.len()];
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Every drawn group: name, class (0 point, 1 primitive, 2 vertex, 3 edge) and
+/// colour. Used by the overlay and its legend.
+pub(crate) fn group_legend_entries(geometry: &Geometry) -> Vec<(String, usize, egui::Color32)> {
+    let mut entries = Vec::new();
+    let mut push = |name: &str, class: usize| {
+        let colour = group_colour(entries.len());
+        entries.push((name.to_string(), class, colour));
+    };
+    for name in geometry.groups.points.keys() {
+        push(name, 0);
+    }
+    for name in geometry.prim_groups.keys() {
+        push(name, 1);
+    }
+    for name in geometry.vertex_groups.corners.keys() {
+        push(name, 2);
+    }
+    for name in geometry.edge_groups.edges.keys() {
+        push(name, 3);
+    }
+    entries
 }
 
 /// A screen-space point-in-triangle test for primitive picking.
@@ -1988,5 +2163,28 @@ mod tests {
     fn camera_uniform_matches_the_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 80);
         assert_eq!(std::mem::size_of::<CameraUniform>(), 512);
+    }
+
+    #[test]
+    fn group_visualisation_paints_all_four_group_classes() {
+        let grid = crate::geometry::grid_mesh(glam::Vec2::splat(2.0), 2);
+        let mut geo = crate::sop_groups::group_create(&grid, "pts", "0-3", 0);
+        geo = crate::sop_groups::group_create(&geo, "prims", "0-1", 1);
+        geo = crate::sop_groups::group_create(&geo, "verts", "0-3", 2);
+        geo = crate::sop_groups::group_create(&geo, "edges", "0 1", 3);
+        let entries = super::group_legend_entries(&geo);
+        assert_eq!(entries.len(), 4);
+        let classes: Vec<usize> = entries.iter().map(|(_, class, _)| *class).collect();
+        assert_eq!(classes, vec![0, 1, 2, 3]);
+        let viewport = Viewport::default();
+        assert!(!viewport.show_groups);
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            viewport.paint_groups(painter, rect, &geo);
+        });
+        assert!(!output.shapes.is_empty(), "group overlays paint shapes");
+        output.textures_delta.clear();
     }
 }

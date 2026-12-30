@@ -858,6 +858,29 @@ pub fn run_chop(
     eval::run_chop_program(&program, inputs, &outputs, settings)
 }
 
+/// Compile and run a snippet over the voxels of every volume in `geometry`.
+/// Each volume field is bound as `@<field>` and writes go back to the grid.
+pub fn run_volumes(
+    source: &str,
+    geometry: &crate::geometry::Geometry,
+) -> Result<crate::geometry::Geometry, VexError> {
+    let frame = current_frame();
+    let context = RunContext {
+        frame,
+        time: frame / 24.0,
+        channels: current_channels(),
+        chop: None,
+        cop: None,
+    };
+    let program = compile_cached(source)?;
+    let result = eval::run_volume_program(&program, geometry, &context, &node_name());
+    match &result {
+        Ok(_) => clear_last_error(),
+        Err(error) => record_error(error),
+    }
+    result
+}
+
 /// Compile and run a snippet over the chosen elements.
 pub fn run_with(
     source: &str,

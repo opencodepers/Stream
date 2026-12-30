@@ -39,10 +39,10 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::EdgeEqualize => edge_equalize(input?, p.iv(0)),
         NodeKind::Visibility => visibility(input?, p.string(0), p.f(1)),
         NodeKind::UvLayout => uv_layout(input?, p.f(0)),
-        NodeKind::UvTexture => uv_texture(input?, p.ev(0), p.f(1)),
-        NodeKind::UvFuse => uv_fuse(input?),
+        NodeKind::UvTexture => uv_texture(input?, p.ev(0), p.f(1), p.string(2), p.string(3)),
+        NodeKind::UvFuse => uv_fuse(input?, p.string(0)),
         NodeKind::UvRelax => uv_relax(input?, p.iv(0)),
-        NodeKind::UvPelt => uv_pelt(input?, p.v(0), p.f(1)),
+        NodeKind::UvPelt => uv_pelt(input?, p.v(0), p.f(1), p.string(2)),
         NodeKind::UvAutoSeam => uv_auto_seam(input?, p.f(0)),
         NodeKind::CurveIntersect => curve_intersect(input?),
         NodeKind::ObjectMerge => merge(inputs),
@@ -480,8 +480,20 @@ fn uv_layout(source: &Geometry, padding: f32) -> Geometry {
     out
 }
 
-fn uv_texture(source: &Geometry, axis: usize, scale: f32) -> Geometry {
+fn uv_texture(
+    source: &Geometry,
+    axis: usize,
+    scale: f32,
+    uv_name: &str,
+    second_name: &str,
+) -> Geometry {
     let mut out = source.clone();
+    let uv_name = if uv_name.trim().is_empty() {
+        "uv"
+    } else {
+        uv_name.trim()
+    };
+    let second_name = second_name.trim();
     let scale = if scale.abs() < 1e-6 { 1.0 } else { scale };
     let uvs: Vec<Vec3> = source
         .positions
@@ -492,13 +504,17 @@ fn uv_texture(source: &Geometry, axis: usize, scale: f32) -> Geometry {
             _ => Vec3::new(point.x * scale, point.y * scale, 0.0),
         })
         .collect();
-    out.attributes.vectors.insert("uv".to_string(), uvs.clone());
+    out.attributes
+        .vectors
+        .insert(uv_name.to_string(), uvs.clone());
     // A second UV set with swapped axes, so a material can pick uv or uv2.
-    let uv2s: Vec<Vec3> = uvs
-        .iter()
-        .map(|uv| Vec3::new(uv.y + 0.5, uv.x + 0.5, 0.0))
-        .collect();
-    out.attributes.vectors.insert("uv2".to_string(), uv2s);
+    if !second_name.is_empty() && second_name != uv_name {
+        let uv2s: Vec<Vec3> = uvs
+            .iter()
+            .map(|uv| Vec3::new(uv.y + 0.5, uv.x + 0.5, 0.0))
+            .collect();
+        out.attributes.vectors.insert(second_name.to_string(), uv2s);
+    }
     // A real per-point tangent frame from the UV derivatives, so a texture
     // and normal map sample the same surface the viewport previews.
     let count = source.point_count();
@@ -572,10 +588,15 @@ fn uv_texture(source: &Geometry, axis: usize, scale: f32) -> Geometry {
     out
 }
 
-fn uv_fuse(source: &Geometry) -> Geometry {
+fn uv_fuse(source: &Geometry, name: &str) -> Geometry {
     let mut out = source.clone();
     let reps = weld(source, 1e-5);
-    let uvs = vector_column(source, "uv");
+    let name = if name.trim().is_empty() {
+        "uv"
+    } else {
+        name.trim()
+    };
+    let uvs = vector_column(source, name);
     if uvs.is_empty() {
         return out;
     }
@@ -595,7 +616,7 @@ fn uv_fuse(source: &Geometry) -> Geometry {
             }
         })
         .collect();
-    out.attributes.vectors.insert("uv".to_string(), fused);
+    out.attributes.vectors.insert(name.to_string(), fused);
     out
 }
 
@@ -625,8 +646,13 @@ fn uv_relax(source: &Geometry, iterations: i32) -> Geometry {
     out
 }
 
-fn uv_pelt(source: &Geometry, center: Vec3, radius: f32) -> Geometry {
+fn uv_pelt(source: &Geometry, center: Vec3, radius: f32, name: &str) -> Geometry {
     let mut out = source.clone();
+    let name = if name.trim().is_empty() {
+        "uv"
+    } else {
+        name.trim()
+    };
     let radius = radius.abs().max(1e-4);
     let uvs: Vec<Vec3> = source
         .positions
@@ -638,7 +664,7 @@ fn uv_pelt(source: &Geometry, center: Vec3, radius: f32) -> Geometry {
             Vec3::new(angle / std::f32::consts::TAU + 0.5, distance, 0.0)
         })
         .collect();
-    out.attributes.vectors.insert("uv".to_string(), uvs);
+    out.attributes.vectors.insert(name.to_string(), uvs);
     out
 }
 

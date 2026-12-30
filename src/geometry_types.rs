@@ -1091,6 +1091,14 @@ fn gltf_document(
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
     let mut mesh_json = Vec::new();
+    let mut extra_face_textures: Vec<String> = Vec::new();
+    let face_texcoord = usize::from(geometry.prim_attributes.strings.get("uvset").is_some_and(
+        |column| {
+            column
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case("uv2") || value.eq_ignore_ascii_case("uv1"))
+        },
+    ));
     let pad4 = |buffer: &mut Vec<u8>| {
         while buffer.len() % 4 != 0 {
             buffer.push(0);
@@ -1282,9 +1290,85 @@ fn gltf_document(
             index_accessor = Some(accessor);
         }
         let attributes_value = serde_json::Value::Object(attributes);
+        let face_textures = source
+            .prim_attributes
+            .strings
+            .get("texture")
+            .filter(|column| column.iter().any(|value| !value.trim().is_empty()));
         let tiled = material.filter(|m| !m.tiles.is_empty());
         let mut primitives = Vec::new();
-        if let Some(material) = tiled
+        if let Some(face_column) = face_textures
+            && !source.indices.is_empty()
+        {
+            // Per-face texture assignment: split the mesh into one primitive
+            // per distinct texture URI, each with its own glTF material.
+            let mut keys: Vec<String> = Vec::new();
+            let mut lists: Vec<Vec<u32>> = Vec::new();
+            for (tri_index, triangle) in source.indices.chunks_exact(3).enumerate() {
+                if triangle.len() < 3 {
+                    continue;
+                }
+                let key = face_column
+                    .get(tri_index)
+                    .map(|value| value.trim().to_string())
+                    .unwrap_or_default();
+                let slot = match keys.iter().position(|existing| *existing == key) {
+                    Some(slot) => slot,
+                    None => {
+                        keys.push(key);
+                        lists.push(Vec::new());
+                        lists.len() - 1
+                    }
+                };
+                lists[slot].extend_from_slice(triangle);
+            }
+            for (slot, list) in lists.iter().enumerate() {
+                if list.is_empty() {
+                    continue;
+                }
+                pad4(&mut buffer);
+                let offset = buffer.len();
+                for index in list {
+                    buffer.extend_from_slice(&index.to_le_bytes());
+                }
+                buffer_views.push(serde_json::json!({
+                    "buffer": 0,
+                    "byteOffset": offset,
+                    "byteLength": list.len() * 4,
+                    "target": 34963
+                }));
+                let accessor = accessors.len();
+                accessors.push(serde_json::json!({
+                    "bufferView": buffer_views.len() - 1,
+                    "componentType": 5125,
+                    "count": list.len(),
+                    "type": "SCALAR"
+                }));
+                let key = &keys[slot];
+                let material_index = if key.is_empty() {
+                    material.map(|_| 0usize)
+                } else {
+                    let base = usize::from(material.is_some());
+                    let position = extra_face_textures
+                        .iter()
+                        .position(|existing| existing == key)
+                        .unwrap_or_else(|| {
+                            extra_face_textures.push(key.clone());
+                            extra_face_textures.len() - 1
+                        });
+                    Some(base + position)
+                };
+                let mut primitive = serde_json::json!({
+                    "attributes": attributes_value.clone(),
+                    "indices": accessor,
+                    "mode": 4
+                });
+                if let Some(index) = material_index {
+                    primitive["material"] = serde_json::json!(index);
+                }
+                primitives.push(primitive);
+            }
+        } else if let Some(material) = tiled
             && !source.indices.is_empty()
         {
             // Split triangles by UDIM tile. Each tile keeps its own material
@@ -1535,6 +1619,46 @@ fn gltf_document(
         }
     }
 
+    for (index, uri) in extra_face_textures.iter().enumerate() {
+        let image_index = images_json.len();
+        images_json.push(serde_json::json!({
+            "name": format!("face_texture_{index}"),
+            "uri": uri
+        }));
+        let sampler_index = if let Some(index) = samplers_json
+            .iter()
+            .position(|sampler| sampler["wrapS"] == 10497)
+        {
+            index
+        } else {
+            samplers_json.push(serde_json::json!({
+                "magFilter": 9729,
+                "minFilter": 9987,
+                "wrapS": 10497,
+                "wrapT": 10497
+            }));
+            samplers_json.len() - 1
+        };
+        let texture_index = textures_json.len();
+        textures_json.push(serde_json::json!({
+            "source": image_index,
+            "sampler": sampler_index
+        }));
+        materials_json.push(serde_json::json!({
+            "name": format!("FaceMaterial_{index}"),
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "baseColorTexture": {
+                    "index": texture_index,
+                    "texCoord": face_texcoord
+                },
+                "metallicFactor": material.map_or(0.0, |m| m.metallic),
+                "roughnessFactor": material.map_or(0.5, |m| m.roughness)
+            },
+            "doubleSided": true
+        }));
+    }
+
     let nodes: Vec<serde_json::Value> = sources
         .iter()
         .enumerate()
@@ -1661,4 +1785,82 @@ pub fn append_payload(base: &mut Geometry, other: &Geometry, point_offset: u32) 
         base.curves.push(curve);
     }
     base.packed.extend(other.packed.iter().cloned());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gltf_splits_faces_by_assigned_texture() {
+        let mut geo = Geometry::new();
+        for quad in 0..2 {
+            let x = quad as f32 * 2.0;
+            let base = geo.point_count() as u32;
+            for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                geo.add_point(Vec3::new(x + dx, 0.0, dz), Vec3::Y, Vec3::ONE, 1.0);
+            }
+            geo.add_polygon(&[base, base + 1, base + 2, base + 3]);
+        }
+        let count = geo.prim_storage_count();
+        assert_eq!(count, 4);
+        let mut textures = vec![String::new(); count];
+        for row in geo.prim_storage_rows(0).unwrap() {
+            textures[row] = "bark.png".to_string();
+        }
+        for row in geo.prim_storage_rows(1).unwrap() {
+            textures[row] = "rock.png".to_string();
+        }
+        geo.prim_attributes
+            .strings
+            .insert("texture".to_string(), textures);
+        let document: serde_json::Value = serde_json::from_str(&gltf_json(&geo).unwrap()).unwrap();
+        let primitives = document["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 2, "one primitive per face texture");
+        assert_ne!(primitives[0]["material"], primitives[1]["material"]);
+        let images = document["images"].as_array().unwrap();
+        assert_eq!(images.len(), 2);
+        let uris: Vec<&str> = images
+            .iter()
+            .map(|image| image["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(uris, vec!["bark.png", "rock.png"]);
+        assert_eq!(document["textures"].as_array().unwrap().len(), 2);
+        assert_eq!(document["materials"].as_array().unwrap().len(), 2);
+        let pbr = &document["materials"][0]["pbrMetallicRoughness"];
+        assert_eq!(pbr["baseColorTexture"]["index"], 0);
+
+        // With a base material, untextured faces keep material 0 and the
+        // assigned textures follow from index 1.
+        let material = GltfMaterial {
+            base_color: Vec3::new(0.8, 0.8, 0.8),
+            roughness: 0.5,
+            metallic: 0.0,
+            base: None,
+            normal: None,
+            tiles: Vec::new(),
+        };
+        geo.prim_attributes.strings.get_mut("texture").unwrap()[2] = String::new();
+        geo.prim_attributes.strings.get_mut("texture").unwrap()[3] = String::new();
+        let document: serde_json::Value =
+            serde_json::from_str(&gltf_json_with(&geo, Some(&material)).unwrap()).unwrap();
+        let primitives = document["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 2);
+        let textured = primitives
+            .iter()
+            .find(|primitive| primitive["material"] == 1)
+            .expect("textured primitive uses material 1");
+        let plain = primitives
+            .iter()
+            .find(|primitive| primitive["material"] == 0)
+            .expect("untextured primitive keeps material 0");
+        let textured_accessor = textured["indices"].as_u64().unwrap() as usize;
+        let plain_accessor = plain["indices"].as_u64().unwrap() as usize;
+        assert_eq!(document["accessors"][textured_accessor]["count"], 6);
+        assert_eq!(document["accessors"][plain_accessor]["count"], 6);
+        assert_eq!(document["materials"].as_array().unwrap().len(), 2);
+        let images = document["images"].as_array().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["uri"], "bark.png");
+    }
 }

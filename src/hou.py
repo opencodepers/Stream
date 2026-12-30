@@ -600,6 +600,7 @@ class Geometry:
             if owner in self._groups:
                 for name, members in table.items():
                     self._groups[owner][str(name)] = _copy_value(members)
+        self._volumes = [_copy_value(record) for record in data.get("volumes", [])]
 
     # ---- attributes ---------------------------------------------------------
 
@@ -1428,7 +1429,12 @@ class Geometry:
                 owner: {name: _copy_value(members) for name, members in table.items()}
                 for owner, table in self._groups.items()
             },
+            "volumes": [_copy_value(record) for record in self._volumes],
         }
+
+    def vex(self, snippet, run_over="points"):
+        """Run a VEX snippet over this geometry and return a new Geometry."""
+        return vex(snippet, self, run_over)
 
     def __getattr__(self, name):
         raise OperationError("hou.Geometry.%s is not implemented" % name)
@@ -2465,6 +2471,30 @@ def _take_changes():
 
 def _finish():
     return _geometry._data()
+
+
+def vex(snippet, geometry=None, run_over="points"):
+    """Run a VEX snippet on a Geometry (or geometry data dict) and return the
+    cooked Geometry. `run_over` is points, vertices, primitives, detail or
+    volumes."""
+    bridge = globals().get("_hom_vex")
+    if bridge is None:
+        raise OperationError("VEX is not available because Python is not initialised")
+    if geometry is None:
+        geometry = _geometry
+    if geometry is None:
+        raise OperationError("vex() needs a Geometry to run on")
+    if isinstance(geometry, Geometry):
+        data = geometry._data()
+    elif isinstance(geometry, dict):
+        data = geometry
+    else:
+        raise OperationError("vex() expects a Geometry")
+    try:
+        result = bridge(str(snippet), data, str(run_over))
+    except Exception as exc:
+        raise OperationError(str(exc))
+    return Geometry(result)
 
 
 def _run_sop(script, state):

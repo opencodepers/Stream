@@ -22,9 +22,26 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::Starburst => starburst(p.iv(0), p.f(1)),
         NodeKind::DrawCurve => sop_ops::curve(p.string(0), p.bv(1)),
         NodeKind::LSystem => l_system(p.iv(0), p.f(1), p.f(2)),
-        NodeKind::PolyPath => {
-            let source = input?;
-            point_path(&source.positions, p.bv(0))
+        NodeKind::PolyDraw => crate::sop_polyedit::poly_draw(
+            p.ev(0),
+            p.f(1),
+            p.string(2),
+            p.bv(3),
+            p.bv(4),
+            p.iv(5),
+            p.string(6),
+        ),
+        NodeKind::PolyPath => crate::sop_polyedit::poly_path(
+            input?,
+            p.iv(0),
+            p.iv(1),
+            p.bv(2),
+            p.iv(3),
+            p.bv(4),
+            p.bv(5),
+        ),
+        NodeKind::PolyKnit => {
+            crate::sop_polyedit::poly_knit(input?, p.string(0), p.bv(1), p.bv(2), p.iv(3), p.bv(4))
         }
         NodeKind::PolySpline => poly_spline(input?, p.iv(0), p.bv(1)),
         NodeKind::TriBezier => tri_bezier(p.iv(0)),
@@ -40,7 +57,15 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::TriDivide => split(input?, p.iv(0), true),
         NodeKind::PolySoup => poly_soup(input?),
         NodeKind::PolyBridge => poly_bridge(slot(inputs, 0), slot(inputs, 1))?,
-        NodeKind::PolyExpand2D => poly_expand_2d(input?, p.f(0)),
+        NodeKind::PolyExpand2D => crate::sop_polyedit::poly_expand_2d(
+            input?,
+            p.string(0),
+            p.f(1),
+            p.ev(2),
+            p.bv(3),
+            p.bv(4),
+            p.string(5),
+        ),
         NodeKind::PolyHinge => poly_hinge(input?, p.f(0), p.string(1)),
         NodeKind::PolyPatch => poly_patch(input?),
         NodeKind::PolyLoft => {
@@ -770,31 +795,6 @@ fn poly_bridge(first: Option<&Geometry>, second: Option<&Geometry>) -> Option<Ge
         builder.out.add_tri(a, c, d);
     }
     Some(builder.finish())
-}
-
-fn poly_expand_2d(source: &Geometry, distance: f32) -> Geometry {
-    let loops = boundary_loops(source);
-    if loops.is_empty() {
-        return source.clone();
-    }
-    let mut out = source.clone();
-    let distance = distance.abs();
-    for loop_points in loops {
-        let center = loop_points
-            .iter()
-            .filter_map(|index| source.positions.get(*index as usize))
-            .copied()
-            .sum::<Vec3>()
-            / loop_points.len().max(1) as f32;
-        for index in loop_points {
-            if let Some(position) = out.positions.get_mut(index as usize) {
-                let offset = center - *position;
-                let flat = Vec3::new(offset.x, 0.0, offset.z);
-                *position += flat.normalize_or_zero() * distance;
-            }
-        }
-    }
-    out
 }
 
 fn poly_hinge(source: &Geometry, angle: f32, group: &str) -> Geometry {

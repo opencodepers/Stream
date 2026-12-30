@@ -105,6 +105,7 @@ pub enum NodeKind {
     AttributeTransfer,
     Clip,
     GroupExpand,
+    GroupShrink,
     Divide,
     PolyReduce,
     PolyCap,
@@ -170,6 +171,8 @@ pub enum NodeKind {
     Refine,
     Debride,
     PolyFill,
+    /// Draw polygon outlines on the construction plane.
+    PolyDraw,
     PolyWire,
     Hole,
     Wave,
@@ -196,6 +199,8 @@ pub enum NodeKind {
     DrawCurve,
     LSystem,
     PolyPath,
+    /// Knit curves and polylines into a surface of quads.
+    PolyKnit,
     PolySpline,
     TriBezier,
     CircleFromEdges,
@@ -296,8 +301,12 @@ pub enum NodeKind {
     UvNoise,
     /// UDIM Tiles: pack UV islands into a 1001+ tile grid.
     UdimTiles,
-    /// UV Bake: bake the material colour into a textured UV set.
+    /// UV Bake: bake material colour, normal, AO or curvature into a texture.
     UvBake,
+    /// Texture Border: extend UV islands into padding with border polygons.
+    TextureBorder,
+    /// Material Assign: per-face material, texture and UV set attributes.
+    MaterialAssign,
     CurveIntersect,
     ObjectMerge,
     UnpackPoints,
@@ -431,7 +440,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 273] = [
+    pub const PRIMARY: [NodeKind; 278] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -483,6 +492,7 @@ impl NodeKind {
         NodeKind::AttributeTransfer,
         NodeKind::Clip,
         NodeKind::GroupExpand,
+        NodeKind::GroupShrink,
         NodeKind::Divide,
         NodeKind::PolyReduce,
         NodeKind::PolyCap,
@@ -530,6 +540,7 @@ impl NodeKind {
         NodeKind::Refine,
         NodeKind::Debride,
         NodeKind::PolyFill,
+        NodeKind::PolyDraw,
         NodeKind::PolyWire,
         NodeKind::Hole,
         NodeKind::Wave,
@@ -553,6 +564,7 @@ impl NodeKind {
         NodeKind::DrawCurve,
         NodeKind::LSystem,
         NodeKind::PolyPath,
+        NodeKind::PolyKnit,
         NodeKind::PolySpline,
         NodeKind::TriBezier,
         NodeKind::CircleFromEdges,
@@ -647,6 +659,8 @@ impl NodeKind {
         NodeKind::UvNoise,
         NodeKind::UdimTiles,
         NodeKind::UvBake,
+        NodeKind::TextureBorder,
+        NodeKind::MaterialAssign,
         NodeKind::CurveIntersect,
         NodeKind::ObjectMerge,
         NodeKind::UnpackPoints,
@@ -784,6 +798,7 @@ impl NodeKind {
             NodeKind::AttributeTransfer => "Attribute Transfer",
             NodeKind::Clip => "Clip",
             NodeKind::GroupExpand => "Group Expand",
+            NodeKind::GroupShrink => "Group Shrink",
             NodeKind::Divide => "Divide",
             NodeKind::PolyReduce => "PolyReduce",
             NodeKind::PolyCap => "PolyCap",
@@ -843,6 +858,7 @@ impl NodeKind {
             NodeKind::Refine => "Refine",
             NodeKind::Debride => "Debride",
             NodeKind::PolyFill => "PolyFill",
+            NodeKind::PolyDraw => "PolyDraw",
             NodeKind::PolyWire => "PolyWire",
             NodeKind::Hole => "Hole",
             NodeKind::Wave => "Wave",
@@ -866,6 +882,7 @@ impl NodeKind {
             NodeKind::DrawCurve => "Draw Curve",
             NodeKind::LSystem => "L-System",
             NodeKind::PolyPath => "PolyPath",
+            NodeKind::PolyKnit => "PolyKnit",
             NodeKind::PolySpline => "PolySpline",
             NodeKind::TriBezier => "Tri Bezier",
             NodeKind::CircleFromEdges => "Circle from Edges",
@@ -960,6 +977,8 @@ impl NodeKind {
             NodeKind::UvNoise => "UV Noise",
             NodeKind::UdimTiles => "UDIM Tiles",
             NodeKind::UvBake => "UV Bake",
+            NodeKind::TextureBorder => "Texture Border",
+            NodeKind::MaterialAssign => "Material Assign",
             NodeKind::CurveIntersect => "Curve Intersect",
             NodeKind::ObjectMerge => "Object Merge",
             NodeKind::UnpackPoints => "Unpack Points",
@@ -1113,10 +1132,15 @@ impl NodeKind {
             "uvnoise" | "uv_noise" => Some(NodeKind::UvNoise),
             "udimtiles" | "udim_tiles" | "udim" => Some(NodeKind::UdimTiles),
             "uvbake" | "uv_bake" | "bake" => Some(NodeKind::UvBake),
+            "textureborder" | "texture_border" => Some(NodeKind::TextureBorder),
+            "materialassign" | "material_assign" | "assignmaterial" | "material" => {
+                Some(NodeKind::MaterialAssign)
+            }
             "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
             "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
             "grouprange" | "group_range" => Some(NodeKind::GroupRange),
             "groupcreate" | "group_create" => Some(NodeKind::GroupCreate),
+            "groupshrink" | "group_shrink" => Some(NodeKind::GroupShrink),
             "copy" | "copy_to_points" | "copytopoints" => Some(NodeKind::CopyToPoints),
             "transform_by_attribute" => Some(NodeKind::TransformByAttribute),
             "transformbyattribute" => Some(NodeKind::TransformByAttribute),
@@ -1210,6 +1234,7 @@ impl NodeKind {
             | NodeKind::Sort
             | NodeKind::GroupCombine
             | NodeKind::GroupExpand
+            | NodeKind::GroupShrink
             | NodeKind::Divide
             | NodeKind::PolyReduce
             | NodeKind::PolyCap
@@ -1254,6 +1279,8 @@ impl NodeKind {
             | NodeKind::Repair
             | NodeKind::CatmullClark
             | NodeKind::UvPack
+            | NodeKind::TextureBorder
+            | NodeKind::MaterialAssign
             | NodeKind::Erode
             | NodeKind::HeightfieldBlur
             | NodeKind::HeightfieldAdjust
@@ -1293,6 +1320,7 @@ impl NodeKind {
             | NodeKind::Refine
             | NodeKind::Debride
             | NodeKind::PolyFill
+            | NodeKind::PolyDraw
             | NodeKind::PolyWire
             | NodeKind::Hole
             | NodeKind::Wave
@@ -1452,6 +1480,7 @@ const UV_UNWRAP_METHODS: [&str; 4] = [
 const UV_NOISE_TYPES: [&str; 2] = ["Perlin", "Worley"];
 const UV_BAKE_MATERIALS: [&str; 2] = ["Scene material", "Constant colour"];
 const UV_BAKE_RESOLUTIONS: [&str; 5] = ["256", "512", "1024", "2048", "4096"];
+const UV_BAKE_MAPS: [&str; 4] = ["Base Colour", "Normal", "Ambient Occlusion", "Curvature"];
 const UV_TRANSFER_MODES: [&str; 3] = ["Nearest Point", "Nearest Surface", "By Distance"];
 const ATTRIBUTE_TYPES: [&str; 8] = [
     "Float",
@@ -2116,11 +2145,19 @@ fn eval_clip(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_group_expand(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 spec, 1 group, 2 steps
+    // 0 spec, 1 group, 2 steps, 3 class (0 Guess, 1 Point, 2 Prim, 3 Vertex, 4 Edge)
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    geometry::group_expand(geometry, p.string(0), p.string(1), p.iv(2))
+    crate::sop_groups::group_expand(geometry, p.string(0), p.string(1), p.iv(2), p.ev(3), false)
+}
+
+fn eval_group_shrink(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 spec, 1 group, 2 steps, 3 class
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_groups::group_shrink(geometry, p.string(0), p.string(1), p.iv(2), p.ev(3))
 }
 
 fn eval_capsule(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2284,9 +2321,7 @@ fn eval_group_delete(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    let mut out = geometry.clone();
-    out.delete_group_everywhere(p.string(0));
-    out
+    crate::sop_groups::group_delete(geometry, p.string(0))
 }
 
 fn eval_divide(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2333,14 +2368,7 @@ fn eval_group_combine(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    let mut out = geometry.clone();
-    out.groups
-        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
-    out.vertex_groups
-        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
-    out.edge_groups
-        .combine(p.string(0), p.string(1), p.string(2), p.ev(3));
-    out
+    crate::sop_groups::group_combine(geometry, p.string(0), p.string(1), p.string(2), p.ev(3))
 }
 
 fn eval_attribute_wrangle(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -2489,31 +2517,7 @@ fn eval_group_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    let name = p.string(0).trim();
-    let mut out = geometry.clone();
-    if name.is_empty() {
-        return out;
-    }
-    let class = p.ev(2);
-    match class {
-        1 => {
-            let indices = out.prim_group(p.string(1));
-            out.prim_groups.insert(name.to_string(), indices);
-        }
-        2 => {
-            let indices = out.vertex_group(p.string(1));
-            out.vertex_groups.corners.insert(name.to_string(), indices);
-        }
-        3 => {
-            let members = out.edge_group(p.string(1));
-            out.edge_groups.edges.insert(name.to_string(), members);
-        }
-        _ => {
-            let indices = out.point_group(p.string(1));
-            out.groups.points.insert(name.to_string(), indices);
-        }
-    }
-    out
+    crate::sop_groups::group_create(geometry, p.string(0), p.string(1), p.ev(2))
 }
 
 fn eval_font(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3386,11 +3390,12 @@ fn eval_debride(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     sop_ops::debride(geometry, p.f(0))
 }
 
-fn eval_poly_fill(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
+fn eval_poly_fill(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 mode, 2 keep original, 3 reverse
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    sop_ops::poly_fill(geometry)
+    crate::sop_polyedit::poly_fill(geometry, p.string(0), p.ev(1), p.bv(2), p.bv(3))
 }
 
 fn eval_poly_wire(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3527,19 +3532,28 @@ fn eval_group_bounds(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_group_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 group, 1 distance
+    // 0 group, 1 distance, 2 class (0 Guess, 1 Point, 2 Prim, 3 Vertex, 4 Edge)
     let (Some(target), Some(source)) = (slot(inputs, 0), slot(inputs, 1)) else {
         return slot(inputs, 0).cloned().unwrap_or_default();
     };
-    sop_ops::group_transfer(target, source, p.string(0), p.f(1))
+    crate::sop_groups::group_transfer(target, source, p.string(0), p.f(1), p.ev(2))
 }
 
 fn eval_poly_frame(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 normal name, 1 tangent name, 2 bitangent name
+    // 0 normal name, 1 tangent name, 2 bitangent name, 3 normal source,
+    // 4 edge mode, 5 orthogonal
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    sop_ops::poly_frame(geometry, p.string(0), p.string(1), p.string(2))
+    crate::sop_polyedit::poly_frame(
+        geometry,
+        p.string(0),
+        p.string(1),
+        p.string(2),
+        p.ev(3),
+        p.ev(4),
+        p.bv(5),
+    )
 }
 
 fn eval_attribute_interpolate(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -4907,8 +4921,21 @@ for point in geo.points():
                 text("Group", "group1"),
                 text("Name", "expanded"),
                 int("Steps", 1, -16, 16),
+                choice("Class", 0, &crate::sop_groups::GROUP_CLASSES_GUESS),
             ],
             eval: eval_group_expand,
+        },
+        NodeDef {
+            kind: NodeKind::GroupShrink,
+            label: "Group Shrink",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", "group1"),
+                text("Name", "shrunk"),
+                int("Steps", 1, 1, 16),
+                choice("Class", 0, &crate::sop_groups::GROUP_CLASSES_GUESS),
+            ],
+            eval: eval_group_shrink,
         },
         NodeDef {
             kind: NodeKind::AttributeCopy,
@@ -5633,9 +5660,28 @@ for point in geo.points():
             kind: NodeKind::PolyFill,
             label: "PolyFill",
             category: Category::Modifier,
-            params: Vec::new(),
+            params: vec![
+                text("Group", ""),
+                choice("Mode", 0, &["Polygon", "Triangle fan"]),
+                boolean("Keep Original", true),
+                boolean("Reverse", false),
+            ],
             eval: eval_poly_fill,
         },
+        extra_def!(
+            PolyDraw,
+            "PolyDraw",
+            Modifier,
+            vec![
+                choice("Plane", 0, &["XZ (ground)", "XY", "YZ"]),
+                float("Height", 0.0, -1000.0, 1000.0),
+                text("Points", "-1, -1; 1, -1; 1, 1; -1, 1"),
+                boolean("Closed", true),
+                boolean("Fill", true),
+                int("Divisions", 1, 1, 64),
+                text("Group", "drawn")
+            ]
+        ),
         NodeDef {
             kind: NodeKind::PolyWire,
             label: "PolyWire",
@@ -5762,7 +5808,11 @@ for point in geo.points():
             kind: NodeKind::GroupTransfer,
             label: "Group Transfer",
             category: Category::Combiner,
-            params: vec![text("Group", "group1"), float("Distance", 0.0, 0.0, 1000.0)],
+            params: vec![
+                text("Group", "group1"),
+                float("Distance", 0.0, 0.0, 1000.0),
+                choice("Class", 0, &crate::sop_groups::GROUP_CLASSES_GUESS),
+            ],
             eval: eval_group_transfer,
         },
         NodeDef {
@@ -5773,6 +5823,9 @@ for point in geo.points():
                 text("Normal", "N"),
                 text("Tangent", "tangentu"),
                 text("Bitangent", "tangentv"),
+                choice("Normal Source", 0, &["Point normals", "Face normals"]),
+                choice("Edge", 0, &["Longest edge", "First edge", "Shortest edge"]),
+                boolean("Orthogonal", true),
             ],
             eval: eval_poly_frame,
         },
@@ -5850,7 +5903,26 @@ for point in geo.points():
             PolyPath,
             "PolyPath",
             Modifier,
-            vec![boolean("Closed", false)]
+            vec![
+                int("Start", 0, 0, 1_000_000),
+                int("End", -1, -1, 1_000_000),
+                boolean("Follow Edges", true),
+                int("Divisions", 1, 1, 64),
+                boolean("Closed", false),
+                boolean("Reverse", false)
+            ]
+        ),
+        extra_def!(
+            PolyKnit,
+            "PolyKnit",
+            Modifier,
+            vec![
+                text("Group", ""),
+                boolean("Close", false),
+                boolean("Flip Alternate", false),
+                int("Divisions", 1, 1, 16),
+                boolean("Keep Curves", false)
+            ]
         ),
         extra_def!(
             PolySpline,
@@ -5953,7 +6025,14 @@ for point in geo.points():
             PolyExpand2D,
             "Poly Expand 2D",
             Modifier,
-            vec![float("Distance", 0.05, 0.0, 10.0)]
+            vec![
+                text("Group", ""),
+                float("Distance", 0.05, -10.0, 10.0),
+                choice("Plane", 0, &["XZ (ground)", "XY", "YZ"]),
+                boolean("Walls", true),
+                boolean("Keep Original", true),
+                text("Output Group", "border")
+            ]
         ),
         extra_def!(
             PolyHinge,
@@ -6244,7 +6323,12 @@ for point in geo.points():
             GroupPromote,
             "Group Promote",
             Modifier,
-            vec![text("From", "group1"), text("To", "group2")]
+            vec![
+                text("From", "group1"),
+                text("To", "group2"),
+                choice("From Class", 0, &crate::sop_groups::GROUP_CLASSES_GUESS),
+                choice("To Class", 0, &crate::sop_groups::GROUP_CLASSES)
+            ]
         ),
         extra_def!(
             GroupFromAttributeBoundary,
@@ -6485,16 +6569,49 @@ for point in geo.points():
                 choice("Resolution", 2, &UV_BAKE_RESOLUTIONS),
                 int("Padding", 2, 0, 32),
                 text("UV Attribute", "uv"),
+                choice("Map", 0, &UV_BAKE_MAPS),
+                int("Samples", 16, 1, 64),
+                float("Distance", 1.0, 0.01, 1000.0),
+                float("Strength", 1.0, 0.0, 10.0),
             ],
             eval: eval_uv_bake,
+        },
+        NodeDef {
+            kind: NodeKind::TextureBorder,
+            label: "Texture Border",
+            category: Category::Modifier,
+            params: vec![
+                text("UV Attribute", "uv"),
+                float("Width", 0.02, 0.0, 0.5),
+                int("Segments", 1, 1, 8),
+                text("Group", ""),
+            ],
+            eval: eval_texture_border,
+        },
+        NodeDef {
+            kind: NodeKind::MaterialAssign,
+            label: "Material Assign",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", ""),
+                text("Material", ""),
+                text("Texture", ""),
+                text("UV Set", "uv"),
+            ],
+            eval: eval_material_assign,
         },
         extra_def!(
             UvTexture,
             "UV Texture",
             Modifier,
-            vec![choice("Axis", 1, &AXES), float("Scale", 1.0, -100.0, 100.0)]
+            vec![
+                choice("Axis", 1, &AXES),
+                float("Scale", 1.0, -100.0, 100.0),
+                text("UV Attribute", "uv"),
+                text("Second UV Attribute", "uv2")
+            ]
         ),
-        extra_def!(UvFuse, "UV Fuse", Modifier, Vec::new()),
+        extra_def!(UvFuse, "UV Fuse", Modifier, vec![text("Attribute", "uv")]),
         NodeDef {
             kind: NodeKind::UvRelax,
             label: "UV Relax",
@@ -6513,7 +6630,8 @@ for point in geo.points():
             Modifier,
             vec![
                 vector("Center", Vec3::ZERO),
-                float("Radius", 2.0, 0.001, 100.0)
+                float("Radius", 2.0, 0.001, 100.0),
+                text("UV Attribute", "uv")
             ]
         ),
         NodeDef {
@@ -8063,6 +8181,22 @@ fn eval_uv_bake(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::uv_bake::run(NodeKind::UvBake, &[Some(geometry)], p).unwrap_or_else(|| geometry.clone())
 }
 
+fn eval_texture_border(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 UV attribute, 1 width, 2 segments, 3 group
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::texture_border(geometry, p.string(0), p.f(1), p.iv(2), p.string(3))
+}
+
+fn eval_material_assign(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 group, 1 material, 2 texture, 3 UV set
+    let Some(geometry) = primary(inputs) else {
+        return Geometry::new();
+    };
+    crate::sop_uv::material_assign(geometry, p.string(0), p.string(1), p.string(2), p.string(3))
+}
+
 fn eval_uv_auto_seam(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
@@ -8424,17 +8558,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_573_kinds_and_569_geometry_sops() {
+    fn the_library_has_578_kinds_and_574_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 573);
-        assert_eq!(NodeKind::PRIMARY.len(), 273);
+        assert_eq!(all.len(), 578);
+        assert_eq!(NodeKind::PRIMARY.len(), 278);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            569
+            574
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 573, "node labels must be unique");
+        assert_eq!(labels.len(), 578, "node labels must be unique");
     }
 
     #[test]
@@ -8595,6 +8729,171 @@ mod tests {
             .iter()
             .map(|param| param.label)
             .collect()
+    }
+
+    #[test]
+    fn poly_edit_sops_are_wired_with_full_parameters_and_cook() {
+        assert_eq!(
+            param_labels(NodeKind::PolyDraw),
+            [
+                "Plane",
+                "Height",
+                "Points",
+                "Closed",
+                "Fill",
+                "Divisions",
+                "Group"
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyFill),
+            ["Group", "Mode", "Keep Original", "Reverse"]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyFrame),
+            [
+                "Normal",
+                "Tangent",
+                "Bitangent",
+                "Normal Source",
+                "Edge",
+                "Orthogonal"
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyExpand2D),
+            [
+                "Group",
+                "Distance",
+                "Plane",
+                "Walls",
+                "Keep Original",
+                "Output Group"
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyPath),
+            [
+                "Start",
+                "End",
+                "Follow Edges",
+                "Divisions",
+                "Closed",
+                "Reverse"
+            ]
+        );
+        assert_eq!(
+            param_labels(NodeKind::PolyKnit),
+            [
+                "Group",
+                "Close",
+                "Flip Alternate",
+                "Divisions",
+                "Keep Curves"
+            ]
+        );
+
+        let drawn = evaluate(
+            NodeKind::PolyDraw,
+            &[],
+            &Values(vec![
+                Value::Enum(0),
+                Value::Float(0.0),
+                Value::Text("-1, -1; 1, -1; 1, 1; -1, 1".to_string()),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Int(1),
+                Value::Text("drawn".to_string()),
+            ]),
+        );
+        assert_eq!(drawn.logical_prim_count(), 1);
+        assert!(drawn.prim_groups.get("drawn").is_some_and(|g| g == &[0]));
+
+        let grid = geometry::grid_mesh(Vec2::splat(2.0), 2);
+        let fill = evaluate(
+            NodeKind::PolyFill,
+            &[Some(&grid)],
+            &defaults(NodeKind::PolyFill),
+        );
+        assert_eq!(fill.logical_prim_count(), grid.logical_prim_count() + 1);
+        let mut fan_values = defaults(NodeKind::PolyFill);
+        fan_values.0[1] = Value::Enum(1);
+        fan_values.0[2] = Value::Bool(false);
+        let fan = evaluate(NodeKind::PolyFill, &[Some(&grid)], &fan_values);
+        assert_eq!(
+            fan.logical_prim_count(),
+            1,
+            "fan mode keeps one logical polygon"
+        );
+        assert_eq!(
+            fan.tri_count(),
+            8,
+            "the eight-sided boundary fans from the hub"
+        );
+
+        let filled_grid = geometry::grid_mesh(Vec2::new(1.0, 1.0), 2);
+        let framed = evaluate(
+            NodeKind::PolyFrame,
+            &[Some(&filled_grid)],
+            &defaults(NodeKind::PolyFrame),
+        );
+        assert!(framed.attributes.vectors.contains_key("tangentu"));
+        assert!(framed.attributes.vectors.contains_key("tangentv"));
+
+        let expanded = evaluate(
+            NodeKind::PolyExpand2D,
+            &[Some(&filled_grid)],
+            &defaults(NodeKind::PolyExpand2D),
+        );
+        assert_eq!(
+            expanded.logical_prim_count(),
+            filled_grid.logical_prim_count() + 9,
+            "eight walls around the 2 x 2 grid plus the offset face"
+        );
+        assert_eq!(expanded.prim_groups["border"].len(), 9);
+
+        let mut path_values = defaults(NodeKind::PolyPath);
+        path_values.0[1] = Value::Int(1);
+        path_values.0[2] = Value::Bool(false);
+        path_values.0[3] = Value::Int(2);
+        let path = evaluate(NodeKind::PolyPath, &[Some(&grid)], &path_values);
+        assert_eq!(path.point_count(), 3);
+
+        let rail_a = evaluate(
+            NodeKind::PolyDraw,
+            &[],
+            &Values(vec![
+                Value::Enum(0),
+                Value::Float(0.0),
+                Value::Text("0, 0; 1, 0; 2, 0".to_string()),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Int(1),
+                Value::Text(String::new()),
+            ]),
+        );
+        let rail_b = evaluate(
+            NodeKind::PolyDraw,
+            &[],
+            &Values(vec![
+                Value::Enum(0),
+                Value::Float(0.6),
+                Value::Text("0, 0; 1, 0; 2, 0".to_string()),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Int(1),
+                Value::Text(String::new()),
+            ]),
+        );
+        let mut rails = rail_a;
+        rails.append(&rail_b);
+        let knitted = evaluate(
+            NodeKind::PolyKnit,
+            &[Some(&rails)],
+            &defaults(NodeKind::PolyKnit),
+        );
+        assert_eq!(knitted.logical_prim_count(), 2);
+        assert_eq!(knitted.point_count(), 6);
     }
 
     #[test]

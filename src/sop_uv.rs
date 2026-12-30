@@ -3775,6 +3775,196 @@ pub fn uv_distortion(src: &Geometry, name: &str, seam_group: &str) -> Vec<f32> {
     out
 }
 
+// ---- Multiple UV sets, texture border and per-face material assignment -----
+
+/// Every UV set on a geometry, with `uv` first and the rest sorted. A set is
+/// a point vector attribute named `uv`, `uv0`, `uv2`, `st` and so on.
+pub fn uv_set_names(geometry: &Geometry) -> Vec<String> {
+    let mut names: Vec<String> = geometry
+        .attributes
+        .vectors
+        .keys()
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower == "st" || lower.starts_with("uv")
+        })
+        .cloned()
+        .collect();
+    names.sort_by(|left, right| {
+        let rank = |name: &str| usize::from(name != "uv");
+        rank(left).cmp(&rank(right)).then(left.cmp(right))
+    });
+    names
+}
+
+fn append_border_point(
+    out: &mut Geometry,
+    source: &Geometry,
+    source_index: u32,
+    uv: Vec2,
+    uv_name: &str,
+) -> u32 {
+    let position = source.positions[source_index as usize];
+    let index =
+        crate::sop_polyedit::append_copy_point(out, source, source_index as usize, position);
+    if let Some(column) = out.attributes.vectors.get_mut(uv_name)
+        && let Some(slot) = column.get_mut(index as usize)
+    {
+        slot.x = uv.x;
+        slot.y = uv.y;
+    }
+    index
+}
+
+/// Extend every UV island boundary into the texture padding by adding border
+/// polygons in UV space. The border quads share the boundary positions and
+/// carry shifted UVs, so the baker and glTF textures keep their edge colour
+/// outside the island. `group` limits which primitives contribute a border.
+pub fn texture_border(
+    source: &Geometry,
+    uv_name: &str,
+    width: f32,
+    segments: i32,
+    group: &str,
+) -> Geometry {
+    let uv_name = if uv_name.trim().is_empty() {
+        "uv"
+    } else {
+        uv_name.trim()
+    };
+    let Some(uvs) = source.attributes.vectors.get(uv_name).cloned() else {
+        return source.clone();
+    };
+    let width = width.abs().clamp(0.0, 0.5);
+    let segments = segments.clamp(1, 8) as usize;
+    let count = source.point_count();
+    if width < 1e-6 || count == 0 || source.tri_count() == 0 {
+        return source.clone();
+    }
+    let faces = crate::sop_polyedit::faces_with_prim_ids(source, group);
+    // Triangulate the selected faces so edge counting finds region boundaries.
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    for (_, ring) in &faces {
+        if ring.len() < 3 {
+            continue;
+        }
+        if ring.len() == 3 {
+            triangles.push([ring[0], ring[1], ring[2]]);
+        } else {
+            for index in 1..ring.len() - 1 {
+                triangles.push([ring[0], ring[index], ring[index + 1]]);
+            }
+        }
+    }
+    let mut edge_counts: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in &triangles {
+        for edge in 0..3 {
+            let a = tri[edge];
+            let b = tri[(edge + 1) % 3];
+            if a == b || a as usize >= count || b as usize >= count {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut boundary: Vec<(u32, u32, u32)> = Vec::new();
+    for tri in &triangles {
+        for edge in 0..3 {
+            let a = tri[edge];
+            let b = tri[(edge + 1) % 3];
+            let opposite = tri[(edge + 2) % 3];
+            if a == b || a as usize >= count || b as usize >= count {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            if edge_counts.get(&key).copied().unwrap_or(0) == 1 {
+                boundary.push((a, b, opposite));
+            }
+        }
+    }
+    boundary.sort_unstable();
+    let mut out = source.clone();
+    for (start, end, opposite) in boundary {
+        let ua = Vec2::new(uvs[start as usize].x, uvs[start as usize].y);
+        let ub = Vec2::new(uvs[end as usize].x, uvs[end as usize].y);
+        let uc = Vec2::new(uvs[opposite as usize].x, uvs[opposite as usize].y);
+        let edge = ub - ua;
+        let length = edge.length();
+        if length < 1e-7 {
+            continue;
+        }
+        let unit = edge / length;
+        let mut outward = Vec2::new(unit.y, -unit.x);
+        if (uc - ua).dot(outward) > 0.0 {
+            outward = -outward;
+        }
+        let mut previous_a = start;
+        let mut previous_b = end;
+        for step in 1..=segments {
+            let shift = outward * (width * step as f32 / segments as f32);
+            let next_a = append_border_point(&mut out, source, start, ua + shift, uv_name);
+            let next_b = append_border_point(&mut out, source, end, ub + shift, uv_name);
+            out.add_polygon(&[previous_a, previous_b, next_b, next_a]);
+            previous_a = next_a;
+            previous_b = next_b;
+        }
+    }
+    out
+}
+
+/// Assign a material, texture or UV set to the primitives in `group` as prim
+/// string attributes (`shop_materialpath`, `texture`, `uvset`). The glTF
+/// exporter splits faces by `texture` so each face keeps its own image.
+pub fn material_assign(
+    source: &Geometry,
+    group: &str,
+    material: &str,
+    texture: &str,
+    uv_set: &str,
+) -> Geometry {
+    let mut out = source.clone();
+    let selected: Vec<usize> = if group.trim().is_empty() {
+        (0..source.logical_prim_count()).collect()
+    } else {
+        source
+            .prim_group(group)
+            .into_iter()
+            .map(|index| index as usize)
+            .collect()
+    };
+    if selected.is_empty() {
+        return out;
+    }
+    let rows = out.prim_storage_count();
+    let targets: Vec<usize> = selected
+        .iter()
+        .flat_map(|prim| out.prim_storage_rows(*prim).unwrap_or_default())
+        .collect();
+    for (name, value) in [
+        ("shop_materialpath", material),
+        ("texture", texture),
+        ("uvset", uv_set),
+    ] {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let column = out
+            .prim_attributes
+            .strings
+            .entry(name.to_string())
+            .or_insert_with(|| vec![String::new(); rows]);
+        column.resize(rows, String::new());
+        for &row in &targets {
+            if let Some(slot) = column.get_mut(row) {
+                *slot = value.to_string();
+            }
+        }
+    }
+    out
+}
+
 // ---- Tests -----------------------------------------------------------------
 
 #[cfg(test)]
@@ -4819,5 +5009,250 @@ mod tests {
             60.0,
         );
         assert!(udim_layout(&plain).is_none());
+    }
+
+    #[test]
+    fn udim_packs_ten_by_ten_and_reaches_tile_1100() {
+        let mut geo = Geometry::new();
+        for island in 0..100u32 {
+            let x = (island % 10) as f32 * 2.0;
+            let z = (island / 10) as f32 * 2.0;
+            let base = geo.point_count() as u32;
+            for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                geo.add_point(Vec3::new(x + dx, 0.0, z + dz), Vec3::Y, Vec3::ONE, 1.0);
+            }
+            geo.add_tri(base, base + 1, base + 2);
+            geo.add_tri(base, base + 2, base + 3);
+        }
+        let uvs: Vec<Vec3> = (0..geo.point_count())
+            .map(|index| {
+                let corner = index % 4;
+                let (u, v) = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][corner];
+                Vec3::new(u, v, 0.0)
+            })
+            .collect();
+        geo.attributes.vectors.insert("uv".to_string(), uvs);
+        let packed = udim_tiles(&geo, "uv", "seams", 10, 10, 0.02);
+        let used: Vec<u32> = packed.detail_attributes.string_arrays["udim_tiles"][0]
+            .iter()
+            .filter_map(|text| text.parse::<u32>().ok())
+            .collect();
+        assert_eq!(
+            used.len(),
+            100,
+            "all 100 tiles of a 10 x 10 layout must be used"
+        );
+        assert_eq!(used.first().copied(), Some(1001));
+        assert_eq!(used.last().copied(), Some(1100));
+        assert_eq!(packed.detail_attributes.ints["udim_tiles_u"], vec![10]);
+        assert_eq!(packed.detail_attributes.ints["udim_tiles_v"], vec![10]);
+        assert!(packed.attributes.ints["udim"].contains(&1100));
+        let layout = udim_layout(&packed).expect("layout");
+        assert_eq!((layout.tiles_u, layout.tiles_v), (10, 10));
+        assert_eq!(layout.tiles.len(), 100);
+        assert_eq!(layout.tiles.last().copied(), Some(1100));
+        let final_uvs = &packed.attributes.vectors["uv"];
+        for triangle in packed.indices.chunks_exact(3) {
+            let get = |point: u32| final_uvs[point as usize];
+            let center = (get(triangle[0]) + get(triangle[1]) + get(triangle[2])) / 3.0;
+            let number = crate::uv_bake::uv_tile_number(Vec2::new(center.x, center.y));
+            assert!(
+                (1001..=1100).contains(&number),
+                "tile {number} outside 10 x 10"
+            );
+        }
+        assert_eq!(crate::uv_bake::uv_tile_number(Vec2::new(9.5, 9.5)), 1100);
+        assert_eq!(crate::uv_bake::tile_origin(1100), (9, 9));
+    }
+
+    #[test]
+    fn multiple_uv_sets_are_listed_and_picked_by_uv_nodes() {
+        let grid = grid_mesh(Vec2::new(2.0, 2.0), 2);
+        let projected = uv_project_with(
+            &grid,
+            "uv2",
+            0,
+            1,
+            Vec3::ZERO,
+            Vec2::ONE,
+            0.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            60.0,
+            false,
+            180.0,
+            "seams",
+            45.0,
+        );
+        assert!(projected.attributes.vectors.contains_key("uv2"));
+        assert!(!projected.attributes.vectors.contains_key("uv"));
+        assert_eq!(uv_set_names(&projected), vec!["uv2".to_string()]);
+
+        let mut both = projected.clone();
+        let base_uv: Vec<Vec3> = grid
+            .positions
+            .iter()
+            .map(|point| Vec3::new(point.x * 0.25 + 0.5, point.z * 0.25 + 0.5, 0.0))
+            .collect();
+        both.attributes
+            .vectors
+            .insert("uv".to_string(), base_uv.clone());
+        assert_eq!(
+            uv_set_names(&both),
+            vec!["uv".to_string(), "uv2".to_string()]
+        );
+        let uv2_before = both.attributes.vectors["uv2"].clone();
+        let laid = uv_layout_density(&both, "uv2", "seams", 0.02, true, true, false);
+        assert_eq!(
+            laid.attributes.vectors["uv"], base_uv,
+            "uv must stay untouched"
+        );
+        assert!(
+            uv2_before
+                .iter()
+                .zip(&laid.attributes.vectors["uv2"])
+                .any(|(a, b)| a.distance(*b) > 1e-4),
+            "the layout must move uv2"
+        );
+
+        // UV Fuse picks the named set: a welded duplicate averages uv2 only.
+        let mut duplicated = both.clone();
+        let position = duplicated.positions[0];
+        duplicated.add_point(position, Vec3::Y, Vec3::ONE, 1.0);
+        let original_uv2 = duplicated.attributes.vectors["uv2"][0];
+        let original_uv = duplicated.attributes.vectors["uv"][0];
+        duplicated
+            .attributes
+            .vectors
+            .get_mut("uv")
+            .unwrap()
+            .push(Vec3::new(0.2, 0.2, 0.0));
+        duplicated
+            .attributes
+            .vectors
+            .get_mut("uv2")
+            .unwrap()
+            .push(Vec3::new(0.8, 0.8, 0.0));
+        let fused = crate::nodes::evaluate(
+            crate::nodes::NodeKind::UvFuse,
+            &[Some(&duplicated)],
+            &crate::nodes::Values(vec![crate::nodes::Value::Text("uv2".to_string())]),
+        );
+        assert!(
+            fused.attributes.vectors["uv2"][0] != original_uv2,
+            "uv2 must be fused"
+        );
+        assert_eq!(fused.attributes.vectors["uv"][0], original_uv);
+        assert_eq!(
+            fused.attributes.vectors["uv"].last().copied(),
+            Some(Vec3::new(0.2, 0.2, 0.0))
+        );
+
+        // UV Texture writes both named sets.
+        let textured = crate::nodes::evaluate(
+            crate::nodes::NodeKind::UvTexture,
+            &[Some(&grid)],
+            &crate::nodes::Values(vec![
+                crate::nodes::Value::Enum(1),
+                crate::nodes::Value::Float(2.0),
+                crate::nodes::Value::Text("uv".to_string()),
+                crate::nodes::Value::Text("uv2".to_string()),
+            ]),
+        );
+        assert!(textured.attributes.vectors.contains_key("uv"));
+        assert!(textured.attributes.vectors.contains_key("uv2"));
+        assert_ne!(
+            textured.attributes.vectors["uv"][0],
+            textured.attributes.vectors["uv2"][0]
+        );
+    }
+
+    #[test]
+    fn texture_border_extends_island_uvs_with_border_quads() {
+        let mut geo = grid_mesh(Vec2::new(2.0, 2.0), 1);
+        let uvs: Vec<Vec3> = geo
+            .positions
+            .iter()
+            .map(|point| Vec3::new(point.x * 0.5 + 0.5, point.z * 0.5 + 0.5, 0.0))
+            .collect();
+        geo.attributes.vectors.insert("uv".to_string(), uvs.clone());
+        geo.attributes
+            .vectors
+            .insert("uv2".to_string(), uvs.iter().map(|uv| *uv * 2.0).collect());
+        let base_prims = geo.logical_prim_count();
+        let source_points = geo.point_count();
+        let bordered = texture_border(&geo, "uv", 0.1, 2, "");
+        assert_eq!(bordered.logical_prim_count(), base_prims + 4 * 2);
+        assert_eq!(bordered.point_count(), source_points + 4 * 2 * 2);
+        let border_uv = &bordered.attributes.vectors["uv"];
+        let uv_min = border_uv
+            .iter()
+            .fold(f32::INFINITY, |acc, uv| acc.min(uv.x));
+        let uv_max = border_uv
+            .iter()
+            .fold(f32::NEG_INFINITY, |acc, uv| acc.max(uv.x));
+        assert!(uv_min < -0.09, "border extends past u = 0: {uv_min}");
+        assert!(uv_max > 1.09, "border extends past u = 1: {uv_max}");
+        assert_eq!(
+            &bordered.attributes.vectors["uv2"][..source_points],
+            &geo.attributes.vectors["uv2"][..],
+            "only the chosen UV set gets border UVs; new points carry copied uv2 values"
+        );
+        assert!(
+            bordered.attributes.vectors["uv2"][source_points..]
+                .iter()
+                .all(|uv| uv.x <= 2.0),
+            "border UVs do not move uv2"
+        );
+        let uv2_bordered = texture_border(&geo, "uv2", 0.1, 1, "");
+        assert!(
+            uv2_bordered.attributes.vectors["uv2"]
+                .iter()
+                .any(|uv| uv.x > 2.05)
+        );
+        assert_eq!(
+            &uv2_bordered.attributes.vectors["uv"][..source_points],
+            &geo.attributes.vectors["uv"][..]
+        );
+        let grouped = texture_border(&geo, "uv", 0.1, 1, "0");
+        assert_eq!(grouped.logical_prim_count(), base_prims + 4);
+        let untouched = texture_border(&geo, "uv", 0.0, 2, "");
+        assert_eq!(untouched.logical_prim_count(), base_prims);
+    }
+
+    #[test]
+    fn material_assign_writes_per_face_material_texture_and_uv_set() {
+        let geo = grid_mesh(Vec2::ONE, 2);
+        assert_eq!(geo.logical_prim_count(), 4);
+        let rows = geo.prim_storage_count();
+        let assigned = material_assign(&geo, "0-1", "wood", "bark.png", "uv2");
+        let material: Vec<&str> = assigned.prim_attributes.strings["shop_materialpath"]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let texture: Vec<&str> = assigned.prim_attributes.strings["texture"]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let uvset: Vec<&str> = assigned.prim_attributes.strings["uvset"]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(material.len(), rows);
+        for row in 0..rows {
+            let selected = row < 4;
+            assert_eq!(material[row], if selected { "wood" } else { "" });
+            assert_eq!(texture[row], if selected { "bark.png" } else { "" });
+            assert_eq!(uvset[row], if selected { "uv2" } else { "" });
+        }
+        let all = material_assign(&geo, "", "stone", "rock.png", "");
+        assert!(
+            all.prim_attributes.strings["texture"]
+                .iter()
+                .all(|value| value == "rock.png")
+        );
+        assert!(!all.prim_attributes.strings.contains_key("uvset"));
+        let none = material_assign(&geo, "0", "", "", "");
+        assert!(none.prim_attributes.strings.is_empty());
     }
 }

@@ -37,7 +37,9 @@ pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> O
         NodeKind::GroupRange => group_range(input?, p.iv(0), p.iv(1), p.string(2)),
         NodeKind::GroupExpression => group_expression(input?, p.string(0), p.string(1), p.f(2)),
         NodeKind::GroupInvert => group_invert(input?, p.string(0)),
-        NodeKind::GroupPromote => group_promote(input?, p.string(0), p.string(1)),
+        NodeKind::GroupPromote => {
+            crate::sop_groups::group_promote(input?, p.string(0), p.string(1), p.ev(2), p.ev(3))
+        }
         NodeKind::GroupFromAttributeBoundary => {
             group_attribute_boundary(input?, p.string(0), p.f(1), p.string(2))
         }

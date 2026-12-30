@@ -98,6 +98,10 @@ pub struct PopState {
     /// Fractional births carried to the next frame, so a rate stays exact.
     pub birth_remainder: f32,
     pub particles: Vec<Particle>,
+    /// Volume fields carried from the source and collision inputs, exposed to
+    /// POP VEX as `@<field>` bindings and to `volumesample()`.
+    #[serde(default)]
+    pub volumes: Vec<crate::geometry_types::VolumeData>,
 }
 
 impl PopState {
@@ -107,6 +111,7 @@ impl PopState {
             next_id: 1,
             birth_remainder: 0.0,
             particles: Vec::new(),
+            volumes: Vec::new(),
         }
     }
 }
@@ -717,6 +722,12 @@ impl Network {
     /// Emit Velocity, Force, Collision, Age, Group, Wrangle, VOP.
     pub fn step(&self, state: &mut PopState, frame: i32, source: &Geometry, collision: &Geometry) {
         let dt = self.dt();
+        state.volumes = source
+            .volumes
+            .iter()
+            .chain(collision.volumes.iter())
+            .cloned()
+            .collect();
         if let Some(PopNode::Birth(settings)) = self.node("Birth") {
             self.birth(state, settings, dt, source);
         }
@@ -907,7 +918,25 @@ impl Network {
         if code.trim().is_empty() || state.particles.is_empty() {
             return;
         }
-        let geometry = state_to_geometry(state);
+        let mut geometry = state_to_geometry(state);
+        // Volume bindings: each carried volume field is sampled at the
+        // particle position as a read-only float attribute, so a POP snippet
+        // can read `@density` directly as well as through `volumesample()`.
+        for volume in &state.volumes {
+            let name = volume.name.trim();
+            if name.is_empty()
+                || geometry.attributes.floats.contains_key(name)
+                || geometry.attributes.vectors.contains_key(name)
+            {
+                continue;
+            }
+            let column: Vec<f32> = geometry
+                .positions
+                .iter()
+                .map(|position| volume.sample(*position))
+                .collect();
+            geometry.attributes.floats.insert(name.to_string(), column);
+        }
         crate::vex::set_frame(frame as f32);
         let result = match crate::vex::run_mode(code, &geometry, crate::vex::RunMode::Points) {
             Ok(result) => result,
@@ -1460,6 +1489,7 @@ pub fn state_to_geometry(state: &PopState) -> Geometry {
         .insert("replicated".to_string(), replicated);
     out.attributes.vectors.insert("v".to_string(), velocities);
     out.attributes.vectors.insert("N".to_string(), normals);
+    out.volumes = state.volumes.clone();
     out.detail_attributes
         .floats
         .insert("pop_frame".to_string(), vec![state.frame as f32]);
@@ -1740,6 +1770,62 @@ mod tests {
                 .positions
                 .iter()
                 .all(|position| position.is_finite())
+        );
+    }
+
+    #[test]
+    fn pop_vex_binds_volume_fields_and_volumesample() {
+        let code =
+            "@life = 2.0 + @density + volumesample(\"density\", @P); @P.y += @density * 3.0;";
+        let network = Network::from_values(&values(&[
+            (P_GRAVITY, Value::Vec3(Vec3::ZERO)),
+            (P_EMIT_SPEED, Value::Float(0.0)),
+            (P_WRANGLE_ON, Value::Bool(true)),
+            (P_WRANGLE_CODE, Value::Text(code.to_string())),
+        ]));
+        let mut source = source_grid();
+        source.volumes = crate::geometry_types::volume_primitive(
+            "Box",
+            Vec3::splat(6.0),
+            3.0,
+            6,
+            0.0,
+            "density",
+            "Slice",
+        )
+        .volumes;
+        let state = cook(&network, &source, &Geometry::new(), 1)
+            .expect("cook")
+            .state;
+        assert_eq!(state.volumes.len(), 1, "the source volume is carried");
+        assert!(
+            !state.particles.is_empty(),
+            "the wrangle test needs particles"
+        );
+        let error = WRANGLE_ERROR.with(|slot| slot.borrow().clone());
+        assert!(error.is_none(), "wrangle reported: {error:?}");
+        for particle in &state.particles {
+            let density = state.volumes[0].sample(particle.position - Vec3::new(0.0, 3.0, 0.0));
+            assert!(
+                density > 0.5,
+                "the source volume covers the births: {density}"
+            );
+            assert!(
+                particle.life > 3.9,
+                "@density and volumesample both drive the result: life={} pos={:?} density={}",
+                particle.life,
+                particle.position,
+                density
+            );
+            assert!(
+                particle.position.y > 4.9,
+                "the volume binding moved the particle: {}",
+                particle.position.y
+            );
+        }
+        assert!(
+            WRANGLE_ERROR.with(|error| error.borrow().clone()).is_none(),
+            "no wrangle error"
         );
     }
 

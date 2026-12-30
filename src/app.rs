@@ -354,6 +354,8 @@ pub enum ViewportTool {
     Line,
     /// Edit a Path SOP's control points in the viewport.
     Curve,
+    /// Draw polygon points on the construction plane with a PolyDraw node.
+    PolyDraw,
     Null,
     Orbit,
     Dolly,
@@ -375,6 +377,7 @@ impl ViewportTool {
             ViewportTool::Circle => "Circle",
             ViewportTool::Line => "Line",
             ViewportTool::Curve => "Curve",
+            ViewportTool::PolyDraw => "Poly Draw",
             ViewportTool::Null => "Null",
             ViewportTool::Orbit => "Orbit view",
             ViewportTool::Dolly => "Dolly view",
@@ -396,6 +399,7 @@ impl ViewportTool {
             ViewportTool::Circle => Icon::Circle,
             ViewportTool::Line => Icon::Curve,
             ViewportTool::Curve => Icon::Curve,
+            ViewportTool::PolyDraw => Icon::Pencil,
             ViewportTool::Null => Icon::Null,
             ViewportTool::Orbit => Icon::Compass,
             ViewportTool::Dolly => Icon::Search,
@@ -2050,6 +2054,20 @@ impl App {
             self.notify(
                 ctx,
                 "Curve tool · click to add · drag to move · Shift-click to remove",
+            );
+        }
+        if enter
+            && self.active_tool != ViewportTool::PolyDraw
+            && self.selected.is_some_and(|id| {
+                self.active_graph()
+                    .node(id)
+                    .is_some_and(|node| node.kind == NodeKind::PolyDraw)
+            })
+        {
+            self.active_tool = ViewportTool::PolyDraw;
+            self.notify(
+                ctx,
+                "PolyDraw · click to add points · drag to move · Shift-click to remove",
             );
         }
         if letter_d {
@@ -5115,6 +5133,10 @@ impl App {
                 | "uv-noise"
                 | "udim"
                 | "uv-bake"
+                | "poly-edit"
+                | "uv-sets"
+                | "groups"
+                | "vex-gaps"
                 | "addons"
         ) {
             return None;
@@ -5641,6 +5663,308 @@ impl App {
                 app.graph.set_display(Some(bake));
                 app.selected = Some(bake);
                 None
+            }
+            "poly-edit" => {
+                // PolyDraw -> PolyExpand2D -> PolyFrame on the left, Grid ->
+                // PolyFill and PolyPath branches, and two drawn rails knitted
+                // by PolyKnit on the right; the selected PolyKnit shows its
+                // parameters and the Scene View merges both results.
+                let draw = docs_add(&mut app.graph, "draw", NodeKind::PolyDraw, [0.0, -80.0]);
+                docs_set(
+                    &mut app.graph,
+                    draw,
+                    2,
+                    Value::Text(
+                        "-2.6, -0.6; -1.4, -0.8; -1.2, 0.5; -1.9, 0.9; -2.6, 0.4".to_string(),
+                    ),
+                );
+                let expand = docs_add(
+                    &mut app.graph,
+                    "expand",
+                    NodeKind::PolyExpand2D,
+                    [210.0, -80.0],
+                );
+                docs_set(&mut app.graph, expand, 1, Value::Float(0.16));
+                docs_set(&mut app.graph, expand, 5, Value::Text("border".to_string()));
+                let frame = docs_add(&mut app.graph, "frame", NodeKind::PolyFrame, [420.0, -80.0]);
+                docs_connect(&mut app.graph, draw, expand);
+                docs_connect(&mut app.graph, expand, frame);
+
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 90.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.7, 0.0, 1.7)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(3));
+                let fill = docs_add(&mut app.graph, "fill", NodeKind::PolyFill, [210.0, 90.0]);
+                docs_connect(&mut app.graph, grid, fill);
+                let path = docs_add(&mut app.graph, "path", NodeKind::PolyPath, [210.0, 250.0]);
+                docs_connect(&mut app.graph, grid, path);
+
+                let rail_a = docs_add(&mut app.graph, "rail_a", NodeKind::PolyDraw, [0.0, 440.0]);
+                docs_set(
+                    &mut app.graph,
+                    rail_a,
+                    2,
+                    Value::Text("0.4, -0.9; 1.0, 0.1; 1.6, -0.1; 2.5, -0.9".to_string()),
+                );
+                docs_set(&mut app.graph, rail_a, 3, Value::Bool(false));
+                docs_set(&mut app.graph, rail_a, 4, Value::Bool(false));
+                docs_set(&mut app.graph, rail_a, 6, Value::Text(String::new()));
+                let rail_b = docs_add(&mut app.graph, "rail_b", NodeKind::PolyDraw, [0.0, 580.0]);
+                docs_set(&mut app.graph, rail_b, 1, Value::Float(0.55));
+                docs_set(
+                    &mut app.graph,
+                    rail_b,
+                    2,
+                    Value::Text("0.4, -0.25; 1.0, 0.75; 1.6, 0.55; 2.5, -0.25".to_string()),
+                );
+                docs_set(&mut app.graph, rail_b, 3, Value::Bool(false));
+                docs_set(&mut app.graph, rail_b, 4, Value::Bool(false));
+                docs_set(&mut app.graph, rail_b, 6, Value::Text(String::new()));
+                let rails = docs_add(&mut app.graph, "rails", NodeKind::Merge, [210.0, 500.0]);
+                docs_connect(&mut app.graph, rail_a, rails);
+                app.graph.connect(rail_b, rails, 1);
+                let knit = docs_add(&mut app.graph, "knit", NodeKind::PolyKnit, [420.0, 500.0]);
+                docs_set(&mut app.graph, knit, 3, Value::Int(2));
+                docs_connect(&mut app.graph, rails, knit);
+
+                let result = docs_add(&mut app.graph, "result", NodeKind::Merge, [650.0, 160.0]);
+                docs_set(&mut app.graph, result, 0, Value::Int(2));
+                docs_connect(&mut app.graph, frame, result);
+                app.graph.connect(knit, result, 1);
+                app.graph.set_display(Some(result));
+                app.selected = Some(knit);
+                Some(Pane::SceneView)
+            }
+            "uv-sets" => {
+                // Box -> UV Project (Box) -> UV Texture (uv and uv2) ->
+                // Texture Border -> Material Assign. The UV View's set picker
+                // switches between uv and uv2 and the border strip grows past
+                // the 0..1 tile.
+                let base = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    base,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.2, 1.2, 1.2)),
+                );
+                let project = docs_add(
+                    &mut app.graph,
+                    "box_project",
+                    NodeKind::UvProject,
+                    [200.0, 0.0],
+                );
+                docs_set(&mut app.graph, project, 1, Value::Enum(4));
+                let sets = docs_add(&mut app.graph, "uv_sets", NodeKind::UvTexture, [400.0, 0.0]);
+                docs_set(&mut app.graph, sets, 1, Value::Float(0.8));
+                let border = docs_add(
+                    &mut app.graph,
+                    "border",
+                    NodeKind::TextureBorder,
+                    [600.0, 0.0],
+                );
+                docs_set(&mut app.graph, border, 1, Value::Float(0.08));
+                docs_set(&mut app.graph, border, 2, Value::Int(2));
+                let assign = docs_add(
+                    &mut app.graph,
+                    "assign",
+                    NodeKind::MaterialAssign,
+                    [800.0, 0.0],
+                );
+                docs_set(&mut app.graph, assign, 1, Value::Text("wood".to_string()));
+                docs_set(
+                    &mut app.graph,
+                    assign,
+                    2,
+                    Value::Text("wood.png".to_string()),
+                );
+                docs_set(&mut app.graph, assign, 3, Value::Text("uv2".to_string()));
+                docs_connect(&mut app.graph, base, project);
+                docs_connect(&mut app.graph, project, sets);
+                docs_connect(&mut app.graph, sets, border);
+                docs_connect(&mut app.graph, border, assign);
+                app.graph.set_display(Some(assign));
+                app.selected = Some(border);
+                Some(Pane::UvView)
+            }
+            "vex-gaps" => {
+                // Grid -> Attribute Wrangle whose snippet declares a struct with
+                // a method, calls it to lift the surface and writes the height
+                // to a point attribute. The selected node shows the snippet.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(3.2, 0.0, 3.2)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(28));
+                let wrangle = docs_add(
+                    &mut app.graph,
+                    "struct_methods",
+                    NodeKind::AttributeWrangle,
+                    [230.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    wrangle,
+                    0,
+                    Value::Text(
+                        "struct Wave {\n    float amp;\n    float phase;\n\n    float height(vector p) {\n        return amp * sin(p.x * 2.2 + phase) * cos(p.z * 2.2);\n    }\n}\n\nWave w = Wave(0.28, 0.4);\n@P.y += w.height(@P);\n@lift = w.height(@P);\n"
+                            .to_string(),
+                    ),
+                );
+                docs_connect(&mut app.graph, grid, wrangle);
+                app.graph.set_display(Some(wrangle));
+                app.selected = Some(wrangle);
+                None
+            }
+            "groups" => {
+                // Grid -> Group Create (point) -> Group Create (prim) ->
+                // Group Expand -> Group Shrink -> Group Promote -> Group
+                // Create (edge) -> Group Create (vertex). The Scene View's
+                // group visualisation toggle is on so all four classes draw
+                // with their legend.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.6, 0.0, 2.6)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(3));
+                let corners = docs_add(
+                    &mut app.graph,
+                    "corners",
+                    NodeKind::GroupCreate,
+                    [190.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    corners,
+                    0,
+                    Value::Text("corners".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    corners,
+                    1,
+                    Value::Text("0 3 12 15".to_string()),
+                );
+                let quads = docs_add(
+                    &mut app.graph,
+                    "centre_quads",
+                    NodeKind::GroupCreate,
+                    [380.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    quads,
+                    0,
+                    Value::Text("centre_quads".to_string()),
+                );
+                docs_set(&mut app.graph, quads, 1, Value::Text("0-1".to_string()));
+                docs_set(&mut app.graph, quads, 2, Value::Enum(1));
+                let expand = docs_add(
+                    &mut app.graph,
+                    "expand",
+                    NodeKind::GroupExpand,
+                    [570.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    expand,
+                    0,
+                    Value::Text("centre_quads".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    expand,
+                    1,
+                    Value::Text("grown_quads".to_string()),
+                );
+                let shrink = docs_add(
+                    &mut app.graph,
+                    "shrink",
+                    NodeKind::GroupShrink,
+                    [760.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    shrink,
+                    0,
+                    Value::Text("grown_quads".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    shrink,
+                    1,
+                    Value::Text("core_quads".to_string()),
+                );
+                let promote = docs_add(
+                    &mut app.graph,
+                    "promote",
+                    NodeKind::GroupPromote,
+                    [950.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    promote,
+                    0,
+                    Value::Text("centre_quads".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    promote,
+                    1,
+                    Value::Text("quad_points".to_string()),
+                );
+                let edges = docs_add(
+                    &mut app.graph,
+                    "edge_ring",
+                    NodeKind::GroupCreate,
+                    [190.0, 190.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    edges,
+                    0,
+                    Value::Text("edge_ring".to_string()),
+                );
+                docs_set(&mut app.graph, edges, 1, Value::Text("0-7".to_string()));
+                docs_set(&mut app.graph, edges, 2, Value::Enum(3));
+                let verts = docs_add(
+                    &mut app.graph,
+                    "vertex_fan",
+                    NodeKind::GroupCreate,
+                    [380.0, 190.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    verts,
+                    0,
+                    Value::Text("vertex_fan".to_string()),
+                );
+                docs_set(&mut app.graph, verts, 1, Value::Text("0-7".to_string()));
+                docs_set(&mut app.graph, verts, 2, Value::Enum(2));
+                for (source, dest) in [
+                    (grid, corners),
+                    (corners, quads),
+                    (quads, expand),
+                    (expand, shrink),
+                    (shrink, promote),
+                    (promote, edges),
+                    (edges, verts),
+                ] {
+                    docs_connect(&mut app.graph, source, dest);
+                }
+                app.graph.set_display(Some(verts));
+                app.selected = Some(expand);
+                app.viewport.show_groups = true;
+                Some(Pane::SceneView)
             }
             "attributes" => {
                 // Sphere -> Attribute Noise on height -> Attribute Visualise
@@ -8069,8 +8393,9 @@ impl App {
             "workbench" | "workbench-gallery" => Some(Pane::Workbench),
             "poly-tools" => Some(Pane::SceneView),
             "uv-tools" | "uv-distortion" => Some(Pane::UvView),
-            "uv-unwrap" | "uv-noise" | "udim" => Some(Pane::UvView),
-            "uv-bake" => None,
+            "uv-unwrap" | "uv-noise" | "udim" | "uv-sets" => Some(Pane::UvView),
+            "uv-bake" | "poly-edit" | "groups" | "vex-gaps" => None,
+
             "attribute-ops" => Some(Pane::GeometrySpreadsheet),
             "attributes" => Some(Pane::SceneView),
             "settings"
@@ -8102,6 +8427,7 @@ impl App {
         name == "main"
             || name == "about"
             || name == "uv-bake"
+            || name == "vex-gaps"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -9546,6 +9872,71 @@ mod history_tests {
                 "{kind:?}: Ctrl+Z must restore the start position, got {restored}"
             );
         }
+    }
+
+    #[test]
+    fn poly_draw_tool_clicks_out_polygon_points_on_the_construction_plane() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(1.0);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut time = 0.0;
+        let mut app = App::headless();
+        app.graph = Graph::new();
+        app.active_tool = ViewportTool::PolyDraw;
+        workspace_frame(&ctx, &mut app, &mut time, Vec::new());
+        let rect = app.viewport.last_rect.expect("viewport rectangle");
+        let worlds = [
+            glam::Vec3::new(-0.35, 0.0, 0.2),
+            glam::Vec3::new(0.4, 0.0, 0.55),
+            glam::Vec3::new(0.0, 0.0, -0.6),
+        ];
+        for (index, world) in worlds.iter().enumerate() {
+            let pos = app
+                .viewport
+                .screen_position(rect, *world)
+                .expect("construction point on screen");
+            workspace_frame(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            workspace_frame(&ctx, &mut app, &mut time, vec![primary_button(pos, true)]);
+            workspace_frame(&ctx, &mut app, &mut time, vec![primary_button(pos, false)]);
+            let id = app
+                .selected
+                .expect("the first click creates and selects a PolyDraw node");
+            let node = app.graph.node(id).expect("PolyDraw node");
+            assert_eq!(node.kind, NodeKind::PolyDraw);
+            let text = match &node.params.0[2] {
+                Value::Text(text) => text.clone(),
+                other => panic!("unexpected Points value: {other:?}"),
+            };
+            let parsed: Vec<&str> = text
+                .split(';')
+                .filter(|part| !part.trim().is_empty())
+                .collect();
+            assert_eq!(
+                parsed.len(),
+                4 + index + 1,
+                "the first click creates the default polygon and adds its point; every click adds one: {text}"
+            );
+            if index == 0 {
+                let cooked = app
+                    .graph
+                    .evaluate_node(id)
+                    .expect("new PolyDraw node cooks");
+                assert_eq!(cooked.point_count(), 5);
+            }
+        }
+        let id = app.selected.expect("PolyDraw node stays selected");
+        let geometry = app.graph.evaluate_node(id).expect("PolyDraw cooks");
+        assert!(geometry.point_count() >= 3);
+        assert!(
+            geometry.logical_prim_count() >= 1,
+            "Fill closes the drawn polygon"
+        );
     }
 
     #[test]

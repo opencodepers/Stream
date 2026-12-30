@@ -53,6 +53,7 @@ pub(crate) enum Expr {
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
+    MethodCall(Box<Expr>, String, Vec<Expr>),
     Call(String, Vec<Expr>),
     IncDec(Box<Expr>, bool, bool),
 }
@@ -67,6 +68,17 @@ pub(crate) struct ParamDef {
 #[derive(Clone, Debug)]
 pub(crate) struct Function {
     pub name: String,
+    pub params: Vec<ParamDef>,
+    pub body: Vec<Stmt>,
+}
+
+/// A method declared inside a struct body. Methods run with the receiver's
+/// fields in scope and `this` bound to the receiver; changed fields are copied
+/// back to the receiver after the call.
+#[derive(Clone, Debug)]
+pub(crate) struct Method {
+    pub name: String,
+    pub ret: Type,
     pub params: Vec<ParamDef>,
     pub body: Vec<Stmt>,
 }
@@ -120,6 +132,8 @@ pub struct Program {
     pub(crate) attrs: Vec<String>,
     /// User structs, with their fields in declaration order.
     pub(crate) structs: HashMap<String, Vec<(String, Type)>>,
+    /// User struct methods, keyed by struct name and then method name.
+    pub(crate) methods: HashMap<String, HashMap<String, Method>>,
     /// The compiled register bytecode for this program.
     pub(crate) bytecode: Option<Rc<super::vm::Bytecode>>,
 }
@@ -131,6 +145,7 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
             statements: Vec::new(),
             attrs: Vec::new(),
             structs: HashMap::new(),
+            methods: HashMap::new(),
             bytecode: None,
         };
         program.bytecode = Some(Rc::new(super::vm::compile_program(&program)));
@@ -142,16 +157,15 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
         pos: 0,
         depth: 0,
         structs: HashMap::new(),
+        methods: HashMap::new(),
     };
     let mut functions = HashMap::new();
     let mut statements = Vec::new();
     while !parser.check(&Tok::Eof) {
         if parser.struct_ahead() {
-            let (name, fields) = parser.struct_definition()?;
-            if parser.structs.contains_key(&name) {
-                return Err(parser.error(format!("struct {name} is defined twice")));
-            }
-            parser.structs.insert(name, fields);
+            let (name, fields, methods) = parser.struct_definition()?;
+            parser.structs.insert(name.clone(), fields);
+            parser.methods.insert(name, methods);
             continue;
         }
         if parser.function_ahead() {
@@ -169,6 +183,7 @@ pub fn compile(source: &str) -> Result<Program, VexError> {
         statements,
         attrs,
         structs: parser.structs,
+        methods: parser.methods,
         bytecode: None,
     };
     program.bytecode = Some(Rc::new(super::vm::compile_program(&program)));
@@ -180,6 +195,7 @@ struct Parser {
     pos: usize,
     depth: usize,
     structs: HashMap<String, Vec<(String, Type)>>,
+    methods: HashMap<String, HashMap<String, Method>>,
 }
 
 impl Parser {
@@ -285,17 +301,72 @@ impl Parser {
         matches!(&self.peek().tok, Tok::Ident(name) if name == "struct")
     }
 
-    /// `struct Name { float mass; vector pos; }` with optional array fields
-    /// and several fields on one line.
-    fn struct_definition(&mut self) -> Result<(String, Vec<(String, Type)>), VexError> {
+    /// `struct Name { float mass; vector pos; float speed() { ... } }` with
+    /// optional array fields, several fields on one line and methods.
+    fn struct_definition(
+        &mut self,
+    ) -> Result<(String, Vec<(String, Type)>, HashMap<String, Method>), VexError> {
         self.advance();
         let name = self.ident("a struct name")?;
+        if self.structs.contains_key(&name) {
+            return Err(self.error(format!("struct {name} is defined twice")));
+        }
         self.expect(&Tok::LBrace, "{")?;
+        // Make the struct name visible to method signatures while parsing.
+        self.structs.insert(name.clone(), Vec::new());
         let mut fields = Vec::new();
+        let mut methods: HashMap<String, Method> = HashMap::new();
         while !self.check(&Tok::RBrace) && !self.check(&Tok::Eof) {
             let base = self.parse_type()?;
+            let first = self.ident("a field or method name")?;
+            if self.check(&Tok::LParen) {
+                self.advance();
+                let mut params = Vec::new();
+                if !self.check(&Tok::RParen) {
+                    loop {
+                        if !self.type_start() {
+                            return Err(self.error("a parameter needs a type"));
+                        }
+                        let ty = self.parse_type()?;
+                        let param = self.ident("a parameter name")?;
+                        let default = if self.eat(&Tok::Assign) {
+                            Some(self.expr()?)
+                        } else {
+                            None
+                        };
+                        params.push(ParamDef {
+                            ty,
+                            name: param,
+                            default,
+                        });
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Tok::RParen, ")")?;
+                if !self.check(&Tok::LBrace) {
+                    return Err(self.error("expected a method body"));
+                }
+                self.advance();
+                let body = self.block_body()?;
+                self.eat(&Tok::Semicolon);
+                if methods.contains_key(&first) {
+                    return Err(self.error(format!("struct {name} has two methods named {first}")));
+                }
+                methods.insert(
+                    first.clone(),
+                    Method {
+                        name: first,
+                        ret: base,
+                        params,
+                        body,
+                    },
+                );
+                continue;
+            }
+            let mut field = first;
             loop {
-                let field = self.ident("a field name")?;
                 let mut ty = base.clone();
                 while self.check(&Tok::LBracket) && self.peek_at(1).tok == Tok::RBracket {
                     self.advance();
@@ -309,6 +380,7 @@ impl Parser {
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
+                field = self.ident("a field name")?;
             }
             self.expect(&Tok::Semicolon, ";")?;
         }
@@ -317,7 +389,8 @@ impl Parser {
         if fields.is_empty() {
             return Err(self.error(format!("struct {name} has no fields")));
         }
-        Ok((name, fields))
+        self.structs.insert(name.clone(), fields.clone());
+        Ok((name, fields, methods))
     }
 
     fn statement(&mut self) -> Result<Stmt, VexError> {
@@ -655,7 +728,21 @@ impl Parser {
         loop {
             if self.eat(&Tok::Dot) {
                 let name = self.ident("an attribute or component")?;
-                value = Expr::Member(Box::new(value), name);
+                if self.eat(&Tok::LParen) {
+                    let mut arguments = Vec::new();
+                    if !self.check(&Tok::RParen) {
+                        loop {
+                            arguments.push(self.expr()?);
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Tok::RParen, ")")?;
+                    value = Expr::MethodCall(Box::new(value), name, arguments);
+                } else {
+                    value = Expr::Member(Box::new(value), name);
+                }
             } else if self.eat(&Tok::LBracket) {
                 // `@name[]` marks an array attribute. The whole array is the
                 // value here, so empty brackets do not change the expression.

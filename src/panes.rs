@@ -2275,6 +2275,9 @@ impl PaneViewer<'_> {
         if pointer_in_view && *self.active_tool == ViewportTool::Curve {
             self.curve_edit(ui, pick_rect, &response, shift);
         }
+        if pointer_in_view && *self.active_tool == ViewportTool::PolyDraw {
+            self.poly_draw_edit(ui, pick_rect, &response, shift);
+        }
 
         // Houdini's marquee selection: drag a box with the Select tool and
         // every point inside it is selected on release.
@@ -2874,6 +2877,16 @@ impl PaneViewer<'_> {
                     {
                         self.viewport.grid = !self.viewport.grid;
                     }
+                    if icons::icon_button(
+                        ui,
+                        Icon::Group,
+                        self.viewport.show_groups,
+                        "Group visualisation",
+                    )
+                    .clicked()
+                    {
+                        self.viewport.show_groups = !self.viewport.show_groups;
+                    }
                 });
             },
         );
@@ -2972,6 +2985,119 @@ impl PaneViewer<'_> {
         self.set_feedback(format!("{} control points", points.len()));
     }
 
+    /// PolyDraw tool: click to add points on the construction plane, drag to
+    /// move a point, Shift-click to remove one. With no PolyDraw node selected
+    /// the first click creates one and shows it.
+    fn poly_draw_edit(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        response: &egui::Response,
+        shift: bool,
+    ) {
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let selected_draw = self
+            .selected
+            .and_then(|id| self.graph.node(id))
+            .is_some_and(|node| node.kind == NodeKind::PolyDraw);
+        if !selected_draw {
+            if !response.clicked_by(egui::PointerButton::Primary) {
+                return;
+            }
+            let id = self.graph.add_node(NodeKind::PolyDraw, [40.0, 40.0]);
+            self.graph.set_display(Some(id));
+            *self.selected = Some(id);
+        }
+        let Some(id) = *self.selected else {
+            return;
+        };
+        let Some(node) = self
+            .graph
+            .node(id)
+            .filter(|node| node.kind == NodeKind::PolyDraw)
+        else {
+            return;
+        };
+        let plane = node.params.ev(0);
+        let height = node.params.f(1);
+        let text = node.params.string(2).to_string();
+        let mut points = crate::sop_polyedit::draw_points(plane, height, &text);
+
+        let nearest = |viewport: &crate::viewport::Viewport,
+                       points: &[glam::Vec3],
+                       pos: egui::Pos2|
+         -> Option<usize> {
+            points
+                .iter()
+                .enumerate()
+                .filter_map(|(index, point)| {
+                    let screen = viewport.screen_position(rect, *point)?;
+                    Some((index, screen.distance(pos)))
+                })
+                .filter(|(_, distance)| *distance <= 14.0)
+                .min_by(|left, right| left.1.total_cmp(&right.1))
+                .map(|(index, _)| index)
+        };
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            *self.curve_drag = pointer
+                .and_then(|pos| nearest(&self.viewport, &points, pos))
+                .map(|index| (id, index));
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let Some((drag_id, index)) = *self.curve_drag
+            && drag_id == id
+            && index < points.len()
+            && let Some(pos) = pointer
+            && let Some(world) = self
+                .viewport
+                .construction_position(rect, pos, plane, height)
+        {
+            points[index] = world;
+            self.write_poly_draw_points(id, plane, height, &points);
+        }
+        if response.drag_stopped() {
+            *self.curve_drag = None;
+        }
+
+        if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = pointer
+        {
+            match nearest(&self.viewport, &points, pos) {
+                Some(index) if shift => {
+                    points.remove(index);
+                    self.write_poly_draw_points(id, plane, height, &points);
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(world) = self
+                        .viewport
+                        .construction_position(rect, pos, plane, height)
+                    {
+                        points.push(world);
+                        self.write_poly_draw_points(id, plane, height, &points);
+                    }
+                }
+            }
+        }
+    }
+
+    fn write_poly_draw_points(
+        &mut self,
+        id: NodeId,
+        plane: usize,
+        height: f32,
+        points: &[glam::Vec3],
+    ) {
+        let text = crate::sop_polyedit::draw_text(plane, height, points);
+        if let Some(node) = self.graph.node_mut(id) {
+            node.params.0[2] = Value::Text(text);
+        }
+        self.graph.touch(id);
+        *self.selected = Some(id);
+        self.set_feedback(format!("{} polygon points", points.len()));
+    }
+
     fn scene_left_rail(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(0), theme::bg_surface());
@@ -3017,6 +3143,7 @@ impl PaneViewer<'_> {
                     ViewportTool::Circle,
                     ViewportTool::Line,
                     ViewportTool::Curve,
+                    ViewportTool::PolyDraw,
                     ViewportTool::Null,
                 ] {
                     if icons::icon_button_sized(
@@ -3499,6 +3626,68 @@ impl PaneViewer<'_> {
         self.viewport_toolbar(ui, rect);
         axis_gizmo(ui, rect);
         self.visualise_legend(ui, rect);
+        if self.viewport.show_groups
+            && let Some(geometry) = self.geometry.clone()
+        {
+            let painter = ui.painter_at(rect);
+            self.viewport.paint_groups(&painter, rect, &geometry);
+            self.group_legend(ui, rect, &geometry);
+        }
+    }
+
+    /// Legend for the group visualisation toggle: one coloured row for every
+    /// point, primitive, vertex and edge group on the displayed geometry.
+    fn group_legend(&self, ui: &mut egui::Ui, rect: egui::Rect, geometry: &Geometry) {
+        let entries = crate::viewport::group_legend_entries(geometry);
+        if entries.is_empty() {
+            return;
+        }
+        let shown = entries.len().min(8);
+        let height = 24.0 + shown as f32 * 16.0 + if entries.len() > shown { 14.0 } else { 0.0 };
+        let legend = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 12.0, rect.bottom() - 56.0 - height),
+            Vec2::new(216.0, height),
+        );
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            legend,
+            CornerRadius::same(theme::SHAPE_S),
+            theme::alpha(theme::bg_overlay(), 235),
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            legend.left_top() + Vec2::new(8.0, 5.0),
+            Align2::LEFT_TOP,
+            format!("Groups · {}", entries.len()),
+            theme::micro(),
+            theme::text_muted(),
+        );
+        for (row, (name, class, colour)) in entries.iter().take(shown).enumerate() {
+            let y = legend.top() + 22.0 + row as f32 * 16.0;
+            let swatch = egui::Rect::from_min_size(
+                egui::pos2(legend.left() + 8.0, y + 3.0),
+                Vec2::splat(8.0),
+            );
+            painter.rect_filled(swatch, CornerRadius::same(2), *colour);
+            let class_name = ["Point", "Prim", "Vertex", "Edge"][(*class).min(3)];
+            painter.text(
+                egui::pos2(legend.left() + 22.0, y),
+                Align2::LEFT_TOP,
+                format!("{} · {}", name.trim(), class_name),
+                theme::micro(),
+                theme::text_primary(),
+            );
+        }
+        if entries.len() > shown {
+            painter.text(
+                egui::pos2(legend.left() + 8.0, legend.bottom() - 15.0),
+                Align2::LEFT_TOP,
+                format!("+{} more", entries.len() - shown),
+                theme::micro(),
+                theme::text_muted(),
+            );
+        }
     }
 
     /// Legend for the Attribute Visualise SOP: the displayed geometry's
@@ -4356,6 +4545,21 @@ impl PaneViewer<'_> {
     // ---- uv view -----------------------------------------------------------
 
     fn uv_view(&mut self, ui: &mut egui::Ui) {
+        let geometry = self.geometry.clone().or_else(|| {
+            let display = self.graph.display;
+            display.and_then(|id| self.graph.evaluate_node(id))
+        });
+        let sets = geometry
+            .as_ref()
+            .map(|geometry| crate::sop_uv::uv_set_names(geometry))
+            .unwrap_or_default();
+        let set_id = egui::Id::new("stream-uv-set");
+        let mut selected_set = ui
+            .data(|data| data.get_temp::<String>(set_id))
+            .filter(|name| sets.contains(name))
+            .or_else(|| sets.iter().find(|name| name.as_str() == "uv").cloned())
+            .or_else(|| sets.first().cloned())
+            .unwrap_or_default();
         let mode_id = egui::Id::new("stream-uv-view-mode");
         let mut mode = ui
             .data(|data| data.get_temp::<usize>(mode_id))
@@ -4376,19 +4580,33 @@ impl PaneViewer<'_> {
                 if theme::chip(ui, "Shaded", mode == 0) {
                     mode = 0;
                 }
+                if sets.len() > 1 {
+                    let mut chosen = sets
+                        .iter()
+                        .position(|name| *name == selected_set)
+                        .unwrap_or(0);
+                    let labels: Vec<&str> = sets.iter().map(String::as_str).collect();
+                    ui.label(
+                        RichText::new("UV Set")
+                            .font(theme::micro())
+                            .color(theme::text_muted()),
+                    );
+                    if ui::select(ui, "uv-view-set", &mut chosen, &labels, 68.0) {
+                        selected_set = sets[chosen.min(sets.len() - 1)].clone();
+                    }
+                }
             });
         });
-        ui.data_mut(|data| data.insert_temp(mode_id, mode));
-
-        let geometry = self.geometry.clone().or_else(|| {
-            let display = self.graph.display;
-            display.and_then(|id| self.graph.evaluate_node(id))
+        ui.data_mut(|data| {
+            data.insert_temp(mode_id, mode);
+            data.insert_temp(set_id, selected_set.clone());
         });
+
         let Some(geometry) = geometry else {
             empty_state(ui, "No Geometry", "Set a display flag to see its UV layout");
             return;
         };
-        let Some(uvs) = geometry.attributes.vectors.get("uv").cloned() else {
+        let Some(uvs) = geometry.attributes.vectors.get(&selected_set).cloned() else {
             empty_state(ui, "No UV Attribute", "Add UVs with a UV or Texture node");
             return;
         };
@@ -4591,7 +4809,7 @@ impl PaneViewer<'_> {
         });
 
         let distortion = if mode == 2 {
-            crate::sop_uv::uv_distortion(&geometry, "uv", seam_group)
+            crate::sop_uv::uv_distortion(&geometry, &selected_set, seam_group)
         } else {
             Vec::new()
         };
@@ -4720,8 +4938,9 @@ impl PaneViewer<'_> {
         }
         let mode_name = ["Shaded", "Islands", "Distortion"][mode.min(2)];
         let mut title = format!(
-            "{} UVs · {} islands · {} seams · {}",
+            "{} UVs · set {} · {} islands · {} seams · {}",
             uvs.len(),
+            selected_set,
             islands.len(),
             seams.len(),
             mode_name

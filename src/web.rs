@@ -97,6 +97,22 @@ pub fn start() -> Result<(), JsValue> {
                     } else if search.contains("pane=uv-noise") {
                         // `?pane=uv-noise` opens the UV Noise docs scene.
                         app = crate::app::App::docs("uv-noise").unwrap_or(app);
+                    } else if search.contains("pane=groups") {
+                        // `?pane=groups` opens the group tools and group
+                        // visualisation docs scene.
+                        app = crate::app::App::docs("groups").unwrap_or(app);
+                    } else if search.contains("pane=vex-gaps") {
+                        // `?pane=vex-gaps` opens the struct method and VEX gap
+                        // docs scene.
+                        app = crate::app::App::docs("vex-gaps").unwrap_or(app);
+                    } else if search.contains("pane=poly-edit") {
+                        // `?pane=poly-edit` opens the PolyDraw / PolyExpand2D /
+                        // PolyFrame / PolyFill / PolyPath / PolyKnit scene.
+                        app = crate::app::App::docs("poly-edit").unwrap_or(app);
+                    } else if search.contains("pane=uv-sets") {
+                        // `?pane=uv-sets` opens the multiple UV sets, Texture
+                        // Border and Material Assign scene on the UV View.
+                        app = crate::app::App::docs("uv-sets").unwrap_or(app);
                         cc.egui_ctx.data_mut(|data| {
                             data.insert_temp(egui::Id::new("stream-uv-view-mode"), 1usize);
                         });

@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased]
+
+### Polygon editing tools
+
+- **PolyDraw, PolyFill, PolyFrame, PolyExpand2D, PolyPath and PolyKnit:** six new polygon SOPs in `src/sop_polyedit.rs` with full parameter sets and logical polygons kept. **PolyDraw** draws a closed or open polygon on the XZ, XY or YZ construction plane at a height, with fill, divisions and a prim group; it is also an interactive **Poly Draw** viewport tool (rail and Enter shortcut) that creates a PolyDraw node on the first click and writes Points on the construction plane. **PolyFill** fills boundary loops of the selected primitives with a logical n-gon or a triangle fan, keeping or replacing the originals and reversing the winding on request. **PolyFrame** writes `N`, `tangentu` and `tangentv` frames from point or face normals and the longest, first or shortest edge, with an orthogonal option. **PolyExpand2D** offsets the selected region in the XZ, XY or YZ plane with walls, keep original and an output prim group. **PolyPath** walks point order or connected edges between Start and End with divisions, closed and reverse options. **PolyKnit** bridges curves into quads with close, flip alternate, divisions and keep curves.
+- **Wiring and proof:** all six nodes are in the New shelf and the category menus, cook in desktop and browser, and are covered by `sop_polyedit::tests`, `nodes::tests::poly_edit_sops_are_wired_with_full_parameters_and_cook` and `app::history_tests::poly_draw_tool_clicks_out_polygon_points_on_the_construction_plane`; docs scene `poly-edit` (`--ui-shot poly-edit`, `?pane=poly-edit`) with shots in `docs/shots/poly-edit/`.
+
+### UV gaps
+
+- **Multiple UV sets:** `uv_set_names` lists every point vector attribute that starts with `uv` (`uv`, `uv2`, ...); the UV View shows a UV Set selector and draws islands, seams, distortion and the footer for the chosen set; UV Texture writes `uv` and `uv2` from separate axes and the UV nodes (Project, Unwrap, Layout, Noise, Relax, Smooth, Stitch, Transfer, Transform, Flatten, Pack, UDIM Tiles, UV Bake, Fuse, Pelt) pick a UV Attribute by name.
+- **UDIM up to 10 x 10:** UDIM Tiles packs up to 100 tiles (1001 through 1100); a 100-island 10 x 10 test reaches tile 1100.
+- **Texture Border:** new Texture Border SOP adds border quads around selected UV islands (UV Attribute, Width, Segments, Group) without changing other UV sets.
+- **Per-face texture assignment:** new Material Assign SOP writes per-face `shop_materialpath`, `texture` and `uvset` string attributes on selected primitives (Group, Material, Texture, UV Set); the glTF/GLB exporter splits primitives by assigned texture, adds one image, texture and material per texture URI and sets `TEXCOORD_1` when the face picks `uv2`.
+- **Normal, AO and curvature bakes:** UV Bake has a Map menu (Base Colour, Normal, Ambient Occlusion, Curvature), Samples (16), Distance (1.0) and Strength (1.0). Normal writes a tangent-space normal map, Ambient Occlusion casts a ray-cast hemisphere per point, and Curvature uses the mean Laplacian around each point; every map exports RGBA PNG tiles beside the model through `write_baked_pngs`.
+- **Tests and docs:** unit tests for every UV gap in `sop_uv::tests`, `uv_bake::tests` and `geometry_types::tests`; docs scene `uv-sets` (`--ui-shot uv-sets`, `?pane=uv-sets`) with shots in `docs/shots/uv-sets/`; [docs/UV.md](docs/UV.md) documents the new nodes and bake maps.
+
+### Group tools and visualisation
+
+- **Group tools:** `src/sop_groups.rs` implements Group Create, Group Combine, Group Expand, Group Shrink, Group Promote, Group Transfer and Group Delete on point, primitive, vertex and edge groups. Group Combine takes union, intersection or difference and updates all four classes at once (including primitive groups); Group Expand and Group Shrink take a Class choice (Guess, Point, Primitive, Vertex, Edge) and Shrink removes entities touching boundary points; Group Promote takes From Class and To Class; Group Transfer samples by nearest member and takes a Class; Group Delete removes the named group from every class. A new `GroupShrink` node kind brings the library to 578 kinds and 574 geometry SOPs, and Group Promote/Transfer/Expand are wired to the new module with full parameters.
+- **Group visualisation:** the Scene View can overlay group members for all four classes (points, vertices, edges and primitives) from a scene toolbar toggle, with per-class colours, accent selection and a legend card listing up to eight groups and their class. The docs scene `groups` (`--ui-shot groups`, `?pane=groups`) shows the overlay with shots in `docs/shots/groups/`.
+- **Tests:** eight unit tests in `src/sop_groups.rs` cover create/delete on all four classes, combine on primitives, expand/shrink on points, primitives, edges and vertices, promote between all classes, transfer for all classes, and explicit-class transfer; `viewport::tests::group_visualisation_paints_all_four_group_classes` checks the overlay painters.
+
+### VEX gaps
+
+- **Struct methods:** struct bodies can declare methods (`float twice() { return mass * 2.0; }`); methods take typed parameters with defaults, read fields and `this`, write fields back with `field = ...` or `this.field = ...`, and return values. Calls use `Expr::MethodCall` in the AST and `Instr::MethodCall` in the bytecode VM, which delegates to the same `call_method` path as the interpreter, so both engines agree on results and errors.
+- **Volume bindings:** `vex::run_volumes` runs a snippet once per voxel over every dense volume in a geometry. Each volume field binds as `@<field>` (`@density`), `@P` is the voxel centre, writes go back to the existing grid and a write to a new float field creates a new volume with the same grid. The DOP VEX Microsolver's Volumes run over now executes over object volumes instead of returning an error (objects without volumes still report `no volume data on the selected objects`), and DOP output carries the edited volumes. POP carries source and collision volumes on its state; POP Wrangle/VOP expose each field as a particle float binding sampled at the particle and to `volumesample()`.
+- **VEX from Python/HOM:** `hou.vex(snippet, geometry=None, run_over="points")` and `Geometry.vex()` run a snippet from Python on a Geometry (or geometry data) for points, vertices, primitives, detail or volumes, return the cooked Geometry and raise `hou.OperationError` on a VEX error. Volume records pass through the Python geometry conversion.
+- **Tests and docs:** bytecode/interpreter parity tests for struct method results and errors and volume bindings; DOP, POP and Python tests for volume runs and `hou.vex`; docs scene `vex-gaps` (`--ui-shot vex-gaps`, `?pane=vex-gaps`) with shots in `docs/shots/vex-gaps/`; [docs/VEX.md](docs/VEX.md), [docs/DOP.md](docs/DOP.md), [docs/POP.md](docs/POP.md) and [docs/PYTHON.md](docs/PYTHON.md) describe the new bindings and limits.
+
 ## [0.8.1] - 2026-12-29
 
 ### Attribute operators

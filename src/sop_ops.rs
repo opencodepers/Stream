@@ -841,9 +841,14 @@ pub fn debride(geo: &Geometry, tolerance: f32) -> Geometry {
     compact_triangles(geo, &kept)
 }
 
-/// Fill every open boundary loop with a fan around its centre, the PolyFill
-/// SOP. A closed mesh passes through unchanged.
+/// Fill every open boundary loop with logical polygon faces, the PolyFill
+/// SOP. This wrapper keeps the triangle-fan mode for existing callers.
 pub fn poly_fill(geo: &Geometry) -> Geometry {
+    crate::sop_polyedit::poly_fill(geo, "", 1, true, false)
+}
+
+/// Fill every open boundary loop with a fan around its centre (legacy fan).
+pub fn poly_fill_fan(geo: &Geometry) -> Geometry {
     let count = geo.point_count();
     if count == 0 || geo.tri_count() == 0 {
         return geo.clone();
@@ -1400,6 +1405,16 @@ fn path_tangent(geo: &Geometry, point: usize, count: usize) -> Vec3 {
 /// Build tangent frames from the point neighbours, the PolyFrame SOP. The
 /// normal, tangent and bitangent are written as vector attributes.
 pub fn poly_frame(
+    geo: &Geometry,
+    normal_name: &str,
+    tangent_name: &str,
+    bitangent_name: &str,
+) -> Geometry {
+    crate::sop_polyedit::poly_frame(geo, normal_name, tangent_name, bitangent_name, 0, 0, true)
+}
+
+/// PolyFrame legacy implementation kept for direct callers of the old path.
+pub fn poly_frame_raw(
     geo: &Geometry,
     normal_name: &str,
     tangent_name: &str,

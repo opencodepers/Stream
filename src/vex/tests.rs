@@ -812,3 +812,100 @@ fn bytecode_matches_interpreter_for_attribute_writes_and_geometry_creation() {
         "array attribute write",
     );
 }
+
+#[test]
+fn struct_methods_run_in_both_engines_and_return_values() {
+    let source = "struct Particle {\n    vector pos;\n    float mass;\n    float speed() { return length(pos) * mass; }\n    void boost(float k) {\n        pos = pos * k;\n        this.mass = mass + k;\n    }\n    float kinetic(float extra) { return 0.5 * mass * dot(pos, pos) + extra; }\n}\nParticle p = Particle({1, 0, 0}, 2);\np.boost(3);\nfloat s = p.speed();\nfloat k = p.kinetic(0.5);\n@result = s + k + p.mass + p.pos.x;";
+    let geometry = fixture();
+    let context = context();
+    let interp = with_engine(false, || {
+        run_with(source, &geometry, RunMode::Detail, &context)
+    })
+    .expect("interpreter runs struct methods");
+    let bytecode = with_engine(true, || {
+        run_with(source, &geometry, RunMode::Detail, &context)
+    })
+    .expect("bytecode runs struct methods");
+    let result = interp
+        .detail_attributes
+        .floats
+        .get("result")
+        .and_then(|values| values.first())
+        .copied()
+        .expect("result detail attribute");
+    assert!((result - 46.0).abs() < 1e-4, "method results: {result}");
+    assert_geometry_matches(&interp, &bytecode, "struct methods");
+}
+
+#[test]
+fn struct_method_errors_match_in_both_engines() {
+    let cases = [
+        (
+            "struct A { float mass; float twice() { return mass * 2.0; } }\nA a = A(3.0);\n@result = a.twice();",
+            RunMode::Detail,
+        ),
+        (
+            "struct A { float mass; }\nA a = A(3.0);\n@result = a.twice();",
+            RunMode::Detail,
+        ),
+        (
+            "struct A { float mass; float twice() { return mass * 2.0; } }\nA a = A(3.0);\n@result = a.twice(1.0, 2.0);",
+            RunMode::Detail,
+        ),
+        (
+            "struct A { float mass; void bump() { mass += 1.0; } }\nint x = 2;\n@result = x.bump();",
+            RunMode::Detail,
+        ),
+    ];
+    for (index, (source, mode)) in cases.iter().enumerate() {
+        let geometry = fixture();
+        let context = context();
+        let interp = with_engine(false, || run_with(source, &geometry, *mode, &context));
+        let bytecode = with_engine(true, || run_with(source, &geometry, *mode, &context));
+        assert_same_result(&format!("method error case {index}"), interp, bytecode);
+    }
+}
+
+#[test]
+fn volume_bindings_write_fields_and_match_in_both_engines() {
+    let geometry = crate::geometry_types::volume_primitive(
+        "Box",
+        Vec3::splat(2.0),
+        1.0,
+        4,
+        0.0,
+        "density",
+        "Slice",
+    );
+    let source = "if (@density > 0.0) { @density *= 0.5; } @heat = @density + 2.0;";
+    let interp = with_engine(false, || super::run_volumes(source, &geometry));
+    let bytecode = with_engine(true, || super::run_volumes(source, &geometry));
+    let out = interp.expect("interpreter volume run");
+    let vm = bytecode.expect("bytecode volume run");
+    assert_eq!(out.volumes.len(), 2, "density plus the new heat field");
+    assert_eq!(out.volumes[1].name, "heat");
+    let original = &geometry.volumes[0];
+    for (index, (before, after)) in original
+        .values
+        .iter()
+        .zip(out.volumes[0].values.iter())
+        .enumerate()
+    {
+        let expected = if *before > 0.0 { before * 0.5 } else { *before };
+        assert!(
+            (after - expected).abs() < 1e-6,
+            "voxel {index}: {after} != {expected}"
+        );
+        let heat = out.volumes[1].values[index];
+        assert!((heat - (after + 2.0)).abs() < 1e-5, "heat at {index}");
+    }
+    assert_eq!(
+        serde_json::to_value(&out).expect("json"),
+        serde_json::to_value(&vm).expect("json"),
+        "bytecode volume result differs from the interpreter"
+    );
+    assert!(
+        super::run_volumes(source, &Geometry::new()).is_err(),
+        "a volume run without volumes reports an error"
+    );
+}

@@ -200,6 +200,24 @@ returned primitive attributes save and load, and named groups resolve in
 fields such as Delete's **Group** parameter, the same as numeric group
 specifications.
 
+### VEX from Python
+
+| Call | Behaviour |
+| --- | --- |
+| `hou.vex(snippet, geometry=None, run_over="points")` | run VEX on a `Geometry` (or geometry data dict) and return the cooked `Geometry`; `run_over` is `points`, `vertices`, `primitives`, `detail` or `volumes`; a VEX error raises `hou.OperationError` |
+| `geo.vex(snippet, run_over="points")` | method form of `hou.vex` on this Geometry |
+
+Volume records pass through the Python geometry conversion, so `run_over="volumes"`
+reads `@density` at each voxel, writes edits back and adds a volume record for a
+new float field name.
+
+```python
+import hou
+geo = hou.pwd().geometry()
+geo.addAttrib(hou.attribType.Point, "height", 0.0)
+result = hou.vex("@height += 2.0; @P.y += @height * 0.05;", geo, "points")
+```
+
 ### Default generator polygon counts
 
 Every mesh generator SOP outputs logical polygons, not just a triangle copy.

@@ -88,6 +88,36 @@ p.pos += {0, 1, 0};
 @p_mass = p.mass;
 ```
 
+A struct body can also declare methods after its fields. A method has a
+return type, a name, typed parameters with optional defaults and a block body:
+
+```vex
+struct Particle {
+    vector pos;
+    float mass;
+
+    float kinetic() {
+        return 0.5 * mass * dot(pos, pos);
+    }
+
+    void push(vector delta) {
+        pos += delta;
+    }
+}
+
+Particle p = Particle({1, 2, 3}, 2.5);
+p.push({0, 1, 0});
+@P = p.pos;
+```
+
+Inside a method the fields and `this` are in scope; `field = value` and
+`this.field = value` both write the field back to the receiver, so a `void`
+method can change the value it was called on. `return` yields a value and
+falling off the end returns zero. Calling a method on a non-struct, a missing
+method, the wrong argument count or an error inside a method reports the same
+runtime error in the interpreter and the bytecode VM, because the VM's
+`MethodCall` instruction calls the same `call_method` implementation.
+
 Field reads and writes work on any struct value, including one returned from a
 user function. The constructor needs one value per field and casts each value
 to the field type. A missing field, a repeated field name, a struct with no
@@ -241,9 +271,26 @@ too.
 ```
 
 A primitive run exposes the same object attributes on the primitive class
-and copies point field attributes to each primitive for reading. A volume run
-reports `no volume data on the selected objects` because the DOP solver has
-no gas volumes yet.
+and copies point field attributes to each primitive for reading.
+
+A volume run (VEX run over = Volumes) runs once per voxel over every
+dense volume in the selected object's geometry. Each volume field binds as
+`@<field>` (`@density` for a field named density), `@P` is the voxel centre
+in volume space, and `@Cd`, `@N` and custom attributes work as usual. Writing
+`@density = ...` stores the new sample back in the volume grid; writing a new
+float attribute such as `@temperature = @density * 2.0;` creates a new volume
+with the same shape, origin, voxel size and resolution. `volumesample("name",
+@P)` still reads any field in the object's volumes. Objects without volumes
+are skipped; if no selected object carries a volume, the run reports `no
+volume data on the selected objects` as before. Edited volumes reach the next
+step and are copied to the DOP SOP output. The proof is
+`src/dop.rs::tests::the_vex_microsolver_runs_over_volumes_and_writes_fields`.
+
+```vex
+// Dissolve a gas field and create a matching temperature field.
+@density *= 0.98;
+@temperature = @density * 2.0;
+```
 
 A compile or runtime error discards the whole microsolver run for that step,
 leaving the simulation identical to a cook without the microsolver. The DOP
@@ -751,20 +798,45 @@ bounds, a struct field that does not exist). The same file adds geometry
 creation (four points, two triangles) and the parse cache, because the snippet
 runner compares attribute values and not point counts.
 
+## VEX from Python and HOM
+
+`hou.vex(snippet, geometry=None, run_over="points")` runs a VEX snippet from
+Python or hython on a `Geometry` (or a geometry data dict) and returns a new
+cooked `Geometry`; `Geometry.vex(snippet, run_over="points")` is the method
+form. `run_over` is `points`, `vertices`, `primitives`, `detail` or
+`volumes`. Volume records survive the Python geometry conversion, so a volume
+Geometry from a Volume SOP can be edited with `run_over="volumes"`; `@density`
+reads the voxel value and writes go back to the grid (a write to a new float
+name adds a volume record). A VEX compile or runtime error raises
+`hou.OperationError`. The proof is
+`src/python.rs::tests::vex_runs_from_hom_and_updates_geometry`.
+
+```python
+import hou
+geo = hou.pwd().geometry()
+geo.addAttrib(hou.attribType.Point, "height", 0.0)
+result = hou.vex("@height += 2.0; @P.y += @height * 0.05;", geo, "points")
+```
+
+POP Wrangle and POP VOP carry the source and collision volumes on the POP
+state. Each volume field is sampled at the particle position as a read-only
+float binding (`@density`) and is also available through
+`volumesample("density", @P)`.
+
 ## What VEX still cannot do
 
-- **DOP volumes:** the VEX Microsolver has a Volumes choice, but the DOP
-  solver has no gas or volume fields, so a volume run returns an error; only
-  points and primitives have data. DOP geometry creation and topology changes
-  from VEX are also not applied; only existing points and primitives are
-  updated.
+- **DOP geometry creation:** the VEX Microsolver has a Volumes run over dense
+  volumes, but DOP geometry creation and topology changes from VEX are not
+  applied; only existing points, primitives and volume fields are updated.
 - **VEX light builds:** light and shadow snippets work on the existing Light
   and Light Object nodes, but there is no separate VEX light asset, no light
   filter or photon shader, no sampled area-light VEX shape, and the VOP Network
   SOP still evaluates its graph directly rather than compiling to VEX.
 - **Geometry queries:** only input 0 is wired to the queries in a SOP
   wrangle; DOP snippets have no geometry query input yet.
-- **Particles:** there is no VEX in the Python or HOM layer.
+- **POP volume writes:** POP VEX binds carried volume fields for reading and
+  `volumesample()`, but a particle snippet cannot write back into a volume
+  grid; write volume fields from a DOP VEX Volumes run or `hou.vex` instead.
 - No native machine code: the tree is cached and interpreted by default, and
   the optional VCC bytecode machine is a portable register VM, so VEX still
   runs slower than machine-code Houdini VEX on the same snippet.
@@ -772,7 +844,7 @@ runner compares attribute values and not point counts.
   supported, and `intersect` does not take the extra max-distance argument.
 - `addprim` builds triangles only: no polyline, n-gon, sphere or curve
   primitives.
-- Structs have fields only: no methods, no inheritance, no field defaults and
+- Structs have fields and methods only: no inheritance, no field defaults and
   no struct attributes.
 - No string attributes (strings exist as VEX values but not as attributes).
 - `dict` values are not exposed as attributes.

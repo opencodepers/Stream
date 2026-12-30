@@ -1103,26 +1103,35 @@ impl Network {
         if settings.code.trim().is_empty() {
             return;
         }
+        let volumes = matches!(settings.run_over, VexDomain::Volumes);
+        if volumes
+            && !state.objects.iter().any(|object| {
+                settings.group.accepts(object.kind) && !object.geometry.volumes.is_empty()
+            })
+            && state
+                .objects
+                .iter()
+                .any(|object| settings.group.accepts(object.kind))
+        {
+            record_vex_error(frame, "no volume data on the selected objects");
+            return;
+        }
         let mode = match settings.run_over {
             VexDomain::Points => RunMode::Points,
             VexDomain::Primitives => RunMode::Primitives,
-            VexDomain::Volumes => {
-                if state
-                    .objects
-                    .iter()
-                    .any(|object| settings.group.accepts(object.kind))
-                {
-                    record_vex_error(frame, "no volume data on the selected objects");
-                }
-                return;
-            }
+            VexDomain::Volumes => RunMode::Points,
         };
         let mut candidate = state.clone();
         for object in &mut candidate.objects {
             if !settings.group.accepts(object.kind) {
                 continue;
             }
-            if let Err(error) = run_object_vex(object, &settings.code, mode, frame) {
+            let result = if volumes {
+                run_object_volume_vex(object, &settings.code, frame)
+            } else {
+                run_object_vex(object, &settings.code, mode, frame)
+            };
+            if let Err(error) = result {
                 record_vex_error(frame, &error);
                 return;
             }
@@ -1286,6 +1295,21 @@ fn object_vex_geometry(object: &DopObject, mode: RunMode) -> (Geometry, Vec<Stri
         }
         _ => (geometry, Vec::new()),
     }
+}
+
+/// Run a VEX snippet over every voxel of one object's volumes and copy the
+/// edited fields back. Objects without volumes are left unchanged.
+fn run_object_volume_vex(object: &mut DopObject, code: &str, frame: i32) -> Result<(), String> {
+    if object.geometry.volumes.is_empty() {
+        return Ok(());
+    }
+    vex::set_frame(frame as f32);
+    vex::set_node_name("DOP VEX Microsolver");
+    let result = vex::run_volumes(code, &object.geometry).map_err(|error| error.to_string())?;
+    if result.volumes != object.geometry.volumes {
+        object.geometry.volumes = result.volumes;
+    }
+    Ok(())
 }
 
 /// Run the snippet on one object and copy the result back. A VEX error is
@@ -1706,6 +1730,9 @@ pub fn state_to_geometry(state: &DopState) -> Geometry {
         );
         let velocity = floats.entry("dop_speed".to_string()).or_default();
         velocity.resize(velocity.len() + points, object.velocity.length());
+        if !object.geometry.volumes.is_empty() {
+            out.volumes.extend(object.geometry.volumes.clone());
+        }
     }
     let count = out.positions.len();
     for (name, mut column) in floats {
@@ -2074,6 +2101,61 @@ mod tests {
             veg_end.state.objects[0].position.x > base_end.state.objects[0].position.x + 1e-3,
             "a primitive run must change the body too"
         );
+    }
+
+    #[test]
+    fn the_vex_microsolver_runs_over_volumes_and_writes_fields() {
+        let mut network = falling_network();
+        network.solvers.push(MicroSolver::Vex(VexSettings {
+            code: "if (@density > 0.0) { @density *= 0.25; } @temperature = @density + 3.0;"
+                .to_string(),
+            run_over: VexDomain::Volumes,
+            group: DopGroup::All,
+        }));
+        let volume = crate::geometry_types::volume_primitive(
+            "Box",
+            Vec3::splat(2.0),
+            1.0,
+            4,
+            0.0,
+            "density",
+            "Slice",
+        );
+        let result = cook(&network, &[volume], &[], 1).expect("cook");
+        let fields = &result.state.objects[0].geometry.volumes;
+        assert_eq!(fields.len(), 2, "density and the new temperature field");
+        assert_eq!(fields[0].name, "density");
+        assert_eq!(fields[1].name, "temperature");
+        let interior = fields[0]
+            .values
+            .iter()
+            .filter(|value| **value > 0.0)
+            .count();
+        assert!(interior > 0, "the box volume has interior samples");
+        assert!(
+            fields[0]
+                .values
+                .iter()
+                .all(|value| value.abs() < 1e-6 || (*value - 0.25).abs() < 1e-6)
+        );
+        for (density, temperature) in fields[0].values.iter().zip(fields[1].values.iter()) {
+            assert!((temperature - (density + 3.0)).abs() < 1e-5);
+        }
+        let output = state_to_geometry(&result.state);
+        assert_eq!(output.volumes.len(), 2, "the SOP output carries the fields");
+
+        // Objects without volumes still report the original error.
+        let mut empty = falling_network();
+        empty.solvers.push(MicroSolver::Vex(VexSettings {
+            code: "@density = 0.0;".to_string(),
+            run_over: VexDomain::Volumes,
+            group: DopGroup::All,
+        }));
+        let errored = cook(&empty, &[falling_ball()], &[], 1).expect("errored cook");
+        let (step, message) = last_vex_error().expect("volume error recorded");
+        assert_eq!(step, 1);
+        assert!(message.contains("no volume data"), "{message}");
+        assert!(errored.state.objects[0].geometry.volumes.is_empty());
     }
 
     #[test]

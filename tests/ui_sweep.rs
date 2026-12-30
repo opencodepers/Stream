@@ -159,12 +159,16 @@ mod sop_deform2;
 mod sop_extra;
 #[path = "../src/sop_fx.rs"]
 mod sop_fx;
+#[path = "../src/sop_groups.rs"]
+mod sop_groups;
 #[path = "../src/sop_labs.rs"]
 mod sop_labs;
 #[path = "../src/sop_ops.rs"]
 mod sop_ops;
 #[path = "../src/sop_poly.rs"]
 mod sop_poly;
+#[path = "../src/sop_polyedit.rs"]
+mod sop_polyedit;
 #[path = "../src/sop_presets.rs"]
 mod sop_presets;
 #[path = "../src/sop_uv.rs"]

@@ -116,7 +116,7 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ### Core modelling and topology
 - [ ] Audit and implement the full documented SOP catalogue with real independent behavior and complete parameter sets.
 - [x] Polygon editing batch (v0.8.0): PolyExtrude (groups, inset, divisions, twist, front translate/rotate/scale), PolyBevel (segments, profile, angle limit, hard corners), PolyBridge, PolySplit (point/edge modes), PolyCut with a viewport plane gizmo, PolyCap and PolyDoctor (report attributes, fix), in `src/sop_poly.rs`.
-- [ ] Complete polygon editing: PolyDraw, PolyFill, PolyFrame, PolyExpand2D, PolyPath, PolyKnit and related topology tools.
+- [x] Polygon editing (v0.9.0): PolyDraw (draw polygons on the construction plane, also an interactive viewport tool), PolyFill (logical n-gon fill or triangle fan, keep original, reverse), PolyFrame (N/tangentu/tangentv from normals or an edge, orthogonal option), PolyExpand2D (offset region with plane, walls, keep original and output group), PolyPath (walk points or edges with divisions, closed and reverse), PolyKnit (bridge curves into quads with close, flip alternate, divisions and keep curves); logical polygons kept, full parameters and tests (`src/sop_polyedit.rs`).
 - [ ] Complete remeshing: adaptive remesh, quad remesh, target edge length, hard-edge preservation, symmetry, CAD-friendly topology and organic flow.
 - [ ] Complete subdivision workflows: Catmull-Clark, Loop, creases, limit-surface display/editing, cage display and interactive refinement.
 - [ ] Add metaballs, implicit surfaces, surface meshing and conversion workflows.
@@ -135,7 +135,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [x] Attribute Delete, Rename, Swap, Combine and Remap batch (v0.8.1): wildcard, rename-mode, swap-pair, combine-op and regex remap panels, exposed in the viewport, CLI, hython and browser (`src/attr_ops.rs`).
 - [ ] Complete attribute composite, fade, expression and type-conversion operations.
 - [ ] Attribute expressions, ramps, string/dictionary/array attributes, metadata, type conversion and per-element evaluation.
-- [ ] Complete group create, combine, expand, shrink, promote, transfer, delete, expression and visualisation tools.
+- [x] Group tools batch (v0.9.0): Group Create, Group Combine (union, intersection, difference), Group Expand, Group Shrink, Group Promote, Group Transfer and Group Delete on point, vertex, edge and primitive groups, with a Class choice on expand/shrink and a From/To Class choice on promote; Group Transfer is class-aware nearest-sample transfer; Group visualisation overlays all four group classes in the Scene View from a scene toolbar toggle with a group legend card; tests for every tool and all four classes in `src/sop_groups.rs` and `viewport::tests`, docs scene `groups` with shots in `docs/shots/groups/`.
+- [ ] Group expressions, ordered selections and pattern syntax beyond group names and index ranges.
 - [ ] Full For-Each, feedback loops, compile blocks, block begin/end, metadata, piece iteration, feedback and nested subnet behavior.
 - [ ] Complete switch, merge, blend, time shift, cache, file, null, object merge and reference workflows.
 - [ ] Add node recipes, reusable presets, operator help, searchable parameter documentation and node versioning.
@@ -144,9 +145,10 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [x] UV toolset batch (v0.8.0): UV Project (planar, cylindrical, spherical, camera), Unwrap (LSCM with angle fallback), Flatten, Relax, Smooth, Stitch, Transfer, Auto Seam and Layout (shelf packing and padding), with seams kept in the persistent `seams` edge group (`src/sop_uv.rs`).
 - [x] UV View mode: island fills, seam edges and a per-island distortion heat map with a legend, plus the Shaded / Islands / Distortion view switch (`src/panes.rs`).
 - [x] UV batch (v0.8.1): Box projection and seam control (seam angle, seam group, seam cutoff), geodesic sphere unwrap (2:1 pole-to-pole strip), even texel-density packer, selectable UV View with UDIM tile grid, UV Noise (Perlin/Worley, amplitude, frequency, axis mask), UDIM Tiles (1001+, per-tile glTF texture sets), UV Bake (scene material to 256-4096 PNG with padding, progress line and Scene View overlay) (`src/sop_uv.rs`, `src/uv_bake.rs`, `src/geometry_types.rs`, `docs/UV.md`).
-- [ ] Complete UV transform, edit, texture border, multiple UV sets and per-face texture assignment.
+- [x] UV edit batch (v0.9.0): multiple UV sets (`uv`, `uv2` and more) listed and switchable in the UV View and picked by UV nodes, UDIM Tiles up to 10 x 10 (tile 1100), Texture Border (border quads with width, segments and group selection), per-face Material Assign (`shop_materialpath`, `texture` and `uvset` attributes; glTF exporter splits primitives and adds textures/materials per assigned texture) (`src/sop_uv.rs`, `src/panes.rs`, `src/geometry_types.rs`, `docs/UV.md`).
 - [x] Base-colour texture baking with padding, per-tile PNG export and glTF references (`UvBake`).
-- [ ] Add cage-based and normal/AO/curvature/position bakes.
+- [x] Normal, ambient occlusion and curvature bakes (v0.9.0): UV Bake Map menu bakes Base Colour, tangent-space Normal, Ambient Occlusion (ray-cast hemisphere) or Curvature (Laplacian) with Samples, Distance and Strength; PNG export and glTF tiles work for every map (`src/uv_bake.rs`).
+- [ ] Add cage-based and position bakes.
 - [ ] Complete surface attribute workflows for normals, tangents, curvature, thickness, rest positions and shading groups.
 
 ### Terrain and world building
@@ -180,6 +182,7 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ## 4. VEX, VOPs and procedural programming
 
 ### VEX language and runtime
+- Struct methods (v0.9.0) are done inside the struct section above; full VEX language compatibility (types, arrays, structs, dictionaries, strings, matrices, functions, overloads, scopes, control flow and error behavior) stays open.
 - [ ] Complete VEX language compatibility: types, arrays, structs, dictionaries, strings, matrices, functions, overloads, scopes, control flow and error behavior.
 - [ ] Implement the full relevant VEX standard library, including math, geometry, topology, noise, volumes, strings, arrays, dictionaries, matrices, sampling and shading functions.
 - [ ] Complete geometry queries and mutation APIs with matching ownership, return values, reference arguments and failure semantics.
@@ -187,6 +190,7 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [ ] Complete random/noise functions and deterministic seeding behavior.
 - [ ] Add compiler diagnostics, source locations, warnings, debugging, profiling, optimisation and bytecode/runtime parity tests.
 - [ ] Add multithreaded execution, SIMD/vectorisation where useful, safe parallel writes and predictable determinism.
+- [x] VEX gap batch (v0.9.0): struct methods with field and `this` read/write, parameters, return values and shared interpreter/bytecode VM dispatch; volume bindings over dense volume voxels in DOP VEX Volumes runs and POP VEX source/collision volume bindings, with writes back to volume grids and new field creation; `hou.vex()` and `Geometry.vex()` call VEX from Python/HOM and return a cooked Geometry; parity tests in `src/vex/tests.rs`, `src/dop.rs`, `src/pop.rs` and `src/python.rs`.
 - [ ] Expand VEX use consistently across SOP, POP, DOP, CHOP, COP, CVEX and shader workflows.
 
 ### VOP networks
