@@ -5737,7 +5737,7 @@ impl App {
                 app.graph.connect(knit, result, 1);
                 app.graph.set_display(Some(result));
                 app.selected = Some(knit);
-                Some(Pane::SceneView)
+                None
             }
             "uv-sets" => {
                 // Box -> UV Project (Box) -> UV Texture (uv and uv2) ->
@@ -5813,7 +5813,7 @@ impl App {
                     wrangle,
                     0,
                     Value::Text(
-                        "struct Wave {\n    float amp;\n    float phase;\n\n    float height(vector p) {\n        return amp * sin(p.x * 2.2 + phase) * cos(p.z * 2.2);\n    }\n}\n\nWave w = Wave(0.28, 0.4);\n@P.y += w.height(@P);\n@lift = w.height(@P);\n"
+                        "struct Wave { float amp; float height(vector p) { return amp * sin(p.x * 2.2) * cos(p.z * 2.2); } }\nWave w = Wave(0.28);\n@P.y += w.height(@P);\n@lift = w.height(@P);\n"
                             .to_string(),
                     ),
                 );
@@ -5964,7 +5964,7 @@ impl App {
                 app.graph.set_display(Some(verts));
                 app.selected = Some(expand);
                 app.viewport.show_groups = true;
-                Some(Pane::SceneView)
+                None
             }
             "attributes" => {
                 // Sphere -> Attribute Noise on height -> Attribute Visualise
@@ -8427,6 +8427,8 @@ impl App {
         name == "main"
             || name == "about"
             || name == "uv-bake"
+            || name == "poly-edit"
+            || name == "groups"
             || name == "vex-gaps"
             || name == "camera-effects"
             || name == "lights"
