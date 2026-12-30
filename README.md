@@ -12,7 +12,7 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
 
-**Version 0.8.1** adds attribute Delete, Rename, Swap, Combine and Remap, geodesic sphere and box UV unwrap with a 2D UV View, UV noise, UDIM tiles 1001 to 1110 and UV bake to PNG and glTF ([CHANGELOG.md](CHANGELOG.md), [docs/UV.md](docs/UV.md)).
+**Version 0.9.0** adds the polygon editing tools PolyDraw, PolyFill, PolyFrame, PolyExpand2D, PolyPath and PolyKnit, multiple UV sets, UDIM tiles up to 10 x 10, Texture Border, per-face Material Assign and Normal/AO/Curvature UV bakes, the point/vertex/edge/primitive group tools with group visualisation, and the VEX gaps: struct methods, DOP/POP volume bindings and `hou.vex()` ([CHANGELOG.md](CHANGELOG.md), [docs/VEX.md](docs/VEX.md), [docs/UV.md](docs/UV.md)).
 
 ## Networks
 
