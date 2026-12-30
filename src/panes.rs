@@ -501,6 +501,7 @@ fn hda_value_ui(ui: &mut egui::Ui, parameter: &HdaParam, value: &mut Value) -> b
             changed
         }
         Value::Text(text) => ui::text_input_sized(ui, text, "", 150.0, false).changed(),
+        Value::Ramp(_) => false,
     }
 }
 
@@ -4017,23 +4018,53 @@ impl PaneViewer<'_> {
                                 }
                             });
                         });
-                        ui.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
-                        changed |= if crate::uishot::docs_mode() {
-                            if let Some(keep) = docs_param_keep(kind) {
-                                nodes::params_ui_subset(
-                                    ui,
-                                    kind,
-                                    &mut params,
-                                    &mut anim,
-                                    frame,
-                                    Some(keep),
-                                )
-                            } else {
-                                nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
-                            }
+                        // Spare channels are read by parameter expressions and
+                        // VEX snippets, so collect them before the controls.
+                        let spare_values: Vec<(String, f32)> = spare
+                            .iter()
+                            .map(|param| (param.name.clone(), param.value))
+                            .collect();
+                        let docs_keep = if crate::uishot::docs_mode() {
+                            docs_param_keep(kind)
                         } else {
-                            nodes::params_ui(ui, kind, &mut params, &mut anim, frame)
+                            None
                         };
+                        ui.style_mut().override_font_id = Some(theme::mono(theme::FONT_MONO));
+                        let params_changed = nodes::params_ui_expr(
+                            ui,
+                            kind,
+                            &mut params,
+                            &mut anim,
+                            frame,
+                            &mut expr,
+                            &spare_values,
+                            docs_keep,
+                        );
+                        // A parameter expression edits `expr`, not `params`.
+                        if params_changed {
+                            changed = true;
+                            extra_changed = true;
+                        }
+
+                        // A failed cook for this node is shown next to its
+                        // parameters, not only in the status bar.
+                        if let Some(error) = crate::cook::error_for(&title) {
+                            ui.add_space(2.0);
+                            egui::Frame::new()
+                                .fill(theme::alpha(theme::down(), 22))
+                                .corner_radius(CornerRadius::same(theme::SHAPE_S))
+                                .inner_margin(Margin::symmetric(7, 5))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("⚠ {error}"))
+                                                .font(theme::body_small())
+                                                .color(theme::down()),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
 
                         if kind == NodeKind::UvBake {
                             let baked = self
@@ -4268,10 +4299,6 @@ impl PaneViewer<'_> {
                                 extra_changed = true;
                             }
                         });
-                        let spare_values: Vec<(String, f32)> = spare
-                            .iter()
-                            .map(|param| (param.name.clone(), param.value))
-                            .collect();
                         let mut remove_expr = None;
                         for (index, (channel, source)) in expr.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
@@ -4336,6 +4363,165 @@ impl PaneViewer<'_> {
                                 .font(theme::body_small())
                                 .color(theme::text_muted()),
                             );
+                        }
+
+                        if docs_keep.is_none() {
+                            // Reusable parameter presets for this node type.
+                            theme::divider(ui);
+                            ui.horizontal(|ui| {
+                                theme::overline(ui, "Presets");
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(Button::subtle("Save"))
+                                        .on_hover_text("Save the current parameters as a preset for this node type")
+                                        .clicked()
+                                    {
+                                        let name_id = egui::Id::new(("preset-name", id));
+                                        let mut name = ui
+                                            .data(|data| data.get_temp::<String>(name_id))
+                                            .unwrap_or_default();
+                                        let trimmed = name.trim().to_string();
+                                        let chosen = if trimmed.is_empty() {
+                                            format!("{} settings", title.to_lowercase())
+                                        } else {
+                                            trimmed
+                                        };
+                                        if let Some(preset) =
+                                            crate::recipes::save_preset(&self.graph, id, &chosen)
+                                            && crate::recipes::store_preset(&mut self.graph, preset)
+                                        {
+                                            name.clear();
+                                            ui.data_mut(|data| data.insert_temp(name_id, name));
+                                            self.feedback =
+                                                Some(format!("Saved preset `{chosen}`"));
+                                            self.mutated = true;
+                                        }
+                                    }
+                                });
+                            });
+                            let mut preset_clicked: Option<crate::recipes::NodePreset> = None;
+                            let mut preset_removed: Option<String> = None;
+                            let presets = crate::recipes::all_presets(&self.graph, kind);
+                            if presets.is_empty() {
+                                ui.label(
+                                    RichText::new("No presets for this operator yet.")
+                                        .font(theme::body_small())
+                                        .color(theme::text_muted()),
+                                );
+                            }
+                            for preset in presets.iter().take(10) {
+                                let mine = self
+                                    .graph
+                                    .presets
+                                    .iter()
+                                    .any(|saved| saved.kind == kind && saved.name == preset.name);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(Button::subtle(preset.name.as_str()))
+                                        .on_hover_text(format!(
+                                            "Apply `{}` to {title}",
+                                            preset.name
+                                        ))
+                                        .clicked()
+                                    {
+                                        preset_clicked = Some(preset.clone());
+                                    }
+                                    if mine
+                                        && ui
+                                            .add(Button::subtle("x"))
+                                            .on_hover_text("Delete this saved preset")
+                                            .clicked()
+                                    {
+                                        preset_removed = Some(preset.name.clone());
+                                    }
+                                });
+                            }
+                            if let Some(preset) = preset_clicked
+                                && crate::recipes::apply_preset(&mut self.graph, id, &preset)
+                            {
+                                if let Some(fresh) = self.graph.node(id) {
+                                    params = fresh.params.clone();
+                                    anim = fresh.anim.clone();
+                                    expr = fresh.expr.clone();
+                                    spare = fresh.spare.clone();
+                                }
+                                self.feedback = Some(format!("Applied preset `{}`", preset.name));
+                                self.mutated = true;
+                            }
+                            if let Some(name) = preset_removed
+                                && crate::recipes::remove_preset(&mut self.graph, kind, &name)
+                            {
+                                self.feedback = Some(format!("Deleted preset `{name}`"));
+                                self.mutated = true;
+                            }
+
+                            // Operator help and searchable parameter docs.
+                            theme::divider(ui);
+                            ui.horizontal(|ui| {
+                                theme::overline(ui, "Operator Help");
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "v{}",
+                                            crate::help::operator_version(kind)
+                                        ))
+                                        .font(theme::micro())
+                                        .color(theme::text_muted()),
+                                    );
+                                });
+                            });
+                            if let Some(text) = crate::help::operator_help(kind) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(text)
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            let search_id = egui::Id::new(("param-doc-search", id));
+                            let mut query = ui
+                                .data(|data| data.get_temp::<String>(search_id))
+                                .unwrap_or_default();
+                            if ui::text_input_sized(ui, &mut query, "Search parameters", 180.0, false)
+                                .changed()
+                            {
+                                ui.data_mut(|data| data.insert_temp(search_id, query.clone()));
+                            }
+                            let needle = query.trim().to_lowercase();
+                            let def = nodes::def(kind);
+                            let mut shown = 0usize;
+                            for (index, schema) in def.params.iter().enumerate() {
+                                let Some(text) = crate::help::param_help(kind, index) else {
+                                    continue;
+                                };
+                                if !needle.is_empty()
+                                    && !schema.label.to_lowercase().contains(&needle)
+                                    && !text.to_lowercase().contains(&needle)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
+                                if shown > 12 {
+                                    break;
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{} — {text}", schema.label))
+                                            .font(theme::micro())
+                                            .color(theme::text_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            if shown == 0 {
+                                ui.label(
+                                    RichText::new(format!("No parameter matches `{query}`."))
+                                        .font(theme::micro())
+                                        .color(theme::text_muted()),
+                                );
+                            }
                         }
                     });
             });
@@ -5138,6 +5324,110 @@ impl PaneViewer<'_> {
                         self.network.box_requested = true;
                         ui.close();
                     }
+                    ui.menu_button("Recipes", |ui| {
+                        ui.set_width(250.0);
+                        let name_id = egui::Id::new("recipe-save-name");
+                        let mut name = ui
+                            .data(|data| data.get_temp::<String>(name_id))
+                            .unwrap_or_default();
+                        let selected_count = self.graph.selection().len();
+                        ui.horizontal(|ui| {
+                            if ui::text_input_sized(ui, &mut name, "Recipe name", 130.0, false)
+                                .changed()
+                            {
+                                ui.data_mut(|data| data.insert_temp(name_id, name.clone()));
+                            }
+                            if ui.add(Button::subtle("Save")).clicked() {
+                                let chosen = if name.trim().is_empty() {
+                                    format!("My Recipe {}", self.graph.recipes.len() + 1)
+                                } else {
+                                    name.trim().to_string()
+                                };
+                                if let Some(recipe) = crate::recipes::save_selection_as_recipe(
+                                    &self.graph,
+                                    &chosen,
+                                    "Saved from the network editor",
+                                ) && crate::recipes::store_recipe(&mut self.graph, recipe)
+                                {
+                                    name.clear();
+                                    ui.data_mut(|data| data.insert_temp(name_id, name.clone()));
+                                    self.feedback = Some(format!("Saved recipe `{chosen}`"));
+                                    self.mutated = true;
+                                } else {
+                                    self.feedback = Some(
+                                        "Pick a new recipe name; built-in names are taken"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        });
+                        ui.label(
+                            RichText::new(if selected_count == 0 {
+                                "Saves the whole network when nothing is selected."
+                            } else {
+                                "Saves the selected nodes and the edges between them."
+                            })
+                            .font(theme::micro())
+                            .color(theme::text_muted()),
+                        );
+                        ui::separator(ui);
+                        ui.label(
+                            RichText::new("Recipes")
+                                .font(theme::label_small())
+                                .color(theme::text_muted()),
+                        );
+                        let anchor = self
+                            .graph
+                            .node(self.selected.unwrap_or_else(|| NodeId::default()))
+                            .map(|node| [node.pos[0], node.pos[1] + 170.0])
+                            .unwrap_or([40.0, 140.0]);
+                        let mut apply: Option<crate::recipes::Recipe> = None;
+                        let mut remove: Option<String> = None;
+                        for recipe in crate::recipes::all_recipes(&self.graph) {
+                            let mine = self
+                                .graph
+                                .recipes
+                                .iter()
+                                .any(|saved| saved.name == recipe.name);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(Button::subtle(recipe.name.as_str()))
+                                    .on_hover_text(format!(
+                                        "{}\n{}",
+                                        recipe.description,
+                                        recipe.summary()
+                                    ))
+                                    .clicked()
+                                {
+                                    apply = Some(recipe.clone());
+                                }
+                                if mine
+                                    && ui
+                                        .add(Button::subtle("x"))
+                                        .on_hover_text("Delete this saved recipe")
+                                        .clicked()
+                                {
+                                    remove = Some(recipe.name.clone());
+                                }
+                            });
+                        }
+                        if let Some(recipe) = apply {
+                            let made =
+                                crate::recipes::apply_recipe(&mut self.graph, &recipe, anchor);
+                            if let Some(last) = made.last() {
+                                *self.selected = Some(*last);
+                            }
+                            self.feedback = Some(format!("Added recipe `{}`", recipe.name));
+                            self.mutated = true;
+                            ui.close();
+                        }
+                        if let Some(name) = remove
+                            && crate::recipes::remove_recipe(&mut self.graph, &name)
+                        {
+                            self.feedback = Some(format!("Deleted recipe `{name}`"));
+                            self.mutated = true;
+                        }
+                    });
                     if theme::menu_item(ui, "Bookmark this view") {
                         let name = format!("View {}", self.graph.bookmarks.len() + 1);
                         self.graph.bookmarks.push(crate::graph::NetworkBookmark {
@@ -13254,10 +13544,197 @@ fn spreadsheet_value(ui: &mut egui::Ui, value: &str) {
     );
 }
 
+/// Column header for a typed attribute: name, short type tag and a hover
+/// description from the attribute metadata.
+fn typed_header(
+    ui: &mut egui::Ui,
+    name: &str,
+    kind: &str,
+    meta: Option<&crate::attributes::AttrMeta>,
+) {
+    let hover = match meta.filter(|meta| !meta.description.is_empty()) {
+        Some(meta) => format!("{kind} · {}", meta.description),
+        None => kind.to_string(),
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(
+            RichText::new(name)
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        )
+        .on_hover_text(&hover);
+        ui.label(
+            RichText::new(kind)
+                .font(theme::micro())
+                .color(theme::text_muted().gamma_multiply(0.6)),
+        )
+        .on_hover_text(&hover);
+    });
+}
+
+fn attribute_headers(ui: &mut egui::Ui, attrs: &crate::attributes::Attributes) {
+    let meta = |name: &str| attrs.meta.get(name);
+    for name in attrs.floats.keys() {
+        typed_header(ui, name, "f32", meta(name));
+    }
+    for name in attrs.ints.keys() {
+        typed_header(ui, name, "int", meta(name));
+    }
+    for name in attrs.vectors.keys() {
+        typed_header(ui, name, "vec3", meta(name));
+    }
+    for name in attrs.strings.keys() {
+        typed_header(ui, name, "str", meta(name));
+    }
+    for name in attrs.arrays.keys() {
+        typed_header(ui, name, "f32[]", meta(name));
+    }
+    for name in attrs.vector_arrays.keys() {
+        typed_header(ui, name, "vec3[]", meta(name));
+    }
+    for name in attrs.string_arrays.keys() {
+        typed_header(ui, name, "str[]", meta(name));
+    }
+    for name in attrs.dicts.keys() {
+        typed_header(ui, name, "dict", meta(name));
+    }
+}
+
+fn short_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+/// One row of every typed attribute column, in the same order as
+/// `attribute_headers`. Floats are read first, vectors take three cells.
+fn attribute_cells(ui: &mut egui::Ui, attrs: &crate::attributes::Attributes, row: usize) {
+    for values in attrs.floats.values() {
+        let value = values.get(row).copied().unwrap_or(0.0);
+        spreadsheet_value(ui, &format!("{value:.3}"));
+    }
+    for values in attrs.ints.values() {
+        let value = values.get(row).copied().unwrap_or(0);
+        spreadsheet_value(ui, &format!("{value}"));
+    }
+    for values in attrs.vectors.values() {
+        let value = values.get(row).copied().unwrap_or(glam::Vec3::ZERO);
+        spreadsheet_value(ui, &format!("{:.3}", value.x));
+        spreadsheet_value(ui, &format!("{:.3}", value.y));
+        spreadsheet_value(ui, &format!("{:.3}", value.z));
+    }
+    for values in attrs.strings.values() {
+        let value = values.get(row).map(String::as_str).unwrap_or("");
+        spreadsheet_value(ui, &short_text(value, 22));
+    }
+    for values in attrs.arrays.values() {
+        let value = values
+            .get(row)
+            .map(|list| {
+                let items: Vec<String> = list.iter().map(|v| format!("{v:.2}")).collect();
+                format!("[{}]", items.join(", "))
+            })
+            .unwrap_or_default();
+        spreadsheet_value(ui, &short_text(&value, 24));
+    }
+    for values in attrs.vector_arrays.values() {
+        let value = values
+            .get(row)
+            .map(|list| {
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|v| format!("({:.2}, {:.2}, {:.2})", v.x, v.y, v.z))
+                    .collect();
+                format!("[{}]", items.join(", "))
+            })
+            .unwrap_or_default();
+        spreadsheet_value(ui, &short_text(&value, 24));
+    }
+    for values in attrs.string_arrays.values() {
+        let value = values
+            .get(row)
+            .map(|list| format!("[{}]", list.join(", ")))
+            .unwrap_or_default();
+        spreadsheet_value(ui, &short_text(&value, 24));
+    }
+    for values in attrs.dicts.values() {
+        let value = values
+            .get(row)
+            .map(|dict| {
+                let items: Vec<String> = dict
+                    .iter()
+                    .map(|(key, value)| format!("{key}: {value}"))
+                    .collect();
+                format!("{{{}}}", items.join(", "))
+            })
+            .unwrap_or_default();
+        spreadsheet_value(ui, &short_text(&value, 26));
+    }
+}
+
+/// Palette index of a group, in the same order as the viewport legend:
+/// points, primitives, vertices, edges.
+fn group_colour_index(geometry: &Geometry, class: usize, name: &str) -> Option<usize> {
+    let points = geometry.groups.points.len();
+    let prims = geometry.prim_groups.len();
+    let verts = geometry.vertex_groups.corners.len();
+    match class {
+        0 => geometry.groups.points.keys().position(|key| key == name),
+        1 => geometry
+            .prim_groups
+            .keys()
+            .position(|key| key == name)
+            .map(|index| points + index),
+        2 => geometry
+            .vertex_groups
+            .corners
+            .keys()
+            .position(|key| key == name)
+            .map(|index| points + prims + index),
+        _ => geometry
+            .edge_groups
+            .edges
+            .keys()
+            .position(|key| key == name)
+            .map(|index| points + prims + verts + index),
+    }
+}
+
+fn group_colour(geometry: &Geometry, class: usize, name: &str) -> egui::Color32 {
+    crate::viewport::group_colour(group_colour_index(geometry, class, name).unwrap_or(0))
+}
+
+/// Group column header: the same colour as the viewport overlay, the member
+/// count, and a hover line naming the class.
+fn group_header(ui: &mut egui::Ui, name: &str, colour: egui::Color32, members: usize, class: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 12.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.5, colour);
+        ui.label(
+            RichText::new(format!("{name} · {members}"))
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+        )
+        .on_hover_text(format!("{class} group · {members} members"));
+    });
+}
+
+/// Group membership cell: a coloured dot in the group's viewport colour when
+/// the row is a member, and an empty cell when it is not.
+fn group_cell(ui: &mut egui::Ui, colour: egui::Color32, member: bool) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
+    if member {
+        ui.painter().circle_filled(rect.center(), 3.5, colour);
+        response.on_hover_text("member");
+    }
+}
+
 fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let shown = geometry.point_count().min(400);
-    let floats: Vec<String> = geometry.attributes.floats.keys().cloned().collect();
-    let vectors: Vec<String> = geometry.attributes.vectors.keys().cloned().collect();
     let groups: Vec<String> = geometry.groups.points.keys().cloned().collect();
     egui::ScrollArea::both()
         .id_salt("points-spreadsheet")
@@ -13277,19 +13754,14 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
                             ] {
                                 spreadsheet_header(ui, title);
                             }
-                            // Every named attribute and point group gets its own
-                            // column, so Attribute Adjust and Group Create are
-                            // visible here rather than only in the parameters.
-                            for name in &floats {
-                                spreadsheet_header(ui, name);
-                            }
-                            for name in &vectors {
-                                spreadsheet_header(ui, &format!("{name}.x"));
-                                spreadsheet_header(ui, &format!("{name}.y"));
-                                spreadsheet_header(ui, &format!("{name}.z"));
-                            }
+                            // Every typed attribute and point group gets its
+                            // own column, so VEX strings, arrays, dictionaries
+                            // and group expressions are visible here too.
+                            attribute_headers(ui, &geometry.attributes);
                             for name in &groups {
-                                spreadsheet_header(ui, name);
+                                let colour = group_colour(geometry, 0, name);
+                                let members = geometry.groups.points.get(name).map_or(0, Vec::len);
+                                group_header(ui, name, colour, members, "Point");
                             }
                             ui.end_row();
                             for index in 0..shown {
@@ -13311,27 +13783,10 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ] {
                                     spreadsheet_value(ui, &value);
                                 }
-                                for name in &floats {
-                                    let value =
-                                        geometry.attributes.float(name, index).unwrap_or(0.0);
-                                    spreadsheet_value(ui, &format!("{value:.3}"));
-                                }
-                                for name in &vectors {
-                                    let value = geometry
-                                        .attributes
-                                        .vector(name, index)
-                                        .unwrap_or(glam::Vec3::ZERO);
-                                    spreadsheet_value(ui, &format!("{:.3}", value.x));
-                                    spreadsheet_value(ui, &format!("{:.3}", value.y));
-                                    spreadsheet_value(ui, &format!("{:.3}", value.z));
-                                }
+                                attribute_cells(ui, &geometry.attributes, index);
                                 for name in &groups {
-                                    let value = if geometry.groups.is_member(name, index) {
-                                        "•"
-                                    } else {
-                                        ""
-                                    };
-                                    spreadsheet_value(ui, value);
+                                    let colour = group_colour(geometry, 0, name);
+                                    group_cell(ui, colour, geometry.groups.is_member(name, index));
                                 }
                                 ui.end_row();
                             }
@@ -13354,8 +13809,6 @@ fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
 fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let vertex_count = geometry.logical_vertex_count();
     let shown = vertex_count.min(400);
-    let floats: Vec<String> = geometry.vertex_attributes.floats.keys().cloned().collect();
-    let vectors: Vec<String> = geometry.vertex_attributes.vectors.keys().cloned().collect();
     let groups: Vec<String> = geometry.vertex_groups.corners.keys().cloned().collect();
     egui::ScrollArea::both()
         .id_salt("vertices-spreadsheet")
@@ -13372,16 +13825,12 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                             for title in ["Vertex", "Primitive", "Corner", "Point"] {
                                 spreadsheet_header(ui, title);
                             }
-                            for name in &floats {
-                                spreadsheet_header(ui, name);
-                            }
-                            for name in &vectors {
-                                spreadsheet_header(ui, &format!("{name}.x"));
-                                spreadsheet_header(ui, &format!("{name}.y"));
-                                spreadsheet_header(ui, &format!("{name}.z"));
-                            }
+                            attribute_headers(ui, &geometry.vertex_attributes);
                             for name in &groups {
-                                spreadsheet_header(ui, name);
+                                let colour = group_colour(geometry, 2, name);
+                                let members =
+                                    geometry.vertex_groups.corners.get(name).map_or(0, Vec::len);
+                                group_header(ui, name, colour, members, "Vertex");
                             }
                             ui.end_row();
                             for index in 0..shown {
@@ -13398,29 +13847,14 @@ fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 ] {
                                     spreadsheet_value(ui, &value);
                                 }
-                                for name in &floats {
-                                    let value = geometry
-                                        .vertex_attributes
-                                        .float(name, corner)
-                                        .unwrap_or(0.0);
-                                    spreadsheet_value(ui, &format!("{value:.3}"));
-                                }
-                                for name in &vectors {
-                                    let value = geometry
-                                        .vertex_attributes
-                                        .vector(name, corner)
-                                        .unwrap_or(glam::Vec3::ZERO);
-                                    spreadsheet_value(ui, &format!("{:.3}", value.x));
-                                    spreadsheet_value(ui, &format!("{:.3}", value.y));
-                                    spreadsheet_value(ui, &format!("{:.3}", value.z));
-                                }
+                                attribute_cells(ui, &geometry.vertex_attributes, corner);
                                 for name in &groups {
-                                    let value = if geometry.vertex_groups.is_member(name, corner) {
-                                        "•"
-                                    } else {
-                                        ""
-                                    };
-                                    spreadsheet_value(ui, value);
+                                    let colour = group_colour(geometry, 2, name);
+                                    group_cell(
+                                        ui,
+                                        colour,
+                                        geometry.vertex_groups.is_member(name, corner),
+                                    );
                                 }
                                 ui.end_row();
                             }
@@ -13457,7 +13891,10 @@ fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                 spreadsheet_header(ui, title);
                             }
                             for name in &groups {
-                                spreadsheet_header(ui, name);
+                                let colour = group_colour(geometry, 3, name);
+                                let members =
+                                    geometry.edge_groups.edges.get(name).map_or(0, Vec::len);
+                                group_header(ui, name, colour, members, "Edge");
                             }
                             ui.end_row();
                             for (index, edge) in edges.iter().take(shown).enumerate() {
@@ -13469,12 +13906,12 @@ fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                     spreadsheet_value(ui, &value);
                                 }
                                 for name in &groups {
-                                    let value = if geometry.edge_groups.is_member(name, *edge) {
-                                        "•"
-                                    } else {
-                                        ""
-                                    };
-                                    spreadsheet_value(ui, value);
+                                    let colour = group_colour(geometry, 3, name);
+                                    group_cell(
+                                        ui,
+                                        colour,
+                                        geometry.edge_groups.is_member(name, *edge),
+                                    );
                                 }
                                 ui.end_row();
                             }
@@ -13494,6 +13931,7 @@ fn edges_table(ui: &mut egui::Ui, geometry: &Geometry) {
 fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let prim_count = geometry.logical_prim_count();
     let rows = prim_count.min(400);
+    let groups: Vec<String> = geometry.prim_groups.keys().cloned().collect();
     egui::ScrollArea::both()
         .id_salt("primitives-spreadsheet")
         .auto_shrink([false, false])
@@ -13513,6 +13951,12 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                         .color(theme::text_muted()),
                                 );
                             }
+                            attribute_headers(ui, &geometry.prim_attributes);
+                            for name in &groups {
+                                let colour = group_colour(geometry, 1, name);
+                                let members = geometry.prim_groups.get(name).map_or(0, Vec::len);
+                                group_header(ui, name, colour, members, "Primitive");
+                            }
                             ui.end_row();
                             for index in 0..rows {
                                 let kind = geometry
@@ -13525,11 +13969,16 @@ fn primitives_table(ui: &mut egui::Ui, geometry: &Geometry) {
                                     .map(|points| points.len())
                                     .unwrap_or(0);
                                 for value in [format!("{index}"), kind, format!("{count}")] {
-                                    ui.label(
-                                        RichText::new(value)
-                                            .font(theme::data())
-                                            .color(theme::text_muted()),
-                                    );
+                                    spreadsheet_value(ui, &value);
+                                }
+                                attribute_cells(ui, &geometry.prim_attributes, index);
+                                for name in &groups {
+                                    let colour = group_colour(geometry, 1, name);
+                                    let member = geometry
+                                        .prim_groups
+                                        .get(name)
+                                        .is_some_and(|list| list.contains(&(index as u32)));
+                                    group_cell(ui, colour, member);
                                 }
                                 ui.end_row();
                             }
@@ -13598,6 +14047,31 @@ fn detail_view(ui: &mut egui::Ui, geometry: &Geometry) {
             for (name, members) in &geometry.edge_groups.edges {
                 ui.label(
                     RichText::new(format!("Edge group  {name}  ·  {} edges", members.len()))
+                        .font(theme::body_small())
+                        .color(theme::text_muted()),
+                );
+            }
+            for (name, members) in &geometry.prim_groups {
+                let colour = group_colour(geometry, 1, name);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 14.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, colour);
+                    ui.label(
+                        RichText::new(format!(
+                            "Primitive group  {name}  ·  {} prims",
+                            members.len()
+                        ))
+                        .font(theme::body_small())
+                        .color(theme::text_muted()),
+                    );
+                });
+            }
+            for (name, meta) in &geometry.attributes.meta {
+                if meta.description.is_empty() {
+                    continue;
+                }
+                ui.label(
+                    RichText::new(format!("Metadata  {name}  ·  {}", meta.description))
                         .font(theme::body_small())
                         .color(theme::text_muted()),
                 );

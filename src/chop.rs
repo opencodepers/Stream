@@ -273,6 +273,7 @@ pub fn apply_parameter_exports(
             }
             Value::Enum(choice) => Value::Enum(sample.round().max(0.0) as usize),
             Value::Text(_) => Value::Text(format!("{sample}")),
+            Value::Ramp(_) => continue,
         };
     }
 }

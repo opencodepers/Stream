@@ -81,6 +81,8 @@ pub struct RunContext {
     pub chop: Option<ChopSample>,
     /// Present only in a COP cook.
     pub cop: Option<CopSample>,
+    /// Scalar ramp stops sorted by position, sampled by `chramp(t)`.
+    pub ramp: Vec<(f32, f32)>,
 }
 
 /// A declared VEX type.
@@ -383,6 +385,7 @@ impl fmt::Display for VexError {
 thread_local! {
     static FRAME: Cell<f32> = Cell::new(1.0);
     static CHANNELS: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    static RAMP: RefCell<Vec<(f32, f32)>> = const { RefCell::new(Vec::new()) };
     static NODE_NAME: RefCell<String> = const { RefCell::new(String::new()) };
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -489,6 +492,43 @@ fn current_channels() -> Vec<(String, f64)> {
     CHANNELS.with(|slot| slot.borrow().clone())
 }
 
+/// Set the scalar ramp sampled by `chramp(t)` on the next run. The nodes that
+/// carry a ramp parameter call this before they cook their VEX snippet.
+pub fn set_ramp(stops: &[(f32, f32)]) {
+    RAMP.with(|slot| *slot.borrow_mut() = stops.to_vec());
+}
+
+fn current_ramp() -> Vec<(f32, f32)> {
+    RAMP.with(|slot| slot.borrow().clone())
+}
+
+/// Sample a scalar ramp at `t`: linear between stops, constant before the first
+/// and after the last. An empty ramp returns `t` unchanged.
+pub fn sample_ramp(stops: &[(f32, f32)], t: f32) -> f32 {
+    if stops.is_empty() {
+        return t;
+    }
+    let mut sorted: Vec<(f32, f32)> = stops.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if t <= sorted[0].0 {
+        return sorted[0].1;
+    }
+    for pair in sorted.windows(2) {
+        let (p0, v0) = pair[0];
+        let (p1, v1) = pair[1];
+        if t <= p1 {
+            let span = p1 - p0;
+            let blend = if span.abs() < 1e-6 {
+                0.0
+            } else {
+                (t - p0) / span
+            };
+            return v0 + (v1 - v0) * blend;
+        }
+    }
+    sorted[sorted.len() - 1].1
+}
+
 /// The result of one CVEX run: the geometry after every point ran, plus the
 /// first runtime error, written as `run N: <message>`. A failed point keeps its
 /// original values; the other points still run.
@@ -523,6 +563,7 @@ impl CvexProgram {
             channels: current_channels(),
             chop: None,
             cop: None,
+            ramp: current_ramp(),
         };
         eval::run_cvex_program(&self.program, geometry, surface, &context, &self.node)
     }
@@ -544,6 +585,7 @@ impl CvexProgram {
             channels: current_channels(),
             chop: None,
             cop: None,
+            ramp: current_ramp(),
         };
         eval::run_cvex_fur_program(
             &self.program,
@@ -634,6 +676,7 @@ impl SurfaceProgram {
             channels: current_channels(),
             chop: None,
             cop: None,
+            ramp: current_ramp(),
         };
         eval::run_surface_program(&self.program, input, &context, &self.node)
     }
@@ -719,6 +762,7 @@ impl LightProgram {
             channels: current_channels(),
             chop: None,
             cop: None,
+            ramp: current_ramp(),
         };
         eval::run_light_program(&self.program, input, &context, &self.node)
     }
@@ -738,6 +782,7 @@ pub fn run_mode(
         channels: current_channels(),
         chop: None,
         cop: None,
+        ramp: current_ramp(),
     };
     let result = run_with(source, geometry, mode, &context);
     match &result {
@@ -871,6 +916,7 @@ pub fn run_volumes(
         channels: current_channels(),
         chop: None,
         cop: None,
+        ramp: current_ramp(),
     };
     let program = compile_cached(source)?;
     let result = eval::run_volume_program(&program, geometry, &context, &node_name());
@@ -890,6 +936,59 @@ pub fn run_with(
 ) -> Result<crate::geometry::Geometry, VexError> {
     let program = compile_cached(source)?;
     eval::run_program(&program, geometry, mode, context, &node_name())
+}
+
+/// Compile and run a snippet over the elements selected by `group` (a group
+/// name, wildcard pattern, index range or empty for every element). Elements
+/// outside the group keep their input values.
+pub fn run_mode_in_group(
+    source: &str,
+    geometry: &crate::geometry::Geometry,
+    mode: RunMode,
+    group: &str,
+) -> Result<crate::geometry::Geometry, VexError> {
+    let frame = current_frame();
+    let context = RunContext {
+        frame,
+        time: frame / 24.0,
+        channels: current_channels(),
+        chop: None,
+        cop: None,
+        ramp: current_ramp(),
+    };
+    let program = compile_cached(source)?;
+    let result = eval::run_program_group(&program, geometry, mode, group, &context, &node_name());
+    match &result {
+        Ok(_) => clear_last_error(),
+        Err(error) => record_error(error),
+    }
+    result
+}
+
+/// Compile and run a group predicate over the chosen elements. Each element is
+/// true when the snippet assigns a non-zero `@group` or leaves a truthy
+/// expression statement (such as `@height > 0.5`).
+pub fn group_expression(
+    source: &str,
+    geometry: &crate::geometry::Geometry,
+    mode: RunMode,
+) -> Result<Vec<bool>, VexError> {
+    let frame = current_frame();
+    let context = RunContext {
+        frame,
+        time: frame / 24.0,
+        channels: current_channels(),
+        chop: None,
+        cop: None,
+        ramp: current_ramp(),
+    };
+    let program = compile_cached(source)?;
+    let result = eval::run_group_predicate(&program, geometry, mode, &context, &node_name());
+    match &result {
+        Ok(_) => clear_last_error(),
+        Err(error) => record_error(error),
+    }
+    result
 }
 
 thread_local! {

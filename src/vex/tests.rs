@@ -66,6 +66,7 @@ fn context() -> RunContext {
         ],
         chop: None,
         cop: None,
+        ramp: vec![(0.0, 0.0), (1.0, 1.0)],
     }
 }
 

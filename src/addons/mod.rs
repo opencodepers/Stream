@@ -243,6 +243,7 @@ fn describe_value(value: &crate::nodes::Value, param: &AddonParam) -> String {
         Value::Text(text) => format!("{text:?}"),
         Value::Vec3(vector) => format!("{} {} {}", vector.x, vector.y, vector.z),
         Value::Color(color) => format!("{} {} {}", color.x, color.y, color.z),
+        Value::Ramp(stops) => format!("{stops:?}"),
     }
 }
 

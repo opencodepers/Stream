@@ -633,12 +633,12 @@ impl Geometry {
 
     pub fn edge_group(&self, spec: &str) -> Vec<[u32; 2]> {
         let edges = self.unique_edges();
-        for name in spec.split_whitespace() {
-            if let Some(members) = self.edge_groups.edges.get(name) {
-                return members.clone();
-            }
-        }
-        crate::attributes::parse_edge_group(spec, &edges, self.point_count())
+        crate::attributes::resolve_edge_group(
+            spec,
+            &edges,
+            self.point_count(),
+            &self.edge_groups.edges,
+        )
     }
 
     /// Number of detail attribute rows: one for a non-empty geometry.

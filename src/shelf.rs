@@ -593,7 +593,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 278] = [
+const NEW: [ShelfTool; 283] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -685,6 +685,11 @@ const NEW: [ShelfTool; 278] = [
     tool("Dissolve", Icon::Tree, NodeKind::Dissolve),
     tool("UV Unwrap", Icon::Grid, NodeKind::UvUnwrap),
     tool("For-Each", Icon::Loop, NodeKind::ForEach),
+    tool("Block Begin", Icon::Loop, NodeKind::BlockBegin),
+    tool("Block End", Icon::Loop, NodeKind::BlockEnd),
+    tool("Time Shift", Icon::Rotate, NodeKind::TimeShift),
+    tool("Cache", Icon::Snap, NodeKind::Cache),
+    tool("Blend", Icon::Shaded, NodeKind::Blend),
     tool("Subnet", Icon::Group, NodeKind::Subnet),
     tool("Curve", Icon::Curve, NodeKind::Curve),
     tool("Revolve", Icon::Rotate, NodeKind::Revolve),
@@ -1111,6 +1116,10 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Dissolve => Icon::Tree,
         NodeKind::UvUnwrap => Icon::Grid,
         NodeKind::ForEach => Icon::Loop,
+        NodeKind::BlockBegin | NodeKind::BlockEnd => Icon::Loop,
+        NodeKind::TimeShift => Icon::Rotate,
+        NodeKind::Cache => Icon::Snap,
+        NodeKind::Blend => Icon::Shaded,
         NodeKind::Subnet => Icon::Group,
         NodeKind::SubnetInput => Icon::Null,
         NodeKind::Curve => Icon::Curve,

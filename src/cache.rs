@@ -35,6 +35,24 @@ pub fn cache_path(directory: &str, frame: i32) -> Result<PathBuf, String> {
     Ok(Path::new(directory).join(format!("sim.{frame:04}.sim")))
 }
 
+/// Read a cached frame without writing anything. `Ok(None)` means the file
+/// does not exist yet.
+pub fn read_cached(directory: &str, frame: i32) -> Result<Option<Geometry>, String> {
+    let path = cache_path(directory, frame)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("File Cache could not read {}: {error}", path.display()))?;
+    let geometry = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "File Cache found a damaged cache file {}: {error}",
+            path.display()
+        )
+    })?;
+    Ok(Some(geometry))
+}
+
 /// Read the cached geometry for `frame`, or write the input there when the file
 /// is absent. `write` false means read only and a missing file is an error.
 pub fn file_cache(

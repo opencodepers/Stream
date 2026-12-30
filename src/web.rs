@@ -59,6 +59,25 @@ pub fn start() -> Result<(), JsValue> {
                         app.open_settings();
                     } else if search.contains("pane=addons") {
                         app.open_addons();
+                    } else if search.contains("pane=data-depth")
+                        || search.contains("pane=group-expr")
+                        || search.contains("pane=loops")
+                        || search.contains("pane=data-flow")
+                        || search.contains("pane=help-recipes")
+                    {
+                        // The v0.10.0 docs scenes open straight from the URL.
+                        let scene = if search.contains("pane=data-depth") {
+                            "data-depth"
+                        } else if search.contains("pane=group-expr") {
+                            "group-expr"
+                        } else if search.contains("pane=loops") {
+                            "loops"
+                        } else if search.contains("pane=data-flow") {
+                            "data-flow"
+                        } else {
+                            "help-recipes"
+                        };
+                        app = crate::app::App::docs(scene).unwrap_or(app);
                     } else if search.contains("pane=poly-tools") {
                         // `?pane=poly-tools` opens the polygon modelling docs
                         // scene: PolyExtrude, PolyBevel and the PolyCut plane

@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.10.0] - 2026-12-30
+
+### Attribute expressions and data depth
+
+- **Attribute Expression and ramps:** `AttributeExpression` runs one VEX snippet per point, primitive, vertex or detail (`src/sop_data.rs`, `vex::run_mode_in_group`). `chramp(t)` samples the new `Value::Ramp` parameter, edited in the Parameters pane with a ramp graph (drag stops, double-click to add, numeric Position and Value fields, remove, **+ Stop**).
+- **Typed attribute columns:** VEX writes strings (`s@`), dictionaries (`d@`), float arrays (`f[]@`), vector arrays (`v[]@`) and string arrays (`s[]@`); they survive later nodes and appear as typed columns (`str`, `dict`, `f32[]`, `vec3[]`, `str[]`, plus `int`) in the Geometry Spreadsheet.
+- **Metadata and type conversion:** Attribute Create gained a **Description** parameter stored in `Attributes::meta`, shown on spreadsheet header hover and in Detail view. `AttributeCast` converts between Float, Vector, Integer, String, Dictionary, Array, Vector Array and String Array on any class, with an optional new name.
+- **Parameter expressions in place:** a parameter with an expression shows an inline expression field that replaces its control and re-evaluates on every cook; spare parameters are listed above it.
+- **Proof:** five tests in `src/sop_data.rs`, two flow tests in `src/graph.rs::flow_tests`; docs [docs/ATTRIBUTES.md](docs/ATTRIBUTES.md); scene `data-depth` (`--ui-shot data-depth`, `?pane=data-depth`) with shots in `docs/shots/data-depth/`.
+
+### Group expressions and group visualisation
+
+- **Group Expression:** builds point, primitive, vertex and edge groups from a VEX condition, with Merge and Invert (`src/sop_data.rs`).
+- **Spreadsheet visualisation:** group columns in the Points, Vertices and Edges tables and primitive group columns in the Primitives table share the Scene View overlay colour per group; headers show a colour dot, the group name and the member count, and member rows carry the dot. The Detail view lists primitive groups and attribute metadata.
+- **Proof:** `sop_data::tests::group_expression_builds_point_prim_vertex_and_edge_groups`, `viewport::tests::group_visualisation_paints_all_four_group_classes`; scene `group-expr` (`--ui-shot group-expr`, `?pane=group-expr`) with shots in `docs/shots/group-expr/`.
+
+### Loop and block workflows
+
+- **For-Each:** `ForEach` iterates Points, Primitives, Connected Pieces, Iterations or Feedback with Group, Start, Iterations, Merge Results and Piece Attribute, writes `iteration`, `iteration_count` and the piece attribute, and passes the piece to its child network (`src/loops.rs`, `src/graph.rs`).
+- **Blocks:** `BlockBegin` / `BlockEnd` turn a subnet into a For-Each, Feedback or Compile block with Metadata prefixes, Gather modes and an Enable switch. Compile blocks evaluate the child order once and mark results `compiled`; nested subnets keep each level's metadata apart.
+- **Progress and cancel:** the app runs loops in batches of 8 (`incremental_loops`), shows `<title> · done/total` in the status bar with a **Cancel** button, and repaints while pending.
+- **Proof:** four `loops::tests` and four `graph::flow_tests`; docs [docs/LOOPS.md](docs/LOOPS.md); scene `loops` (`--ui-shot loops`, `?pane=loops`) with shots in `docs/shots/loops/`.
+
+### Data flow nodes
+
+- **Switch, Blend, Time Shift, Cache:** new `NodeKind`s. Switch selects by Index or by an expression that follows the frame; Blend mixes two equal-point-count inputs with Mix, a per-point Attribute weight on input B and optional normal blending; Time Shift cooks its input at another frame (Offset or Set Frame, optional Clamp); Cache keeps memory frames per node and frame across scrubbing and (desktop) disk frames under the chosen directory, with Read and Write, Write Only and Read Only modes.
+- **Merge, Null, File, Object Merge:** every missing input reports a clear message (`cook::report_current`, shown in the Parameters pane and status); Object Merge resolves titles, `*` wildcards, `/obj/...` paths and `sub/node` paths with self-reference and cycle errors; File loads real files and reports browser disk limits; Null is a named pass-through.
+- **Proof:** five `graph::flow_tests` and two `sop_flow::tests`; docs [docs/LOOPS.md](docs/LOOPS.md); scene `data-flow` (`--ui-shot data-flow`, `?pane=data-flow`) with shots in `docs/shots/data-flow/`.
+
+### Node recipes, help and versioning
+
+- **Help everywhere:** `src/help.rs` documents every node kind and parameter. The Parameters pane shows hover help on every row, an Operator Help card with the node version and a searchable parameter list; **Help → Help Browser…** searches operator and parameter help and selects a matching node; cook errors show as a card under the parameters. `help::tests::every_node_kind_and_parameter_has_help` fails when any kind or parameter lacks help.
+- **Presets and recipes:** built-in presets for twelve node kinds apply from the Parameters pane, and the current parameters save as a scene preset; **Network options → Recipes** applies eight built-in recipes, saves the current selection as a recipe and deletes saved ones (`src/recipes.rs`). Presets and recipes save with the scene.
+- **Versioning and migration:** every node has a `version`, shown in the help card; old scenes migrate Attribute Expression, Attribute Cast and Group Expression parameters and pad the shorter For-Each, Object Merge and Switch lists (`Graph::migrate_scene_params`).
+- **Proof:** five `help::tests`, three `recipes::tests`, `graph::flow_tests::node_versions_migrate_old_scene_parameters_and_round_trip`; docs [docs/HELP.md](docs/HELP.md); scene `help-recipes` (`--ui-shot help-recipes`, `?pane=help-recipes`) with shots in `docs/shots/help-recipes/`.
+- **Library:** 583 node kinds (283 primary entries, 300 breadth presets) and 579 geometry SOPs; default text inputs now show a neutral `Text` placeholder instead of the import-format hint.
+
 ## [0.9.0] - 2026-12-30
 
 ### Polygon editing tools

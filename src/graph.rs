@@ -80,6 +80,10 @@ pub struct Node {
     /// Report lines from the add-on's Python sections: what ran and what
     /// exists but was not run. Shown in the node's Parameters pane.
     pub addon_reports: Vec<String>,
+    /// Parameter-set version of the node type. Scenes store it so older
+    /// scenes can migrate parameters whose meaning changed on load; scenes
+    /// from before 0.10 load with version 0.
+    pub version: u32,
     /// Bumped on every parameter or structural change.
     revision: u64,
 }
@@ -101,6 +105,7 @@ impl Node {
             addon: None,
             addon_color: None,
             addon_reports: Vec::new(),
+            version: crate::help::operator_version(kind),
             revision: 0,
         };
         if matches!(
@@ -160,7 +165,7 @@ impl Node {
                         Value::Vec3(component)
                     }
                 }
-                Value::Text(_) | Value::Enum(_) => continue,
+                Value::Text(_) | Value::Enum(_) | Value::Ramp(_) => continue,
                 Value::Float(_) => Value::Float(value),
             };
         }
@@ -352,6 +357,8 @@ struct SceneNode {
     spare: Vec<SpareParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     expr: Vec<(u32, String)>,
+    #[serde(default)]
+    version: u32,
 }
 
 /// A saved digital asset: a child network plus the promoted interface and the
@@ -395,6 +402,10 @@ struct SceneSubnet {
     bookmarks: Vec<NetworkBookmark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bundles: Vec<NodeBundle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    presets: Vec<crate::recipes::NodePreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recipes: Vec<crate::recipes::Recipe>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -493,6 +504,12 @@ struct Scene {
     /// Camera lens and motion blur defaults saved with the scene.
     #[serde(default, skip_serializing_if = "scene_render_is_default")]
     render: SceneRenderSettings,
+    /// User presets saved with the scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    presets: Vec<crate::recipes::NodePreset>,
+    /// User recipes saved with the scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recipes: Vec<crate::recipes::Recipe>,
 }
 
 fn scene_render_is_default(render: &SceneRenderSettings) -> bool {
@@ -709,6 +726,10 @@ pub struct Graph {
     /// Named bundles of nodes. Membership is evaluated from the bundle's
     /// pattern and explicit node titles, so it follows graph edits.
     pub bundles: Vec<NodeBundle>,
+    /// User presets saved with the scene.
+    pub presets: Vec<crate::recipes::NodePreset>,
+    /// User recipes saved with the scene.
+    pub recipes: Vec<crate::recipes::Recipe>,
     selection: Vec<NodeId>,
     selection_saved: bool,
     cache: HashMap<NodeId, CacheEntry>,
@@ -726,6 +747,21 @@ pub struct Graph {
     /// Diagnostic counters: full display evaluations that ran and memo hits.
     pub evaluate_runs: u64,
     pub evaluate_hits: u64,
+    /// Memory Cache node entries: (node, target frame) -> geometry. Cleared
+    /// on any graph edit so a changed upstream is never served stale.
+    frame_cache: HashMap<(NodeId, i32), Arc<Geometry>>,
+    /// Partial state of For-Each and block loops that run in batches.
+    loop_states: HashMap<u64, crate::loops::LoopState>,
+    /// True when the last branch evaluation paused inside an incremental loop.
+    loop_pending_now: bool,
+    /// Last complete geometry shown while an incremental loop is pending.
+    last_complete: Option<Arc<Geometry>>,
+    /// When true, loops run at most `loop_budget` iterations per evaluate().
+    pub incremental_loops: bool,
+    /// Iterations one incremental loop runs per evaluate() call.
+    pub loop_budget: usize,
+    /// Object Merge nodes currently resolving, to catch reference cycles.
+    resolving: Vec<NodeId>,
 }
 
 #[derive(Clone)]
@@ -779,6 +815,7 @@ fn python_param_to_value(
             ParamValue::Vec3(value) => Some(Value::Color(glam::Vec3::from_array(*value))),
             _ => None,
         },
+        Value::Ramp(_) => None,
     }
 }
 
@@ -807,6 +844,8 @@ impl Graph {
             boxes: Vec::new(),
             bookmarks: Vec::new(),
             bundles: Vec::new(),
+            presets: Vec::new(),
+            recipes: Vec::new(),
             selection: Vec::new(),
             selection_saved: false,
             cache: HashMap::new(),
@@ -818,6 +857,13 @@ impl Graph {
             memo: None,
             evaluate_runs: 0,
             evaluate_hits: 0,
+            frame_cache: HashMap::new(),
+            loop_states: HashMap::new(),
+            loop_pending_now: false,
+            last_complete: None,
+            incremental_loops: false,
+            loop_budget: 8,
+            resolving: Vec::new(),
         }
     }
 
@@ -965,6 +1011,11 @@ impl Graph {
 
     fn bump_epoch(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        // Memory caches and paused loops belong to the old state: any edit
+        // drops them so the next cook starts from the new graph.
+        self.frame_cache.clear();
+        self.loop_states.clear();
+        self.loop_pending_now = false;
     }
 
     pub fn node(&self, id: NodeId) -> Option<&Node> {
@@ -1067,7 +1118,11 @@ impl Graph {
     pub fn set_frame(&mut self, frame: f32) {
         if self.frame.to_bits() != frame.to_bits() {
             self.frame = frame;
-            self.bump_epoch();
+            // Scrubbing keeps stored Cache frames: they exist so the same
+            // geometry can be read at another frame. Paused loops restart.
+            self.epoch = self.epoch.wrapping_add(1);
+            self.loop_states.clear();
+            self.loop_pending_now = false;
         }
     }
 
@@ -1523,7 +1578,13 @@ impl Graph {
             // to every downstream node, so static branches stay cached while
             // scrubbing the timeline.
             let follows_frame = nodes::follows_frame(node.kind) && !node.params.bv(7);
-            if !node.anim.is_empty() || !node.expr.is_empty() || follows_frame {
+            // VEX snippets in Attribute Expression and Group Expression can
+            // read @Frame, and a Switch in Expression mode follows the frame.
+            let frame_sensitive = matches!(
+                node.kind,
+                NodeKind::AttributeExpression | NodeKind::GroupExpression
+            ) || (node.kind == NodeKind::Switch && node.params.ev(2) == 1);
+            if !node.anim.is_empty() || !node.expr.is_empty() || follows_frame || frame_sensitive {
                 self.frame.to_bits().hash(&mut hasher);
             }
             // A Subnet or For-Each can hold animated nodes and simulations,
@@ -1579,7 +1640,8 @@ impl Graph {
             display: self.display,
             apex: apex_fingerprint(&self.apex),
         };
-        if self.memo.as_ref().is_some_and(|memo| memo.key == key) {
+        self.loop_pending_now = false;
+        if self.loop_states.is_empty() && self.memo.as_ref().is_some_and(|memo| memo.key == key) {
             self.evaluate_hits += 1;
             // Another network (a subnet or a preview cook) may have cooked
             // CHOP channels since the last full evaluation. Publish them
@@ -1594,6 +1656,12 @@ impl Graph {
             return self.memo.as_ref().and_then(|memo| memo.result.clone());
         }
         let mut result = self.evaluate_branch(self.display, None);
+        if self.loop_pending_now {
+            // Keep the last complete geometry on screen while an incremental
+            // loop runs in batches; the next evaluate() resumes it.
+            self.memo = None;
+            return self.last_complete.clone();
+        }
         if let Some(apex_geometry) = apex_deform(&self.apex, self.frame) {
             let mut combined = result
                 .as_ref()
@@ -1603,6 +1671,7 @@ impl Graph {
             result = Some(std::sync::Arc::new(combined));
         }
         self.evaluate_runs += 1;
+        self.last_complete = result.clone();
         self.memo = Some(EvaluateMemo {
             key,
             result: result.clone(),
@@ -1610,14 +1679,22 @@ impl Graph {
         result
     }
 
+    /// True while an incremental loop has batches left. The next `evaluate()`
+    /// call resumes it; the app keeps repainting while this is true.
+    pub fn loop_pending(&self) -> bool {
+        self.loop_pending_now || !self.loop_states.is_empty()
+    }
+
     /// Evaluate a single node's subtree, used by the inspector's info card.
     pub fn evaluate_node(&mut self, id: NodeId) -> Option<Arc<Geometry>> {
+        self.loop_pending_now = false;
         self.evaluate_branch(Some(id), None)
     }
 
     /// Evaluate this network with a parent subnet's input available to its
     /// Subnet Input nodes.
     pub fn evaluate_with_input(&mut self, input: Option<Arc<Geometry>>) -> Option<Arc<Geometry>> {
+        self.loop_pending_now = false;
         self.evaluate_branch(self.display, input)
     }
 
@@ -1778,10 +1855,72 @@ impl Graph {
         };
         self.publish_chop_channels();
         let order = self.evaluation_order(root);
+        self.evaluate_branch_order(root, external, &order)
+    }
+
+    fn evaluate_branch_order(
+        &mut self,
+        root: NodeId,
+        external: Option<Arc<Geometry>>,
+        order: &[NodeId],
+    ) -> Option<Arc<Geometry>> {
         let mut signatures: HashMap<NodeId, u64> = HashMap::new();
         let mut evaluated: HashMap<NodeId, Arc<Geometry>> = HashMap::new();
 
-        for id in order {
+        // A Cache node that already holds this frame replaces its whole
+        // upstream branch, so its ancestors do not cook at all.
+        let mut hits: HashMap<NodeId, Arc<Geometry>> = HashMap::new();
+        if external.is_none() {
+            for &id in order {
+                if let Some(node) = self.g.node_weight(id)
+                    && node.kind == NodeKind::Cache
+                    && !node.bypass
+                    && let Some(geometry) =
+                        self.cache_lookup(id, &node.resolved(self.frame), self.frame)
+                {
+                    hits.insert(id, geometry);
+                }
+            }
+        }
+        let order_set: HashSet<NodeId> = order.iter().copied().collect();
+        let mut required: HashSet<NodeId> = HashSet::new();
+        required.insert(root);
+        for &id in order.iter().rev() {
+            if !required.contains(&id) || hits.contains_key(&id) {
+                continue;
+            }
+            let pass_through = self.g.node_weight(id).is_some_and(|node| {
+                node.bypass
+                    || (node.kind == NodeKind::BlockBegin && !node.resolved(self.frame).bv(7))
+            });
+            for edge in self.g.edges_directed(id, Direction::Incoming) {
+                if pass_through && *edge.weight() != 0 {
+                    continue;
+                }
+                if order_set.contains(&edge.source()) {
+                    required.insert(edge.source());
+                }
+            }
+        }
+
+        for &id in order {
+            if !required.contains(&id) {
+                continue;
+            }
+            if let Some(hit) = hits.get(&id) {
+                // A hit depends on the frame and the graph state, not on the
+                // skipped inputs, so downstream signatures follow the hit.
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                id.index().hash(&mut hasher);
+                "cache-hit".hash(&mut hasher);
+                self.frame.to_bits().hash(&mut hasher);
+                self.epoch.hash(&mut hasher);
+                let hit_signature = hasher.finish();
+                evaluated.insert(id, Arc::clone(hit));
+                signatures.insert(id, hit_signature);
+                continue;
+            }
             let max_inputs = match self.g.node_weight(id) {
                 Some(node) => node.max_inputs(),
                 None => continue,
@@ -1815,69 +1954,43 @@ impl Graph {
                 }
             }
 
-            let kind = self.g.node_weight(id).map(|node| node.kind);
-            let geometry = match kind {
-                Some(NodeKind::SubnetInput) => external.clone(),
-                Some(NodeKind::Subnet) => {
-                    let first = inputs.first().and_then(|input| input.clone());
-                    let (interface, hda_values, mut child) = {
-                        let node = self.g.node_weight(id)?;
-                        (
-                            node.hda.clone(),
-                            nodes::resolve(&node.hda_values, &node.anim, self.frame),
-                            node.subnet.as_deref().cloned(),
-                        )
-                    };
-                    // Evaluate a copy with the promoted values applied. The
-                    // stored child never changes, so asset values and child
-                    // parameters stay separate and removing an interface does
-                    // not leave the last values behind.
-                    if let Some(child) = child.as_mut() {
-                        child.set_frame(self.frame);
-                        if let Some(interface) = interface.as_ref() {
-                            crate::hda::apply(interface, &hda_values, child);
-                        }
-                    }
-                    child
-                        .as_mut()
-                        .and_then(|child| child.evaluate_with_input(first))
-                }
-                Some(NodeKind::ForEach) => {
-                    let first = inputs.first().and_then(|input| input.clone());
-                    let frame = self.frame;
-                    let values = self
-                        .g
-                        .node_weight(id)
-                        .map(|node| node.resolved(frame))
-                        .unwrap_or_default();
-                    let mut child = self
-                        .g
-                        .node_weight_mut(id)
-                        .and_then(|node| node.subnet.take());
-                    if let Some(child) = child.as_mut() {
-                        child.set_frame(frame);
-                    }
-                    let output = child
-                        .as_mut()
-                        .and_then(|child| foreach_evaluate(child, first, &values));
-                    if let Some(child) = child
-                        && let Some(node) = self.g.node_weight_mut(id)
-                    {
-                        node.subnet = Some(child);
-                    }
-                    output
-                }
-                Some(
-                    NodeKind::ObjGeo
-                    | NodeKind::ObjXform
-                    | NodeKind::ObjMerge
-                    | NodeKind::ObjInstance
-                    | NodeKind::ObjNull
-                    | NodeKind::ObjCam
-                    | NodeKind::ObjLight,
-                ) => self.evaluate_obj(id, &inputs),
-                _ => self.compute(id, &inputs),
+            let (kind, title, bypass) = match self.g.node_weight(id) {
+                Some(node) => (Some(node.kind), node.title.clone(), node.bypass),
+                None => continue,
             };
+            crate::cook::begin(&title);
+            struct CookScope;
+            impl Drop for CookScope {
+                fn drop(&mut self) {
+                    crate::cook::end();
+                }
+            }
+            let _cook_scope = CookScope;
+            let geometry = if bypass {
+                inputs.first().and_then(|input| input.clone())
+            } else {
+                match kind {
+                    Some(NodeKind::SubnetInput) => external.clone(),
+                    Some(NodeKind::Subnet) => self.evaluate_subnet(id, &inputs, signature),
+                    Some(NodeKind::ForEach) => self.evaluate_foreach(id, &inputs, signature),
+                    Some(NodeKind::TimeShift) => self.evaluate_time_shift(id, &mut inputs),
+                    Some(NodeKind::ObjectMerge) => self.evaluate_object_merge(id, &inputs),
+                    Some(NodeKind::Cache) => self.evaluate_cache_node(id, &inputs),
+                    Some(
+                        NodeKind::ObjGeo
+                        | NodeKind::ObjXform
+                        | NodeKind::ObjMerge
+                        | NodeKind::ObjInstance
+                        | NodeKind::ObjNull
+                        | NodeKind::ObjCam
+                        | NodeKind::ObjLight,
+                    ) => self.evaluate_obj(id, &inputs),
+                    _ => self.compute(id, &inputs),
+                }
+            };
+            if self.loop_pending_now {
+                return None;
+            }
             let Some(mut geometry) = geometry else {
                 continue;
             };
@@ -1919,6 +2032,583 @@ impl Graph {
             *slot = Arc::clone(&result);
         }
         Some(result)
+    }
+
+    /// The Block Begin and Block End nodes of this network, when it holds a
+    /// loop block.
+    fn block_nodes(&self) -> Option<(NodeId, Option<NodeId>)> {
+        let begin = self.g.node_indices().find(|id| {
+            self.g
+                .node_weight(*id)
+                .is_some_and(|node| node.kind == NodeKind::BlockBegin)
+        })?;
+        let end = self.g.node_indices().find(|id| {
+            self.g
+                .node_weight(*id)
+                .is_some_and(|node| node.kind == NodeKind::BlockEnd)
+        });
+        Some((begin, end))
+    }
+
+    /// Read a block pair into a loop description. Returns `None` when Block
+    /// Begin is disabled, which makes the network behave like a plain Subnet.
+    fn block_loop_spec(
+        &self,
+        begin: NodeId,
+        end: Option<NodeId>,
+        title: &str,
+    ) -> Option<crate::loops::LoopSpec> {
+        let values = self.g.node_weight(begin)?.resolved(self.frame);
+        if !values.bv(7) {
+            return None;
+        }
+        let gather = end
+            .and_then(|id| self.g.node_weight(id))
+            .map(|node| node.resolved(self.frame).ev(0))
+            .unwrap_or(0);
+        let block_type = values.ev(0).min(2);
+        let mut metadata = values.string(6).to_string();
+        if let Some(end_node) = end.and_then(|id| self.g.node_weight(id)) {
+            let end_meta = end_node.resolved(self.frame).string(1).to_string();
+            if !end_meta.trim().is_empty() {
+                metadata = end_meta;
+            }
+        }
+        let (mode, compiled) = match block_type {
+            1 => (4, false),
+            2 => (values.ev(1).min(3), true),
+            _ => (values.ev(1).min(3), false),
+        };
+        Some(crate::loops::LoopSpec {
+            title: title.to_string(),
+            mode,
+            group: values.string(4).to_string(),
+            iterations: values.iv(2).max(1) as usize,
+            start: values.iv(3).max(0) as usize,
+            piece_attr: values.string(5).to_string(),
+            metadata: metadata.to_string(),
+            merge: gather == 0,
+            compiled,
+        })
+    }
+
+    /// Drive one loop for a child network: piece or iteration loops through
+    /// `run_loop`, with incremental batching when the graph asks for it.
+    fn drive_loop(
+        &mut self,
+        key: u64,
+        signature: u64,
+        spec: crate::loops::LoopSpec,
+        input: Arc<Geometry>,
+        child: &mut Graph,
+    ) -> Option<Arc<Geometry>> {
+        let incremental = self.incremental_loops;
+        let budget = self.loop_budget;
+        let total = spec.total(&input);
+        let display = child.display;
+        let mut compiled_order: Option<Vec<NodeId>> = None;
+        let outcome = crate::loops::run_loop(
+            &mut self.loop_states,
+            key,
+            signature,
+            &spec.title,
+            total,
+            spec.merge,
+            incremental,
+            budget,
+            |index, previous| {
+                let display = display?;
+                let mut piece = spec.iteration_input(index, &input, previous);
+                crate::loops::stamp_metadata(
+                    &mut piece,
+                    &spec.metadata,
+                    spec.start + index,
+                    total,
+                    &spec.piece_attr,
+                );
+                let result = if spec.compiled {
+                    if compiled_order.is_none() {
+                        // Compile blocks evaluate the order once and reuse it
+                        // for every iteration.
+                        compiled_order = Some(child.evaluation_order(display));
+                    }
+                    child.evaluate_branch_order(
+                        display,
+                        Some(Arc::new(piece)),
+                        compiled_order.as_ref()?,
+                    )
+                } else {
+                    child.evaluate_with_input(Some(Arc::new(piece)))
+                }?;
+                let mut result = (*result).clone();
+                crate::loops::stamp_metadata(
+                    &mut result,
+                    &spec.metadata,
+                    spec.start + index,
+                    total,
+                    &spec.piece_attr,
+                );
+                if spec.compiled && result.point_count() > 0 {
+                    let all: Vec<u32> = (0..result.point_count() as u32).collect();
+                    result
+                        .attributes
+                        .set_float("compiled", result.point_count(), &all, 1.0);
+                }
+                Some(result)
+            },
+        );
+        match outcome {
+            crate::loops::LoopOutcome::Done(geometry) => geometry,
+            crate::loops::LoopOutcome::Pending => {
+                self.loop_pending_now = true;
+                None
+            }
+        }
+    }
+
+    /// Evaluate a Subnet node: a plain network with the promoted values
+    /// applied, or a loop when its child holds an enabled Block Begin.
+    fn evaluate_subnet(
+        &mut self,
+        id: NodeId,
+        inputs: &[Option<Arc<Geometry>>],
+        signature: u64,
+    ) -> Option<Arc<Geometry>> {
+        let first = inputs.first().and_then(|input| input.clone());
+        let frame = self.frame;
+        let (interface, hda_values, child, title) = {
+            let node = self.g.node_weight(id)?;
+            (
+                node.hda.clone(),
+                nodes::resolve(&node.hda_values, &node.anim, frame),
+                node.subnet.as_deref().cloned(),
+                node.title.clone(),
+            )
+        };
+        let mut child = child?;
+        child.set_frame(frame);
+        if let Some(interface) = interface.as_ref() {
+            crate::hda::apply(interface, &hda_values, &mut child);
+        }
+        let spec = child
+            .block_nodes()
+            .and_then(|(begin, end)| child.block_loop_spec(begin, end, &title));
+        let Some(spec) = spec else {
+            return child.evaluate_with_input(first);
+        };
+        let Some(input) = first else {
+            crate::cook::report_current(format!("{title}: input is not connected."));
+            return Some(Arc::new(Geometry::new()));
+        };
+        self.drive_loop(id.index() as u64, signature, spec, input, &mut child)
+    }
+
+    /// Evaluate a For-Each node: its child network runs once per piece,
+    /// iteration or feedback state, according to the For-Each parameters or an
+    /// enabled block pair inside the child.
+    fn evaluate_foreach(
+        &mut self,
+        id: NodeId,
+        inputs: &[Option<Arc<Geometry>>],
+        signature: u64,
+    ) -> Option<Arc<Geometry>> {
+        let first = inputs.first().and_then(|input| input.clone());
+        let frame = self.frame;
+        let (values, mut child, title) = match self.g.node_weight_mut(id) {
+            Some(node) => (node.resolved(frame), node.subnet.take(), node.title.clone()),
+            None => return None,
+        };
+        let output = match child.as_mut() {
+            None => {
+                crate::cook::report_current("For-Each: the node has no child network.");
+                None
+            }
+            Some(child_graph) => {
+                child_graph.set_frame(frame);
+                match first {
+                    None => {
+                        crate::cook::report_current("For-Each: input is not connected.");
+                        Some(Arc::new(Geometry::new()))
+                    }
+                    Some(input) => {
+                        let spec = child_graph
+                            .block_nodes()
+                            .and_then(|(begin, end)| {
+                                child_graph.block_loop_spec(begin, end, &title)
+                            })
+                            .unwrap_or_else(|| foreach_spec(&title, &values));
+                        self.drive_loop(id.index() as u64, signature, spec, input, child_graph)
+                    }
+                }
+            }
+        };
+        if let Some(child_graph) = child
+            && let Some(node) = self.g.node_weight_mut(id)
+        {
+            node.subnet = Some(child_graph);
+        }
+        output
+    }
+
+    /// Time Shift: cook the upstream branch at another frame. The graph frame
+    /// is swapped only for that nested branch, so every animated parameter and
+    /// VEX expression upstream sees the shifted time.
+    fn evaluate_time_shift(
+        &mut self,
+        id: NodeId,
+        inputs: &mut [Option<Arc<Geometry>>],
+    ) -> Option<Arc<Geometry>> {
+        let frame = self.frame;
+        let Some(values) = self.g.node_weight(id).map(|node| node.resolved(frame)) else {
+            return None;
+        };
+        let source = self
+            .g
+            .edges_directed(id, Direction::Incoming)
+            .filter(|edge| *edge.weight() == 0)
+            .map(|edge| edge.source())
+            .next();
+        let Some(source) = source else {
+            crate::cook::report_current("Time Shift: input is not connected.");
+            return Some(Arc::new(Geometry::new()));
+        };
+        if inputs.first().and_then(|input| input.clone()).is_none() {
+            crate::cook::report_current("Time Shift: input produced no geometry at this frame.");
+            return Some(Arc::new(Geometry::new()));
+        }
+        let target = if values.ev(0) == 0 {
+            frame as f64 + f64::from(values.f(1))
+        } else {
+            f64::from(values.f(2))
+        };
+        let target = if values.bv(3) {
+            let start = f64::from(values.f(4));
+            let end = f64::from(values.f(5));
+            let (low, high) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            target.clamp(low, high)
+        } else {
+            target
+        };
+        if !target.is_finite() || target.abs() > 1_000_000.0 {
+            crate::cook::report_current(format!(
+                "Time Shift: target frame {target} is out of range."
+            ));
+            return Some(Arc::new(Geometry::new()));
+        }
+        let target = target as f32;
+        let saved = self.frame;
+        self.frame = target;
+        let cooked = self.evaluate_branch(Some(source), None);
+        self.frame = saved;
+        if self.loop_pending_now {
+            return None;
+        }
+        match cooked {
+            Some(geometry) => Some(geometry),
+            None => {
+                crate::cook::report_current(format!("Time Shift: no geometry at frame {target}."));
+                Some(Arc::new(Geometry::new()))
+            }
+        }
+    }
+
+    /// Split an Object Merge path into its title pattern match in this
+    /// network. Exact titles win over type labels so `Grid` names the node.
+    fn match_nodes_in_graph(&self, pattern: &str, wildcard: bool) -> Vec<NodeId> {
+        let needle = pattern.trim();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut titles = Vec::new();
+        let mut labels = Vec::new();
+        for id in self.g.node_indices() {
+            let Some(node) = self.g.node_weight(id) else {
+                continue;
+            };
+            if node.kind == NodeKind::SubnetInput {
+                continue;
+            }
+            if wildcard {
+                if crate::attributes::wildcard_name(needle, &node.title) {
+                    titles.push(id);
+                }
+            } else if node.title.eq_ignore_ascii_case(needle) {
+                titles.push(id);
+            } else if node.kind.label().eq_ignore_ascii_case(needle) {
+                labels.push(id);
+            }
+        }
+        if titles.is_empty() {
+            titles = labels;
+        }
+        titles
+    }
+
+    /// Evaluate one referenced node as an Object Merge source, refusing
+    /// self-references and reference cycles.
+    fn evaluate_reference(&mut self, target: NodeId, errors: &mut Vec<String>) -> Option<Geometry> {
+        let current = self.resolving.last().copied();
+        if current == Some(target) {
+            errors.push("a node cannot merge itself.".to_string());
+            return None;
+        }
+        if let Some(current) = current
+            && self.dependencies(target).contains(&current)
+        {
+            let title = self
+                .node(target)
+                .map(|node| node.title.clone())
+                .unwrap_or_default();
+            errors.push(format!("reference cycle through `{title}`."));
+            return None;
+        }
+        let geometry = self.evaluate_branch(Some(target), None);
+        if self.loop_pending_now {
+            return None;
+        }
+        match geometry {
+            Some(geometry) => Some((*geometry).clone()),
+            None => {
+                let title = self
+                    .node(target)
+                    .map(|node| node.title.clone())
+                    .unwrap_or_default();
+                errors.push(format!("`{title}` produced no geometry."));
+                None
+            }
+        }
+    }
+
+    /// Resolve one Object Merge object token: a title or wildcard in this
+    /// network, `/obj/<name>`, or a `subnet/node` path that descends into
+    /// child networks.
+    fn resolve_object_token(&mut self, token: &str, errors: &mut Vec<String>) -> Option<Geometry> {
+        let mut segments = token.split('/').filter(|segment| !segment.is_empty());
+        let first = segments.next()?.trim();
+        if first == ".." || first == "." {
+            errors.push(format!(
+                "`{token}` uses a relative path; write a node title or /obj/<name>."
+            ));
+            return None;
+        }
+        let rest: Vec<&str> = segments.collect();
+        let wildcard = first.contains('*') || first.contains('?');
+        if wildcard && !rest.is_empty() {
+            errors.push(format!(
+                "`{token}` cannot use a wildcard before `{}`; name one subnet first.",
+                rest[0]
+            ));
+            return None;
+        }
+        let targets = self.match_nodes_in_graph(first, wildcard);
+        if targets.is_empty() {
+            errors.push(format!("`{token}` was not found in this network."));
+            return None;
+        }
+        if rest.is_empty() {
+            let mut merged = Geometry::new();
+            let mut any = false;
+            for target in targets {
+                if let Some(geometry) = self.evaluate_reference(target, errors) {
+                    merged.append(&geometry);
+                    any = true;
+                }
+            }
+            return any.then_some(merged);
+        }
+        let Some(&top) = targets.first() else {
+            return None;
+        };
+        let Some(mut current) = self
+            .g
+            .node_weight(top)
+            .and_then(|node| node.subnet.as_deref().cloned())
+        else {
+            errors.push(format!(
+                "`{first}` has no child network for `{}`.",
+                rest.join("/")
+            ));
+            return None;
+        };
+        current.set_frame(self.frame);
+        for (index, segment) in rest.iter().enumerate() {
+            let last = index + 1 == rest.len();
+            let found = current
+                .match_nodes_in_graph(segment, segment.contains('*') || segment.contains('?'));
+            let Some(&target) = found.first() else {
+                errors.push(format!("`{segment}` was not found inside `{first}`."));
+                return None;
+            };
+            if last {
+                let label = current
+                    .node(target)
+                    .map(|node| node.title.clone())
+                    .unwrap_or_default();
+                return match current.evaluate_node(target) {
+                    Some(geometry) => Some((*geometry).clone()),
+                    None => {
+                        errors.push(format!("`{label}` inside `{first}` produced no geometry."));
+                        None
+                    }
+                };
+            }
+            match current
+                .g
+                .node_weight(target)
+                .and_then(|node| node.subnet.as_deref().cloned())
+            {
+                Some(next) => {
+                    current = next;
+                    current.set_frame(self.frame);
+                }
+                None => {
+                    errors.push(format!(
+                        "`{segment}` inside `{first}` has no child network."
+                    ));
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Object Merge: combine the connected inputs and every referenced node.
+    fn evaluate_object_merge(
+        &mut self,
+        id: NodeId,
+        inputs: &[Option<Arc<Geometry>>],
+    ) -> Option<Arc<Geometry>> {
+        let frame = self.frame;
+        let values = self.g.node_weight(id)?.resolved(frame);
+        let mut parts: Vec<Geometry> = Vec::new();
+        if values.bv(1) {
+            for input in inputs.iter().flatten() {
+                parts.push((**input).clone());
+            }
+        }
+        let objects = values.string(0);
+        let tokens: Vec<&str> = objects
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|token| !token.trim().is_empty())
+            .collect();
+        if tokens.is_empty() && parts.is_empty() {
+            crate::cook::report_current("Object Merge: name an object or connect an input.");
+            return Some(Arc::new(Geometry::new()));
+        }
+        let mut errors: Vec<String> = Vec::new();
+        self.resolving.push(id);
+        for raw in tokens {
+            let token = raw.trim().trim_start_matches("op:").trim_start_matches('/');
+            let token = token.strip_prefix("obj/").unwrap_or(token);
+            if let Some(geometry) = self.resolve_object_token(token, &mut errors) {
+                parts.push(geometry);
+            }
+        }
+        self.resolving.pop();
+        if self.loop_pending_now {
+            return None;
+        }
+        if !errors.is_empty() {
+            crate::cook::report_current(format!("Object Merge: {}", errors.join(" ")));
+        }
+        let mut out = if parts.is_empty() {
+            Geometry::new()
+        } else if parts.len() == 1 {
+            parts.remove(0)
+        } else {
+            let refs: Vec<&Geometry> = parts.iter().collect();
+            Geometry::merged(&refs)
+        };
+        if values.ev(2) == 1 {
+            let offset = values.v(3);
+            if offset != glam::Vec3::ZERO {
+                for position in &mut out.positions {
+                    *position += offset;
+                }
+            }
+        }
+        Some(Arc::new(out))
+    }
+
+    fn cache_settings(&self, values: &Values, frame: f32) -> (usize, String, usize, i32) {
+        let storage = values.ev(0).min(1);
+        let directory = values.string(1).trim().to_string();
+        let mode = values.ev(2).min(2);
+        let frame_param = values.iv(4);
+        let target = if frame_param > 0 {
+            frame_param
+        } else {
+            frame.round() as i32 + values.iv(3)
+        };
+        (storage, directory, mode, target)
+    }
+
+    /// A Cache node's stored frame, if this storage holds it and the mode
+    /// allows reading.
+    fn cache_lookup(&self, id: NodeId, values: &Values, frame: f32) -> Option<Arc<Geometry>> {
+        let (storage, directory, mode, target) = self.cache_settings(values, frame);
+        if mode == 1 {
+            return None;
+        }
+        if storage == 0 {
+            self.frame_cache.get(&(id, target)).cloned()
+        } else {
+            if cfg!(target_arch = "wasm32") {
+                return None;
+            }
+            crate::cache::read_cached(&directory, target)
+                .ok()
+                .flatten()
+                .map(Arc::new)
+        }
+    }
+
+    /// Cache node that was not served from a hit: fill memory or disk storage.
+    fn evaluate_cache_node(
+        &mut self,
+        id: NodeId,
+        inputs: &[Option<Arc<Geometry>>],
+    ) -> Option<Arc<Geometry>> {
+        let frame = self.frame;
+        let values = self.g.node_weight(id)?.resolved(frame);
+        let (storage, directory, mode, target) = self.cache_settings(&values, frame);
+        let Some(input) = inputs.first().and_then(|input| input.clone()) else {
+            crate::cook::report_current("Cache: input is not connected.");
+            return Some(Arc::new(Geometry::new()));
+        };
+        if storage == 0 {
+            if mode == 2 {
+                crate::cook::report_current(format!(
+                    "Cache: frame {target} is not in the memory cache; use Read and Write to fill it."
+                ));
+                return Some(Arc::new(Geometry::new()));
+            }
+            self.frame_cache.insert((id, target), Arc::clone(&input));
+            return Some(input);
+        }
+        if cfg!(target_arch = "wasm32") {
+            crate::cook::report_current(
+                "Cache: disk storage is not available in the browser; use Memory.",
+            );
+            return Some(input);
+        }
+        if mode == 1
+            && let Ok(path) = crate::cache::cache_path(&directory, target)
+            && path.exists()
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+        match crate::cache::file_cache(&input, &directory, target, 0, mode != 2) {
+            Ok(out) => Some(Arc::new(out)),
+            Err(error) => {
+                crate::cook::report_current(format!("Cache: {error}"));
+                Some(input)
+            }
+        }
     }
 
     /// Bake one bit per scene light into the `light_link_mask` point column,
@@ -2470,6 +3160,13 @@ impl Graph {
                     ParamValue::Vec3([value.x, value.y, value.z])
                 }
                 nodes::Value::Enum(value) => ParamValue::Int(*value as i64),
+                nodes::Value::Ramp(stops) => ParamValue::Text(
+                    stops
+                        .iter()
+                        .map(|(position, value)| format!("{position}:{value}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
             };
             // Add-on nodes expose their snapshot template names (for example
             // `twist`) and operator type name to HOM; other nodes expose the
@@ -3238,7 +3935,11 @@ impl Graph {
         // VEX reads the playhead and the node's spare channels.
         if matches!(
             node.kind,
-            NodeKind::AttributeWrangle | NodeKind::Cvex | NodeKind::CvexFur
+            NodeKind::AttributeWrangle
+                | NodeKind::Cvex
+                | NodeKind::CvexFur
+                | NodeKind::AttributeExpression
+                | NodeKind::GroupExpression
         ) {
             crate::vex::set_frame(self.frame);
             crate::vex::set_node_name(&node.title);
@@ -3257,11 +3958,52 @@ impl Graph {
 
         // Pass-through nodes keep sharing the upstream geometry buffer.
         match node.kind {
-            NodeKind::Null | NodeKind::RenderRop => inputs.first().and_then(|input| input.clone()),
+            NodeKind::RenderRop => inputs.first().and_then(|input| input.clone()),
+            NodeKind::Null => match inputs.first().and_then(|input| input.clone()) {
+                Some(geometry) => Some(geometry),
+                None => {
+                    crate::cook::report_current("Null: input is not connected.");
+                    Some(Arc::new(Geometry::new()))
+                }
+            },
             NodeKind::Switch => {
                 let count = nodes::max_inputs(node.kind, &node.params).max(1);
-                let index = values.iv(1).clamp(0, count as i32 - 1) as usize;
-                inputs.get(index).and_then(|input| input.clone())
+                let mut index = values.iv(1).clamp(0, count as i32 - 1) as usize;
+                // Select By: 0 Index, 1 Expression. The expression follows the
+                // frame and the node's spare channels, like any parameter.
+                if values.ev(2) == 1 {
+                    let source = values.string(3);
+                    let spare: Vec<(String, f32)> = node
+                        .spare
+                        .iter()
+                        .map(|param| (param.name.clone(), param.value))
+                        .collect();
+                    match crate::expr::evaluate(&source, self.frame, &spare) {
+                        Ok(value) if value.is_finite() => {
+                            index = (value.round() as i32).clamp(0, count as i32 - 1) as usize;
+                        }
+                        Ok(_) => {
+                            crate::cook::report_current(format!(
+                                "Switch: expression `{source}` did not give a number."
+                            ));
+                        }
+                        Err(error) => {
+                            crate::cook::report_current(format!(
+                                "Switch: expression `{source}`: {error}"
+                            ));
+                        }
+                    }
+                }
+                match inputs.get(index).and_then(|input| input.clone()) {
+                    Some(geometry) => Some(geometry),
+                    None => {
+                        crate::cook::report_current(format!(
+                            "Switch: input {} is not connected.",
+                            index + 1
+                        ));
+                        Some(Arc::new(Geometry::new()))
+                    }
+                }
             }
             _ => {
                 let slices: Vec<Option<&Geometry>> =
@@ -3300,6 +4042,8 @@ impl Graph {
             layout: self.layout.clone(),
             channels: self.chop_channels_map(),
             render: self.render.clone(),
+            presets: body.presets,
+            recipes: body.recipes,
         };
         serde_json::to_string_pretty(&scene).map_err(|error| error.to_string())
     }
@@ -3333,6 +4077,7 @@ impl Graph {
                     addon_reports: node.addon_reports.clone(),
                     spare: node.spare.clone(),
                     expr: node.expr.clone(),
+                    version: node.version,
                 })
             })
             .collect();
@@ -3372,6 +4117,8 @@ impl Graph {
                 .collect(),
             bookmarks: self.bookmarks.clone(),
             bundles: self.bundles.clone(),
+            presets: self.presets.clone(),
+            recipes: self.recipes.clone(),
         }
     }
 
@@ -3386,19 +4133,24 @@ impl Graph {
             boxes,
             bookmarks,
             bundles,
+            presets,
+            recipes,
         } = body;
         let mut graph = Graph::new();
         let mut ids = Vec::with_capacity(nodes.len());
         for node in nodes {
+            let version = node.version;
+            let raw_params = migrate_scene_params(node.kind, version, node.params);
             let mut created = Node::new(node.kind, node.pos);
             created.title = node.title;
             created.addon = node.addon;
             created.addon_color = node.addon_color;
             created.addon_reports = node.addon_reports;
             created.params = match &created.addon {
-                Some(addon) => crate::addons::sanitize(&addon.operator.params, node.params),
-                None => nodes::sanitize(node.kind, node.params),
+                Some(addon) => crate::addons::sanitize(&addon.operator.params, raw_params),
+                None => nodes::sanitize(node.kind, raw_params),
             };
+            created.version = version.max(crate::help::operator_version(node.kind));
             created.anim = node.anim;
             created.bypass = node.bypass;
             created.hda = node.hda;
@@ -3458,6 +4210,14 @@ impl Graph {
             .into_iter()
             .filter(|bundle| !bundle.name.trim().is_empty())
             .collect();
+        graph.presets = presets
+            .into_iter()
+            .filter(|preset| !preset.name.trim().is_empty())
+            .collect();
+        graph.recipes = recipes
+            .into_iter()
+            .filter(|recipe| !recipe.name.trim().is_empty())
+            .collect();
         graph
     }
 
@@ -3485,6 +4245,8 @@ impl Graph {
             boxes: scene.boxes,
             bookmarks: scene.bookmarks,
             bundles: scene.bundles,
+            presets: scene.presets,
+            recipes: scene.recipes,
         });
         playback.clamp();
         graph.playback = playback;
@@ -3523,45 +4285,25 @@ impl Graph {
     }
 }
 
-/// Run a For-Each child network once per piece and merge the results.
-fn foreach_evaluate(
-    child: &mut Graph,
-    input: Option<Arc<Geometry>>,
-    values: &Values,
-) -> Option<Arc<Geometry>> {
-    let input = input?;
-    let pieces = foreach_pieces(&input, values.ev(0), values.string(1));
-    if pieces.is_empty() {
-        return None;
+/// For-Each node parameters as a loop description: Iterate, Group, Merge
+/// Results, Iterations, Start, Piece Attribute.
+fn foreach_spec(title: &str, values: &Values) -> crate::loops::LoopSpec {
+    crate::loops::LoopSpec {
+        title: title.to_string(),
+        mode: values.ev(0).min(4),
+        group: values.string(1).to_string(),
+        iterations: values.iv(3).max(1) as usize,
+        start: values.iv(4).max(0) as usize,
+        piece_attr: values.string(5).to_string(),
+        metadata: String::new(),
+        merge: values.bv(2),
+        compiled: false,
     }
-    let merge = values.bv(2);
-    let mut merged = Geometry::new();
-    let mut last = None;
-    for (iteration, mut piece) in pieces.into_iter().enumerate() {
-        let all: Vec<u32> = (0..piece.point_count() as u32).collect();
-        piece
-            .attributes
-            .set_float("iteration", piece.point_count(), &all, iteration as f32);
-        let Some(result) = child.evaluate_with_input(Some(Arc::new(piece))) else {
-            continue;
-        };
-        let mut result = (*result).clone();
-        let all: Vec<u32> = (0..result.point_count() as u32).collect();
-        result
-            .attributes
-            .set_float("iteration", result.point_count(), &all, iteration as f32);
-        if merge {
-            append_geometry(&mut merged, &result);
-        } else {
-            last = Some(Arc::new(result));
-        }
-    }
-    if merge { Some(Arc::new(merged)) } else { last }
 }
 
 /// Slice the input into For-Each pieces. `Iterate` is 0 points, 1 primitives,
 /// 2 connected triangle pieces; an empty group means everything.
-fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
+pub(crate) fn foreach_pieces(input: &Geometry, mode: usize, group: &str) -> Vec<Geometry> {
     if input.is_empty() {
         return Vec::new();
     }
@@ -3695,6 +4437,60 @@ fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometr
                 .collect(),
         );
     }
+    for (name, column) in &input.attributes.ints {
+        piece.attributes.ints.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).copied().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.arrays {
+        piece.attributes.arrays.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.vector_arrays {
+        piece.attributes.vector_arrays.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.strings {
+        piece.attributes.strings.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.dicts {
+        piece.attributes.dicts.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
+    for (name, column) in &input.attributes.string_arrays {
+        piece.attributes.string_arrays.insert(
+            name.clone(),
+            points
+                .iter()
+                .map(|&old| column.get(old as usize).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
     for (name, members) in &input.groups.points {
         let remapped: Vec<u32> = points
             .iter()
@@ -3792,6 +4588,62 @@ fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometr
                 .collect(),
         );
     }
+    for (name, column) in &input.prim_attributes.ints {
+        piece.prim_attributes.ints.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &input.prim_attributes.strings {
+        piece.prim_attributes.strings.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &input.prim_attributes.arrays {
+        piece.prim_attributes.arrays.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
+    for (name, column) in &input.prim_attributes.dicts {
+        piece.prim_attributes.dicts.insert(
+            name.clone(),
+            tris.iter()
+                .map(|tri| {
+                    triangle_lookup
+                        .get(tri)
+                        .and_then(|index| column.get(*index))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect(),
+        );
+    }
     let mut primitive_map = vec![u32::MAX; input.tri_count()];
     for (new, tri) in tris.iter().enumerate() {
         if let Some(old) = triangle_lookup.get(tri) {
@@ -3812,6 +4664,63 @@ fn extract_piece(input: &Geometry, points: &[u32], tris: &[[u32; 3]]) -> Geometr
     }
     piece.detail_attributes = input.detail_attributes.clone();
     piece
+}
+
+/// Migrate parameters from older scene versions. Version 0 to 1 scenes stored
+/// the Attribute Expression, Attribute Cast and Group Expression nodes with
+/// different parameters; their old values become the equivalent new
+/// parameters so old scenes cook the same result.
+fn migrate_scene_params(kind: NodeKind, version: u32, params: Values) -> Values {
+    let target = crate::help::operator_version(kind);
+    if version >= target {
+        return params;
+    }
+    let old = |index: usize| params.0.get(index);
+    let old_text = |index: usize, fallback: &str| match old(index) {
+        Some(Value::Text(text)) if !text.trim().is_empty() => text.trim().to_string(),
+        _ => fallback.to_string(),
+    };
+    let old_float = |index: usize, fallback: f32| match old(index) {
+        Some(Value::Float(value)) => *value,
+        _ => fallback,
+    };
+    let old_enum = |index: usize, fallback: usize| match old(index) {
+        Some(Value::Enum(value)) => *value,
+        _ => fallback,
+    };
+    match kind {
+        NodeKind::AttributeExpression if params.0.len() <= 3 => {
+            // Old layout: Attribute, Gain, Bias.
+            let attribute = old_text(0, "height").trim_start_matches('@').to_string();
+            let gain = old_float(1, 1.0);
+            let bias = old_float(2, 0.0);
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Text(format!("@{attribute} = @{attribute} * {gain} + {bias};"));
+            next
+        }
+        NodeKind::AttributeCast if params.0.len() <= 2 => {
+            // Old layout: Attribute, Mode (0 Float to Vector, 1 Vector to Float).
+            let attribute = old_text(0, "height");
+            let vector_to_float = old_enum(1, 0) == 1;
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Text(attribute);
+            next.0[1] = Value::Text(String::new());
+            next.0[2] = Value::Enum(if vector_to_float { 0 } else { 1 });
+            next.0[3] = Value::Enum(0);
+            next
+        }
+        NodeKind::GroupExpression if params.0.len() <= 3 => {
+            // Old layout: Group, Attribute, Threshold.
+            let group = old_text(0, "selected");
+            let attribute = old_text(1, "height").trim_start_matches('@').to_string();
+            let threshold = old_float(2, 0.5);
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Text(group);
+            next.0[1] = Value::Text(format!("@{attribute} > {threshold}"));
+            next
+        }
+        _ => params,
+    }
 }
 
 /// Concatenate `source` onto `target`. `Geometry::append` owns the offset and
@@ -5015,5 +5924,1072 @@ for index, point in enumerate(geo.points()):
                 assert_eq!(*mask, 1.0, "ball_right is now included");
             }
         }
+    }
+}
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+
+    fn set(graph: &mut Graph, id: NodeId, edits: &[(usize, Value)]) {
+        if let Some(node) = graph.node_mut(id) {
+            for (index, value) in edits {
+                node.params.0[*index] = value.clone();
+            }
+        }
+        graph.touch(id);
+    }
+
+    fn grid(graph: &mut Graph, title: &str, rows: i32) -> NodeId {
+        let id = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        graph.node_mut(id).unwrap().title = title.to_string();
+        set(
+            graph,
+            id,
+            &[
+                (0, Value::Vec3(glam::Vec3::new(2.0, 0.0, 2.0))),
+                (1, Value::Int(rows)),
+            ],
+        );
+        id
+    }
+
+    fn block(graph: &mut Graph, kind: NodeKind, title: &str, pos: [f32; 2]) -> NodeId {
+        let id = graph.add_node(kind, pos);
+        graph.node_mut(id).unwrap().title = title.to_string();
+        graph.touch(id);
+        id
+    }
+
+    fn ramp(stops: &[(f32, f32)]) -> Value {
+        Value::Ramp(stops.to_vec())
+    }
+
+    #[test]
+    fn attributes_cast_groups_and_ramps_cook_through_the_graph() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 2);
+        let expr = graph.add_node(NodeKind::AttributeExpression, [180.0, 0.0]);
+        graph.connect(source, expr, 0);
+        // Per-element evaluation with a ramp visible on the node.
+        set(
+            &mut graph,
+            expr,
+            &[
+                (
+                    0,
+                    Value::Text(
+                        "f@height = chramp(@P.x * 0.5 + 0.5); s@label = sprintf(\"p%d\", @ptnum);"
+                            .to_string(),
+                    ),
+                ),
+                (1, Value::Enum(0)),
+                (2, Value::Text(String::new())),
+                (3, ramp(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])),
+            ],
+        );
+        let cast = graph.add_node(NodeKind::AttributeCast, [360.0, 0.0]);
+        graph.connect(expr, cast, 0);
+        set(
+            &mut graph,
+            cast,
+            &[
+                (0, Value::Text("height".to_string())),
+                (1, Value::Text("height_text".to_string())),
+                (2, Value::Enum(3)),
+                (3, Value::Enum(0)),
+            ],
+        );
+        let group = graph.add_node(NodeKind::GroupExpression, [540.0, 0.0]);
+        graph.connect(cast, group, 0);
+        set(
+            &mut graph,
+            group,
+            &[
+                (0, Value::Text("high".to_string())),
+                (1, Value::Text("@height > 0.6".to_string())),
+                (2, Value::Enum(0)),
+            ],
+        );
+        graph.set_display(Some(group));
+        let first = graph.evaluate().expect("data chain cooks");
+        assert!(first.attributes.string("label", 0) == Some("p0"));
+        assert_eq!(
+            first.attributes.string("height_text", 4),
+            Some("1"),
+            "middle point sits on the ramp peak"
+        );
+        let members = first.groups.points.get("high").cloned().unwrap_or_default();
+        assert!(!members.is_empty());
+        assert!(
+            members
+                .iter()
+                .all(|index| first.attributes.floats["height"][*index as usize] > 0.6)
+        );
+        assert!(crate::cook::error_for("Group Expression").is_none());
+
+        // Floating the ramp with the same node parameters re-cooks the result.
+        set(
+            &mut graph,
+            expr,
+            &[(3, ramp(&[(0.0, 1.0), (0.5, 0.0), (1.0, 1.0)]))],
+        );
+        let second = graph.evaluate().expect("ramp edit recooks");
+        assert!(second.attributes.floats["height"][0] > 0.99);
+        assert!(second.attributes.floats["height"][4] < 0.01);
+
+        // Attribute metadata from Attribute Create shows on the attribute table.
+        let mut described = Graph::new();
+        let grid_id = grid(&mut described, "grid", 1);
+        let create = described.add_node(NodeKind::AttributeCreate, [180.0, 0.0]);
+        described.connect(grid_id, create, 0);
+        set(
+            &mut described,
+            create,
+            &[
+                (0, Value::Text("mask".to_string())),
+                (1, Value::Enum(0)),
+                (2, Value::Float(0.25)),
+                (7, Value::Text("Paint mask, 0 to 1".to_string())),
+            ],
+        );
+        described.set_display(Some(create));
+        let geometry = described.evaluate().expect("attribute create cooks");
+        assert_eq!(
+            geometry.attributes.meta_of("mask").description,
+            "Paint mask, 0 to 1"
+        );
+    }
+
+    #[test]
+    fn parameter_expressions_reevaluate_on_every_cook() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1);
+        let transform = graph.add_node(NodeKind::Transform, [180.0, 0.0]);
+        graph.connect(source, transform, 0);
+        // The Translate parameter carries an expression that follows the frame.
+        graph.node_mut(transform).unwrap().expr = vec![(0, "$F * 0.5".to_string())];
+        graph.touch(transform);
+        graph.set_display(Some(transform));
+        graph.set_frame(2.0);
+        let at_two = graph.evaluate().expect("frame 2 cooks");
+        let at_ten = {
+            graph.set_frame(10.0);
+            graph.evaluate().expect("frame 10 cooks")
+        };
+        assert!((at_two.positions[0].x - 0.0).abs() < 1e-4);
+        assert!((at_ten.positions[0].x - 4.0).abs() < 1e-4);
+        // A spare parameter resolves by name inside the expression.
+        graph.node_mut(transform).unwrap().spare = vec![SpareParam::new("lift", 3.0)];
+        graph.node_mut(transform).unwrap().expr = vec![(0, "lift + $F".to_string())];
+        graph.touch(transform);
+        let lifted = graph.evaluate().expect("spare expression cooks");
+        assert!((lifted.positions[0].x - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn time_shift_cooks_upstream_at_another_frame_and_clamps() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1);
+        let transform = graph.add_node(NodeKind::Transform, [180.0, 0.0]);
+        graph.connect(source, transform, 0);
+        graph.node_mut(transform).unwrap().expr = vec![(0, "$F".to_string())];
+        graph.touch(transform);
+        let shift = graph.add_node(NodeKind::TimeShift, [360.0, 0.0]);
+        graph.connect(transform, shift, 0);
+        graph.set_frame(5.0);
+        graph.set_display(Some(shift));
+        // Offset -1 samples frame 4.
+        set(
+            &mut graph,
+            shift,
+            &[(0, Value::Enum(0)), (1, Value::Float(-1.0))],
+        );
+        let offset = graph.evaluate().expect("offset shift cooks");
+        assert!((offset.positions[0].x - 3.0).abs() < 1e-4);
+        assert_eq!(graph.frame, 5.0, "the graph frame is restored");
+        // Set Frame 20 clamped to the range 1..=10 samples frame 10.
+        set(
+            &mut graph,
+            shift,
+            &[
+                (0, Value::Enum(1)),
+                (2, Value::Float(20.0)),
+                (3, Value::Bool(true)),
+                (4, Value::Int(1)),
+                (5, Value::Int(10)),
+            ],
+        );
+        let clamped = graph.evaluate().expect("clamped shift cooks");
+        assert!((clamped.positions[0].x - 9.0).abs() < 1e-4);
+        // An unconnected Time Shift reports its missing input.
+        let mut lonely = Graph::new();
+        let empty = lonely.add_node(NodeKind::TimeShift, [0.0, 0.0]);
+        lonely.set_display(Some(empty));
+        let geometry = lonely.evaluate().expect("empty shift still cooks");
+        assert!(geometry.is_empty());
+        assert!(
+            crate::cook::error_for("Time Shift")
+                .unwrap_or_default()
+                .contains("input is not connected")
+        );
+    }
+
+    #[test]
+    fn cache_keeps_memory_frames_and_read_only_misses_report() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1);
+        let transform = graph.add_node(NodeKind::Transform, [180.0, 0.0]);
+        graph.connect(source, transform, 0);
+        graph.node_mut(transform).unwrap().expr = vec![(0, "$F * 2".to_string())];
+        graph.touch(transform);
+        let cache = graph.add_node(NodeKind::Cache, [360.0, 0.0]);
+        graph.connect(transform, cache, 0);
+        graph.set_display(Some(cache));
+        // Store frame 2 under cache key 2, then scrub to frame 7 with the same
+        // Cache parameters: the stored geometry comes back, not frame 7.
+        set(
+            &mut graph,
+            cache,
+            &[
+                (0, Value::Enum(0)),
+                (2, Value::Enum(0)),
+                (3, Value::Int(0)),
+                (4, Value::Int(2)),
+            ],
+        );
+        graph.set_frame(2.0);
+        let cooked = graph.evaluate().expect("cache cooks");
+        assert!((cooked.positions[0].x - 3.0).abs() < 1e-4);
+        graph.set_frame(7.0);
+        let hit = graph.evaluate().expect("cache hit cooks");
+        assert!((hit.positions[0].x - 3.0).abs() < 1e-4);
+        // Read Only on a missing memory frame reports the miss and is empty.
+        set(
+            &mut graph,
+            cache,
+            &[(2, Value::Enum(2)), (4, Value::Int(99))],
+        );
+        let miss = graph.evaluate().expect("read-only miss cooks");
+        assert!(miss.is_empty());
+        assert!(
+            crate::cook::error_for("Cache")
+                .unwrap_or_default()
+                .contains("not in the memory cache")
+        );
+        // Disk storage writes and reads a frame through the cache folder.
+        let directory =
+            std::env::temp_dir().join(format!("stream-cache-test-{}", std::process::id()));
+        let directory_text = directory.to_string_lossy().to_string();
+        let _ = std::fs::remove_dir_all(&directory);
+        set(
+            &mut graph,
+            cache,
+            &[
+                (0, Value::Enum(1)),
+                (1, Value::Text(directory_text.clone())),
+                (2, Value::Enum(0)),
+                (3, Value::Int(0)),
+                (4, Value::Int(5)),
+            ],
+        );
+        graph.set_frame(5.0);
+        let disk = graph.evaluate().expect("disk cache writes");
+        assert!((disk.positions[0].x - 9.0).abs() < 1e-4);
+        assert!(directory.join("sim.0005.sim").exists());
+        // Editing upstream clears the memory cache but the disk file stays.
+        set(&mut graph, transform, &[]);
+        graph.node_mut(transform).unwrap().expr = vec![(0, "100".to_string())];
+        graph.touch(transform);
+        let reread = graph.evaluate().expect("disk cache reads");
+        assert!((reread.positions[0].x - 9.0).abs() < 1e-4);
+        let _ = std::fs::remove_dir_all(&directory);
+        // Missing input reports clearly.
+        let mut lonely = Graph::new();
+        let empty = lonely.add_node(NodeKind::Cache, [0.0, 0.0]);
+        lonely.set_display(Some(empty));
+        let geometry = lonely.evaluate().expect("empty cache cooks");
+        assert!(geometry.is_empty());
+        assert!(
+            crate::cook::error_for("Cache")
+                .unwrap_or_default()
+                .contains("input is not connected")
+        );
+    }
+
+    #[test]
+    fn object_merge_references_titles_wildcards_nested_paths_and_reports_errors() {
+        let mut graph = Graph::new();
+        let a = grid(&mut graph, "grid_src", 1); // 4 points
+        let b = graph.add_node(NodeKind::Box, [180.0, 0.0]);
+        graph.node_mut(b).unwrap().title = "box_src".to_string();
+        graph.touch(b);
+        let merge = graph.add_node(NodeKind::ObjectMerge, [360.0, 0.0]);
+        graph.set_display(Some(merge));
+        set(
+            &mut graph,
+            merge,
+            &[
+                (0, Value::Text("grid_src box_src".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let merged = graph.evaluate().expect("object merge cooks");
+        let box_points = graph.evaluate_node(b).unwrap().point_count();
+        assert_eq!(merged.point_count(), 4 + box_points);
+        // Wildcards match every title with the suffix.
+        set(
+            &mut graph,
+            merge,
+            &[
+                (0, Value::Text("*_src".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let wild = graph.evaluate().expect("wildcard merge cooks");
+        assert_eq!(wild.point_count(), 4 + box_points);
+        // /obj/ paths and whitespace separated lists resolve the same node.
+        set(
+            &mut graph,
+            merge,
+            &[
+                (0, Value::Text("/obj/grid_src".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let single = graph.evaluate().expect("/obj path cooks");
+        assert_eq!(single.point_count(), 4);
+        // Use Input adds the connected input; Offset moves the result.
+        graph.connect(a, merge, 0);
+        set(
+            &mut graph,
+            merge,
+            &[
+                (0, Value::Text("box_src".to_string())),
+                (1, Value::Bool(true)),
+                (2, Value::Enum(1)),
+                (3, Value::Vec3(glam::Vec3::new(10.0, 0.0, 0.0))),
+            ],
+        );
+        let offset = graph.evaluate().expect("offset merge cooks");
+        assert_eq!(offset.point_count(), 4 + box_points);
+        assert!(offset.positions.iter().all(|p| p.x >= 3.0 - 1e-3));
+        // A missing object is reported, not silently ignored.
+        set(
+            &mut graph,
+            merge,
+            &[
+                (0, Value::Text("nope".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let missing = graph.evaluate().expect("missing object still cooks");
+        assert!(missing.is_empty());
+        assert!(
+            crate::cook::error_for("Object Merge")
+                .unwrap_or_default()
+                .contains("`nope` was not found")
+        );
+        // Self reference reports a cycle error.
+        let mut cyclic = Graph::new();
+        let om = cyclic.add_node(NodeKind::ObjectMerge, [0.0, 0.0]);
+        cyclic.node_mut(om).unwrap().title = "om".to_string();
+        cyclic.touch(om);
+        cyclic.set_display(Some(om));
+        set(
+            &mut cyclic,
+            om,
+            &[(0, Value::Text("om".to_string())), (1, Value::Bool(false))],
+        );
+        let self_merge = cyclic.evaluate().expect("self reference cooks empty");
+        assert!(self_merge.is_empty());
+        assert!(
+            crate::cook::error_for("om")
+                .unwrap_or_default()
+                .contains("cannot merge itself")
+        );
+        // A downstream reference (om -> down, om references down) is a cycle.
+        let down = cyclic.add_node(NodeKind::Transform, [180.0, 0.0]);
+        cyclic.node_mut(down).unwrap().title = "down".to_string();
+        cyclic.touch(down);
+        cyclic.connect(om, down, 0);
+        cyclic.set_display(Some(down));
+        set(
+            &mut cyclic,
+            om,
+            &[
+                (0, Value::Text("down".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let _ = cyclic.evaluate();
+        assert!(
+            crate::cook::error_for("om")
+                .unwrap_or_default()
+                .contains("reference cycle through `down`")
+        );
+        // Nested path: sub/Grid resolves a node in a subnet's child network.
+        let mut nested = Graph::new();
+        let subnet = nested.add_node(NodeKind::Subnet, [0.0, 0.0]);
+        nested.node_mut(subnet).unwrap().title = "sub".to_string();
+        nested.touch(subnet);
+        if let Some(child) = nested.subnet_mut(subnet) {
+            child.add_node(NodeKind::Grid, [180.0, 0.0]);
+        }
+        let outer = nested.add_node(NodeKind::ObjectMerge, [180.0, 0.0]);
+        nested.set_display(Some(outer));
+        set(
+            &mut nested,
+            outer,
+            &[
+                (0, Value::Text("sub/Grid".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let from_child = nested.evaluate().expect("nested reference cooks");
+        assert!(from_child.point_count() > 4);
+        set(
+            &mut nested,
+            outer,
+            &[
+                (0, Value::Text("sub/Nope".to_string())),
+                (1, Value::Bool(false)),
+            ],
+        );
+        let _ = nested.evaluate();
+        assert!(
+            crate::cook::error_for("Object Merge")
+                .unwrap_or_default()
+                .contains("`Nope` was not found inside `sub`")
+        );
+        // With no input and no objects there is a clear error.
+        let mut bare = Graph::new();
+        let bare_om = bare.add_node(NodeKind::ObjectMerge, [0.0, 0.0]);
+        bare.set_display(Some(bare_om));
+        let empty = bare.evaluate().expect("bare object merge cooks empty");
+        assert!(empty.is_empty());
+        assert!(
+            crate::cook::error_for("Object Merge")
+                .unwrap_or_default()
+                .contains("name an object or connect an input")
+        );
+    }
+
+    #[test]
+    fn switch_expression_selects_by_frame_and_reports_missing_inputs() {
+        let mut graph = Graph::new();
+        let small = grid(&mut graph, "small", 1); // 4 points
+        let big = graph.add_node(NodeKind::Box, [0.0, 120.0]);
+        graph.node_mut(big).unwrap().title = "big".to_string();
+        graph.touch(big);
+        let switch = graph.add_node(NodeKind::Switch, [240.0, 60.0]);
+        graph.connect(small, switch, 0);
+        graph.connect(big, switch, 1);
+        set(
+            &mut graph,
+            switch,
+            &[
+                (0, Value::Int(2)),
+                (1, Value::Int(0)),
+                (2, Value::Enum(1)),
+                (3, Value::Text("$F / 4".to_string())),
+            ],
+        );
+        graph.set_display(Some(switch));
+        graph.set_frame(1.0);
+        assert_eq!(graph.evaluate().unwrap().point_count(), 4);
+        graph.set_frame(5.0);
+        let frame_five = graph.evaluate().unwrap();
+        assert!(
+            frame_five.point_count() > 4,
+            "Switch follows the frame expression"
+        );
+        // An expression that cannot be parsed keeps the stored index and reports.
+        set(&mut graph, switch, &[(3, Value::Text("$F +".to_string()))]);
+        let _ = graph.evaluate().unwrap();
+        assert!(
+            crate::cook::error_for("Switch")
+                .unwrap_or_default()
+                .contains("expression")
+        );
+        // A missing selected input is reported with the human input number.
+        graph.set_frame(1.0);
+        graph.disconnect_slot(switch, 1);
+        set(
+            &mut graph,
+            switch,
+            &[(2, Value::Enum(0)), (1, Value::Int(1))],
+        );
+        let _ = graph.evaluate().unwrap();
+        assert!(
+            crate::cook::error_for("Switch")
+                .unwrap_or_default()
+                .contains("input 2 is not connected")
+        );
+    }
+
+    #[test]
+    fn merge_null_file_and_blend_report_missing_inputs_clearly() {
+        let mut graph = Graph::new();
+        let merge = graph.add_node(NodeKind::Merge, [0.0, 0.0]);
+        graph.set_display(Some(merge));
+        assert!(graph.evaluate().expect("merge cooks empty").is_empty());
+        assert!(
+            crate::cook::error_for("Merge")
+                .unwrap_or_default()
+                .contains("connect at least one input")
+        );
+        let null = graph.add_node(NodeKind::Null, [0.0, 120.0]);
+        graph.set_display(Some(null));
+        assert!(graph.evaluate().expect("null cooks empty").is_empty());
+        assert!(
+            crate::cook::error_for("Null")
+                .unwrap_or_default()
+                .contains("input is not connected")
+        );
+        // File reports a missing path, and can be set to empty geometry quietly.
+        let file = graph.add_node(NodeKind::File, [0.0, 240.0]);
+        graph.set_display(Some(file));
+        set(
+            &mut graph,
+            file,
+            &[
+                (
+                    0,
+                    Value::Text("definitely_missing_stream_test.bgeo".to_string()),
+                ),
+                (1, Value::Enum(0)),
+            ],
+        );
+        assert!(graph.evaluate().expect("file cooks empty").is_empty());
+        assert!(
+            crate::cook::error_for("File")
+                .unwrap_or_default()
+                .starts_with("File: ")
+        );
+        set(&mut graph, file, &[(1, Value::Enum(1))]);
+        let quiet = graph.evaluate().expect("quiet file cooks empty");
+        assert!(quiet.is_empty());
+        assert!(crate::cook::error_for("File").is_none());
+        // Blend with a missing input B passes input A through and reports.
+        let mut blend_graph = Graph::new();
+        let grid_id = grid(&mut blend_graph, "grid", 1);
+        let blend = blend_graph.add_node(NodeKind::Blend, [180.0, 0.0]);
+        blend_graph.connect(grid_id, blend, 0);
+        blend_graph.set_display(Some(blend));
+        let passthrough = blend_graph.evaluate().expect("blend cooks");
+        assert_eq!(passthrough.point_count(), 4);
+        assert!(
+            crate::cook::error_for("Blend")
+                .unwrap_or_default()
+                .contains("input B is not connected")
+        );
+        // Blend with both inputs mixes the positions at Mix.
+        let moved = blend_graph.add_node(NodeKind::Transform, [0.0, 120.0]);
+        blend_graph.connect(grid_id, moved, 0);
+        set(
+            &mut blend_graph,
+            moved,
+            &[(0, Value::Vec3(glam::Vec3::new(0.0, 4.0, 0.0)))],
+        );
+        blend_graph.connect(moved, blend, 1);
+        set(&mut blend_graph, blend, &[(0, Value::Float(0.5))]);
+        let mixed = blend_graph.evaluate().expect("blend mixes");
+        assert!((mixed.positions[0].y - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn foreach_modes_metadata_piece_attribute_and_missing_input() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1); // 4 points
+        let foreach = graph.add_node(NodeKind::ForEach, [180.0, 0.0]);
+        graph.connect(source, foreach, 0);
+        graph.set_display(Some(foreach));
+        // Iterate Points with Start 2 and a custom piece attribute.
+        set(
+            &mut graph,
+            foreach,
+            &[
+                (0, Value::Enum(0)),
+                (1, Value::Text(String::new())),
+                (2, Value::Bool(true)),
+                (3, Value::Int(3)),
+                (4, Value::Int(2)),
+                (5, Value::Text("pid".to_string())),
+            ],
+        );
+        let points = graph.evaluate().expect("point loop cooks");
+        assert_eq!(points.point_count(), 4);
+        assert_eq!(
+            points.attributes.floats["iteration"],
+            vec![2.0, 3.0, 4.0, 5.0]
+        );
+        assert_eq!(points.attributes.floats["iteration_count"], vec![4.0; 4]);
+        assert_eq!(points.attributes.floats["pid"], vec![2.0, 3.0, 4.0, 5.0]);
+        // Iterate Iterations merges one copy per iteration.
+        set(
+            &mut graph,
+            foreach,
+            &[
+                (0, Value::Enum(3)),
+                (2, Value::Bool(true)),
+                (3, Value::Int(3)),
+                (4, Value::Int(0)),
+            ],
+        );
+        let copies = graph.evaluate().expect("iteration loop cooks");
+        assert_eq!(copies.point_count(), 12);
+        assert_eq!(copies.attributes.floats["iteration_count"], vec![3.0; 12]);
+        // Merge Results off keeps the last iteration's result only.
+        set(&mut graph, foreach, &[(2, Value::Bool(false))]);
+        let last = graph.evaluate().expect("last iteration cooks");
+        assert_eq!(last.point_count(), 4);
+        assert!(
+            last.attributes.floats["iteration"]
+                .iter()
+                .all(|v| *v == 2.0)
+        );
+        // Feedback loops chain the body result into the next iteration.
+        let mut feedback = Graph::new();
+        let grid_id = grid(&mut feedback, "grid", 1);
+        let loop_node = feedback.add_node(NodeKind::ForEach, [180.0, 0.0]);
+        feedback.connect(grid_id, loop_node, 0);
+        {
+            let child = feedback.subnet_mut(loop_node).expect("For-Each child");
+            let input = child.g.node_indices().next().expect("Subnet Input");
+            let lift = child.add_node(NodeKind::Transform, [180.0, 0.0]);
+            child.node_mut(lift).unwrap().params.0[0] = Value::Vec3(glam::Vec3::new(0.0, 1.0, 0.0));
+            child.touch(lift);
+            child.connect(input, lift, 0);
+            child.set_display(Some(lift));
+        }
+        set(
+            &mut feedback,
+            loop_node,
+            &[
+                (0, Value::Enum(4)),
+                (2, Value::Bool(false)),
+                (3, Value::Int(4)),
+            ],
+        );
+        feedback.set_display(Some(loop_node));
+        let chained = feedback.evaluate().expect("feedback loop cooks");
+        assert_eq!(chained.point_count(), 4);
+        assert!(chained.positions.iter().all(|p| (p.y - 4.0).abs() < 1e-4));
+        assert!(
+            chained.attributes.floats["iteration"]
+                .iter()
+                .all(|v| *v == 3.0)
+        );
+        // Missing input is a clear error, not a silent empty result.
+        let mut lonely = Graph::new();
+        let empty = lonely.add_node(NodeKind::ForEach, [0.0, 0.0]);
+        lonely.set_display(Some(empty));
+        let geometry = lonely.evaluate().expect("empty loop cooks empty");
+        assert!(geometry.is_empty());
+        assert!(
+            crate::cook::error_for("For-Each")
+                .unwrap_or_default()
+                .contains("input is not connected")
+        );
+    }
+
+    #[test]
+    fn blocks_in_a_subnet_run_for_each_feedback_and_compile_with_metadata() {
+        // For-Each block: Subnet Input -> Block Begin -> Block End (display).
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1);
+        let subnet = graph.add_node(NodeKind::Subnet, [180.0, 0.0]);
+        graph.node_mut(subnet).unwrap().title = "loop".to_string();
+        graph.connect(source, subnet, 0);
+        graph.set_display(Some(subnet));
+        {
+            let child = graph.subnet_mut(subnet).expect("subnet child");
+            let input = child.g.node_indices().next().expect("Subnet Input");
+            let begin = block(child, NodeKind::BlockBegin, "begin", [180.0, 0.0]);
+            set(
+                child,
+                begin,
+                &[
+                    (0, Value::Enum(0)),
+                    (1, Value::Enum(0)),
+                    (3, Value::Int(0)),
+                    (6, Value::Text("outer".to_string())),
+                ],
+            );
+            let end = block(child, NodeKind::BlockEnd, "end", [360.0, 0.0]);
+            set(
+                child,
+                end,
+                &[(0, Value::Enum(0)), (1, Value::Text(String::new()))],
+            );
+            child.connect(input, begin, 0);
+            child.connect(begin, end, 0);
+            child.set_display(Some(end));
+        }
+        let foreach = graph.evaluate().expect("For-Each block cooks");
+        assert_eq!(foreach.point_count(), 4);
+        assert_eq!(
+            foreach.attributes.floats["outer_iteration"],
+            vec![0.0, 1.0, 2.0, 3.0]
+        );
+        assert_eq!(
+            foreach.attributes.floats["outer_iteration_count"],
+            vec![4.0; 4]
+        );
+        assert_eq!(foreach.attributes.floats["piece"], vec![0.0, 1.0, 2.0, 3.0]);
+        assert!(crate::cook::error_for("loop").is_none());
+
+        // Compile block: Block End overrides the metadata prefix and stamps
+        // the output as compiled.
+        {
+            let child = graph.subnet_mut(subnet).expect("subnet child");
+            let begin = child
+                .g
+                .node_indices()
+                .find(|id| {
+                    child
+                        .node(*id)
+                        .is_some_and(|n| n.kind == NodeKind::BlockBegin)
+                })
+                .unwrap();
+            set(
+                child,
+                begin,
+                &[
+                    (0, Value::Enum(2)),
+                    (1, Value::Enum(0)),
+                    (6, Value::Text("c".to_string())),
+                ],
+            );
+            let end = child
+                .g
+                .node_indices()
+                .find(|id| {
+                    child
+                        .node(*id)
+                        .is_some_and(|n| n.kind == NodeKind::BlockEnd)
+                })
+                .unwrap();
+            set(child, end, &[(0, Value::Enum(0))]);
+        }
+        let compiled = graph.evaluate().expect("compile block cooks");
+        assert_eq!(compiled.point_count(), 4);
+        assert_eq!(compiled.attributes.floats["compiled"], vec![1.0; 4]);
+        assert_eq!(
+            compiled.attributes.floats["c_iteration"],
+            vec![0.0, 1.0, 2.0, 3.0]
+        );
+
+        // Feedback block: Subnet Input -> Block Begin -> Transform -> Block End.
+        let mut feedback = Graph::new();
+        let grid_id = grid(&mut feedback, "grid", 1);
+        let subnet = feedback.add_node(NodeKind::Subnet, [180.0, 0.0]);
+        feedback.node_mut(subnet).unwrap().title = "feedback".to_string();
+        feedback.connect(grid_id, subnet, 0);
+        feedback.set_display(Some(subnet));
+        {
+            let child = feedback.subnet_mut(subnet).expect("subnet child");
+            let input = child.g.node_indices().next().expect("Subnet Input");
+            let begin = block(child, NodeKind::BlockBegin, "begin", [180.0, 0.0]);
+            set(
+                child,
+                begin,
+                &[
+                    (0, Value::Enum(1)),
+                    (2, Value::Int(5)),
+                    (6, Value::Text("fb".to_string())),
+                ],
+            );
+            let lift = child.add_node(NodeKind::Transform, [360.0, 0.0]);
+            child.node_mut(lift).unwrap().params.0[0] =
+                Value::Vec3(glam::Vec3::new(0.0, 1.0, -0.5));
+            child.touch(lift);
+            let end = block(child, NodeKind::BlockEnd, "end", [540.0, 0.0]);
+            set(
+                child,
+                end,
+                &[(0, Value::Enum(1)), (1, Value::Text(String::new()))],
+            );
+            child.connect(input, begin, 0);
+            child.connect(begin, lift, 0);
+            child.connect(lift, end, 0);
+            child.set_display(Some(end));
+        }
+        let chained = feedback.evaluate().expect("feedback block cooks");
+        assert_eq!(chained.point_count(), 4);
+        assert!(chained.positions.iter().all(|p| (p.y - 5.0).abs() < 1e-4));
+        assert_eq!(chained.attributes.floats["fb_iteration"], vec![4.0; 4]);
+        assert_eq!(
+            chained.attributes.floats["fb_iteration_count"],
+            vec![5.0; 4]
+        );
+        // Disabling Block Begin turns the Subnet back into a plain pass-through.
+        {
+            let child = feedback.subnet_mut(subnet).expect("subnet child");
+            let begin = child
+                .g
+                .node_indices()
+                .find(|id| {
+                    child
+                        .node(*id)
+                        .is_some_and(|n| n.kind == NodeKind::BlockBegin)
+                })
+                .unwrap();
+            set(child, begin, &[(7, Value::Bool(false))]);
+        }
+        let plain = feedback.evaluate().expect("disabled block cooks");
+        assert_eq!(plain.point_count(), 4);
+        // With Block Begin disabled the network cooks once like a plain Subnet.
+        assert!(plain.positions.iter().all(|p| (p.y - 1.0).abs() < 1e-4));
+        // A Feedback block with Gather = Merge Results gathers every state.
+        {
+            let child = feedback.subnet_mut(subnet).expect("subnet child");
+            let begin = child
+                .g
+                .node_indices()
+                .find(|id| {
+                    child
+                        .node(*id)
+                        .is_some_and(|n| n.kind == NodeKind::BlockBegin)
+                })
+                .unwrap();
+            set(child, begin, &[(7, Value::Bool(true))]);
+            let end = child
+                .g
+                .node_indices()
+                .find(|id| {
+                    child
+                        .node(*id)
+                        .is_some_and(|n| n.kind == NodeKind::BlockEnd)
+                })
+                .unwrap();
+            set(child, end, &[(0, Value::Enum(0))]);
+        }
+        let gathered = feedback.evaluate().expect("gathered feedback cooks");
+        assert_eq!(gathered.point_count(), 20);
+    }
+
+    #[test]
+    fn nested_blocks_keep_each_levels_metadata_apart() {
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 1); // 4 points
+        let outer = graph.add_node(NodeKind::Subnet, [180.0, 0.0]);
+        graph.node_mut(outer).unwrap().title = "outer".to_string();
+        graph.connect(source, outer, 0);
+        graph.set_display(Some(outer));
+        {
+            let child = graph.subnet_mut(outer).expect("outer child");
+            let input = child.g.node_indices().next().expect("Subnet Input");
+            let begin = block(child, NodeKind::BlockBegin, "outer_begin", [180.0, 0.0]);
+            set(
+                child,
+                begin,
+                &[
+                    (0, Value::Enum(0)),
+                    (1, Value::Enum(0)),
+                    (6, Value::Text("outer".to_string())),
+                ],
+            );
+            let inner = child.add_node(NodeKind::Subnet, [360.0, 0.0]);
+            child.node_mut(inner).unwrap().title = "inner".to_string();
+            child.touch(inner);
+            {
+                let inner_child = child.subnet_mut(inner).expect("inner child");
+                let inner_input = inner_child.g.node_indices().next().expect("Subnet Input");
+                let inner_begin = block(
+                    inner_child,
+                    NodeKind::BlockBegin,
+                    "inner_begin",
+                    [180.0, 0.0],
+                );
+                set(
+                    inner_child,
+                    inner_begin,
+                    &[
+                        (0, Value::Enum(0)),
+                        (1, Value::Enum(3)),
+                        (2, Value::Int(2)),
+                        (6, Value::Text("inner".to_string())),
+                    ],
+                );
+                let inner_end = block(inner_child, NodeKind::BlockEnd, "inner_end", [360.0, 0.0]);
+                set(inner_child, inner_end, &[(0, Value::Enum(0))]);
+                inner_child.connect(inner_input, inner_begin, 0);
+                inner_child.connect(inner_begin, inner_end, 0);
+                inner_child.set_display(Some(inner_end));
+            }
+            let end = block(child, NodeKind::BlockEnd, "outer_end", [540.0, 0.0]);
+            set(child, end, &[(0, Value::Enum(0))]);
+            child.connect(input, begin, 0);
+            child.connect(begin, inner, 0);
+            child.connect(inner, end, 0);
+            child.set_display(Some(end));
+        }
+        let geometry = graph.evaluate().expect("nested blocks cook");
+        // 4 outer pieces x 2 inner iterations.
+        assert_eq!(geometry.point_count(), 8);
+        assert_eq!(
+            geometry.attributes.floats["outer_iteration"],
+            vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
+        );
+        assert_eq!(
+            geometry.attributes.floats["outer_iteration_count"],
+            vec![4.0; 8]
+        );
+        assert_eq!(
+            geometry.attributes.floats["inner_iteration"],
+            vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            geometry.attributes.floats["inner_iteration_count"],
+            vec![2.0; 8]
+        );
+    }
+
+    #[test]
+    fn incremental_loops_report_progress_resume_and_cancel() {
+        crate::loops::clear_progress();
+        let mut graph = Graph::new();
+        let source = grid(&mut graph, "grid", 2); // 9 points
+        let foreach = graph.add_node(NodeKind::ForEach, [180.0, 0.0]);
+        graph.node_mut(foreach).unwrap().title = "slow".to_string();
+        graph.touch(foreach);
+        graph.connect(source, foreach, 0);
+        graph.set_display(Some(foreach));
+        set(
+            &mut graph,
+            foreach,
+            &[
+                (0, Value::Enum(0)),
+                (2, Value::Bool(true)),
+                (3, Value::Int(3)),
+                (4, Value::Int(0)),
+            ],
+        );
+        graph.incremental_loops = true;
+        graph.loop_budget = 3;
+        assert!(
+            graph.evaluate().is_none(),
+            "first batch pauses without a result"
+        );
+        assert!(graph.loop_pending());
+        let progress = crate::loops::progress().expect("progress while pending");
+        assert!(progress.pending);
+        assert_eq!(progress.title, "slow");
+        assert_eq!((progress.done, progress.total), (3, 9));
+        assert!(graph.evaluate().is_none());
+        assert_eq!(crate::loops::progress().unwrap().done, 6);
+        let done = graph.evaluate().expect("last batch returns the geometry");
+        assert_eq!(done.point_count(), 9);
+        assert_eq!(done.attributes.floats["iteration_count"], vec![9.0; 9]);
+        assert!(!graph.loop_pending());
+        assert!(crate::loops::progress().is_none());
+        // A finished loop is memoized like any other cook.
+        let runs = graph.evaluate_runs;
+        let again = graph.evaluate().expect("memo hit");
+        assert_eq!(again.point_count(), 9);
+        assert_eq!(graph.evaluate_runs, runs);
+
+        // Cancel stops at the current iteration and returns the partial result.
+        crate::loops::clear_progress();
+        set(&mut graph, foreach, &[(4, Value::Int(1))]); // restart the loop
+        let _during = graph.evaluate();
+        assert!(graph.loop_pending());
+        assert_eq!(crate::loops::progress().unwrap().done, 3);
+        crate::loops::cancel();
+        let partial = graph.evaluate().expect("cancel returns the partial result");
+        assert_eq!(partial.point_count(), 3);
+        assert_eq!(partial.attributes.floats["iteration"], vec![1.0, 2.0, 3.0]);
+        assert!(!graph.loop_pending());
+        let note = crate::loops::progress().expect("cancel note stays visible");
+        assert!(note.cancelled && !note.pending);
+        assert_eq!((note.done, note.total), (3, 9));
+        // Synchronous mode runs the whole loop in one call.
+        crate::loops::clear_progress();
+        graph.incremental_loops = false;
+        set(&mut graph, foreach, &[(4, Value::Int(0))]);
+        let all = graph.evaluate().expect("synchronous loop finishes");
+        assert_eq!(all.point_count(), 9);
+    }
+
+    #[test]
+    fn node_versions_migrate_old_scene_parameters_and_round_trip() {
+        // A v0.9 scene: three nodes with version 0 (the field did not exist).
+        let scene = r#"{
+            "app": "stream",
+            "version": 3,
+            "nodes": [
+                {"title": "grid", "kind": "Grid", "params": [{"Vec3": [2.0, 0.0, 2.0]}, {"Int": 1}], "pos": [0.0, 0.0]},
+                {"title": "old_expr", "kind": "AttributeExpression", "params": [{"Text": "height"}, {"Float": 2.0}, {"Float": 1.0}], "pos": [180.0, 0.0]},
+                {"title": "old_cast", "kind": "AttributeCast", "params": [{"Text": "height"}, {"Enum": 0}], "pos": [360.0, 0.0]},
+                {"title": "old_group", "kind": "GroupExpression", "params": [{"Text": "grp"}, {"Text": "height"}, {"Float": 0.5}], "pos": [540.0, 0.0]}
+            ],
+            "edges": [
+                {"from": 0, "to": 1, "slot": 0},
+                {"from": 1, "to": 2, "slot": 0},
+                {"from": 2, "to": 3, "slot": 0}
+            ],
+            "display": 3
+        }"#;
+        let (mut graph, _) = Graph::from_scene_json(scene).expect("old scene loads");
+        let nodes = graph.nodes();
+        let by_title = |graph: &Graph, title: &str| {
+            graph
+                .nodes()
+                .into_iter()
+                .find(|id| graph.node(*id).is_some_and(|node| node.title == title))
+                .unwrap()
+        };
+        let expr = by_title(&graph, "old_expr");
+        let cast = by_title(&graph, "old_cast");
+        let group = by_title(&graph, "old_group");
+        let _ = nodes;
+        let expr_node = graph.node(expr).unwrap();
+        assert_eq!(expr_node.version, 2);
+        assert_eq!(expr_node.params.string(0), "@height = @height * 2 + 1;");
+        assert_eq!(expr_node.params.ev(1), 0);
+        assert!(matches!(expr_node.params.0[3], Value::Ramp(_)));
+        let cast_node = graph.node(cast).unwrap();
+        assert_eq!(cast_node.version, 2);
+        assert_eq!(cast_node.params.string(0), "height");
+        assert_eq!(cast_node.params.string(1), "");
+        assert_eq!(
+            cast_node.params.ev(2),
+            1,
+            "Float to Vector becomes To Type Vector"
+        );
+        let group_node = graph.node(group).unwrap();
+        assert_eq!(group_node.version, 2);
+        assert_eq!(group_node.params.string(0), "grp");
+        assert_eq!(group_node.params.string(1), "@height > 0.5");
+        // The migrated scene cooks: grid has no height attribute, so the old
+        // expression reports an error instead of silently passing.
+        let _ = graph.evaluate();
+        assert!(crate::cook::error_for("old_expr").is_some());
+        // New nodes carry the current version and keep it through a save.
+        let fresh = grid(&mut graph, "paint", 1);
+        let created = graph.node(fresh).unwrap();
+        assert_eq!(
+            created.version,
+            crate::help::operator_version(NodeKind::Grid)
+        );
+        let json = graph
+            .to_scene_json(&crate::anim::Playback::default())
+            .expect("scene saves");
+        let (loaded, _) = Graph::from_scene_json(&json).expect("scene loads");
+        let loaded_expr = loaded
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                loaded
+                    .node(*id)
+                    .is_some_and(|node| node.title == "old_expr")
+            })
+            .unwrap();
+        assert_eq!(loaded.node(loaded_expr).unwrap().version, 2);
+        assert!(matches!(
+            loaded.node(loaded_expr).unwrap().params.0[3],
+            Value::Ramp(_)
+        ));
     }
 }

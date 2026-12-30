@@ -962,7 +962,7 @@ fn sanitize_dock_rects(value: &mut serde_json::Value) {
 
 impl App {
     fn base() -> Self {
-        Self {
+        let mut app = Self {
             dock: build_dock(),
             main_dock: build_main_dock(),
             graph: Graph::new(),
@@ -1022,7 +1022,11 @@ impl App {
             startup_warnings: Vec::new(),
             ui_ready_done: false,
             dock_width: 0.0,
-        }
+        };
+        // Long For-Each loops run in batches so the UI stays responsive and
+        // the status bar can show progress and a Cancel button.
+        app.graph.incremental_loops = true;
+        app
     }
 
     #[cfg(test)]
@@ -3007,6 +3011,38 @@ impl App {
                 .truncate(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Loop progress: shown while a For-Each or block loop is still
+                // running in batches, and after the user cancels it.
+                if let Some(progress) = crate::loops::progress() {
+                    if progress.cancelled && !progress.pending {
+                        ui.label(
+                            RichText::new(format!("{} cancelled", progress.title))
+                                .font(theme::body_small())
+                                .color(theme::down()),
+                        )
+                        .on_hover_text("The loop stopped before its last iteration");
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}/{}",
+                                progress.title, progress.done, progress.total
+                            ))
+                            .font(theme::body_small())
+                            .color(theme::accent()),
+                        )
+                        .on_hover_text("Loop iterations finished on this cook");
+                        if self.graph.loop_pending() {
+                            if ui
+                                .add(Button::subtle("Cancel"))
+                                .on_hover_text("Stop the loop after the current batch")
+                                .clicked()
+                            {
+                                crate::loops::cancel();
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
                 ui.label(
                     RichText::new(crate::python::short_status())
                         .font(theme::body_small())
@@ -3038,6 +3074,186 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Searchable operator and parameter documentation. Opened from the Help
+    /// menu and the Help popover. The open flag, query and focused operator
+    /// live in egui memory, so the window needs no application fields.
+    fn help_window(&mut self, ctx: &egui::Context) {
+        let open_id = egui::Id::new("help-window-open");
+        let mut open = ctx
+            .data(|data| data.get_temp::<bool>(open_id))
+            .unwrap_or(false);
+        if !open {
+            return;
+        }
+        let query_id = egui::Id::new("help-window-query");
+        let focus_id = egui::Id::new("help-window-focus");
+        let mut query = ctx
+            .data(|data| data.get_temp::<String>(query_id))
+            .unwrap_or_default();
+        let mut focus = ctx
+            .data(|data| data.get_temp::<String>(focus_id))
+            .unwrap_or_default();
+        egui::Window::new("Help")
+            .open(&mut open)
+            .default_width(470.0)
+            .default_height(540.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Search")
+                            .font(theme::body_small())
+                            .color(theme::text_muted()),
+                    );
+                    if crate::ui::text_input_sized(
+                        ui,
+                        &mut query,
+                        "Operator or parameter, e.g. ramp, group, cache",
+                        280.0,
+                        false,
+                    )
+                    .changed()
+                    {
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(query_id, query.clone()));
+                    }
+                    if ui.add(Button::subtle("Clear")).clicked() {
+                        query.clear();
+                        focus.clear();
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(query_id, query.clone());
+                            data.insert_temp(focus_id, focus.clone());
+                        });
+                    }
+                });
+                theme::divider(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(430.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if !focus.is_empty() {
+                            let kind = NodeKind::all()
+                                .iter()
+                                .copied()
+                                .find(|kind| nodes::def(*kind).label == focus);
+                            if let Some(kind) = kind {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(nodes::def(kind).label)
+                                            .font(theme::title_small())
+                                            .color(theme::text_primary()),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "v{}",
+                                            crate::help::operator_version(kind)
+                                        ))
+                                        .font(theme::micro())
+                                        .color(theme::text_muted()),
+                                    );
+                                    if ui.add(Button::subtle("Back to results")).clicked() {
+                                        focus.clear();
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(focus_id, focus.clone());
+                                        });
+                                    }
+                                });
+                                if let Some(text) = crate::help::operator_help(kind) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text)
+                                                .font(theme::body_small())
+                                                .color(theme::text_muted()),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                let exists =
+                                    self.graph.nodes().into_iter().any(|id| {
+                                        self.graph.node(id).is_some_and(|n| n.kind == kind)
+                                    });
+                                if exists && ui.add(Button::subtle("Select in network")).clicked() {
+                                    if let Some(id) = self.graph.nodes().into_iter().find(|id| {
+                                        self.graph.node(*id).is_some_and(|n| n.kind == kind)
+                                    }) {
+                                        self.selected = Some(id);
+                                        self.hint = format!("Selected {}", nodes::def(kind).label);
+                                    }
+                                }
+                                theme::divider(ui);
+                                theme::overline(ui, "Parameters");
+                                let def = nodes::def(kind);
+                                for index in 0..def.params.len() {
+                                    let Some(text) = crate::help::param_help(kind, index) else {
+                                        continue;
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} — {text}",
+                                                def.params[index].label
+                                            ))
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            } else {
+                                focus.clear();
+                            }
+                            return;
+                        }
+                        let hits = crate::help::search(&query, 60);
+                        if hits.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "No operator or parameter matches `{query}`."
+                                ))
+                                .font(theme::body_small())
+                                .color(theme::text_muted()),
+                            );
+                            return;
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{} result{}",
+                                hits.len(),
+                                if hits.len() == 1 { "" } else { "s" }
+                            ))
+                            .font(theme::micro())
+                            .color(theme::text_muted()),
+                        );
+                        let mut pick: Option<String> = None;
+                        for hit in &hits {
+                            let title = match &hit.param {
+                                Some(param) => format!("{} · {param}", hit.operator),
+                                None => hit.operator.clone(),
+                            };
+                            if ui.add(Button::subtle(title.as_str())).clicked() {
+                                pick = Some(hit.operator.clone());
+                            }
+                            let snippet: String = hit.text.chars().take(96).collect();
+                            ui.label(
+                                RichText::new(if hit.text.chars().count() > 96 {
+                                    format!("{snippet}…")
+                                } else {
+                                    snippet
+                                })
+                                .font(theme::micro())
+                                .color(theme::text_muted()),
+                            );
+                        }
+                        if let Some(operator) = pick {
+                            focus = operator;
+                            ui.ctx()
+                                .data_mut(|data| data.insert_temp(focus_id, focus.clone()));
+                        }
+                    });
+            });
+        ctx.data_mut(|data| data.insert_temp(open_id, open));
     }
 
     fn prompt_window(&mut self, ctx: &egui::Context) {
@@ -3962,6 +4178,13 @@ fn help_contents(ui: &mut egui::Ui) {
         "Playbar",
         "Space plays  ·  arrows step  ·  Shift+K keys all channels  ·  Shift+RMB toggles full range",
     );
+    theme::divider(ui);
+    if theme::menu_item(ui, "Help Browser…") {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::new("help-window-open"), true);
+        });
+        ui.close();
+    }
 }
 
 fn help_section(ui: &mut egui::Ui, title: &str, text: &str) {
@@ -5137,6 +5360,11 @@ impl App {
                 | "uv-sets"
                 | "groups"
                 | "vex-gaps"
+                | "data-depth"
+                | "group-expr"
+                | "loops"
+                | "data-flow"
+                | "help-recipes"
                 | "addons"
         ) {
             return None;
@@ -5155,6 +5383,8 @@ impl App {
                 | "vex-cops"
                 | "vex-cops-generator"
                 | "render-output"
+                | "group-expr"
+                | "help-recipes"
         );
         app.workspace_tab = WorkspaceTab::Main;
         app.timeline = Playback {
@@ -5994,6 +6224,294 @@ impl App {
                 app.graph.set_display(Some(vis));
                 app.selected = Some(vis);
                 None
+            }
+            "data-depth" => {
+                // Grid -> Attribute Expression (chramp, string, array and
+                // dictionary columns) -> Attribute Cast to integer. The
+                // selected Attribute Expression shows its ramp editor.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.6, 0.0, 2.6)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(5));
+                let expr = docs_add(
+                    &mut app.graph,
+                    "surface_vex",
+                    NodeKind::AttributeExpression,
+                    [210.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    expr,
+                    0,
+                    Value::Text(
+                        "float t = chramp(clamp((@P.x + 1.3) / 2.6, 0.0, 1.0));\n@height = t;\n@P.y = t * 0.9;\n@Cd = {t, 0.35 + 0.4 * t, 1.0 - 0.7 * t};\ns@label = sprintf(\"p%d\", @ptnum);\nf[]@weights = { t, 1.0 - t };\nd@info = {\"n\": @ptnum};"
+                            .to_string(),
+                    ),
+                );
+                docs_set(
+                    &mut app.graph,
+                    expr,
+                    3,
+                    Value::Ramp(vec![(0.0, 0.0), (0.45, 0.3), (1.0, 1.0)]),
+                );
+                let cast = docs_add(
+                    &mut app.graph,
+                    "height_int",
+                    NodeKind::AttributeCast,
+                    [430.0, 0.0],
+                );
+                docs_set(&mut app.graph, cast, 0, Value::Text("height".to_string()));
+                docs_set(&mut app.graph, cast, 1, Value::Text("height_i".to_string()));
+                docs_set(&mut app.graph, cast, 2, Value::Enum(2));
+                docs_connect(&mut app.graph, grid, expr);
+                docs_connect(&mut app.graph, expr, cast);
+                app.graph.set_display(Some(cast));
+                app.selected = Some(expr);
+                None
+            }
+            "group-expr" => {
+                // Grid -> point Group Expression -> primitive string
+                // Attribute Expression -> two primitive Group Expressions.
+                // The Primitives spreadsheet shows the coloured group columns
+                // and the typed string column.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.4, 0.0, 2.4)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(4));
+                let warm = docs_add(
+                    &mut app.graph,
+                    "warm_points",
+                    NodeKind::GroupExpression,
+                    [190.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    warm,
+                    0,
+                    Value::Text("warm_points".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    warm,
+                    1,
+                    Value::Text("@P.x > 0.0".to_string()),
+                );
+                let tag = docs_add(
+                    &mut app.graph,
+                    "quad_tags",
+                    NodeKind::AttributeExpression,
+                    [380.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    tag,
+                    0,
+                    Value::Text(
+                        "s@tag = sprintf(\"quad%d\", @primnum);\nf@rank = @primnum * 0.25;"
+                            .to_string(),
+                    ),
+                );
+                docs_set(&mut app.graph, tag, 1, Value::Enum(1));
+                let checker = docs_add(
+                    &mut app.graph,
+                    "checker",
+                    NodeKind::GroupExpression,
+                    [570.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    checker,
+                    0,
+                    Value::Text("checker".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    checker,
+                    1,
+                    Value::Text("@primnum % 2 == 0".to_string()),
+                );
+                docs_set(&mut app.graph, checker, 2, Value::Enum(1));
+                let left = docs_add(
+                    &mut app.graph,
+                    "left_half",
+                    NodeKind::GroupExpression,
+                    [760.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    left,
+                    0,
+                    Value::Text("left_half".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    left,
+                    1,
+                    Value::Text("@P.x < 0.0".to_string()),
+                );
+                docs_set(&mut app.graph, left, 2, Value::Enum(1));
+                for (source, dest) in [(grid, warm), (warm, tag), (tag, checker), (checker, left)] {
+                    docs_connect(&mut app.graph, source, dest);
+                }
+                app.graph.set_display(Some(left));
+                app.selected = Some(left);
+                app.spreadsheet_mode = SpreadsheetMode::Primitives;
+                Some(Pane::GeometrySpreadsheet)
+            }
+            "loops" => {
+                // Grid -> For-Each (Iterations, Merge Results) with a child
+                // Transform that lifts each copy. The For-Each is selected so
+                // its loop settings are visible beside the merged result.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.8, 0.0, 1.8)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(2));
+                let foreach = docs_add(
+                    &mut app.graph,
+                    "stack_loop",
+                    NodeKind::ForEach,
+                    [220.0, 0.0],
+                );
+                docs_set(&mut app.graph, foreach, 0, Value::Enum(3));
+                docs_set(&mut app.graph, foreach, 2, Value::Bool(true));
+                docs_set(&mut app.graph, foreach, 3, Value::Int(3));
+                if let Some(child) = app.graph.subnet_mut(foreach) {
+                    let input = child
+                        .g
+                        .node_indices()
+                        .find(|id| {
+                            child
+                                .node(*id)
+                                .is_some_and(|node| node.kind == NodeKind::SubnetInput)
+                        })
+                        .expect("For-Each child input");
+                    let lift = child.add_node(NodeKind::AttributeExpression, [190.0, 0.0]);
+                    if let Some(node) = child.node_mut(lift) {
+                        node.title = "spread".to_string();
+                        // Each iteration reads the loop's @iteration attribute
+                        // and moves its copy sideways, so Merge Results shows
+                        // three distinct tiles.
+                        node.params.0[0] = Value::Text("@P.x += @iteration * 1.9;".to_string());
+                    }
+                    child.touch(lift);
+                    child.connect(input, lift, 0);
+                    child.set_display(Some(lift));
+                }
+                docs_connect(&mut app.graph, grid, foreach);
+                app.graph.set_display(Some(foreach));
+                app.selected = Some(foreach);
+                None
+            }
+            "data-flow" => {
+                // Grid and Sphere -> Transform -> Null -> Blend -> Time Shift
+                // -> Cache -> Switch -> Null. The selected Blend shows its Mix
+                // and attribute settings.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.6, 0.0, 1.6)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(3));
+                let ball = docs_add(&mut app.graph, "tile", NodeKind::Grid, [0.0, 190.0]);
+                docs_set(
+                    &mut app.graph,
+                    ball,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.2, 0.0, 1.2)),
+                );
+                docs_set(&mut app.graph, ball, 1, Value::Int(3));
+                let move_a = docs_add(&mut app.graph, "move_a", NodeKind::Transform, [190.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    move_a,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-0.8, 0.0, 0.0)),
+                );
+                let move_b = docs_add(
+                    &mut app.graph,
+                    "move_b",
+                    NodeKind::Transform,
+                    [190.0, 190.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    move_b,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.35, 0.7, 0.25)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    move_b,
+                    1,
+                    Value::Vec3(glam::Vec3::new(0.0, 35.0, 0.0)),
+                );
+                let null_a = docs_add(&mut app.graph, "plate_a", NodeKind::Null, [380.0, 0.0]);
+                let null_b = docs_add(&mut app.graph, "ball_b", NodeKind::Null, [380.0, 190.0]);
+                let blend = docs_add(&mut app.graph, "morph", NodeKind::Blend, [570.0, 95.0]);
+                docs_set(&mut app.graph, blend, 0, Value::Float(0.5));
+                let shift = docs_add(&mut app.graph, "echo", NodeKind::TimeShift, [760.0, 95.0]);
+                docs_set(&mut app.graph, shift, 1, Value::Float(-1.0));
+                let cache = docs_add(&mut app.graph, "hold", NodeKind::Cache, [950.0, 95.0]);
+                let switch = docs_add(&mut app.graph, "pick", NodeKind::Switch, [1140.0, 95.0]);
+                docs_set(&mut app.graph, switch, 0, Value::Int(1));
+                let out = docs_add(&mut app.graph, "out", NodeKind::Null, [1330.0, 95.0]);
+                for (source, dest, slot) in [
+                    (grid, move_a, 0),
+                    (ball, move_b, 0),
+                    (move_a, null_a, 0),
+                    (move_b, null_b, 0),
+                    (null_a, blend, 0),
+                    (null_b, blend, 1),
+                    (blend, shift, 0),
+                    (shift, cache, 0),
+                    (cache, switch, 0),
+                    (switch, out, 0),
+                ] {
+                    app.graph.connect(source, dest, slot);
+                }
+                app.graph.set_display(Some(out));
+                app.selected = Some(blend);
+                None
+            }
+            "help-recipes" => {
+                // Grid and Box -> Blend, with the Parameters pane shown on its
+                // own: presets, operator help and searchable parameter docs.
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.6, 0.0, 1.6)),
+                );
+                docs_set(&mut app.graph, grid, 1, Value::Int(3));
+                let block = docs_add(&mut app.graph, "tile", NodeKind::Grid, [0.0, 150.0]);
+                docs_set(
+                    &mut app.graph,
+                    block,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.2, 0.0, 1.2)),
+                );
+                docs_set(&mut app.graph, block, 1, Value::Int(3));
+                let blend = docs_add(&mut app.graph, "morph", NodeKind::Blend, [220.0, 75.0]);
+                docs_connect(&mut app.graph, grid, blend);
+                app.graph.connect(block, blend, 1);
+                app.graph.set_display(Some(blend));
+                app.selected = Some(blend);
+                Some(Pane::Parameters)
             }
             "cvex-fur" => {
                 // A sphere covered with ribbon hair guides. A Fur CVEX node
@@ -8395,6 +8913,9 @@ impl App {
             "uv-tools" | "uv-distortion" => Some(Pane::UvView),
             "uv-unwrap" | "uv-noise" | "udim" | "uv-sets" => Some(Pane::UvView),
             "uv-bake" | "poly-edit" | "groups" | "vex-gaps" => None,
+            "data-depth" | "loops" | "data-flow" => None,
+            "group-expr" => Some(Pane::GeometrySpreadsheet),
+            "help-recipes" => Some(Pane::Parameters),
 
             "attribute-ops" => Some(Pane::GeometrySpreadsheet),
             "attributes" => Some(Pane::SceneView),
@@ -8430,6 +8951,9 @@ impl App {
             || name == "poly-edit"
             || name == "groups"
             || name == "vex-gaps"
+            || name == "data-depth"
+            || name == "loops"
+            || name == "data-flow"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -8653,6 +9177,7 @@ impl App {
         }
 
         self.prompt_window(&ctx);
+        self.help_window(&ctx);
         self.snackbar(&ctx);
 
         // One Move/Rotate/Scale drag is one undo step. Record the snapshot

@@ -24,6 +24,7 @@ mod chop;
 mod chop_scenarios;
 mod cloth;
 mod constraints;
+mod cook;
 mod cop;
 #[cfg(test)]
 mod cop_scenarios;
@@ -46,12 +47,14 @@ mod graph;
 mod hda;
 mod headless;
 mod heightfield;
+mod help;
 mod hscript;
 mod icons;
 mod imageio;
 mod import;
 mod light;
 mod logo;
+mod loops;
 mod lop;
 #[cfg(test)]
 mod lop_scenarios;
@@ -73,6 +76,7 @@ mod python;
 #[cfg(target_arch = "wasm32")]
 #[path = "python_web.rs"]
 mod python;
+mod recipes;
 mod render;
 mod rigid;
 mod settings;
@@ -85,8 +89,10 @@ mod sim_scenarios;
 mod sop_attr;
 mod sop_attrs2;
 mod sop_curves2;
+mod sop_data;
 mod sop_deform2;
 mod sop_extra;
+mod sop_flow;
 mod sop_fx;
 mod sop_groups;
 mod sop_labs;

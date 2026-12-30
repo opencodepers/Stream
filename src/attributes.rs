@@ -39,6 +39,19 @@ pub struct Attributes {
     /// String array attributes: one `Vec<String>` per row.
     #[serde(default)]
     pub string_arrays: BTreeMap<String, Vec<Vec<String>>>,
+    /// Attribute metadata: a description for any named column. The type is
+    /// always read from the column itself, so metadata can never disagree with
+    /// the stored data.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, AttrMeta>,
+}
+
+/// Documentation metadata stored beside an attribute column.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AttrMeta {
+    /// Free-form note set by Attribute Create or edited in the spreadsheet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 impl Attributes {
@@ -101,6 +114,50 @@ impl Attributes {
         self.strings.remove(name);
         self.dicts.remove(name);
         self.string_arrays.remove(name);
+        self.meta.remove(name);
+    }
+
+    /// The stored type of `name`, read from whichever column holds it.
+    pub fn kind_of(&self, name: &str) -> Option<&'static str> {
+        let name = name.trim();
+        if self.floats.contains_key(name) {
+            Some("float")
+        } else if self.ints.contains_key(name) {
+            Some("int")
+        } else if self.vectors.contains_key(name) {
+            Some("vector")
+        } else if self.arrays.contains_key(name) {
+            Some("array")
+        } else if self.vector_arrays.contains_key(name) {
+            Some("vector array")
+        } else if self.strings.contains_key(name) {
+            Some("string")
+        } else if self.dicts.contains_key(name) {
+            Some("dictionary")
+        } else if self.string_arrays.contains_key(name) {
+            Some("string array")
+        } else {
+            None
+        }
+    }
+
+    /// Metadata for `name`; empty when none was ever set.
+    pub fn meta_of(&self, name: &str) -> AttrMeta {
+        self.meta.get(name.trim()).cloned().unwrap_or_default()
+    }
+
+    /// Set the documentation note for an existing attribute column.
+    pub fn set_description(&mut self, name: &str, description: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let description = description.trim();
+        if description.is_empty() {
+            self.meta.remove(name);
+        } else {
+            self.meta.entry(name.to_string()).or_default().description = description.to_string();
+        }
     }
 
     /// Read one string attribute row.
@@ -531,14 +588,32 @@ pub fn parse_edge_group(spec: &str, edges: &[[u32; 2]], point_count: usize) -> V
 /// Resolve a named group before falling back to numeric range syntax. A name
 /// wins over parsing so a group called `top` or `left` works in every SOP
 /// group field, the way Houdini resolves group names.
+/// Group specifications combine names, wildcard name patterns, index ranges
+/// and exclusions, applied left to right: `top* ^top_corners 4-8` adds every
+/// group whose name matches `top*`, removes the members of `top_corners`, then
+/// adds points 4 to 8. A leading `^` or `!` removes from the selection, `@name`
+/// names a group explicitly, and an empty spec or `*` selects everything.
 pub fn resolve_group(
     spec: &str,
     count: usize,
     groups: &std::collections::BTreeMap<String, Vec<u32>>,
 ) -> Vec<u32> {
+    if count == 0 {
+        return Vec::new();
+    }
     let trimmed = spec.trim();
-    let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
-    if !name.is_empty() {
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "@*" {
+        return (0..count as u32).collect();
+    }
+    let tokens: Vec<&str> = trimmed
+        .split([' ', ',', '\t', '\n'])
+        .filter(|token| !token.is_empty())
+        .collect();
+    // A single plain token keeps the old exact-name behaviour, including
+    // group names that contain characters numeric parsing would otherwise
+    // split such as `left-top`.
+    if tokens.len() == 1 && !tokens[0].starts_with(['^', '!']) {
+        let name = tokens[0].strip_prefix('@').unwrap_or(tokens[0]);
         if let Some(members) = groups.get(name) {
             let mut indices: Vec<u32> = members
                 .iter()
@@ -550,7 +625,182 @@ pub fn resolve_group(
             return indices;
         }
     }
-    parse_group(spec, count)
+    let mut selected: Vec<u32> = Vec::new();
+    let mut touched = false;
+    for raw in tokens {
+        let (negated, token) = match raw.strip_prefix(['^', '!']) {
+            Some(rest) => (true, rest),
+            None => (false, raw),
+        };
+        let named = token.strip_prefix('@');
+        let mut added: Vec<u32> = Vec::new();
+        let mut matched = false;
+        if let Some(name) = named {
+            if name.contains(['*', '?']) {
+                for (group, members) in groups {
+                    if wildcard_name(name, group) {
+                        matched = true;
+                        added.extend(members.iter().copied());
+                    }
+                }
+            } else if let Some(members) = groups.get(name) {
+                matched = true;
+                added.extend(members.iter().copied());
+            }
+        } else if let Some(members) = groups.get(token) {
+            matched = true;
+            added.extend(members.iter().copied());
+        } else if token.contains(['*', '?']) && token.parse::<i64>().is_err() {
+            for (group, members) in groups {
+                if wildcard_name(token, group) {
+                    matched = true;
+                    added.extend(members.iter().copied());
+                }
+            }
+        }
+        if matched {
+            touched = true;
+            added.retain(|index| (*index as usize) < count);
+        } else if named.is_some() {
+            // `@name` only ever names a group; an unknown one matches nothing.
+            touched = true;
+        } else {
+            // Numeric points and ranges, including named groups whose names look
+            // like ranges (already checked above).
+            let numeric = parse_group(token, count);
+            if !numeric.is_empty() {
+                touched = true;
+                added = numeric;
+            }
+        }
+        if negated {
+            selected.retain(|index| !added.contains(index));
+        } else {
+            selected.extend(added);
+        }
+    }
+    if !touched {
+        // Nothing named a group: fall back to the numeric range syntax so a
+        // spec pasted from a larger mesh behaves as before.
+        return parse_group(spec, count);
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    selected
+}
+
+/// Resolve an edge group specification: named edge groups, wildcard group
+/// name patterns, `^`/`!` exclusions and `a-b` point pairs applied left to
+/// right, in the same way as [`resolve_group`].
+pub fn resolve_edge_group(
+    spec: &str,
+    edges: &[[u32; 2]],
+    point_count: usize,
+    groups: &std::collections::BTreeMap<String, Vec<[u32; 2]>>,
+) -> Vec<[u32; 2]> {
+    if point_count == 0 || edges.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "@*" {
+        return edges.to_vec();
+    }
+    let tokens: Vec<&str> = trimmed
+        .split([' ', ',', '\t', '\n'])
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.len() == 1 && !tokens[0].starts_with(['^', '!']) {
+        let name = tokens[0].strip_prefix('@').unwrap_or(tokens[0]);
+        if let Some(members) = groups.get(name) {
+            let mut out: Vec<[u32; 2]> = members
+                .iter()
+                .copied()
+                .filter(|pair| edges.binary_search(pair).is_ok())
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            return out;
+        }
+    }
+    let mut selected: Vec<[u32; 2]> = Vec::new();
+    let mut touched = false;
+    for raw in tokens {
+        let (negated, token) = match raw.strip_prefix(['^', '!']) {
+            Some(rest) => (true, rest),
+            None => (false, raw),
+        };
+        let named = token.strip_prefix('@');
+        let mut added: Vec<[u32; 2]> = Vec::new();
+        let mut matched = false;
+        let mut collect = |pattern: &str, wildcard: bool| {
+            for (group, members) in groups {
+                if (wildcard && wildcard_name(pattern, group)) || (!wildcard && group == pattern) {
+                    matched = true;
+                    added.extend(members.iter().copied());
+                }
+            }
+        };
+        if let Some(name) = named {
+            collect(name, name.contains(['*', '?']));
+        } else if groups.contains_key(token) {
+            added.extend(groups.get(token).into_iter().flatten().copied());
+            matched = true;
+        } else if token.contains(['*', '?']) && token.parse::<i64>().is_err() {
+            collect(token, true);
+        }
+        if matched || named.is_some() {
+            touched = true;
+            added.retain(|pair| edges.binary_search(pair).is_ok());
+        } else {
+            let pairs = parse_edge_group(token, edges, point_count);
+            if !pairs.is_empty() {
+                touched = true;
+                added = pairs;
+            }
+        }
+        if negated {
+            selected.retain(|pair| !added.contains(pair));
+        } else {
+            selected.extend(added);
+        }
+    }
+    if !touched {
+        return parse_edge_group(spec, edges, point_count);
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    selected
+}
+
+/// Case-insensitive glob where `*` matches any run of characters and `?` one
+/// character.
+pub(crate) fn wildcard_name(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let name = name.to_lowercase();
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi;
+            pi += 1;
+            mark = ni;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 pub fn parse_group(spec: &str, count: usize) -> Vec<u32> {

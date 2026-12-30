@@ -403,6 +403,14 @@ fn set_default_param(
             table.set_item(name, (value.x as f64, value.y as f64, value.z as f64))
         }
         Value::Enum(value) => table.set_item(name, *value as i64),
+        Value::Ramp(stops) => table.set_item(
+            name,
+            stops
+                .iter()
+                .map(|(position, value)| format!("{position}:{value}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     }
 }
 

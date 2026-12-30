@@ -113,6 +113,7 @@ impl HdaParam {
             Value::Color(_) => "Colour",
             Value::Enum(_) => "Menu",
             Value::Text(_) => "Text",
+            Value::Ramp(_) => "Ramp",
         }
     }
 

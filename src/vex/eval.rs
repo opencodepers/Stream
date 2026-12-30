@@ -129,6 +129,65 @@ pub(super) fn run_program(
     context: &RunContext,
     node: &str,
 ) -> Result<Geometry, VexError> {
+    run_program_selected(program, geometry, mode, None, context, node)
+}
+
+/// Run a snippet over only the elements named by `group`. An empty group runs
+/// every element; a group whose name matches nothing runs no elements.
+pub(super) fn run_program_group(
+    program: &Program,
+    geometry: &Geometry,
+    mode: RunMode,
+    group: &str,
+    context: &RunContext,
+    node: &str,
+) -> Result<Geometry, VexError> {
+    let count = element_count(mode, geometry);
+    let group = group.trim();
+    if group.is_empty() {
+        return run_program_selected(program, geometry, mode, None, context, node);
+    }
+    let selected: Vec<usize> = match mode {
+        RunMode::Points => geometry
+            .point_group(group)
+            .into_iter()
+            .map(|index| index as usize)
+            .filter(|index| *index < count)
+            .collect(),
+        RunMode::Primitives => geometry
+            .prim_group(group)
+            .into_iter()
+            .map(|index| index as usize)
+            .filter(|index| *index < count)
+            .collect(),
+        RunMode::Vertices => geometry
+            .vertex_group(group)
+            .into_iter()
+            .map(|index| index as usize)
+            .filter(|index| *index < count)
+            .collect(),
+        RunMode::Detail => {
+            if geometry.point_group(group).is_empty() && !geometry.groups.points.contains_key(group)
+            {
+                Vec::new()
+            } else {
+                vec![0]
+            }
+        }
+    };
+    run_program_selected(program, geometry, mode, Some(&selected), context, node)
+}
+
+/// Shared body of [`run_program`] and [`run_program_group`]. `selected` None
+/// visits every element; Some visits only the listed element indices.
+fn run_program_selected(
+    program: &Program,
+    geometry: &Geometry,
+    mode: RunMode,
+    selected: Option<&[usize]>,
+    context: &RunContext,
+    node: &str,
+) -> Result<Geometry, VexError> {
     let out = geometry.clone();
     let bindings = bind_names(&program.attrs, &out, mode);
     let count = element_count(mode, &out);
@@ -149,6 +208,11 @@ pub(super) fn run_program(
         rand_state: 0x9E37_79B9_7F4A_7C15,
     };
     for element in 0..count {
+        if let Some(selected) = selected
+            && !selected.contains(&element)
+        {
+            continue;
+        }
         interp.elem = element;
         interp.iterations = 0;
         interp.scopes.clear();
@@ -156,6 +220,92 @@ pub(super) fn run_program(
         exec_top(&mut interp, &program)?;
     }
     Ok(interp.out)
+}
+
+/// Evaluate a group predicate over every element of `mode`. Each element is
+/// true when a top-level expression statement evaluates to a non-zero value
+/// or when the snippet writes a non-zero `@group` attribute for the element.
+/// Statements run in order so `if (...) @group = 1;` and bare predicates such
+/// as `@height > 0.5` both work.
+pub(super) fn run_group_predicate(
+    program: &Program,
+    geometry: &Geometry,
+    mode: RunMode,
+    context: &RunContext,
+    node: &str,
+) -> Result<Vec<bool>, VexError> {
+    let count = element_count(mode, geometry);
+    let out = geometry.clone();
+    let bindings = bind_names(&program.attrs, &out, mode);
+    let mut interp = Interp {
+        input: geometry,
+        out,
+        mode,
+        elem: 0,
+        context: context.clone(),
+        node: node.to_string(),
+        bindings,
+        functions: &program.functions,
+        structs: &program.structs,
+        methods: &program.methods,
+        scopes: Vec::new(),
+        depth: 0,
+        iterations: 0,
+        rand_state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let mut result = Vec::with_capacity(count);
+    for element in 0..count {
+        interp.elem = element;
+        interp.iterations = 0;
+        interp.depth = 0;
+        interp.scopes.clear();
+        interp.scopes.push(HashMap::new());
+        let mut truthy = false;
+        let mut failed: Option<VexError> = None;
+        for statement in &program.statements {
+            let flow = match statement {
+                Stmt::Expr(expression) => match interp.eval_expr(expression) {
+                    Ok(value) => {
+                        if value.truthy() {
+                            truthy = true;
+                        }
+                        Flow::Normal
+                    }
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                },
+                other => match interp.exec_stmt(other) {
+                    Ok(flow) => flow,
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                },
+            };
+            match flow {
+                Flow::Normal | Flow::Return(_) => {}
+                Flow::Break | Flow::Continue => {
+                    failed = Some(interp.rt("break or continue outside a loop"));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failed {
+            // Put the element back so a failed expression cannot leak a
+            // partial `@group = 1` write into the group.
+            interp.out = geometry.clone();
+            return Err(error);
+        }
+        let group_value = attributes_for(&interp.out, class_for(mode))
+            .floats
+            .get("group")
+            .and_then(|column| column.get(element).copied())
+            .unwrap_or(0.0);
+        result.push(truthy || group_value != 0.0);
+    }
+    Ok(result)
 }
 
 /// Run a snippet once per voxel over every dense volume in `geometry`.
@@ -840,6 +990,7 @@ pub(super) fn run_cop_program(
                         height,
                         input: input.map(|_| source),
                     }),
+                    ramp: Vec::new(),
                 },
                 node: node.to_string(),
                 bindings,
@@ -946,6 +1097,7 @@ pub(super) fn run_chop_program(
                 rate: settings.rate,
             }),
             cop: None,
+            ramp: Vec::new(),
         };
         interp.elem = sample;
         interp.iterations = 0;

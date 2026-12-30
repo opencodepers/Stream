@@ -48,6 +48,8 @@ mod chop_scenarios;
 mod cloth;
 #[path = "../src/constraints.rs"]
 mod constraints;
+#[path = "../src/cook.rs"]
+mod cook;
 #[path = "../src/cop.rs"]
 mod cop;
 #[cfg(test)]
@@ -89,6 +91,8 @@ mod hda;
 mod headless;
 #[path = "../src/heightfield.rs"]
 mod heightfield;
+#[path = "../src/help.rs"]
+mod help;
 #[path = "../src/hscript.rs"]
 mod hscript;
 #[path = "../src/icons.rs"]
@@ -101,6 +105,8 @@ mod import;
 mod light;
 #[path = "../src/logo.rs"]
 mod logo;
+#[path = "../src/loops.rs"]
+mod loops;
 #[path = "../src/lop.rs"]
 mod lop;
 #[cfg(test)]
@@ -132,6 +138,9 @@ mod pop_scenarios;
 mod pop_vop;
 #[path = "../src/python.rs"]
 mod python;
+#[cfg(test)]
+#[path = "../src/recipes.rs"]
+mod recipes;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/rigid.rs"]
@@ -144,7 +153,6 @@ mod shader;
 mod shelf;
 #[path = "../src/sim.rs"]
 mod sim;
-#[cfg(test)]
 #[path = "../src/sim_scenarios.rs"]
 mod sim_scenarios;
 #[path = "../src/sop_attr.rs"]
@@ -153,10 +161,14 @@ mod sop_attr;
 mod sop_attrs2;
 #[path = "../src/sop_curves2.rs"]
 mod sop_curves2;
+#[path = "../src/sop_data.rs"]
+mod sop_data;
 #[path = "../src/sop_deform2.rs"]
 mod sop_deform2;
 #[path = "../src/sop_extra.rs"]
 mod sop_extra;
+#[path = "../src/sop_flow.rs"]
+mod sop_flow;
 #[path = "../src/sop_fx.rs"]
 mod sop_fx;
 #[path = "../src/sop_groups.rs"]

@@ -151,6 +151,16 @@ pub enum NodeKind {
     /// Houdini's For-Each: run a child network once per point, primitive or
     /// connected piece and merge the results.
     ForEach,
+    /// Start of a loop block inside a subnet or For-Each child network.
+    BlockBegin,
+    /// End of a loop block begun by Block Begin.
+    BlockEnd,
+    /// Re-evaluates its input at a shifted or fixed frame.
+    TimeShift,
+    /// Per-frame geometry cache that skips recooking upstream frames.
+    Cache,
+    /// Blend between two inputs by a mix factor or weight attribute.
+    Blend,
     /// A node that owns a child SOP network, Houdini's Subnet.
     Subnet,
     /// The parent Subnet's input inside the child network.
@@ -440,7 +450,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 278] = [
+    pub const PRIMARY: [NodeKind; 283] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -525,6 +535,11 @@ impl NodeKind {
         NodeKind::Dissolve,
         NodeKind::UvUnwrap,
         NodeKind::ForEach,
+        NodeKind::BlockBegin,
+        NodeKind::BlockEnd,
+        NodeKind::TimeShift,
+        NodeKind::Cache,
+        NodeKind::Blend,
         NodeKind::Subnet,
         NodeKind::Curve,
         NodeKind::Revolve,
@@ -842,6 +857,11 @@ impl NodeKind {
             NodeKind::Dissolve => "Dissolve",
             NodeKind::UvUnwrap => "UV Unwrap",
             NodeKind::ForEach => "For-Each",
+            NodeKind::BlockBegin => "Block Begin",
+            NodeKind::BlockEnd => "Block End",
+            NodeKind::TimeShift => "Time Shift",
+            NodeKind::Cache => "Cache",
+            NodeKind::Blend => "Blend",
             NodeKind::Subnet => "Subnet",
             NodeKind::SubnetInput => "Subnet Input",
             NodeKind::Curve => "Curve",
@@ -1158,6 +1178,11 @@ impl NodeKind {
             "topnetwork" | "top_network" => Some(NodeKind::TopNetwork),
             "renderrop" | "render_rop" | "renderop" | "render rop" => Some(NodeKind::RenderRop),
             "foreach" | "for_each" => Some(NodeKind::ForEach),
+            "block_begin" | "blockbegin" | "blockbegin_foreach" => Some(NodeKind::BlockBegin),
+            "block_end" | "blockend" | "blockend_foreach" => Some(NodeKind::BlockEnd),
+            "timeshift" | "time_shift" => Some(NodeKind::TimeShift),
+            "cache_sop" | "cache_data" => Some(NodeKind::Cache),
+            "blend_sop" | "blend_inputs" => Some(NodeKind::Blend),
             "subnet_input" | "subnetinput" => Some(NodeKind::SubnetInput),
             "objectnull" | "nullobject" => Some(NodeKind::ObjNull),
             "addon" | "add_on" | "add-on" => Some(NodeKind::Addon),
@@ -1260,6 +1285,11 @@ impl NodeKind {
             | NodeKind::Dissolve
             | NodeKind::UvUnwrap
             | NodeKind::ForEach
+            | NodeKind::BlockBegin
+            | NodeKind::BlockEnd
+            | NodeKind::TimeShift
+            | NodeKind::Cache
+            | NodeKind::Blend
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
             NodeKind::SubnetInput
@@ -1375,6 +1405,8 @@ pub enum Value {
     Color(Vec3),
     Enum(usize),
     Text(String),
+    /// An editable scalar ramp: stops of (position, value) from 0 to 1.
+    Ramp(Vec<(f32, f32)>),
 }
 
 impl Value {
@@ -1456,6 +1488,15 @@ impl Values {
             _ => "",
         }
     }
+
+    /// Ramp stops of parameter `index`, or an empty slice when it is not a
+    /// ramp.
+    pub fn ramp(&self, index: usize) -> &[(f32, f32)] {
+        match self.0.get(index) {
+            Some(Value::Ramp(stops)) => stops.as_slice(),
+            _ => &[],
+        }
+    }
 }
 
 /// A parameter's metadata and default value.
@@ -1512,7 +1553,21 @@ const PLATONIC_SHAPES: [&str; 5] = [
 const LIGHT_TYPES: [&str; 6] = ["Point", "Spot", "Distant", "Area", "Ambient", "Environment"];
 const GROUP_MODES: [&str; 3] = ["Union", "Intersection", "Subtract"];
 const BOOLEAN_MODES: [&str; 3] = ["Union", "Subtract", "Intersect"];
-const FOREACH_MODES: [&str; 3] = ["Points", "Primitives", "Connected Pieces"];
+const FOREACH_MODES: [&str; 5] = [
+    "Points",
+    "Primitives",
+    "Connected Pieces",
+    "Iterations",
+    "Feedback",
+];
+const BLOCK_TYPES: [&str; 3] = ["For-Each", "Feedback", "Compile Block"];
+const BLOCK_ITERATE: [&str; 4] = ["Points", "Primitives", "Connected Pieces", "Iterations"];
+const BLOCK_GATHER: [&str; 3] = ["Merge Results", "Feedback Loop", "Keep Last"];
+const GROUP_EXPRESSION_CLASSES: [&str; 4] = ["Point", "Primitive", "Vertex", "Edge"];
+const TIME_SHIFT_MODES: [&str; 2] = ["Offset", "Set Frame"];
+const CACHE_STORAGE: [&str; 2] = ["Memory", "Disk"];
+const CACHE_MODES: [&str; 3] = ["Read and Write", "Write Only", "Read Only"];
+const OBJECT_MERGE_TRANSFORM: [&str; 2] = ["As Is", "Offset"];
 
 pub(crate) fn float(label: &'static str, value: f32, min: f32, max: f32) -> Param {
     Param {
@@ -1593,6 +1648,19 @@ pub(crate) fn text(label: &'static str, value: &str) -> Param {
         min: 0.0,
         max: 0.0,
         step: 0.0,
+        options: &[],
+        components: 1,
+    }
+}
+
+/// A scalar ramp parameter with default stops.
+pub(crate) fn ramp_param(label: &'static str) -> Param {
+    Param {
+        label,
+        default: Value::Ramp(vec![(0.0, 0.0), (1.0, 1.0)]),
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
         options: &[],
         components: 1,
     }
@@ -1734,6 +1802,22 @@ pub fn parse_param_value(default: &Value, value: &str) -> Value {
         }
         Value::Enum(_) => Value::Enum(value.trim().parse::<usize>().unwrap_or(0)),
         Value::Text(_) => Value::Text(value.to_string()),
+        Value::Ramp(fallback) => {
+            // Stops are written as `position:value` pairs separated by spaces.
+            let stops: Vec<(f32, f32)> = value
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .filter_map(|pair| {
+                    let (position, amount) = pair.split_once(':')?;
+                    Some((position.parse().ok()?, amount.parse().ok()?))
+                })
+                .collect();
+            if stops.len() >= 2 {
+                Value::Ramp(stops)
+            } else {
+                Value::Ramp(fallback.clone())
+            }
+        }
     }
 }
 
@@ -1857,6 +1941,7 @@ pub fn sanitize(kind: NodeKind, values: Values) -> Values {
                 | (Value::Color(_), Value::Color(_))
                 | (Value::Enum(_), Value::Enum(_))
                 | (Value::Text(_), Value::Text(_))
+                | (Value::Ramp(_), Value::Ramp(_))
         );
         if !matches {
             values.0[index] = param.default.clone();
@@ -1887,6 +1972,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Crowd => 1,
         NodeKind::ClothSolve | NodeKind::RbdSolve => 3,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
+        NodeKind::BlockBegin | NodeKind::BlockEnd | NodeKind::TimeShift | NodeKind::Cache => 1,
+        NodeKind::Blend => 2,
         NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
         NodeKind::CopyToPoints
         | NodeKind::AttributeTransfer
@@ -1980,20 +2067,44 @@ pub fn evaluate(kind: NodeKind, inputs: &[Option<&Geometry>], values: &Values) -
     if let Some(out) = crate::uv_bake::run(kind, inputs, values) {
         return out;
     }
+    if let Some(out) = crate::sop_data::run(kind, inputs, values) {
+        return out;
+    }
+    if let Some(out) = crate::sop_flow::run(kind, inputs, values) {
+        return out;
+    }
     (def(kind).eval)(inputs, values)
 }
 
 // ---- generators ---------------------------------------------------------------
 
 fn eval_file(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 file path
+    // 0 file path, 1 missing file mode (0 Error, 1 Empty Geometry)
     let Some(Value::Text(path)) = p.0.first() else {
         return Geometry::new();
     };
-    if path.trim().is_empty() {
+    let path = path.trim();
+    let report = p.ev(1) == 0;
+    if path.is_empty() {
+        if report {
+            crate::cook::report_current("File: no file path set.");
+        }
         return Geometry::new();
     }
-    crate::import::load_path(path.trim()).unwrap_or_default()
+    match crate::import::load_path(path) {
+        Ok(geometry) => {
+            if report && geometry.is_empty() {
+                crate::cook::report_current("File: the file contains no geometry.");
+            }
+            geometry
+        }
+        Err(error) => {
+            if report {
+                crate::cook::report_current(format!("File: {error}"));
+            }
+            Geometry::new()
+        }
+    }
 }
 
 fn eval_box(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3164,6 +3275,7 @@ fn eval_merge(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let count = p.iv(0).clamp(1, 8) as usize;
     let parts: Vec<&Geometry> = (0..count).filter_map(|index| slot(inputs, index)).collect();
     if parts.is_empty() {
+        crate::cook::report_current("Merge: connect at least one input.");
         Geometry::new()
     } else if parts.len() > 1 && parts.iter().all(|part| part.heightfield.is_some()) {
         crate::heightfield::merge_layers(&parts).unwrap_or_else(|| Geometry::merged(&parts))
@@ -3186,14 +3298,26 @@ fn eval_scatter(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_switch(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 inputs, 1 index
+    // 0 inputs, 1 index (Select By and Expression are resolved by the graph)
     let count = p.iv(0).clamp(1, 8) as usize;
     let index = clamp_index(p.iv(1), count);
-    slot(inputs, index).cloned().unwrap_or_default()
+    match slot(inputs, index) {
+        Some(geometry) => geometry.clone(),
+        None => {
+            crate::cook::report_current(format!("Switch: input {} is not connected.", index + 1));
+            Geometry::new()
+        }
+    }
 }
 
 fn eval_null(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
-    primary(inputs).cloned().unwrap_or_default()
+    match primary(inputs) {
+        Some(geometry) => geometry.clone(),
+        None => {
+            crate::cook::report_current("Null: input is not connected.");
+            Geometry::new()
+        }
+    }
 }
 
 fn eval_blast(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -3495,7 +3619,7 @@ fn eval_attribute_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = primary(inputs) else {
         return Geometry::new();
     };
-    crate::sop_attr::attribute_create(
+    let mut out = crate::sop_attr::attribute_create(
         geometry,
         p.string(0),
         p.ev(1),
@@ -3504,7 +3628,19 @@ fn eval_attribute_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         p.ev(4),
         p.string(5),
         p.string(6),
-    )
+    );
+    let description = p.string(7);
+    if !description.trim().is_empty() {
+        let name = p.string(0).trim();
+        let table = match p.ev(4) {
+            1 => &mut out.prim_attributes,
+            2 => &mut out.detail_attributes,
+            3 => &mut out.vertex_attributes,
+            _ => &mut out.attributes,
+        };
+        table.set_description(name, description);
+    }
+    out
 }
 
 fn eval_attribute_randomize(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -4143,7 +4279,10 @@ fn build_defs() -> Vec<NodeDef> {
             kind: NodeKind::File,
             label: "File",
             category: Category::Generator,
-            params: vec![text("File", "")],
+            params: vec![
+                text("File", ""),
+                choice("Missing File", 0, &["Error", "Empty Geometry"]),
+            ],
             eval: eval_file,
         },
         NodeDef {
@@ -5028,6 +5167,98 @@ for point in geo.points():
                 choice("Iterate", 2, &FOREACH_MODES),
                 text("Group", ""),
                 boolean("Merge Results", true),
+                int("Iterations", 3, 1, 64),
+                int("Start", 0, 0, 64),
+                text("Piece Attribute", "piece"),
+            ],
+            eval: |_, _| Geometry::new(),
+        },
+        NodeDef {
+            kind: NodeKind::BlockBegin,
+            label: "Block Begin",
+            category: Category::Combiner,
+            params: vec![
+                choice("Type", 0, &BLOCK_TYPES),
+                choice("Iterate", 2, &BLOCK_ITERATE),
+                int("Iterations", 4, 1, 64),
+                int("Start", 0, 0, 64),
+                text("Group", ""),
+                text("Piece Attribute", "piece"),
+                text("Metadata", ""),
+                boolean("Enable", true),
+            ],
+            eval: |inputs, _| {
+                inputs
+                    .first()
+                    .copied()
+                    .flatten()
+                    .cloned()
+                    .unwrap_or_default()
+            },
+        },
+        NodeDef {
+            kind: NodeKind::BlockEnd,
+            label: "Block End",
+            category: Category::Combiner,
+            params: vec![choice("Gather", 0, &BLOCK_GATHER), text("Metadata", "")],
+            eval: |inputs, _| {
+                inputs
+                    .first()
+                    .copied()
+                    .flatten()
+                    .cloned()
+                    .unwrap_or_default()
+            },
+        },
+        NodeDef {
+            kind: NodeKind::TimeShift,
+            label: "Time Shift",
+            category: Category::Combiner,
+            params: vec![
+                choice("Mode", 0, &TIME_SHIFT_MODES),
+                float("Offset", -1.0, -1000.0, 1000.0),
+                float("Frame", 1.0, 0.0, 100000.0),
+                boolean("Clamp", false),
+                int("Start", 1, 1, 100000),
+                int("End", 240, 1, 100000),
+            ],
+            eval: |inputs, _| {
+                inputs
+                    .first()
+                    .copied()
+                    .flatten()
+                    .cloned()
+                    .unwrap_or_default()
+            },
+        },
+        NodeDef {
+            kind: NodeKind::Cache,
+            label: "Cache",
+            category: Category::Combiner,
+            params: vec![
+                choice("Storage", 0, &CACHE_STORAGE),
+                text("Directory", "stream_cache"),
+                choice("Mode", 0, &CACHE_MODES),
+                int("Retime", 0, -1000, 1000),
+                int("Frame", 0, 0, 100000),
+            ],
+            eval: |inputs, _| {
+                inputs
+                    .first()
+                    .copied()
+                    .flatten()
+                    .cloned()
+                    .unwrap_or_default()
+            },
+        },
+        NodeDef {
+            kind: NodeKind::Blend,
+            label: "Blend",
+            category: Category::Combiner,
+            params: vec![
+                float("Mix", 0.5, 0.0, 1.0),
+                text("Attribute", ""),
+                boolean("Blend Normals", true),
             ],
             eval: |_, _| Geometry::new(),
         },
@@ -5379,6 +5610,30 @@ for point in geo.points():
             eval: eval_merge,
         },
         NodeDef {
+            kind: NodeKind::ObjectMerge,
+            label: "Object Merge",
+            category: Category::Combiner,
+            params: vec![
+                text("Objects", ""),
+                boolean("Use Input", true),
+                choice("Transform", 0, &OBJECT_MERGE_TRANSFORM),
+                vector("Offset", Vec3::ZERO),
+            ],
+            eval: |inputs, p| {
+                let count = inputs.len();
+                let parts: Vec<&Geometry> = if p.bv(1) {
+                    (0..count).filter_map(|index| slot(inputs, index)).collect()
+                } else {
+                    Vec::new()
+                };
+                if parts.is_empty() {
+                    Geometry::new()
+                } else {
+                    Geometry::merged(&parts)
+                }
+            },
+        },
+        NodeDef {
             kind: NodeKind::CopyToPoints,
             label: "Copy to Points",
             category: Category::Combiner,
@@ -5400,7 +5655,12 @@ for point in geo.points():
             kind: NodeKind::Switch,
             label: "Switch",
             category: Category::Combiner,
-            params: vec![int("Inputs", 2, 1, 8), int("Index", 0, 0, 8)],
+            params: vec![
+                int("Inputs", 2, 1, 8),
+                int("Index", 0, 0, 8),
+                choice("Select By", 0, &["Index", "Expression"]),
+                text("Expression", "0"),
+            ],
             eval: eval_switch,
         },
         NodeDef {
@@ -5770,6 +6030,7 @@ for point in geo.points():
                 choice("Class", 0, &ATTRIBUTE_CLASSES),
                 text("Text / values", "1"),
                 text("Group", ""),
+                text("Description", ""),
             ],
             eval: eval_attribute_create,
         },
@@ -6130,7 +6391,9 @@ for point in geo.points():
             Modifier,
             vec![
                 text("Attribute", "height"),
-                choice("Mode", 0, &["Float to Vector", "Vector to Float"])
+                text("To", ""),
+                choice("To Type", 0, &ATTRIBUTE_TYPES),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
             ]
         ),
         extra_def!(
@@ -6191,9 +6454,10 @@ for point in geo.points():
             "Attribute Expression",
             Modifier,
             vec![
-                text("Attribute", "height"),
-                float("Gain", 1.0, -100.0, 100.0),
-                float("Bias", 0.0, -100.0, 100.0)
+                text("VEXpression", "@height = @height * 1.0 + 0.0;"),
+                choice("Class", 0, &["Point", "Primitive", "Vertex", "Detail"]),
+                text("Group", ""),
+                ramp_param("Ramp"),
             ]
         ),
         extra_def!(
@@ -6309,8 +6573,10 @@ for point in geo.points():
             Modifier,
             vec![
                 text("Group", "selected"),
-                text("Attribute", "height"),
-                float("Threshold", 0.5, -10_000.0, 10_000.0)
+                text("VEXpression", "@height > 0.5"),
+                choice("Class", 0, &GROUP_EXPRESSION_CLASSES),
+                boolean("Merge", false),
+                boolean("Invert", false),
             ]
         ),
         extra_def!(
@@ -6645,7 +6911,6 @@ for point in geo.points():
             eval: eval_uv_auto_seam,
         },
         extra_def!(CurveIntersect, "Curve Intersect", Modifier, Vec::new()),
-        extra_def!(ObjectMerge, "Object Merge", Combiner, Vec::new()),
         extra_def!(UnpackPoints, "Unpack Points", Modifier, Vec::new()),
         extra_def!(
             EdgeTransport,
@@ -7325,6 +7590,41 @@ pub fn params_ui_subset(
     frame: f32,
     keep: Option<&[usize]>,
 ) -> bool {
+    params_ui_inner(ui, kind, values, anim, frame, None, &[], keep, false)
+}
+
+/// Parameter editor with parameter expressions. A parameter that carries an
+/// expression shows the expression field in place of its ordinary control, so
+/// the field accepts expressions that re-evaluate on every cook. `spare` holds
+/// the node's spare channels, which expressions can read by name. With
+/// `keep` only those parameter indices are shown. Every row's label carries the
+/// searchable parameter help as a tooltip.
+#[allow(clippy::too_many_arguments)]
+pub fn params_ui_expr(
+    ui: &mut egui::Ui,
+    kind: NodeKind,
+    values: &mut Values,
+    anim: &mut Anim,
+    frame: f32,
+    expr: &mut Vec<(u32, String)>,
+    spare: &[(String, f32)],
+    keep: Option<&[usize]>,
+) -> bool {
+    params_ui_inner(ui, kind, values, anim, frame, Some(expr), spare, keep, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn params_ui_inner(
+    ui: &mut egui::Ui,
+    kind: NodeKind,
+    values: &mut Values,
+    anim: &mut Anim,
+    frame: f32,
+    mut expr: Option<&mut Vec<(u32, String)>>,
+    spare: &[(String, f32)],
+    keep: Option<&[usize]>,
+    show_help: bool,
+) -> bool {
     let def = def(kind);
     let mut changed = false;
     for (index, schema) in def.params.iter().enumerate() {
@@ -7337,11 +7637,61 @@ pub fn params_ui_subset(
         let base = anim::channel(index, 0);
         let mut value_changed = false;
         let mut anim_changed = false;
+        let help_text = if show_help {
+            crate::help::param_help(kind, index)
+        } else {
+            None
+        };
+
+        // A parameter with an expression edits that expression in place of its
+        // ordinary control: the field accepts the expression and the cook
+        // re-evaluates it on every frame.
+        if let Some(list) = expr.as_deref_mut()
+            && let Some(position) = list
+                .iter()
+                .position(|(channel, _)| *channel as usize == index)
+        {
+            let mut remove = false;
+            let mut dirty = false;
+            param_row(ui, schema.label, help_text.as_deref(), |ui| {
+                if ui
+                    .add(
+                        TextInput::new(&mut list[position].1)
+                            .hint("expression, e.g. sin($F * 0.1) * 2"),
+                    )
+                    .changed()
+                {
+                    dirty = true;
+                }
+                if ui
+                    .add(opencodepers_ui::Button::subtle("x"))
+                    .on_hover_text("Remove the expression and use the stored value again")
+                    .clicked()
+                {
+                    remove = true;
+                }
+            });
+            if let Err(error) = crate::expr::evaluate(&list[position].1, frame, spare) {
+                ui.label(
+                    egui::RichText::new(format!("{error} · the stored value is used"))
+                        .font(theme::micro())
+                        .color(theme::down()),
+                );
+            }
+            if remove {
+                list.remove(position);
+                dirty = true;
+            }
+            if dirty {
+                changed = true;
+            }
+            continue;
+        }
 
         // The Python SOP script uses the same wrapped editor as a VEX snippet.
         if kind == NodeKind::PythonSop && index == 0 {
             if let Value::Text(value) = &mut values.0[index] {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     ui::code_editor(ui, value, 6, "Python").changed()
                 });
             }
@@ -7361,7 +7711,7 @@ pub fn params_ui_subset(
         // error lines of the CHOP and COP VEX nodes.
         if matches!(kind, NodeKind::Cvex | NodeKind::CvexFur) && index == 0 {
             if let Value::Text(value) = &mut values.0[index] {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     ui::code_editor(ui, value, 4, "VEXpression").changed()
                 });
                 let (status, color) = match crate::cvex::last_error() {
@@ -7383,7 +7733,7 @@ pub fn params_ui_subset(
         if matches!(kind, NodeKind::Light | NodeKind::ObjLight) && index == 0 {
             let options = schema.options;
             let selected = values.ev(0).min(options.len().saturating_sub(1));
-            value_changed = param_row(ui, schema.label, |ui| {
+            value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                 let mut chosen = selected;
                 let width = (ui.available_width() - 6.0).clamp(80.0, 150.0);
                 if ui::select(
@@ -7426,7 +7776,7 @@ pub fn params_ui_subset(
                 };
             if index == vex_index || index == shadow_vex_index {
                 if let Value::Text(value) = &mut values.0[index] {
-                    value_changed = param_row(ui, schema.label, |ui| {
+                    value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                         let rows = if index == vex_index { 5 } else { 3 };
                         ui::code_editor(ui, value, rows, "VEXpression").changed()
                     });
@@ -7465,7 +7815,7 @@ pub fn params_ui_subset(
             && (index == crate::shader::P_VEXPRESSION || index == crate::shader::P_DISPLACEMENT)
         {
             if let Value::Text(value) = &mut values.0[index] {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     let rows = if index == crate::shader::P_VEXPRESSION {
                         5
                     } else {
@@ -7502,7 +7852,7 @@ pub fn params_ui_subset(
                     .get(&base)
                     .and_then(|curve| curve.value(frame))
                     .unwrap_or(*value);
-                let (edited, keyed) = param_row(ui, schema.label, |ui| {
+                let (edited, keyed) = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     let lo = f64::from(schema.min);
                     let hi = f64::from(schema.max);
                     let step = ((hi - lo) / 100.0).clamp(0.001, 1.0);
@@ -7535,7 +7885,7 @@ pub fn params_ui_subset(
                     .and_then(|curve| curve.value(frame))
                     .map(|value| value.round() as i32)
                     .unwrap_or(*value);
-                let (edited, keyed) = param_row(ui, schema.label, |ui| {
+                let (edited, keyed) = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     let mut shown64 = f64::from(shown);
                     let lo = f64::from(schema.min);
                     let hi = f64::from(schema.max);
@@ -7561,12 +7911,12 @@ pub fn params_ui_subset(
                 anim_changed |= keyed;
             }
             Value::Bool(value) => {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     ui.add(Toggle::new(value).label("")).changed()
                 });
             }
             Value::Enum(value) => {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     let options = schema.options;
                     if options.is_empty() {
                         return false;
@@ -7582,14 +7932,13 @@ pub fn params_ui_subset(
                 });
             }
             Value::Color(value) => {
-                value_changed = param_row(ui, schema.label, |ui| {
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
                     color_editor(ui, &format!("node-colour-{index}"), value)
                 });
             }
             Value::Text(value) => {
-                value_changed = param_row(ui, schema.label, |ui| {
-                    ui.add(TextInput::new(value).hint(crate::import::FORMAT_HINT))
-                        .changed()
+                value_changed = param_row(ui, schema.label, help_text.as_deref(), |ui| {
+                    ui.add(TextInput::new(value).hint("Text")).changed()
                 });
                 // Visible failure for the file asset: missing, unreadable and
                 // malformed files all render empty, so say which one happened.
@@ -7694,7 +8043,7 @@ pub fn params_ui_subset(
                         }
                     });
                 } else {
-                    param_row(ui, schema.label, |ui| {
+                    param_row(ui, schema.label, help_text.as_deref(), |ui| {
                         ui.horizontal(|ui| {
                             for component in 0..components {
                                 edits[component] =
@@ -7739,6 +8088,9 @@ pub fn params_ui_subset(
                 }
                 anim_changed |= keyed;
             }
+            Value::Ramp(stops) => {
+                value_changed = ramp_editor(ui, schema.label, help_text.as_deref(), stops);
+            }
         }
 
         changed |= value_changed || anim_changed;
@@ -7747,7 +8099,13 @@ pub fn params_ui_subset(
 }
 
 /// A settings row: quiet label on the left, control filling the rest.
-fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn param_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    help: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let tooltip = help.unwrap_or(label);
     // Narrow inspector: stack the caption above full-width controls so vectors
     // and key diamonds never overflow the pane.
     if ui.available_width() < theme::COMPACT_INSPECTOR_WIDTH {
@@ -7758,7 +8116,8 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
                     .font(theme::label_small())
                     .extra_letter_spacing(0.5)
                     .color(theme::text_muted()),
-            );
+            )
+            .on_hover_text(tooltip);
             ui.horizontal(|ui| add(ui)).inner
         })
         .inner
@@ -7774,11 +8133,166 @@ fn param_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) 
                 )
                 .truncate(),
             )
-            .on_hover_text(label);
+            .on_hover_text(tooltip);
             add(ui)
         })
         .inner
     }
+}
+
+/// Index of the ramp stop nearest to `pos` within the handle radius.
+fn nearest_ramp_stop(stops: &[(f32, f32)], plot: egui::Rect, pos: egui::Pos2) -> Option<usize> {
+    stops
+        .iter()
+        .enumerate()
+        .map(|(index, (t, value))| {
+            let center = egui::pos2(
+                plot.left() + plot.width() * t.clamp(0.0, 1.0),
+                plot.bottom() - plot.height() * value.clamp(0.0, 1.0),
+            );
+            (index, center.distance(pos))
+        })
+        .filter(|(_, distance)| *distance <= 12.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+/// Editable ramp curve. Drag a stop to move it, double-click the graph to add
+/// a stop at that point, and use the fields or the x buttons to set or remove
+/// stops. The curve uses Full Spectrum tokens so it reads in light and dark.
+fn ramp_editor(
+    ui: &mut egui::Ui,
+    label: &str,
+    help: Option<&str>,
+    stops: &mut Vec<(f32, f32)>,
+) -> bool {
+    let mut changed = false;
+    if stops.len() < 2 {
+        *stops = vec![(0.0, 0.0), (1.0, 1.0)];
+        changed = true;
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    param_row(ui, label, help, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let width = (ui.available_width() - 8.0).clamp(120.0, 280.0);
+            let height = 62.0;
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, egui::CornerRadius::same(3), theme::bg_canvas());
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(3),
+                egui::Stroke::new(1.0, theme::border_subtle()),
+                egui::StrokeKind::Inside,
+            );
+            let pad = 7.0_f32;
+            let plot = egui::Rect::from_min_max(
+                rect.min + egui::vec2(pad, pad),
+                rect.max - egui::vec2(pad, pad),
+            );
+            for step in 1..4 {
+                let x = plot.left() + plot.width() * step as f32 / 4.0;
+                painter.line_segment(
+                    [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+                    egui::Stroke::new(1.0, theme::border_subtle().gamma_multiply(0.6)),
+                );
+            }
+            let point = |t: f32, value: f32| {
+                egui::pos2(
+                    plot.left() + plot.width() * t.clamp(0.0, 1.0),
+                    plot.bottom() - plot.height() * value.clamp(0.0, 1.0),
+                )
+            };
+            let mut line: Vec<egui::Pos2> = Vec::with_capacity(41);
+            for step in 0..=40 {
+                let t = step as f32 / 40.0;
+                line.push(point(t, crate::vex::sample_ramp(stops, t)));
+            }
+            painter.add(egui::Shape::line(
+                line,
+                egui::Stroke::new(1.5, theme::accent()),
+            ));
+            let mut drag_stop = if response.dragged() || response.clicked() {
+                response
+                    .interact_pointer_pos()
+                    .and_then(|pos| nearest_ramp_stop(stops, plot, pos))
+            } else {
+                None
+            };
+            if response.dragged()
+                && let Some(index) = drag_stop
+                && let Some(pos) = response.interact_pointer_pos()
+                && index < stops.len()
+            {
+                let t = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+                let value = ((plot.bottom() - pos.y) / plot.height().max(1.0)).clamp(0.0, 1.0);
+                stops[index] = (t, value);
+                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                drag_stop = stops.iter().position(|(s, _)| (*s - t).abs() < 1e-6);
+                changed = true;
+            }
+            if response.double_clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+                && nearest_ramp_stop(stops, plot, pos).is_none()
+                && stops.len() < 16
+            {
+                let t = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+                stops.push((t, crate::vex::sample_ramp(stops, t).clamp(0.0, 1.0)));
+                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                changed = true;
+            }
+            for (index, (t, value)) in stops.iter().enumerate() {
+                let center = point(*t, *value);
+                let radius = if drag_stop == Some(index) { 5.0 } else { 4.0 };
+                painter.circle_filled(center, radius, theme::accent());
+                painter.circle_stroke(center, 5.5, egui::Stroke::new(1.0, theme::bg_canvas()));
+            }
+            let _ = response.on_hover_text(
+                "Drag a stop to shape the ramp. Double-click the graph to add a stop.",
+            );
+            let count = stops.len();
+            let mut remove: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (index, (t, value)) in stops.iter_mut().enumerate() {
+                    let mut position = *t;
+                    let mut amount = *value;
+                    if theme::number_field_sized(ui, &mut position, 0.05, 44.0) {
+                        *t = position.clamp(0.0, 1.0);
+                        changed = true;
+                    }
+                    if theme::number_field_sized(ui, &mut amount, 0.05, 44.0) {
+                        *value = amount.clamp(0.0, 1.0);
+                        changed = true;
+                    }
+                    if count > 2
+                        && ui
+                            .add(opencodepers_ui::Button::subtle("x"))
+                            .on_hover_text("Remove this stop")
+                            .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                }
+            });
+            if let Some(index) = remove {
+                stops.remove(index);
+                changed = true;
+            }
+            if stops.len() < 16 && ui.add(opencodepers_ui::Button::subtle("+ Stop")).clicked() {
+                let last = stops.last().copied().unwrap_or((0.0, 0.0));
+                let t = (last.0 + 0.25).min(1.0);
+                stops.push((t, crate::vex::sample_ramp(stops, t)));
+                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                changed = true;
+            }
+        });
+    });
+    if changed {
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    changed
 }
 
 /// A small diamond that sets a key at `frame` (Alt-click removes it).
@@ -8472,7 +8986,8 @@ mod tests {
             Value::Vec3(Vec3::X),
         ]);
         let padded = sanitize(NodeKind::AttributeCreate, old);
-        assert_eq!(padded.len(), 7);
+        // Attribute Create gained a Description (metadata) parameter.
+        assert_eq!(padded.len(), 8);
         assert_eq!(padded.string(0), "keep");
         assert!((padded.f(2) - 2.5).abs() < 1e-6);
 
@@ -8558,17 +9073,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_578_kinds_and_574_geometry_sops() {
+    fn the_library_has_583_kinds_and_579_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 578);
-        assert_eq!(NodeKind::PRIMARY.len(), 278);
+        assert_eq!(all.len(), 583);
+        assert_eq!(NodeKind::PRIMARY.len(), 283);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            574
+            579
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 578, "node labels must be unique");
+        assert_eq!(labels.len(), 583, "node labels must be unique");
     }
 
     #[test]

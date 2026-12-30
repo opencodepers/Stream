@@ -1435,6 +1435,13 @@ pub fn material_key(values: &Values) -> u64 {
                 5u8.hash(&mut hasher);
                 value.hash(&mut hasher);
             }
+            crate::nodes::Value::Ramp(stops) => {
+                6u8.hash(&mut hasher);
+                for (position, value) in stops {
+                    position.to_bits().hash(&mut hasher);
+                    value.to_bits().hash(&mut hasher);
+                }
+            }
         }
     }
     hasher.finish()

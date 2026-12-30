@@ -1,0 +1,3239 @@
+//! Operator and parameter documentation for every node kind.
+//!
+//! The text is the single source for the Parameters pane help card, the
+//! hover help on parameter rows and the searchable help browser. Tests guard
+//! that every kind in `NodeKind::all()` has operator help and help for each of
+//! its parameters, so a new node cannot ship without documentation.
+
+use crate::nodes::{self, NodeKind, Value};
+use crate::sop_presets::{EXTRA, Family};
+
+/// One searchable help entry: an operator summary or one parameter's help.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HelpHit {
+    pub kind: NodeKind,
+    pub operator: String,
+    pub param: Option<String>,
+    pub text: String,
+}
+
+/// Operator summary help. Returns `None` only when a kind has no help.
+pub fn operator_help(kind: NodeKind) -> Option<String> {
+    if let NodeKind::Extra(id) = kind {
+        let spec = EXTRA.get(id as usize)?;
+        return Some(format!(
+            "{} is a breadth {} operator: it {}.",
+            spec.label,
+            family_name(spec.family),
+            extra_mode_help(spec.family, spec.mode)
+        ));
+    }
+    let label = nodes::def(kind).label;
+    OP_HELP
+        .iter()
+        .find(|(name, _)| *name == label)
+        .map(|(_, text)| (*text).to_string())
+}
+
+/// Help for parameter `index` of `kind`. Returns `None` when the index is out
+/// of range.
+pub fn param_help(kind: NodeKind, index: usize) -> Option<String> {
+    let def = nodes::def(kind);
+    let param = def.params.get(index)?;
+    let operator = def.label;
+    let label = param.label;
+    if let Some((_, _, text)) = PARAM_OVERRIDES
+        .iter()
+        .find(|(op, name, _)| *op == operator && *name == label)
+    {
+        return Some((*text).to_string());
+    }
+    let base = PARAM_HELP
+        .iter()
+        .find(|(name, _)| *name == label)
+        .map(|(_, text)| *text)
+        .unwrap_or("This parameter controls a setting of the operator.");
+    let mut detail = match &param.default {
+        Value::Enum(_) if !param.options.is_empty() => {
+            let selected = match &param.default {
+                Value::Enum(value) => param.options.get(*value).copied().unwrap_or(""),
+                _ => "",
+            };
+            format!("Options: {}; default {selected}.", param.options.join(", "))
+        }
+        Value::Float(_) => format!(
+            "Range {} to {}; default {}.",
+            number(param.min),
+            number(param.max),
+            default_text(&param.default)
+        ),
+        Value::Int(_) => format!(
+            "Range {} to {}; default {}.",
+            number(param.min),
+            number(param.max),
+            default_text(&param.default)
+        ),
+        Value::Bool(_) => format!("Default {}.", default_text(&param.default)),
+        Value::Text(_) => format!("Default {}.", default_text(&param.default)),
+        _ => format!("Default {}.", default_text(&param.default)),
+    };
+    if base.ends_with('.') {
+        detail = format!(" {detail}");
+    } else {
+        detail = format!(". {detail}");
+    }
+    Some(format!("{base}{detail}"))
+}
+
+/// Version of the node type. Most nodes are version 1. A node whose
+/// parameters changed meaning gets a higher version so old scenes can be
+/// migrated when they load.
+pub fn operator_version(kind: NodeKind) -> u32 {
+    match nodes::def(kind).label {
+        "Attribute Cast"
+        | "Group Expression"
+        | "Attribute Expression"
+        | "For-Each"
+        | "For Each"
+        | "Object Merge"
+        | "Switch"
+        | "Time Shift"
+        | "Blend"
+        | "Cache" => 2,
+        _ => 1,
+    }
+}
+
+/// Case-insensitive search over operator help and every parameter's help.
+/// Matches operator label, parameter label or help text. An empty query
+/// returns one hit per operator. Deterministic order: `NodeKind::all()` order,
+/// then parameters in index order.
+pub fn search(query: &str, limit: usize) -> Vec<HelpHit> {
+    let needle = query.trim().to_lowercase();
+    let mut hits = Vec::new();
+    for &kind in NodeKind::all() {
+        if hits.len() >= limit {
+            break;
+        }
+        let label = nodes::def(kind).label.to_string();
+        let help = operator_help(kind);
+        let op_text = help.clone().unwrap_or_default();
+        if needle.is_empty() {
+            if let Some(text) = help {
+                hits.push(HelpHit {
+                    kind,
+                    operator: label,
+                    param: None,
+                    text,
+                });
+            }
+            continue;
+        }
+        let op_matches =
+            label.to_lowercase().contains(&needle) || op_text.to_lowercase().contains(&needle);
+        if op_matches {
+            hits.push(HelpHit {
+                kind,
+                operator: label.clone(),
+                param: None,
+                text: op_text,
+            });
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        for index in 0..nodes::def(kind).params.len() {
+            if hits.len() >= limit {
+                break;
+            }
+            let Some(text) = param_help(kind, index) else {
+                continue;
+            };
+            let pname = nodes::def(kind).params[index].label.to_string();
+            if pname.to_lowercase().contains(&needle) || text.to_lowercase().contains(&needle) {
+                hits.push(HelpHit {
+                    kind,
+                    operator: label.clone(),
+                    param: Some(pname),
+                    text,
+                });
+            }
+        }
+    }
+    hits.truncate(limit);
+    hits
+}
+
+/// Lists every kind in `NodeKind::all()` that lacks operator help or help for
+/// one of its parameters. Empty when every node is documented.
+pub fn missing_help() -> Vec<String> {
+    missing_for(NodeKind::all())
+}
+
+/// The guard behind `missing_help`, split out so a test can feed a single
+/// kind or a short list without iterating every node.
+fn missing_for(kinds: &[NodeKind]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for &kind in kinds {
+        let label = nodes::def(kind).label;
+        match operator_help(kind) {
+            Some(text) if useful(&label, &text) => {}
+            Some(text) => missing.push(format!("{label}: operator help is too short: {text:?}")),
+            None => missing.push(format!("{label}: missing operator help")),
+        }
+        for (index, param) in nodes::def(kind).params.iter().enumerate() {
+            match param_help(kind, index) {
+                Some(text) if useful(param.label, &text) => {}
+                Some(text) => missing.push(format!(
+                    "{label}: help for parameter {index} ({}) is too short: {text:?}",
+                    param.label
+                )),
+                None => missing.push(format!(
+                    "{label}: missing help for parameter {index} ({})",
+                    param.label
+                )),
+            }
+        }
+    }
+    missing
+}
+
+/// True when help text says more than repeating its own label.
+fn useful(label: &str, text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.len() >= 12 && trimmed != label.trim()
+}
+
+fn number(value: f32) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() || text == "-" {
+        "0".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn default_text(value: &Value) -> String {
+    match value {
+        Value::Float(v) => number(*v),
+        Value::Int(v) => v.to_string(),
+        Value::Bool(v) => if *v { "on" } else { "off" }.to_string(),
+        Value::Vec3(v) | Value::Color(v) => {
+            format!("{}, {}, {}", number(v.x), number(v.y), number(v.z))
+        }
+        Value::Enum(v) => v.to_string(),
+        Value::Text(v) => {
+            if v.is_empty() {
+                "empty".to_string()
+            } else {
+                format!("'{v}'")
+            }
+        }
+        _ => "the operator default".to_string(),
+    }
+}
+
+fn family_name(family: Family) -> &'static str {
+    match family {
+        Family::Gen => "geometry generator",
+        Family::Deform => "deformer",
+        Family::Poly => "polygon",
+        Family::Attr => "attribute",
+        Family::Group => "group",
+        Family::Uv => "UV",
+        Family::Util => "utility",
+        Family::Curve => "curve",
+    }
+}
+
+fn extra_mode_help(family: Family, mode: u8) -> &'static str {
+    match (family, mode) {
+        (Family::Gen, 0) => "generates primitive geometry from radius, divisions and height",
+        (Family::Gen, 1) => "generates a grid or field of points",
+        (Family::Gen, 2) => "generates line or curve geometry",
+        (Family::Gen, 3) => "generates tube or capsule geometry",
+        (Family::Gen, 4) => "generates box or solid shape geometry",
+        (Family::Gen, 7) => "generates disc or circle geometry",
+        (Family::Gen, 8) => "samples points from an input or point cloud",
+        (Family::Gen, 9) => "generates a noise-displaced grid",
+        (Family::Gen, _) => "generates procedural geometry",
+        (Family::Deform, 0) => "translates points with a radius falloff",
+        (Family::Deform, 1) => "rotates or transforms the input around an axis",
+        (Family::Deform, 2) => "scales the input geometry",
+        (Family::Deform, 3) => "displaces points along their normals",
+        (Family::Deform, 4) => "relaxes or smooths points over neighbour rings",
+        (Family::Deform, 5) => "twists the input around an axis",
+        (Family::Deform, 6) => "tapers the input along an axis",
+        (Family::Deform, 7) => "adds wave displacement to points",
+        (Family::Deform, 8) => "jitters points deterministically",
+        (Family::Deform, 9) => "recomputes normals",
+        (Family::Deform, _) => "deforms the input geometry",
+        (Family::Poly, 0) => "cleans, welds or merges the input topology",
+        (Family::Poly, 1) => "refines or subdivides the mesh",
+        (Family::Poly, 2) => "extrudes, splits or duplicates faces",
+        (Family::Poly, 3) => "splits or cuts the mesh",
+        (Family::Poly, 4) => "measures or sections the mesh",
+        (Family::Poly, 6) => "prunes or dissolves polygons",
+        (Family::Poly, 7) => "turns edges into wireframe geometry",
+        (Family::Poly, 8) => "analyses intersections",
+        (Family::Poly, 9) => "clips the mesh with a box",
+        (Family::Poly, 10) => "displaces points along normals",
+        (Family::Poly, 12) => "flips triangle edges",
+        (Family::Poly, _) => "edits polygon topology",
+        (Family::Attr, 0) => "writes a named numeric attribute on a class",
+        (Family::Attr, 1) => "writes a vector attribute",
+        (Family::Attr, 2) => "removes an attribute",
+        (Family::Attr, 3) => "renames or copies an attribute",
+        (Family::Attr, 4) => "clamps a float attribute to 0..1",
+        (Family::Attr, 5) => "blurs a float attribute over neighbours",
+        (Family::Attr, 6) => "measures area, perimeter and totals",
+        (Family::Attr, 7) => "writes a detail attribute",
+        (Family::Attr, 8) => "offsets the point colour",
+        (Family::Attr, 9) => "reports the attribute average",
+        (Family::Attr, 10) => "writes running element numbers",
+        (Family::Attr, 11) => "writes values along a gradient",
+        (Family::Attr, 13) => "swizzles vector components",
+        (Family::Attr, 14) => "sorts elements radially",
+        (Family::Attr, 15) => "normalises a vector attribute",
+        (Family::Attr, 16) => "paints an attribute from a map",
+        (Family::Attr, 17) => "paints attribute values",
+        (Family::Attr, _) => "edits attributes",
+        (Family::Group, 0) => "writes a group from attribute values or classes",
+        (Family::Group, 1) => "inverts an existing group",
+        (Family::Group, 2) => "creates a group from an index range",
+        (Family::Group, 3) => "creates a group containing every element",
+        (Family::Group, _) => "edits groups",
+        (Family::Uv, 0) => "projects UV coordinates",
+        (Family::Uv, 1) => "offsets or scales UV coordinates",
+        (Family::Uv, 2) => "smooths UV coordinates",
+        (Family::Uv, 3) => "writes UVs into point colour",
+        (Family::Uv, 4) => "wraps UV coordinates into 0..1",
+        (Family::Uv, 5) => "transfers UVs from a second input",
+        (Family::Uv, _) => "edits UV coordinates",
+        (Family::Util, 0) => "joins the inputs into one stream",
+        (Family::Util, 1) => "selects one input by index",
+        (Family::Util, 2) => "wraps the input in a bounding box",
+        (Family::Util, 3) => "collapses the input to its centre point",
+        (Family::Util, 4) => "packs or copies the input onto points",
+        (Family::Util, 5) => "scatters points on the input",
+        (Family::Util, 6) => "recentres the input on the origin",
+        (Family::Util, 7) => "offsets primitives along Z",
+        (Family::Util, _) => "runs a utility operation on the input",
+        (Family::Curve, 0) => "builds or resamples a curve through the points",
+        (Family::Curve, 1) => "adds midpoints to smooth the curve",
+        (Family::Curve, 2) => "trims the curve to a fraction of its length",
+        (Family::Curve, 3) => "extends the curve with a new branch point",
+        (Family::Curve, 4) => "recentres the curve",
+        (Family::Curve, 5) => "flattens the curve to the XZ plane",
+        (Family::Curve, _) => "edits curves",
+    }
+}
+
+const OP_HELP: &[(&str, &str)] = &[
+    (
+        "File",
+        "Loads geometry from a file path on disk, or returns an empty stream when no path is set. OBJ, STL, GLB, glTF, FBX, .bgeo and .bgeo.sc inputs are read through the shared importer.",
+    ),
+    (
+        "Box",
+        "Creates a box mesh centred on the origin with the given size and per-axis divisions.",
+    ),
+    (
+        "Sphere",
+        "Creates a UV sphere with the given radius and latitude and longitude subdivisions.",
+    ),
+    (
+        "Grid",
+        "Creates a flat quad grid in the XZ plane with the given width, depth and row count.",
+    ),
+    (
+        "Torus",
+        "Creates a torus with the given ring radius, tube radius, ring segments and side count.",
+    ),
+    (
+        "Tube",
+        "Creates an open or capped tube along the Y axis from radius, height and radial segments.",
+    ),
+    (
+        "Cone",
+        "Creates a cone along the Y axis with the given base radius, height, segments and optional cap.",
+    ),
+    (
+        "Circle",
+        "Creates a flat circle outline in the XZ plane from radius and segment count.",
+    ),
+    (
+        "Line",
+        "Creates a straight row of equally spaced points along the X axis.",
+    ),
+    (
+        "Path",
+        "Builds a polyline or smoothed curve through the semicolon-separated control points you type.",
+    ),
+    (
+        "Font",
+        "Converts a text string into extruded letter geometry using the built-in vector font.",
+    ),
+    (
+        "Platonic Solid",
+        "Creates one of the five regular polyhedra: tetrahedron, cube, octahedron, dodecahedron or icosahedron.",
+    ),
+    (
+        "Camera",
+        "Places a scene camera with lens, sensor and focus settings for the viewport and renderer.",
+    ),
+    (
+        "Light",
+        "Places a scene light (point, spot, distant, area, ambient or environment) with colour, intensity, shadows and optional VEX or environment map.",
+    ),
+    (
+        "Transform",
+        "Moves, rotates and scales the input geometry around a pivot.",
+    ),
+    (
+        "Mountain",
+        "Displaces points along their normals with layered fractal noise to make terrain.",
+    ),
+    (
+        "Noise",
+        "Offsets points with animated vector noise for wobble and roughening.",
+    ),
+    (
+        "Twist",
+        "Twists the input around an axis by an angle that grows along the axis.",
+    ),
+    (
+        "Bend",
+        "Bends geometry around an axis by a total angle with an adjustable radius and origin.",
+    ),
+    (
+        "Taper",
+        "Scales two axes linearly along a third axis to taper or flare the shape.",
+    ),
+    (
+        "Color",
+        "Writes the point colour Cd from a constant colour or a two-colour gradient along an axis.",
+    ),
+    (
+        "Normal",
+        "Recalculates vertex normals from the faces, or reverses their direction.",
+    ),
+    (
+        "Subdivide",
+        "Subdivides every triangle into smaller triangles at the given iteration count.",
+    ),
+    (
+        "Triangulate",
+        "Turns each logical polygon into independent triangle primitives.",
+    ),
+    (
+        "Smooth",
+        "Laplacian-smooths point positions over neighbour rings to relax the surface.",
+    ),
+    (
+        "Mirror",
+        "Reflects the input across a plane on the chosen axis and optionally merges it with the original.",
+    ),
+    (
+        "Attribute",
+        "Writes a constant or seeded random pscale and simple per-point values on the input.",
+    ),
+    (
+        "Attribute Adjust",
+        "Sets, adds to, subtracts from or multiplies an attribute on a group, with separate float and vector operands.",
+    ),
+    (
+        "Group Create",
+        "Creates a point, primitive, vertex or edge group from group-name references, wildcards, index ranges or an explicit member list.",
+    ),
+    (
+        "Resample",
+        "Resamples curves and polylines to an even point count or spacing while keeping the shape.",
+    ),
+    (
+        "Carve",
+        "Trims a curve or polyline to the first-to-last fraction of its length.",
+    ),
+    (
+        "Reverse",
+        "Reverses the point order and winding of the input geometry.",
+    ),
+    (
+        "Delete",
+        "Removes the points, primitives or edges selected by a group pattern.",
+    ),
+    (
+        "Fuse",
+        "Welds points that lie within the given distance into one point.",
+    ),
+    (
+        "Peak",
+        "Moves points outward along their normals by a distance to inflate the surface.",
+    ),
+    (
+        "Copy and Transform",
+        "Makes repeated copies of the input, each offset by translation, rotation and scale steps.",
+    ),
+    (
+        "UV Project",
+        "Writes a planar, cylindrical, spherical, camera or box UV projection into the uv attribute.",
+    ),
+    (
+        "Attribute Delete",
+        "Deletes attributes selected by point, vertex, primitive and detail pattern fields, with an optional second input as a reference.",
+    ),
+    (
+        "Attribute Rename",
+        "Renames attributes using exact names or wildcards, with class filters and optional overwrite.",
+    ),
+    (
+        "Attribute Noise",
+        "Adds seeded noise to a float attribute to vary it across the geometry.",
+    ),
+    (
+        "Attribute Wrangle",
+        "Runs a VEX snippet over points, vertices, primitives or detail and writes attribute and position edits back.",
+    ),
+    (
+        "CVEX",
+        "Compiles one VEX snippet once and runs it over input points, or a second surface input, with @P, @N, @Cd, @A, @v and @up.",
+    ),
+    (
+        "Fur CVEX",
+        "Runs one VEX snippet over hair or curve ribbons per point or per curve with curve attributes, furscale and length preservation.",
+    ),
+    (
+        "Python",
+        "Runs a Python script over the input geometry once, per point, per primitive or per detail.",
+    ),
+    (
+        "Attribute Copy",
+        "Copies attributes from a second input geometry onto the first by nearest point, distance or point index.",
+    ),
+    (
+        "Measure",
+        "Measures the input mesh and writes area, perimeter and bounds attributes.",
+    ),
+    (
+        "Sort",
+        "Reorders points, vertices or primitives by an attribute value, optionally descending.",
+    ),
+    (
+        "Group Combine",
+        "Combines two group names with union, intersection or subtraction and writes the result to a new group.",
+    ),
+    (
+        "Attribute Transfer",
+        "Transfers attributes from an unconnected second input to the first by nearest point, nearest surface or distance falloff.",
+    ),
+    (
+        "Clip",
+        "Cuts the geometry with a plane on an axis and keeps either side.",
+    ),
+    (
+        "Group Expand",
+        "Grows a group by a number of neighbour rings, optionally by flood-fill connectivity.",
+    ),
+    (
+        "Group Shrink",
+        "Shrinks a group by removing border elements for a number of steps.",
+    ),
+    (
+        "Divide",
+        "Splits every triangle into a regular grid of smaller quads or triangles.",
+    ),
+    (
+        "PolyReduce",
+        "Reduces the triangle count by collapsing edges down to a target percentage.",
+    ),
+    (
+        "PolyCap",
+        "Closes open polygon boundaries with a single n-gon or a fan of triangles.",
+    ),
+    (
+        "PolyExtrude",
+        "Extrudes selected faces with inset, divisions, twist, front translate, rotate and scale, preserving logical polygons.",
+    ),
+    (
+        "Capsule",
+        "Creates a capsule with the given radius and height.",
+    ),
+    (
+        "Add",
+        "Adds points at the typed positions and connects them as a polyline.",
+    ),
+    (
+        "Particle Sim",
+        "Runs a time-driven particle simulation with emitter, forces and lifetime; it follows the timeline by default.",
+    ),
+    (
+        "Vellum",
+        "Solves a position-based cloth or soft-body verlet simulation over the input mesh.",
+    ),
+    (
+        "RBD",
+        "Solves a rigid-body simulation with gravity, floor collisions and body-to-body contacts.",
+    ),
+    (
+        "FLIP",
+        "Runs a particle fluid with density relaxation and grid pressure projection.",
+    ),
+    ("Pyro", "Runs an Eulerian grid smoke and fire solver."),
+    (
+        "Clean",
+        "Removes degenerate and duplicate primitives to the given tolerance.",
+    ),
+    (
+        "Attribute Blur",
+        "Smooths a point attribute by averaging over topological neighbours for several iterations.",
+    ),
+    (
+        "Group Rename",
+        "Renames a group on all classes, optionally keeping the original.",
+    ),
+    ("Group Delete", "Deletes a named group from every class."),
+    (
+        "Group Copy",
+        "Copies an existing group to a new name on every class.",
+    ),
+    (
+        "Enumerate",
+        "Writes a running point or primitive number into an attribute.",
+    ),
+    (
+        "Boolean",
+        "Combines two closed meshes with union, subtraction or intersection.",
+    ),
+    (
+        "Merge",
+        "Merges several input geometry streams into one, combining points, primitives, attributes and groups.",
+    ),
+    (
+        "Copy to Points",
+        "Copies the first input onto every point of the second input, aligning to normals and scaling by pscale.",
+    ),
+    (
+        "Scatter",
+        "Scatters a count of random points over the input surface with a seed.",
+    ),
+    (
+        "Switch",
+        "Passes through the input selected by the Inputs count and Index parameters, and reports an error when that input is not connected.",
+    ),
+    (
+        "Null",
+        "A named pass-through node that keeps the geometry stream readable in the network.",
+    ),
+    (
+        "Render ROP",
+        "Holds render settings (output, frame range, format, AOVs, camera effects) and passes geometry through for the render queue.",
+    ),
+    (
+        "Blast",
+        "Deletes everything inside a box volume, or everything outside it when Invert is on.",
+    ),
+    (
+        "Sweep",
+        "Sweeps a round tube along a curve or polyline with the given radius and sides.",
+    ),
+    (
+        "Extrude",
+        "Extrudes faces along their normals by a straight distance.",
+    ),
+    (
+        "Remesh",
+        "Rebuilds the surface from an occupancy grid at a voxel size to make even topology.",
+    ),
+    (
+        "PolyBevel",
+        "Chamfers selected polygon edges with a width, segments, profile and angle limit.",
+    ),
+    (
+        "Dissolve",
+        "Collapses short selected edges to simplify the mesh.",
+    ),
+    (
+        "UV Unwrap",
+        "Computes UV coordinates with LSCM, angle-based or geodesic sphere unwrap and packs the islands.",
+    ),
+    (
+        "For-Each",
+        "Runs its child network once per point, primitive, connected piece, iteration or feedback step, and merges or collects the results.",
+    ),
+    (
+        "Subnet",
+        "A container node that owns a child SOP network and passes its input in and its displayed result out.",
+    ),
+    (
+        "Curve",
+        "Builds a NURBS or Bezier curve from control points with order, closed state and divisions.",
+    ),
+    (
+        "Revolve",
+        "Revolves a curve or profile around an axis to build a surface of revolution.",
+    ),
+    ("Loft", "Lofts a surface through several input curves."),
+    ("Skin", "Skins a surface across a set of input curves."),
+    (
+        "Join",
+        "Joins curves or polylines into longer connected curves.",
+    ),
+    (
+        "Ends",
+        "Extracts the end points or open boundaries of curves and polylines.",
+    ),
+    (
+        "Bbox",
+        "Wraps the input in a bounding box of the given padding.",
+    ),
+    (
+        "Bound",
+        "Computes the bounding box as a new mesh or attribute report.",
+    ),
+    (
+        "Align",
+        "Aligns or moves the input geometry against a target bounding box.",
+    ),
+    (
+        "Facet",
+        "Flattens facet shading by splitting vertices, or merges them for smooth shading.",
+    ),
+    (
+        "Edge Cusp",
+        "Cusps edges selected by a group or angle limit so normals split there.",
+    ),
+    (
+        "Refine",
+        "Inserts midpoints on edges to refine the topology.",
+    ),
+    (
+        "Debride",
+        "Removes tiny disconnected pieces below an edge length threshold.",
+    ),
+    (
+        "PolyFill",
+        "Fills the interior of a closed boundary with a logical n-gon or a triangle fan.",
+    ),
+    (
+        "PolyDraw",
+        "Draws polygon outlines on the construction plane, interactively or from typed points.",
+    ),
+    (
+        "PolyWire",
+        "Turns every edge into a tube of the given radius.",
+    ),
+    (
+        "Hole",
+        "Cuts holes in faces selected by a group and a centre and radius.",
+    ),
+    (
+        "Wave",
+        "Applies a travelling sine wave deformation to points.",
+    ),
+    (
+        "Magnet",
+        "Pulls points toward a magnet sphere with a falloff radius.",
+    ),
+    (
+        "Edge Collapse",
+        "Collapses selected edges by a percentage to simplify the mesh.",
+    ),
+    (
+        "UV Transform",
+        "Transforms UV coordinates with translate, rotate and scale.",
+    ),
+    (
+        "UV Flatten",
+        "Projects UV islands flat around their boundaries to remove distortion.",
+    ),
+    (
+        "Attribute Create",
+        "Writes a constant float, vector, integer, string, dictionary, array or string-array attribute on a class and group, with optional metadata description.",
+    ),
+    (
+        "Attribute Visualise",
+        "Colours the geometry by an attribute and shows a legend with palette and range.",
+    ),
+    (
+        "Attribute Randomize",
+        "Writes seeded random values into an attribute over a range.",
+    ),
+    (
+        "Connectivity",
+        "Finds connected pieces and writes a piece id attribute per point or primitive.",
+    ),
+    (
+        "Group",
+        "Creates a group from an attribute threshold, an index range or a named selection.",
+    ),
+    (
+        "Group Transfer",
+        "Transfers group membership between two geometries by nearest point or surface.",
+    ),
+    (
+        "PolyFrame",
+        "Computes tangent, bitangent and normal frames from normals or an edge and writes them as attributes.",
+    ),
+    (
+        "Attribute Interpolate",
+        "Interpolates attribute values from the second input onto the first input points.",
+    ),
+    (
+        "Sprite",
+        "Creates camera-facing sprite geometry from a point set.",
+    ),
+    (
+        "Point Generate",
+        "Generates a number of seeded random points inside a box or on the input surface.",
+    ),
+    (
+        "Spiral",
+        "Creates a spiral curve with the given radius, height and turns.",
+    ),
+    (
+        "Super Quad",
+        "Creates a superquadric shape from exponent and size parameters.",
+    ),
+    (
+        "Starburst",
+        "Creates a radial starburst of lines from the centre.",
+    ),
+    (
+        "Draw Curve",
+        "Creates a smooth curve from typed control points.",
+    ),
+    (
+        "L-System",
+        "Grows a curve or branch structure from an L-system rewriting rule.",
+    ),
+    (
+        "PolyPath",
+        "Walks points or edges to build a polygon path with divisions, closed and reverse options.",
+    ),
+    (
+        "PolyKnit",
+        "Bridges curves or polylines into quads with optional close, alternate flip and divisions.",
+    ),
+    (
+        "PolySpline",
+        "Fits a smooth spline curve through the input points.",
+    ),
+    (
+        "Tri Bezier",
+        "Builds a Bezier triangle patch from three corner points and a subdivision level.",
+    ),
+    (
+        "Circle from Edges",
+        "Builds a circle that passes through the points of the selected edges.",
+    ),
+    (
+        "Circle Spline",
+        "Creates a smooth closed spline circle from radius and divisions.",
+    ),
+    (
+        "Copy to Curves",
+        "Copies the first input along the curves of the second input.",
+    ),
+    (
+        "Instance",
+        "Places instances of the first input on the points of the second input.",
+    ),
+    (
+        "Stitch",
+        "Stitches curves together into a continuous surface or closed curve.",
+    ),
+    (
+        "PolySplit",
+        "Splits polygons by point cuts or edge cuts into separate pieces.",
+    ),
+    (
+        "PolyCut",
+        "Cuts polygons with a viewport plane gizmo or typed plane and keeps the selected side.",
+    ),
+    (
+        "PolyDoctor",
+        "Checks and reports mesh problems and can fix winding, degenerate faces and holes.",
+    ),
+    (
+        "Triangulate 2D",
+        "Triangulates flat 2D polygons into triangles.",
+    ),
+    (
+        "TriDivide",
+        "Divides triangles into a regular grid of smaller triangles.",
+    ),
+    (
+        "PolySoup",
+        "Rebuilds polygon topology from an unordered triangle soup.",
+    ),
+    ("Poly Bridge", "Bridges two boundary loops with quads."),
+    (
+        "Poly Expand 2D",
+        "Offsets a 2D region inward or outward with an optional plane, walls and output group.",
+    ),
+    ("PolyHinge", "Hinges selected polygons around an edge axis."),
+    (
+        "PolyPatch",
+        "Fills a boundary loop with a grid patch of quads.",
+    ),
+    ("PolyLoft", "Lofts polygon strips between curves as quads."),
+    (
+        "Unsubdivide",
+        "Reverses subdivision to coarsen a mesh by removing alternating edge loops.",
+    ),
+    (
+        "Edge Divide",
+        "Adds points along selected edges at the given number of cuts.",
+    ),
+    (
+        "Point Weld",
+        "Welds nearby points within a distance tolerance.",
+    ),
+    (
+        "Chain",
+        "Chains connected segments or curves into ordered chains.",
+    ),
+    (
+        "Connect Adjacent Pieces",
+        "Connects fractured pieces within a distance with line segments.",
+    ),
+    (
+        "Edge Fracture",
+        "Fractures the mesh along selected edges into separate pieces.",
+    ),
+    (
+        "Separate Pieces",
+        "Splits disconnected pieces of the mesh into independent geometry.",
+    ),
+    (
+        "Linear Reduce",
+        "Simplifies collinear points within a tolerance.",
+    ),
+    (
+        "Extract Contours",
+        "Extracts iso-contour curves from a scalar attribute.",
+    ),
+    (
+        "Extract Centroid",
+        "Replaces each primitive with a point at its centroid.",
+    ),
+    (
+        "Enumerate Pairs",
+        "Enumerates adjacent point or primitive pairs into an attribute.",
+    ),
+    (
+        "Attribute Promote",
+        "Promotes an attribute between point, primitive, detail and vertex classes or renames its class.",
+    ),
+    (
+        "Attribute Sort",
+        "Reorders points by an attribute value ascending or descending.",
+    ),
+    (
+        "Attribute Fade",
+        "Fades a numeric attribute to zero between a from and to value.",
+    ),
+    (
+        "Attribute Mirror",
+        "Mirrors an attribute vector across an axis.",
+    ),
+    (
+        "Attribute Cast",
+        "Converts an attribute between float, int, vector, string, dictionary, array and string-array types on a chosen class, with a target name.",
+    ),
+    (
+        "Attribute Composite",
+        "Combines three scalar attributes into one vector attribute.",
+    ),
+    (
+        "Attribute Swap",
+        "Swaps, moves or copies attribute names and values, optionally with wildcard capture.",
+    ),
+    (
+        "Attribute Combine",
+        "Combines several numeric or string attributes into one with add, subtract, multiply, divide, average, min, max or join operations.",
+    ),
+    (
+        "Attribute Expression",
+        "Evaluates a VEX expression for every element of a class and group (or once for detail) and writes attribute edits back, with an editable ramp sampled by chramp(t).",
+    ),
+    (
+        "Attribute Fill",
+        "Fills a float attribute with a constant value on a group.",
+    ),
+    (
+        "Attribute Remap",
+        "Renames attributes by regular expression and remaps a numeric range to a new range.",
+    ),
+    (
+        "Attribute Reorient",
+        "Rotates an attribute vector by Euler angles.",
+    ),
+    (
+        "Attribute Adjust Color",
+        "Applies gain and offset to the point colour.",
+    ),
+    (
+        "Distance along Geometry",
+        "Writes the distance along connected edges from a start point into an attribute.",
+    ),
+    (
+        "Distance from Geometry",
+        "Writes the distance from each point to the nearest point of the second input.",
+    ),
+    (
+        "Proximity",
+        "Writes the index of the nearest point on the second input.",
+    ),
+    (
+        "Transform By Attribute",
+        "Translates each point by a vector attribute, scaled by a factor.",
+    ),
+    (
+        "Rest Position",
+        "Stores the current point positions in a rest attribute.",
+    ),
+    (
+        "Blast by Attribute",
+        "Deletes points whose attribute value is above a threshold.",
+    ),
+    (
+        "Attribute Transfer by UV",
+        "Transfers an attribute from a second input by matching UV coordinates.",
+    ),
+    (
+        "Extract Transform",
+        "Extracts the rigid transform of the input geometry into detail attributes.",
+    ),
+    (
+        "Group Find Path",
+        "Finds the shortest edge path between two point numbers and writes it to a group.",
+    ),
+    (
+        "Group Range",
+        "Creates a group from a start-to-end element range.",
+    ),
+    (
+        "Group Expression",
+        "Evaluates a VEX expression per element and writes the matching elements to a point, primitive, vertex or edge group.",
+    ),
+    ("Group Invert", "Inverts membership of a named group."),
+    (
+        "Group Promote",
+        "Promotes a group from one class to another (point, primitive, vertex or edge).",
+    ),
+    (
+        "Group from Attribute Boundary",
+        "Finds the boundary where an attribute crosses a threshold and writes it to a group.",
+    ),
+    (
+        "Groups from Name",
+        "Creates one group for every distinct value of a string attribute.",
+    ),
+    (
+        "Inflate",
+        "Moves points along normals away from the centre to inflate the surface.",
+    ),
+    (
+        "Deflate",
+        "Moves points along normals toward the centre to deflate the surface.",
+    ),
+    (
+        "Bulge",
+        "Bulges the surface around a point with a falloff radius.",
+    ),
+    (
+        "Shrinkwrap",
+        "Projects the input points onto the surface of a second input.",
+    ),
+    (
+        "Ray",
+        "Projects each point along a direction onto the second input by ray casting.",
+    ),
+    (
+        "Soft Peak",
+        "Peaks points with a soft radial falloff around a centre.",
+    ),
+    (
+        "Soft Transform",
+        "Moves, rotates and scales points with a soft radial falloff.",
+    ),
+    (
+        "DeltaMush",
+        "Smooths the surface while preserving detail by diffusing only delta offsets.",
+    ),
+    ("Edge Relax", "Relaxes edge loops to equalise edge lengths."),
+    (
+        "Edge Straighten",
+        "Straightens selected edge chains into lines.",
+    ),
+    (
+        "Laplacian",
+        "Laplacian-smooths point positions with a stiffness and iteration count.",
+    ),
+    (
+        "Comb",
+        "Combs hair or curve guides along a direction with noise or falloff.",
+    ),
+    (
+        "Winding Number",
+        "Computes the winding number of closed meshes to test inside and outside.",
+    ),
+    ("Flatten", "Flattens geometry onto a plane."),
+    (
+        "Fractal",
+        "Applies fractal noise displacement for terrain-style roughness.",
+    ),
+    (
+        "Sculpt",
+        "Sculpts the surface with brush-like pulls, inflate and smooth.",
+    ),
+    (
+        "Trail",
+        "Creates a trail ribbon or polyline behind moving points.",
+    ),
+    (
+        "Sequence Blend",
+        "Blends between two inputs by a blend factor for morphing between frames.",
+    ),
+    (
+        "Blend Shapes",
+        "Blends between two inputs by a blend factor to morph between shapes.",
+    ),
+    (
+        "Match Size",
+        "Moves, rotates and scales the input to match the size and centre of a second input.",
+    ),
+    (
+        "Switch-If",
+        "Passes input A or input B depending on a condition expression.",
+    ),
+    (
+        "Attribute from Parameters",
+        "Writes node spare parameter values into detail attributes.",
+    ),
+    (
+        "Spline Cap",
+        "Caps open spline boundaries with a filled surface.",
+    ),
+    (
+        "Edge Equalize",
+        "Equalises selected edge lengths toward the average.",
+    ),
+    (
+        "Visibility",
+        "Sets visibility or camera frustum attributes on the geometry.",
+    ),
+    (
+        "UV Layout",
+        "Packs UV islands into the 0-1 square with rotation and padding.",
+    ),
+    (
+        "UV Texture",
+        "Generates UV coordinates from a texture projection or planar mapping.",
+    ),
+    (
+        "UV Fuse",
+        "Fuses UV seams so shared points get continuous UVs.",
+    ),
+    (
+        "UV Relax",
+        "Relaxes UV coordinates by smoothing the UV triangulation.",
+    ),
+    (
+        "UV Pelt",
+        "Unwraps UV islands by stretching them flat from boundary seams.",
+    ),
+    (
+        "UV Auto Seam",
+        "Creates seams automatically from crease angle and assigns them to a seam group.",
+    ),
+    (
+        "UV Smooth",
+        "Smooths UV coordinates without changing the 3D shape.",
+    ),
+    (
+        "UV Stitch",
+        "Stitches UV islands together along matching seams.",
+    ),
+    (
+        "UV Transfer",
+        "Transfers UV coordinates from a second input by matching positions.",
+    ),
+    (
+        "UV Noise",
+        "Adds Perlin or Worley noise to UV coordinates with axis masks.",
+    ),
+    (
+        "UDIM Tiles",
+        "Lays the UVs out across UDIM tiles 1001 and above and records per-tile metadata.",
+    ),
+    (
+        "UV Bake",
+        "Bakes the scene material into a texture map (base colour, normal, ambient occlusion or curvature) with padding and export.",
+    ),
+    (
+        "Texture Border",
+        "Adds border quads around UV islands for texture dilation.",
+    ),
+    (
+        "Material Assign",
+        "Assigns a material path, texture and UV set per primitive.",
+    ),
+    (
+        "Curve Intersect",
+        "Finds intersections between curves and writes the intersection points.",
+    ),
+    (
+        "Object Merge",
+        "Merges geometry referenced by object paths or connected inputs into this network.",
+    ),
+    (
+        "Unpack Points",
+        "Replaces each packed primitive or point instance with its unpacked geometry.",
+    ),
+    (
+        "Edge Transport",
+        "Transports attributes along edges in a direction.",
+    ),
+    (
+        "Topology",
+        "Builds topology attributes (point and primitive neighbours) from the mesh.",
+    ),
+    (
+        "Repair",
+        "Repairs mesh watertightness, winding and degenerate faces.",
+    ),
+    (
+        "Catmull-Clark",
+        "Subdivides a polygon mesh with Catmull-Clark smoothing.",
+    ),
+    (
+        "UV Pack",
+        "Packs UV islands into the unit square with texel density and rotation options.",
+    ),
+    (
+        "Heightfield",
+        "Creates a flat heightfield from width, depth and resolution.",
+    ),
+    (
+        "Erode",
+        "Erodes a heightfield with combined hydraulic and thermal erosion.",
+    ),
+    (
+        "Heightfield Noise",
+        "Generates a heightfield from Perlin, simplex or Worley noise.",
+    ),
+    (
+        "Heightfield Pattern",
+        "Creates a heightfield pattern such as a cone, ridge, island or ramp.",
+    ),
+    (
+        "Heightfield Blur",
+        "Blurs height samples to smooth the terrain.",
+    ),
+    ("Heightfield Adjust", "Scales and offsets height samples."),
+    (
+        "Heightfield Mask by Slope",
+        "Writes a mask attribute from terrain slope.",
+    ),
+    (
+        "Heightfield Mask by Height",
+        "Writes a mask attribute from height above a range.",
+    ),
+    (
+        "Heightfield Mask by Curvature",
+        "Writes a mask attribute from terrain curvature.",
+    ),
+    (
+        "Heightfield Hydraulic Erosion",
+        "Runs droplet hydraulic erosion on a heightfield, carving channels and depositing sediment.",
+    ),
+    (
+        "Heightfield Thermal Erosion",
+        "Runs talus-angle thermal erosion on a heightfield.",
+    ),
+    (
+        "Heightfield Slump",
+        "Slumps material downslope where the talus angle is exceeded.",
+    ),
+    (
+        "Heightfield to Mesh",
+        "Converts a heightfield into a triangle mesh at an optional LOD reduction.",
+    ),
+    (
+        "Scatter on Heightfield",
+        "Scatters points on a heightfield using slope, height or curvature masks.",
+    ),
+    (
+        "Fluid Source",
+        "Defines an emitter box and spawns particles for the fluid solve.",
+    ),
+    (
+        "Fluid Solve",
+        "Runs the SPH fluid solver with container, viscosity and surface tension, caching per frame.",
+    ),
+    (
+        "Fluid to Points",
+        "Converts fluid particles into renderable point geometry.",
+    ),
+    (
+        "Fluid Surface",
+        "Builds an isosurface mesh from fluid particles at a resolution.",
+    ),
+    (
+        "Cloth Grid",
+        "Creates a flat cloth grid in the XZ plane for the cloth solver.",
+    ),
+    (
+        "Cloth Pin",
+        "Marks a pin set on cloth points by group or selection.",
+    ),
+    (
+        "Cloth Solve",
+        "Solves position-based cloth with wind, gravity and collisions, caching per frame.",
+    ),
+    ("Wind", "Adds constant and noise wind to the cloth solver."),
+    (
+        "Fracture",
+        "Cuts a closed mesh into seeded Voronoi pieces with clustering and minimum volume.",
+    ),
+    (
+        "Fracture Points",
+        "Places one point at every fractured piece centroid.",
+    ),
+    (
+        "RBD Solve",
+        "Solves fractured pieces with gravity, contacts, collisions, glue and constraints.",
+    ),
+    (
+        "Collision Ground",
+        "Adds a ground plane collider to the rigid body solver.",
+    ),
+    (
+        "Glue",
+        "Bonds neighbouring fractured pieces with breakable glue constraints.",
+    ),
+    (
+        "Constraint Network",
+        "Writes pin, hinge, spring, glue and soft constraints as attributes read by the solvers.",
+    ),
+    (
+        "Ocean",
+        "Generates an ocean spectrum and evaluates a wave-height surface.",
+    ),
+    (
+        "Hair Guides",
+        "Generates hair guide curves on the input surface from guide count, length and clump parameters.",
+    ),
+    (
+        "Hair Generate",
+        "Generates hair guide curves on the input surface from guide count, length and clump parameters.",
+    ),
+    (
+        "Wire",
+        "Solves a wire or filament simulation with stiffness, plasticity and collisions.",
+    ),
+    (
+        "Bezier Surface",
+        "Builds a Bezier surface patch from corner points and divisions.",
+    ),
+    (
+        "Attribute Convert",
+        "Converts an attribute to another type or promotes it between classes.",
+    ),
+    (
+        "Volume",
+        "Builds a dense scalar volume from a box or sphere with a named field, resolution and display mode.",
+    ),
+    (
+        "Convert Curves",
+        "Converts curve primitives to polygons or polylines.",
+    ),
+    (
+        "Volume IsoSurface",
+        "Polygonises a dense scalar volume with marching tetrahedra into a mesh.",
+    ),
+    (
+        "Pack Geometry",
+        "Packs the input geometry into one transformable packed primitive.",
+    ),
+    (
+        "Unpack Geometry",
+        "Expands packed primitives back into ordinary geometry.",
+    ),
+    (
+        "Packed Transform",
+        "Edits the transform of one packed primitive.",
+    ),
+    (
+        "MPM",
+        "Runs a material point method snow or sand simulation over the input.",
+    ),
+    (
+        "FEM",
+        "Runs a tetrahedral finite-element soft-body simulation over the input.",
+    ),
+    (
+        "Crowd",
+        "Steers crowd agents over terrain with separation, attraction and avoidance.",
+    ),
+    (
+        "Rig",
+        "Builds an automatic bone chain with linear blend skinning over the input.",
+    ),
+    (
+        "Geo",
+        "An object-level geometry node that owns a SOP network and cooks it.",
+    ),
+    (
+        "Xform",
+        "An object-level transform node that moves its input object.",
+    ),
+    (
+        "Merge Object",
+        "An object-level node that merges several child objects.",
+    ),
+    (
+        "Instance Object",
+        "An object-level node that instances one object over the points of a reference object.",
+    ),
+    ("Null Object", "An object-level named pass-through node."),
+    ("Cam", "An object-level camera node."),
+    (
+        "Light Object",
+        "An object-level light node with colour, intensity and optional VEX or environment map.",
+    ),
+    (
+        "Ripple",
+        "Runs a wave or ripple heightfield simulation driven by seismic sources.",
+    ),
+    (
+        "File Cache",
+        "Reads or writes the input geometry as per-frame cache files in a directory, with optional retime.",
+    ),
+    (
+        "DOP Network",
+        "A DOP solver network with objects, a microsolver chain and resumable state.",
+    ),
+    (
+        "POP Network",
+        "A particle operator network with an ordered POP chain, sources, forces and resumable state.",
+    ),
+    (
+        "FEM Network",
+        "A tetrahedral finite-element body with an ordered FEM solver chain.",
+    ),
+    (
+        "VOP Network",
+        "A graph of typed VOP nodes evaluated per point or primitive and compiled to VEX.",
+    ),
+    (
+        "CHOP Network",
+        "A channel operator network that cooks channels from a graph and can export them to parameters.",
+    ),
+    (
+        "LOP Network",
+        "A USD stage composition network for layers, references, variants and scene graph work.",
+    ),
+    (
+        "COP Network",
+        "An image operator network that cooks a 2D image through colour, filter and composite nodes.",
+    ),
+    (
+        "Material Network",
+        "A shading graph that answers surface, displacement and light quantities through a VEX material.",
+    ),
+    (
+        "TOP Network",
+        "A work-item graph that cooks tasks into a list of PDG work items.",
+    ),
+    (
+        "Subnet Input",
+        "Inside a Subnet or For-Each child network, receives the parent input geometry.",
+    ),
+    (
+        "Add-on",
+        "An operator created from an installed Houdini add-on asset; shows the asset parameters and reports and passes its input through.",
+    ),
+    (
+        "Block Begin",
+        "Starts an iterative block inside a subnet or For-Each network: For-Each pieces, Feedback steps or a Compile Block. Takes the input stream and drives each iteration of the block body.",
+    ),
+    (
+        "Block End",
+        "Closes a loop block begun by Block Begin. Chooses the gather method (merge results, feedback loop or keep last) and stamps block metadata.",
+    ),
+    (
+        "Time Shift",
+        "Re-evaluates its input at a shifted or fixed frame, with optional clamping to a frame range, so animation can be offset or retimed.",
+    ),
+    (
+        "Cache",
+        "Caches its input geometry per frame in memory or on disk so scrubbing and playback reuse cooked frames instead of recooking upstream nodes.",
+    ),
+    (
+        "Blend",
+        "Blends between two inputs by a mix factor or a per-point weight attribute, interpolating positions, normals, colours and matching attributes.",
+    ),
+];
+
+const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
+    (
+        "Attribute Expression",
+        "Attribute",
+        "Legacy attribute name kept for scenes from before 0.10.0; new nodes write attributes directly from the VEXpression.",
+    ),
+    (
+        "Attribute Expression",
+        "Gain",
+        "Legacy gain multiplier kept for scenes from before 0.10.0; use the VEXpression instead.",
+    ),
+    (
+        "Attribute Expression",
+        "Bias",
+        "Legacy bias offset kept for scenes from before 0.10.0; use the VEXpression instead.",
+    ),
+    (
+        "Attribute Expression",
+        "VEXpression",
+        "VEX statements run for every element (or once for Detail). Read and write attributes with @name, use @P, @ptnum and @primnum, and call chramp(t) to sample the Ramp parameter.",
+    ),
+    (
+        "Attribute Expression",
+        "Class",
+        "Element class the expression runs over: Point, Primitive, Vertex or Detail.",
+    ),
+    (
+        "Attribute Expression",
+        "Group",
+        "Run the expression only on elements in this point, primitive or vertex group; empty runs on every element.",
+    ),
+    (
+        "Attribute Expression",
+        "Ramp",
+        "Editable scalar ramp from t = 0 to t = 1, sampled inside the VEXpression with chramp(t). Drag the stops to change position and value, or add and remove stops.",
+    ),
+    (
+        "Attribute Cast",
+        "Attribute",
+        "Name of the source attribute to convert.",
+    ),
+    (
+        "Attribute Cast",
+        "From",
+        "Name of the source attribute to convert.",
+    ),
+    (
+        "Attribute Cast",
+        "To",
+        "Name of the converted attribute. Leave it empty to write the result back over the source name.",
+    ),
+    (
+        "Attribute Cast",
+        "To Type",
+        "Target attribute type: Float, Vector, Integer, String, Dictionary, Array, Vector Array or String Array.",
+    ),
+    (
+        "Attribute Cast",
+        "Class",
+        "Class that holds the attribute to convert: Point, Primitive, Detail or Vertex.",
+    ),
+    (
+        "Attribute Cast",
+        "Mode",
+        "Legacy conversion mode kept for scenes from before 0.10.0; new nodes use To Type.",
+    ),
+    (
+        "Group Expression",
+        "Group",
+        "Name of the group to create or edit.",
+    ),
+    (
+        "Group Expression",
+        "VEXpression",
+        "VEX predicate evaluated for every element. A non-zero result or @group = 1 adds the element; @P, @N, @ptnum, @primnum and the element attributes are bound.",
+    ),
+    (
+        "Group Expression",
+        "Class",
+        "Element class the expression runs over: Point, Primitive, Vertex or Edge.",
+    ),
+    (
+        "Group Expression",
+        "Merge",
+        "Add matches to an existing group instead of replacing it.",
+    ),
+    (
+        "Group Expression",
+        "Invert",
+        "Flip membership after evaluating the expression.",
+    ),
+    (
+        "Group Expression",
+        "Attribute",
+        "Legacy attribute name kept for scenes from before 0.10.0; use the VEXpression instead.",
+    ),
+    (
+        "Group Expression",
+        "Threshold",
+        "Legacy threshold kept for scenes from before 0.10.0; use the VEXpression instead.",
+    ),
+    (
+        "For-Each",
+        "Iterate",
+        "What each loop iteration receives: Points, Primitives, Connected Pieces, Iterations or Feedback.",
+    ),
+    (
+        "For-Each",
+        "Group",
+        "Only iterate over points or primitives in this group; empty means everything.",
+    ),
+    (
+        "For-Each",
+        "Merge Results",
+        "Merge every iteration result into one output geometry; off keeps only the final iteration.",
+    ),
+    (
+        "For-Each",
+        "Iterations",
+        "Number of iterations used by the Iterations and Feedback modes.",
+    ),
+    (
+        "For-Each",
+        "Start",
+        "First iteration number written to the iteration metadata.",
+    ),
+    (
+        "For-Each",
+        "Piece Attribute",
+        "Name of the point attribute that records the piece or iteration index.",
+    ),
+    (
+        "Block Begin",
+        "Type",
+        "Block kind: For-Each loops over pieces or iterations, Feedback feeds each result into the next step, and Compile Block evaluates the body once in a compiled loop.",
+    ),
+    (
+        "Block Begin",
+        "Iterate",
+        "What each block iteration receives: Points, Primitives, Connected Pieces or Iterations.",
+    ),
+    (
+        "Block Begin",
+        "Iterations",
+        "Number of iterations for Iterations mode and for Feedback or Compile blocks.",
+    ),
+    (
+        "Block Begin",
+        "Start",
+        "First iteration number written to the block metadata.",
+    ),
+    (
+        "Block Begin",
+        "Group",
+        "Only iterate over elements in this group; empty means everything.",
+    ),
+    (
+        "Block Begin",
+        "Piece Attribute",
+        "Point attribute that records the piece or iteration index on every output element.",
+    ),
+    (
+        "Block Begin",
+        "Metadata",
+        "Prefix of the block metadata attributes written on every result, such as iteration and count; leave empty to write the default iteration attributes.",
+    ),
+    (
+        "Block Begin",
+        "Enable",
+        "Turn the block loop off to pass the input through without iterating.",
+    ),
+    (
+        "Block End",
+        "Gather",
+        "How results are collected: Merge Results joins every iteration, Feedback Loop passes each result to the next step, and Keep Last returns the final result.",
+    ),
+    (
+        "Block End",
+        "Metadata",
+        "Prefix of the block metadata attributes written by this end node; empty uses the attributes from Block Begin.",
+    ),
+    (
+        "Time Shift",
+        "Mode",
+        "Offset evaluates the input at the current frame plus Offset; Set Frame evaluates it at the fixed Frame value.",
+    ),
+    (
+        "Time Shift",
+        "Offset",
+        "Frame offset added to the current frame when Mode is Offset; negative values look back in time.",
+    ),
+    (
+        "Time Shift",
+        "Frame",
+        "Fixed frame to evaluate the input at when Mode is Set Frame.",
+    ),
+    (
+        "Time Shift",
+        "Clamp",
+        "Clamp the target frame to the Start to End range before cooking the input.",
+    ),
+    (
+        "Time Shift",
+        "Clamp to Range",
+        "Clamp the target frame to the Start to End range before cooking the input.",
+    ),
+    (
+        "Time Shift",
+        "Start",
+        "Start of the frame range used when clamping the shifted frame.",
+    ),
+    (
+        "Time Shift",
+        "End",
+        "End of the frame range used when clamping the shifted frame.",
+    ),
+    (
+        "Cache",
+        "Storage",
+        "Where cached frames are kept: Memory lasts for the session and is invalidated by edits; Disk writes per-frame files that survive restarts.",
+    ),
+    (
+        "Cache",
+        "Directory",
+        "Folder for disk cache files; each frame is one cache file named after the frame.",
+    ),
+    (
+        "Cache",
+        "Mode",
+        "Read and Write fills missing frames and reuses stored ones, Write Only always cooks and stores, Read Only requires an existing cached frame.",
+    ),
+    (
+        "Cache",
+        "Retime",
+        "Frame offset applied before reading or writing the cache, so a cached range can be reused at another time.",
+    ),
+    (
+        "Cache",
+        "Frame",
+        "Frame number used to look up or store the cached geometry.",
+    ),
+    (
+        "Blend",
+        "Mix",
+        "Blend weight from 0 (input A only) to 1 (input B only); values between mix the two geometries.",
+    ),
+    (
+        "Blend",
+        "Blend",
+        "Blend weight from 0 (input A only) to 1 (input B only).",
+    ),
+    (
+        "Blend",
+        "Attribute",
+        "Optional point attribute on input B that overrides Mix per point; values are clamped to 0 to 1.",
+    ),
+    (
+        "Blend",
+        "Weight Attribute",
+        "Optional point attribute on input B that overrides Mix per point; values are clamped to 0 to 1.",
+    ),
+    (
+        "Blend",
+        "Blend Normals",
+        "Interpolate and renormalise normals between the two inputs instead of keeping input A normals.",
+    ),
+    (
+        "Switch",
+        "Inputs",
+        "Number of input connectors the Switch exposes (1 to 8).",
+    ),
+    (
+        "Switch",
+        "Index",
+        "Zero-based input to pass through. The index can carry a parameter expression so it changes during playback.",
+    ),
+    (
+        "Switch",
+        "Select By",
+        "Choose the input by its Index or by evaluating an expression that returns the input index.",
+    ),
+    (
+        "Merge",
+        "Inputs",
+        "Number of input connectors the Merge exposes (1 to 8).",
+    ),
+    (
+        "File",
+        "File",
+        "Path to the geometry file to load. Missing or unreadable files report an error and render empty geometry.",
+    ),
+    (
+        "File",
+        "Missing File",
+        "What happens when the file is missing: report an error and render empty geometry, or render empty geometry silently.",
+    ),
+    (
+        "Object Merge",
+        "Objects",
+        "Space or comma separated object paths to merge: node titles, wildcard patterns, nested paths such as subnet/peak, or /obj/<name> for an object.",
+    ),
+    (
+        "Object Merge",
+        "Use Input",
+        "Also merge the geometry wired into this node's input connectors.",
+    ),
+    (
+        "Object Merge",
+        "Transform",
+        "How referenced geometry is placed: As Is keeps its coordinates, Into This Object applies this network's transform.",
+    ),
+    (
+        "Attribute Create",
+        "Description",
+        "Optional documentation note stored as attribute metadata and shown in the spreadsheet header and help tooltips.",
+    ),
+    (
+        "Attribute Create",
+        "Type",
+        "Attribute type to create: Float, Vector, Integer, String, Dictionary, Array, Vector Array or String Array.",
+    ),
+    (
+        "Attribute Wrangle",
+        "VEXpression",
+        "VEX snippet run over the chosen elements; @P, @N, @Cd and custom attributes are readable and writable.",
+    ),
+    (
+        "Attribute Wrangle",
+        "Run over",
+        "Which elements the VEX snippet runs over: Points, Primitives, Vertices or Detail.",
+    ),
+    (
+        "Attribute Wrangle",
+        "Run Over",
+        "Which elements the VEX snippet runs over: Points, Primitives, Vertices or Detail.",
+    ),
+];
+
+const PARAM_HELP: &[(&str, &str)] = &[
+    (
+        "AOV Output",
+        "Write AOVs as named EXR layers in one beauty file, or as separate files per AOV.",
+    ),
+    (
+        "AOVs",
+        "Space separated AOV names to write beside the beauty pass, for example normal depth object_id.",
+    ),
+    ("Add", "Value added after scaling."),
+    (
+        "Age",
+        "Particle age in seconds used by the source at the current frame.",
+    ),
+    (
+        "Age group",
+        "Point group that receives particles older than the age limit.",
+    ),
+    ("Agents", "Number of crowd agents to simulate."),
+    (
+        "Align",
+        "Alignment of the generated text relative to its origin.",
+    ),
+    (
+        "Align to normal",
+        "Rotate each copy so its Y axis follows the target point normal.",
+    ),
+    ("Amplitude", "Peak height of the displacement or noise."),
+    ("Angle", "Rotation or bend angle in degrees."),
+    (
+        "Angle max",
+        "Largest dihedral angle in degrees to bevel or cusp.",
+    ),
+    (
+        "Angle min",
+        "Smallest dihedral angle in degrees to bevel or cusp.",
+    ),
+    (
+        "Angles",
+        "Euler rotation angles in degrees around the X, Y and Z axes.",
+    ),
+    (
+        "Area height",
+        "Depth of the rectangular emission area along Z.",
+    ),
+    (
+        "Area shape",
+        "Shape of the emitter area: rectangle, disc or sphere surface.",
+    ),
+    (
+        "Area width",
+        "Width of the rectangular emission area along X.",
+    ),
+    (
+        "Attractor falloff",
+        "Distance over which an attractor force fades out.",
+    ),
+    ("Attractor group", "Only attract particles in this group."),
+    (
+        "Attractor kill radius",
+        "Particles closer than this radius to the attractor are removed.",
+    ),
+    (
+        "Attractor strength",
+        "Strength of the pull toward the attractor point.",
+    ),
+    (
+        "Attribute",
+        "Name of the attribute the operator reads or writes.",
+    ),
+    (
+        "Auto range",
+        "Remap values using the attribute minimum and maximum instead of the typed range.",
+    ),
+    (
+        "Axis",
+        "Axis that the operation is aligned to or rotates around.",
+    ),
+    ("Bend", "Total bend angle in degrees."),
+    ("Bias", "Offset applied after the gain multiplier."),
+    (
+        "Birth",
+        "Frame at which the source starts emitting particles.",
+    ),
+    (
+        "Birth from",
+        "Where new particles are born: an emitter shape or previously emitted points.",
+    ),
+    (
+        "Birth group",
+        "Point group assigned to newly born particles.",
+    ),
+    (
+        "Birth life",
+        "Lifetime in seconds given to newly born particles.",
+    ),
+    ("Birth rate", "Number of particles emitted per second."),
+    (
+        "Bitangent",
+        "Name of the vector attribute that receives the bitangent.",
+    ),
+    ("Blend", "Blend weight between the two inputs, from 0 to 1."),
+    (
+        "Blob radius",
+        "Radius of the blobby influence around each fluid particle.",
+    ),
+    (
+        "Bond radius",
+        "Distance within which neighbouring pieces are bonded by glue.",
+    ),
+    ("Bones", "Number of bones in the generated rig chain."),
+    (
+        "Bounce",
+        "Restitution used when particles bounce off colliders.",
+    ),
+    (
+        "Bounces",
+        "Maximum number of light bounces in the path tracer.",
+    ),
+    ("Bounds max", "Upper corner of the box volume."),
+    ("Bounds min", "Lower corner of the box volume."),
+    (
+        "Box size",
+        "Width, height and depth of the box or emitter volume.",
+    ),
+    (
+        "Break impulse",
+        "Impulse above which a glue or constraint bond breaks.",
+    ),
+    (
+        "Breaking distance",
+        "Stretch distance above which a glue bond breaks.",
+    ),
+    (
+        "Breaking impulse",
+        "Impulse threshold above which a constraint breaks.",
+    ),
+    (
+        "Brush radius",
+        "Radius of influence of the sculpt or paint brush.",
+    ),
+    (
+        "Buoyancy",
+        "Upward force per unit of heating or density in the smoke solver.",
+    ),
+    (
+        "CHOP graph",
+        "Serialized channel operator graph cooked by this CHOP Network.",
+    ),
+    (
+        "CVEX function",
+        "Name of the entry function the CVEX program calls; empty runs the top level statements.",
+    ),
+    (
+        "Cache directory",
+        "Folder where the per-frame cache files are written and read.",
+    ),
+    (
+        "Cache path",
+        "Folder where the per-frame cache files are written and read.",
+    ),
+    ("Camera FOV", "Horizontal field of view in degrees."),
+    ("Camera position", "World position of the camera."),
+    ("Camera target", "World point the camera looks at."),
+    ("Cap", "Close the open ends with cap faces."),
+    (
+        "Caps",
+        "Add cap faces at the ends of the generated tube or cone.",
+    ),
+    ("Center", "Centre point of the sphere, box or falloff."),
+    (
+        "Check normals",
+        "Validate and fix face normals before running the operation.",
+    ),
+    (
+        "Choppiness",
+        "Amount of high-frequency noise added to the wave.",
+    ),
+    ("Clamp max", "Upper limit applied to the result."),
+    ("Clamp min", "Lower limit applied to the result."),
+    (
+        "Class",
+        "Element class the operator works on: Point, Primitive, Detail or Vertex.",
+    ),
+    (
+        "Close",
+        "Join the first and last points into a closed loop.",
+    ),
+    ("Closed", "Whether the curve or polygon is closed."),
+    (
+        "Clump",
+        "Pull guides toward their clump neighbour at the tips.",
+    ),
+    (
+        "Clustering",
+        "Group nearby fracture cells into larger pieces.",
+    ),
+    ("Collide", "Resolve contacts with collider geometry."),
+    ("Collider center", "Centre of the spherical collider."),
+    ("Collider radius", "Radius of the spherical collider."),
+    ("Collision", "Enable collision handling in the solver."),
+    (
+        "Collision ground",
+        "Ground plane height used for collisions.",
+    ),
+    (
+        "Collision group",
+        "Only collide with geometry in this group.",
+    ),
+    (
+        "Collision mode",
+        "How collisions are detected: sphere, box or mesh surface.",
+    ),
+    (
+        "Color",
+        "Colour value applied to the attribute or geometry.",
+    ),
+    ("Color A", "Colour at the start of the gradient."),
+    ("Color B", "Colour at the end of the gradient."),
+    (
+        "Color by piece",
+        "Colour each fractured piece with its own seeded colour.",
+    ),
+    ("Color group", "Group of points to colour."),
+    (
+        "Color mode",
+        "Write a constant colour or a gradient along an axis.",
+    ),
+    ("Color pieces", "Give every piece a different colour."),
+    (
+        "Colour",
+        "Constant colour written to the visualisation or attribute.",
+    ),
+    ("Columns", "Number of columns in the generated grid."),
+    (
+        "Cone angle",
+        "Half angle of the spot light cone in degrees.",
+    ),
+    (
+        "Constraint type",
+        "Constraint to write: Pin, Hinge, Spring, Glue or Soft.",
+    ),
+    (
+        "Container",
+        "Container shape or boundary that holds the simulation.",
+    ),
+    (
+        "Container size",
+        "Width, height and depth of the simulation container.",
+    ),
+    ("Context", "Execution context for the script."),
+    ("Copies", "Number of copies generated in a line."),
+    ("Count", "Number of elements to generate or scatter."),
+    (
+        "Crease edge group",
+        "Edge group whose edges are creased at full weight.",
+    ),
+    (
+        "Curvature",
+        "Strength of the curvature response in the operation.",
+    ),
+    ("Cut seam", "Split the mesh along seams before relaxing."),
+    (
+        "Cuts",
+        "Number of cuts made on each selected edge or primitive.",
+    ),
+    (
+        "Damping",
+        "Rate at which velocity or oscillation dies down.",
+    ),
+    (
+        "Delete Non Selected",
+        "Remove everything that is not selected instead of the selection.",
+    ),
+    (
+        "Delete Sources",
+        "Remove the source attributes after combining them.",
+    ),
+    (
+        "Delete unused points",
+        "Remove points left without any primitive after the edit.",
+    ),
+    (
+        "Density mask",
+        "Attribute used to scale deposit or erosion where it is high.",
+    ),
+    (
+        "Deposit rate",
+        "Fraction of carried sediment dropped when water slows down.",
+    ),
+    ("Depth", "Depth of the generated shape or colour ramp."),
+    (
+        "Descending",
+        "Sort from largest to smallest instead of ascending.",
+    ),
+    (
+        "Destination",
+        "Name of the attribute or group written by the operation.",
+    ),
+    (
+        "Detail Attributes",
+        "Space separated detail attributes to copy or operate on.",
+    ),
+    (
+        "Direction",
+        "Vector direction used by the deformation or projection.",
+    ),
+    (
+        "Displacement",
+        "Amount of displacement applied along the normal.",
+    ),
+    (
+        "Displacement Scale",
+        "Scale of the displacement shader effect.",
+    ),
+    (
+        "Displacement VEXpression",
+        "VEX snippet for the displacement shader.",
+    ),
+    (
+        "Display",
+        "Viewport preview mode for the generated data, such as Slice or Box.",
+    ),
+    (
+        "Dissipation",
+        "Rate at which smoke density fades over time.",
+    ),
+    ("Distance", "Distance used by the falloff, offset or weld."),
+    (
+        "Divisions",
+        "Number of divisions along each axis or segment.",
+    ),
+    ("Drag", "Air drag that slows particles down each step."),
+    (
+        "EXR Precision",
+        "Bit depth of the EXR output: 16-bit half or 32-bit float.",
+    ),
+    (
+        "Edge",
+        "Edge selection or edge length used by the operation.",
+    ),
+    ("Elastic", "Elastic response of the solver or constraint."),
+    (
+        "Elasticity",
+        "How strongly the body springs back to its rest shape.",
+    ),
+    (
+        "Emit mode",
+        "How particles are emitted: continuously, in a burst or on a frame range.",
+    ),
+    ("Emit speed", "Initial speed of emitted particles."),
+    (
+        "Emit velocity",
+        "Initial velocity vector given to emitted particles.",
+    ),
+    ("End", "End of the range."),
+    ("End Frame", "Last frame of the render or simulation range."),
+    ("End frame", "Last frame of the range."),
+    (
+        "End scale",
+        "Scale at the end of the taper or copy sequence.",
+    ),
+    (
+        "Env intensity",
+        "Brightness multiplier for the environment map.",
+    ),
+    (
+        "Env map",
+        "Path to an .hdr or .exr equirectangular environment map.",
+    ),
+    (
+        "Env rotation",
+        "Rotation of the environment map in degrees around Y.",
+    ),
+    (
+        "Env tint",
+        "Colour tint multiplied into the environment light.",
+    ),
+    ("Erode rate", "How quickly terrain erodes per step."),
+    (
+        "Evaporation",
+        "Rate at which water evaporates during erosion.",
+    ),
+    (
+        "Exclude",
+        "Remove elements whose names match this list from the selection.",
+    ),
+    (
+        "Exponent",
+        "Power applied to the profile or superquadric shape.",
+    ),
+    ("Extrude", "Extrusion distance along the face normal."),
+    (
+        "F-stop",
+        "Lens aperture; smaller values give shallower depth of field.",
+    ),
+    ("FPS", "Playback frame rate used for time conversion."),
+    ("Faces", "Faces or primitives selected for the operation."),
+    (
+        "Falloff",
+        "How influence decreases with distance from the centre.",
+    ),
+    ("Far", "Far clipping distance of the camera."),
+    ("Field", "Name of the volume field to read or write."),
+    ("File", "Path to the input or output file."),
+    ("Fill", "Value written into the attribute."),
+    (
+        "First",
+        "First element or first input used by the operation.",
+    ),
+    ("Fix", "Apply the repairs instead of only reporting them."),
+    ("Fix winding", "Reverse faces whose normals point inward."),
+    (
+        "Flip Alternate",
+        "Reverse every second strip when bridging curves.",
+    ),
+    ("Floor", "Height of the floor plane."),
+    ("Focal length", "Lens focal length in millimetres."),
+    (
+        "Focus distance",
+        "Distance from the camera to the focal plane.",
+    ),
+    (
+        "Follow Edges",
+        "Constrain the operation to follow mesh edges.",
+    ),
+    (
+        "Force",
+        "Force vector or strength applied to the simulation.",
+    ),
+    (
+        "Force group",
+        "Only apply the force to objects or points in this group.",
+    ),
+    ("Format", "Output file format: PNG, EXR or JPG."),
+    ("Frame", "Frame number used for the cook, cache or render."),
+    ("Frame Step", "Number of frames between rendered frames."),
+    ("Frequency", "Spatial frequency of the noise or wave."),
+    ("Friction", "Surface friction at contacts."),
+    ("Frizz", "Amount of random frizz added to hair guides."),
+    (
+        "From",
+        "Source name, class or value the operation starts from.",
+    ),
+    (
+        "From Class",
+        "Class the source group or attribute belongs to.",
+    ),
+    (
+        "From class",
+        "Class the source group or attribute belongs to.",
+    ),
+    ("From max", "Upper bound of the input range."),
+    ("From min", "Lower bound of the input range."),
+    ("Front group", "Group assigned to the extruded front faces."),
+    (
+        "Front rotate",
+        "Rotation in degrees applied to extruded front faces.",
+    ),
+    ("Front scale", "Scale applied to extruded front faces."),
+    ("Front translate", "Offset applied to extruded front faces."),
+    ("Gain", "Multiplier applied before the bias offset."),
+    (
+        "Goal",
+        "Target rest distance or goal value for the constraint.",
+    ),
+    (
+        "Gradient axis",
+        "Axis along which the colour gradient runs.",
+    ),
+    ("Gravity", "Gravity vector applied to the simulation."),
+    (
+        "Gravity force",
+        "Strength of gravity along the chosen axis.",
+    ),
+    ("Ground", "Height of the ground plane collider."),
+    ("Ground height", "Height of the collision ground plane."),
+    (
+        "Group",
+        "Group name or pattern that limits which elements are affected; empty means all elements.",
+    ),
+    (
+        "Group A",
+        "First group used by the combine or boolean operation.",
+    ),
+    (
+        "Group B",
+        "Second group used by the combine or boolean operation.",
+    ),
+    ("Group from", "Source group name."),
+    ("Group prefix", "Prefix added to generated group names."),
+    ("Group to", "Destination group name."),
+    ("Guides", "Number of hair guide curves to generate."),
+    (
+        "Hard corners",
+        "Keep sharp corners sharp instead of rounding them.",
+    ),
+    ("Height", "Height of the generated shape or noise range."),
+    (
+        "Height scale",
+        "Vertical scale applied to the heightfield or wave.",
+    ),
+    ("Hinge axis", "Axis the hinge rotates around."),
+    (
+        "Impact bias",
+        "Bias fracture cell placement toward the impact point.",
+    ),
+    (
+        "Impact point",
+        "World position where the impact hits the mesh.",
+    ),
+    (
+        "Impact radius",
+        "Radius around the impact point that is affected.",
+    ),
+    (
+        "Include",
+        "Restrict the selection to elements whose names match this list.",
+    ),
+    ("Index", "Zero-based index selecting the element or input."),
+    (
+        "Inertia",
+        "Resistance of particles or bodies to changes in velocity.",
+    ),
+    (
+        "Input Max",
+        "Upper bound of the input range before remapping.",
+    ),
+    (
+        "Input Min",
+        "Lower bound of the input range before remapping.",
+    ),
+    (
+        "Input attribute",
+        "Name of the attribute copied from the input.",
+    ),
+    ("Inputs", "Number of input connectors exposed by the node."),
+    (
+        "Inset",
+        "Inset distance applied to each face before extrusion.",
+    ),
+    (
+        "Integrate",
+        "Integrate forces into velocity and position over time.",
+    ),
+    (
+        "Intensity",
+        "Brightness multiplier for the light or visualisation.",
+    ),
+    (
+        "Intensity units",
+        "Physical units used for the light intensity, such as unitless or lumens.",
+    ),
+    ("Invert", "Swap what is kept and what is removed."),
+    (
+        "Iso Value",
+        "Field value at which the isosurface is extracted.",
+    ),
+    (
+        "Iterate",
+        "What the loop iterates over: points, primitives, connected pieces, iterations or feedback steps.",
+    ),
+    ("Iterations", "Number of repeated passes or iterations."),
+    ("Jitter", "Random variation applied to positions or values."),
+    (
+        "Keep Curves",
+        "Keep the original curves beside the generated surface.",
+    ),
+    (
+        "Keep Original",
+        "Keep the unmodified input geometry beside the result.",
+    ),
+    (
+        "Keep inside",
+        "Keep geometry inside the volume instead of outside.",
+    ),
+    (
+        "Keep original",
+        "Keep the unmodified input geometry beside the result.",
+    ),
+    (
+        "Keep positive side",
+        "Keep the side of the plane where the axis is positive.",
+    ),
+    (
+        "Kill at end of life",
+        "Remove particles once their life reaches zero.",
+    ),
+    (
+        "Kill expression",
+        "VEX expression evaluated per particle; a non-zero result removes the particle.",
+    ),
+    ("Kill group", "Only remove particles in this group."),
+    (
+        "Kill mode",
+        "How particles are removed: by group, by life or by expression.",
+    ),
+    (
+        "LOP graph",
+        "Serialized USD stage graph cooked by this LOP Network.",
+    ),
+    ("Lacunarity", "Frequency multiplier between noise octaves."),
+    ("Last", "Last element or last input used by the operation."),
+    ("Length", "Length of the generated line, curve or segment."),
+    ("Life variance", "Random variation in particle lifetime."),
+    (
+        "Lifetime",
+        "Lifetime of a particle or constraint in seconds.",
+    ),
+    ("Lifetime rate", "Rate at which lifetime decreases."),
+    (
+        "Light Shader",
+        "Shading mode for the light: built-in light or a VEX light shader.",
+    ),
+    (
+        "Limit angle",
+        "Dihedral angle limit in degrees above which edges are beveled.",
+    ),
+    (
+        "Manual Time",
+        "Use the Time parameter instead of following the timeline.",
+    ),
+    ("Map", "Image or texture reference used by the operation."),
+    (
+        "Margin",
+        "Empty border kept around packed UV islands or shapes.",
+    ),
+    ("Mass", "Mass of the particle or rigid body."),
+    (
+        "Material",
+        "Material path or material definition assigned to the geometry.",
+    ),
+    (
+        "Material Type",
+        "Which material model the network computes.",
+    ),
+    ("Material graph", "Serialized material network graph."),
+    (
+        "Max distance",
+        "Maximum distance over which the effect applies.",
+    ),
+    ("Max height", "Upper height limit of the effect or mask."),
+    ("Max mask", "Upper mask limit mapped to full effect."),
+    ("Max steps", "Maximum number of solver steps per frame."),
+    ("Max substeps", "Maximum number of substeps per frame."),
+    ("Maximum", "Largest value used in the range or remap."),
+    (
+        "Members",
+        "Explicit member list or group references used to build the group.",
+    ),
+    (
+        "Merge",
+        "Merge the generated result with the existing geometry or outputs.",
+    ),
+    (
+        "Merge Results",
+        "Combine every iteration result into one output geometry.",
+    ),
+    (
+        "Merge with input",
+        "Keep the input geometry and add the generated result to it.",
+    ),
+    ("Method", "Algorithm or mode used to compute the result."),
+    ("Min area", "Smallest primitive area kept by the cleanup."),
+    ("Min height", "Lower height limit of the effect or mask."),
+    ("Min mask", "Lower mask limit mapped to zero effect."),
+    (
+        "Min piece volume",
+        "Smallest volume a fractured piece may have before it is merged.",
+    ),
+    (
+        "Min spacing",
+        "Minimum distance between scattered points or packed islands.",
+    ),
+    ("Minimum", "Smallest value used in the range or remap."),
+    ("Mode", "Operating mode of the operator."),
+    (
+        "Motion samples",
+        "Number of time samples per frame used for motion blur.",
+    ),
+    ("Move U", "Shift along the U texture axis."),
+    ("Move V", "Shift along the V texture axis."),
+    ("Multiply", "Factor multiplied into the value."),
+    (
+        "Name",
+        "Name of the generated attribute, group, field or object.",
+    ),
+    ("Near", "Near clipping distance of the camera."),
+    ("New Name", "Replacement name for the renamed attribute."),
+    ("Noise", "Amount of random noise added."),
+    ("Noise scale", "Spatial scale of the noise pattern."),
+    ("Noise speed", "Speed at which noise changes over time."),
+    ("Normal", "Normal vector or normal attribute name."),
+    (
+        "Normal Source",
+        "Where normals are taken from: existing normals or a recomputed source.",
+    ),
+    ("Number of iterations", "How many times the loop body runs."),
+    ("Object name", "Name of the simulation object."),
+    (
+        "Objects",
+        "Paths or wildcard patterns of objects or nodes to reference.",
+    ),
+    ("Octaves", "Number of noise layers summed together."),
+    ("Offset", "Offset added to positions, UVs or values."),
+    ("Offset U", "Shift along the U texture axis."),
+    ("Offset V", "Shift along the V texture axis."),
+    (
+        "Operation",
+        "Operation applied by the combine or boolean node.",
+    ),
+    ("Order", "Curve order or sort order used by the operation."),
+    (
+        "Original Name",
+        "Existing attribute name matched before remapping or renaming.",
+    ),
+    (
+        "Orthogonal",
+        "Make the frame tangents perpendicular to each other.",
+    ),
+    (
+        "Out of Range",
+        "How values outside the input range are handled: Clamp, Repeat or Extrapolate.",
+    ),
+    ("Output", "Name of the output attribute or output path."),
+    (
+        "Output Group",
+        "Name of the group that receives the result.",
+    ),
+    ("Output Max", "Upper bound of the output range."),
+    ("Output Min", "Lower bound of the output range."),
+    ("Overwrite", "Replace existing output files or attributes."),
+    (
+        "Overwrite Existing",
+        "Replace an existing attribute or group with the new value.",
+    ),
+    (
+        "COP graph",
+        "Serialized image operator graph cooked by this COP Network.",
+    ),
+    (
+        "POP Attractor",
+        "Strength of the attractor force in the POP chain.",
+    ),
+    (
+        "POP Color",
+        "Colour applied to particles by the POP colour node.",
+    ),
+    ("POP Kill", "Removal mode for particles in the POP chain."),
+    (
+        "POP Replicate",
+        "Number of copies each particle spawns in the POP chain.",
+    ),
+    (
+        "POP Source",
+        "Birth rate of the particle source in the POP chain.",
+    ),
+    ("POP Sprite", "Sprite size used by the POP sprite node."),
+    (
+        "POP color",
+        "Colour applied to particles by the POP colour node.",
+    ),
+    (
+        "Pack",
+        "Pack the input into packed primitives instead of plain geometry.",
+    ),
+    (
+        "Padding",
+        "Extra space kept around baked or packed regions.",
+    ),
+    ("Palette", "Colour palette used by the visualisation."),
+    ("Parent", "Parent object or joint name."),
+    ("Particle count", "Total number of particles in the stream."),
+    (
+        "Particle radius",
+        "Radius of each particle used for rendering and collisions.",
+    ),
+    ("Particles", "Number of particles to simulate."),
+    (
+        "Path Trace",
+        "Use the CPU path tracer instead of the direct renderer.",
+    ),
+    ("Pattern", "Shape pattern generated on the heightfield."),
+    ("Penumbra", "Softness of the spot light edge in degrees."),
+    ("Percent", "Target percentage of primitives or edges kept."),
+    ("Phase", "Phase offset of the wave or noise."),
+    ("Piece count", "Number of fracture pieces to generate."),
+    ("Pin", "Pin the selected points so they do not move."),
+    ("Pin end", "Pin the end of the curve or chain."),
+    ("Pin group", "Group of points that are pinned."),
+    (
+        "Pin radius",
+        "Radius around pinned points that stays fixed.",
+    ),
+    (
+        "Pin set",
+        "Pin set number or name used by the cloth solver.",
+    ),
+    ("Pin start", "Pin the start of the curve or chain."),
+    (
+        "Pivot",
+        "Pivot point around which the transform or rotation happens.",
+    ),
+    ("Pivot U", "Horizontal pivot of the UV transform."),
+    ("Pivot V", "Vertical pivot of the UV transform."),
+    ("Plane", "Plane orientation used by the cut or projection."),
+    (
+        "Plasticity",
+        "Amount of permanent deformation the solver allows.",
+    ),
+    (
+        "Point Attributes",
+        "Space separated point attributes to copy or operate on.",
+    ),
+    (
+        "Point scale",
+        "Scale written into the pscale point attribute.",
+    ),
+    (
+        "Points",
+        "Point list or number of points used by the generator.",
+    ),
+    (
+        "Polygon",
+        "Polygon mode or polygon group used by the conversion.",
+    ),
+    (
+        "Position",
+        "World position of the point, light or sound source.",
+    ),
+    (
+        "Prepend Reference",
+        "Store the reference data inline so the result stays self-contained.",
+    ),
+    (
+        "Preserve Length",
+        "Keep the original curve length after applying the VEX deformation.",
+    ),
+    (
+        "Pressure iterations",
+        "Number of pressure projection passes in the fluid solver.",
+    ),
+    ("Preview", "Show a viewport preview of the generated data."),
+    (
+        "Preview points",
+        "Number of points sampled into the preview.",
+    ),
+    (
+        "Primitive",
+        "Primitive selection or primitive mode used by the operation.",
+    ),
+    (
+        "Primitive Attributes",
+        "Space separated primitive attributes to copy or operate on.",
+    ),
+    (
+        "Profile",
+        "Bevel or sweep profile shape, from round to square.",
+    ),
+    ("Projection", "Texture or UV projection type."),
+    ("Python", "Python script text run by the node."),
+    ("Radius", "Radius of the generated shape, falloff or brush."),
+    (
+        "Radius scale",
+        "Multiplier applied to the radius per copy or per point.",
+    ),
+    ("Range max", "Upper limit of the value or mask range."),
+    ("Range min", "Lower limit of the value or mask range."),
+    ("Rate", "Rate per second or per frame."),
+    ("Replicate count", "Number of copies each particle spawns."),
+    ("Replicate group", "Group assigned to replicated particles."),
+    (
+        "Replicate jitter",
+        "Random position spread of replicated particles.",
+    ),
+    (
+        "Replicate offset",
+        "Offset applied to each replicated particle.",
+    ),
+    ("Resolution", "Grid, voxel or image resolution."),
+    (
+        "Resolution reduction",
+        "Level of detail reduction applied when converting.",
+    ),
+    (
+        "Restitution",
+        "Bounciness of contacts from 0 (no bounce) to 1.",
+    ),
+    (
+        "Resume",
+        "Continue from the cached simulation state when one exists.",
+    ),
+    (
+        "Retime",
+        "Frame offset applied to the cached or simulated time.",
+    ),
+    (
+        "Reverse",
+        "Reverse the direction of the curve, row or sequence.",
+    ),
+    ("Ridged", "Use ridged noise for sharp mountain crests."),
+    (
+        "Rigid body",
+        "Treat the input as rigid bodies in the rigid solver.",
+    ),
+    ("Ring radius", "Radius of the ring or fibre cross-section."),
+    ("Ripple", "Ripple amplitude scale in the ripple solver."),
+    ("Ripple amplitude", "Initial height of the ripple wave."),
+    ("Ripple damping", "Rate at which ripples fade over time."),
+    (
+        "Ripple resolution",
+        "Grid resolution of the ripple heightfield.",
+    ),
+    ("Ripple size", "Spatial size of the ripple solver grid."),
+    (
+        "Ripple speed",
+        "Wave propagation speed in the ripple solver.",
+    ),
+    (
+        "Rotate",
+        "Euler rotation in degrees applied to the geometry.",
+    ),
+    (
+        "Rotate to fit",
+        "Rotate each packed island so it fits the square better.",
+    ),
+    ("Rows", "Number of rows in the generated grid."),
+    (
+        "Run Over",
+        "Which elements the VEX snippet runs over: Points, Primitives, Vertices or Detail.",
+    ),
+    ("Run on", "Which elements the script runs on."),
+    (
+        "Run over",
+        "Which elements the VEX snippet runs over: Points, Primitives, Vertices or Detail.",
+    ),
+    ("Sample rate", "Samples per second of the channel data."),
+    (
+        "Samples",
+        "Number of samples used by the solver, bake or render.",
+    ),
+    (
+        "Scale",
+        "Uniform scale factor applied to the geometry or values.",
+    ),
+    ("Scale U", "Scale along the U texture axis."),
+    ("Scale V", "Scale along the V texture axis."),
+    (
+        "Scale by pscale",
+        "Multiply each copy by the target point pscale attribute.",
+    ),
+    (
+        "Scale step",
+        "Scale change applied to each successive copy.",
+    ),
+    (
+        "Seam angle",
+        "Crease angle in degrees above which an edge becomes a seam.",
+    ),
+    (
+        "Seam cutoff",
+        "Angle threshold in degrees used to pick seam edges.",
+    ),
+    ("Seam group", "Edge group that stores the UV seams."),
+    (
+        "Second",
+        "Second input or second value used by the operation.",
+    ),
+    (
+        "Second UV Attribute",
+        "Name of the second UV attribute set to write.",
+    ),
+    (
+        "Sediment capacity",
+        "Maximum sediment the water can carry before depositing.",
+    ),
+    ("Seed", "Random seed that makes the result repeatable."),
+    ("Seed edge", "Seed edge used to grow the edge selection."),
+    ("Segments", "Number of segments or sides around the shape."),
+    ("Sensor width", "Camera sensor width in millimetres."),
+    ("Separation", "Minimum spacing kept between crowd agents."),
+    ("Separator", "Text placed between joined string values."),
+    (
+        "Shadow Shader",
+        "Shading mode for shadow rays: built-in or VEX shadow shader.",
+    ),
+    ("Shadow VEXpression", "VEX snippet for the shadow shader."),
+    (
+        "Shape",
+        "Shape of the generated primitive, pattern or volume.",
+    ),
+    ("Show frustum", "Draw the camera frustum in the viewport."),
+    ("Shutter", "Shutter open time in frames for motion blur."),
+    (
+        "Side group",
+        "Group that receives the side wall faces or points.",
+    ),
+    (
+        "Sides",
+        "Number of sides around the generated tube or cone.",
+    ),
+    (
+        "Size",
+        "Width, height and depth or uniform size of the generated shape.",
+    ),
+    ("Smooth", "Smooth the result instead of keeping facets."),
+    (
+        "Smooth normals",
+        "Average normals across faces so the surface shades smoothly.",
+    ),
+    ("Smoothness", "Smoothing strength applied to the result."),
+    ("Source", "Source attribute, group or input geometry name."),
+    ("Source group", "Only read source values from this group."),
+    (
+        "Source impulse",
+        "Impulse given to the source body or particle.",
+    ),
+    ("Source life", "Lifetime given to newly sourced particles."),
+    ("Source radius", "Radius of the source sphere or emitter."),
+    ("Source rate", "Particles sourced per second."),
+    ("Source seed", "Seed for the source emission pattern."),
+    (
+        "Source variance",
+        "Random variation applied to sourced values.",
+    ),
+    (
+        "Sources",
+        "Source attributes combined into the destination attribute.",
+    ),
+    (
+        "Spawn",
+        "Spawn new particles from the input points each step.",
+    ),
+    (
+        "Spawn count",
+        "Number of particles spawned per input point.",
+    ),
+    ("Spawn frame", "Frame at which the spawn starts."),
+    ("Spawn lifetime", "Lifetime of spawned particles."),
+    ("Spawn mass", "Mass of spawned particles."),
+    ("Spawn position", "World position where particles spawn."),
+    ("Spawn radius", "Radius of the spawn area."),
+    ("Speed", "Movement speed or wave speed."),
+    ("Speed color", "Colour points by their speed."),
+    ("Sphere center", "Centre of the sphere volume or collider."),
+    ("Sphere radius", "Radius of the sphere volume or collider."),
+    (
+        "Spin",
+        "Spin angle or angular velocity applied to copies or particles.",
+    ),
+    ("Sprite alpha", "Opacity of the rendered sprite."),
+    ("Sprite group", "Only draw or affect sprites in this group."),
+    (
+        "Sprite size",
+        "Screen size of each sprite in pixels or world units.",
+    ),
+    ("Start", "Start of the range or first frame."),
+    (
+        "Start Frame",
+        "First frame of the render or simulation range.",
+    ),
+    (
+        "Start at",
+        "Frame at which the animation or simulation starts.",
+    ),
+    ("Start frame", "First frame of the range."),
+    ("Step", "Step size or phase increment."),
+    ("Steps", "Number of steps or passes performed."),
+    (
+        "Stick on hit",
+        "Stop particles at the first surface they collide with.",
+    ),
+    (
+        "Stiffness",
+        "Stiffness of the spring, wire or soft constraint.",
+    ),
+    ("Strength", "Strength of the effect, force or field."),
+    (
+        "Subdivisions",
+        "Number of subdivisions used to build the shape.",
+    ),
+    ("Substeps", "Number of solver substeps per frame."),
+    (
+        "Surface tension",
+        "Cohesion force that pulls fluid particles together.",
+    ),
+    (
+        "TOP graph",
+        "Serialized work-item graph cooked by this TOP Network.",
+    ),
+    (
+        "Talus",
+        "Talus angle in degrees above which material slides.",
+    ),
+    (
+        "Talus angle",
+        "Slope angle in degrees at which material slides down.",
+    ),
+    (
+        "Tangent",
+        "Name of the vector attribute that receives the tangent.",
+    ),
+    ("Target", "Target object, group or value for the operation."),
+    (
+        "Target attribute",
+        "Attribute that receives the generated or transferred values.",
+    ),
+    (
+        "Target point",
+        "Target point index or position used by the operation.",
+    ),
+    (
+        "Tetrahedralize",
+        "Tetrahedralise the input mesh before the FEM solve.",
+    ),
+    (
+        "Texel density",
+        "Target texel density used when packing UV islands.",
+    ),
+    ("Text", "Text string or value written into the attribute."),
+    (
+        "Text / values",
+        "Constant text or list of values written into the attribute.",
+    ),
+    ("Texture", "Texture image path or texture name."),
+    (
+        "Thickness",
+        "Wall thickness or layer thickness applied to the geometry.",
+    ),
+    (
+        "Threshold",
+        "Value above or below which elements are included or combined.",
+    ),
+    ("Tiles U", "Number of UDIM tiles across U (1 to 10)."),
+    ("Tiles V", "Number of UDIM tiles across V (1 to 10)."),
+    ("Time", "Simulation or cache time in seconds or frames."),
+    ("To", "Destination name or class the operation writes to."),
+    (
+        "To Class",
+        "Class the promoted or converted group or attribute is written to.",
+    ),
+    (
+        "To class",
+        "Class the promoted or converted group or attribute is written to.",
+    ),
+    ("To max", "Upper bound of the output range."),
+    ("To min", "Lower bound of the output range."),
+    (
+        "To name",
+        "Name of the renamed or promoted attribute or group.",
+    ),
+    (
+        "Tolerance",
+        "Distance tolerance under which elements are treated as equal.",
+    ),
+    (
+        "Tracking",
+        "Extra letter spacing applied between characters.",
+    ),
+    ("Translate", "Translation offset along X, Y and Z."),
+    ("Tube", "Radius of the tube around each curve or wire."),
+    (
+        "Turbulence",
+        "Amount of turbulent noise in the smoke velocity field.",
+    ),
+    ("Turns", "Number of complete turns in the spiral or twist."),
+    (
+        "Twist",
+        "Twist angle in degrees along the extrusion or axis.",
+    ),
+    (
+        "Type",
+        "Kind of item to create, such as the constraint or block type.",
+    ),
+    ("UDIM U", "UDIM tile column counted from 0."),
+    ("UDIM V", "UDIM tile row counted from 0."),
+    ("UV", "UV attribute or projection used by the operation."),
+    (
+        "UV Attribute",
+        "Name of the UV attribute the operation reads or writes.",
+    ),
+    (
+        "UV Set",
+        "UV set name, such as uv or uv2, that the operation uses.",
+    ),
+    ("Uniform scale", "Single scale factor applied to all axes."),
+    (
+        "VEX group",
+        "Only run the VEX snippet on elements in this group.",
+    ),
+    (
+        "VEX microsolver",
+        "VEX snippet run by the microsolver over points, primitives or volumes.",
+    ),
+    (
+        "VEX run over",
+        "Which elements the VEX microsolver runs over: Points, Primitives or Volumes.",
+    ),
+    (
+        "VEXpression",
+        "VEX snippet compiled by the node; assignments and attribute writes are applied to the geometry.",
+    ),
+    ("VOP graph", "Serialized VOP node graph."),
+    (
+        "VOP group",
+        "Only run the VOP graph on elements in this group.",
+    ),
+    ("VOP network", "Serialized VOP network graph."),
+    (
+        "Value",
+        "Value written, added or used as the constant result.",
+    ),
+    (
+        "Vector value",
+        "Vector written when the attribute type is Vector.",
+    ),
+    (
+        "Vertex Attributes",
+        "Space separated vertex attributes to copy or operate on.",
+    ),
+    (
+        "Viscosity",
+        "Thickness of the fluid; higher values flow more slowly.",
+    ),
+    ("Vortex", "Strength of the vortex swirl force."),
+    ("Vortex axis", "Axis around which the vortex swirls."),
+    ("Vortex center", "Centre point of the vortex force."),
+    ("Voxel Size", "World size of one volume voxel."),
+    (
+        "Walls",
+        "Generate side wall polygons around the expanded region.",
+    ),
+    (
+        "Wave speed",
+        "Speed at which the wave travels in the wave deformer.",
+    ),
+    (
+        "Weight",
+        "Weight or strength of the contribution, from 0 to 1.",
+    ),
+    (
+        "Weld distance",
+        "Points closer than this distance are welded together.",
+    ),
+    ("Weld points", "Weld nearby points before the operation."),
+    ("Width", "Width of the generated shape, grid or line."),
+    ("Wind", "Wind vector applied to the simulation."),
+    ("Wind force", "Strength of the wind force."),
+    ("Wind noise", "Amount of varying noise in the wind."),
+    ("Wind noise scale", "Spatial scale of the wind noise."),
+    ("Wind seed", "Seed for the wind noise pattern."),
+    ("Wire", "Wire or fibre radius in the wire solver."),
+    ("Wire elasticity", "Elastic stiffness of the wire."),
+    (
+        "Wire iterations",
+        "Solver iterations used for the wire constraints.",
+    ),
+    ("Wire plasticity", "Plasticity of the wire under stretch."),
+    ("Wire segments", "Number of segments along each wire."),
+    ("Wire stiffness", "Bend stiffness of the wire."),
+    (
+        "World size",
+        "Size of the generated world or terrain in world units.",
+    ),
+    ("Wrangle", "VEX snippet evaluated by the wrangle."),
+    (
+        "Wrangle group",
+        "Only run the VEX snippet on elements in this group.",
+    ),
+    (
+        "Write",
+        "Write the result to the cache or output instead of only reading it.",
+    ),
+    ("X", "First source attribute or X component."),
+    ("Y", "Second source attribute or Y component."),
+    ("Z", "Third source attribute or Z component."),
+    ("pscale", "Uniform scale written into the pscale attribute."),
+    (
+        "Ramp",
+        "Editable scalar ramp sampled with chramp(t) from t = 0 to t = 1. Drag the stops to change position and value, or add and remove stops.",
+    ),
+    (
+        "Group",
+        "Group name or pattern that limits which elements are affected; empty means all elements.",
+    ),
+    (
+        "Description",
+        "Optional documentation note stored as attribute metadata and shown in headers and help.",
+    ),
+    ("To Type", "Target attribute type for the conversion."),
+    (
+        "From",
+        "Source attribute, group or name the operation reads.",
+    ),
+    (
+        "Metadata",
+        "Prefix of the block metadata attributes written on results.",
+    ),
+    (
+        "Enable",
+        "Turn the block loop off to pass the input through without iterating.",
+    ),
+    (
+        "Gather",
+        "How a block collects its iteration results: merge, feedback loop or keep last.",
+    ),
+    (
+        "Storage",
+        "Where cached frames are kept: memory for the session or disk for files that survive restarts.",
+    ),
+    ("Directory", "Folder used for cache files."),
+    ("Mix", "Blend weight from 0 (input A) to 1 (input B)."),
+    (
+        "Blend Normals",
+        "Interpolate and renormalise normals between the two inputs.",
+    ),
+    (
+        "Select By",
+        "Choose the switch input by Index or by an expression that returns the index.",
+    ),
+    (
+        "Use Input",
+        "Also merge geometry wired into the input connectors.",
+    ),
+    (
+        "Transform",
+        "How referenced geometry is placed relative to this network.",
+    ),
+    ("Clamp", "Clamp the target frame to the Start to End range."),
+    (
+        "Clamp to Range",
+        "Clamp the target frame to the Start to End range.",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_node_kind_and_parameter_has_help() {
+        let missing = missing_help();
+        assert!(
+            missing.is_empty(),
+            "nodes without help (add them to OP_HELP / PARAM_OVERRIDES / PARAM_HELP):\n{}",
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_guard_fails_when_help_is_missing_or_only_repeats_the_label() {
+        assert!(!useful("Box", "Box"));
+        assert!(useful("Box", "Creates a box mesh centred on the origin."));
+        assert!(!useful("Mystery Node", "Mystery Node"));
+        assert!(!useful("Mystery Node", ""));
+        assert!(missing_for(&[NodeKind::Box]).is_empty());
+        let unknown = OP_HELP.iter().find(|(name, _)| *name == "Mystery Node");
+        assert!(unknown.is_none(), "a new kind with no help must not match");
+        assert!(param_help(NodeKind::Box, 999).is_none());
+    }
+
+    #[test]
+    fn every_help_text_is_useful_and_not_just_the_label() {
+        for &kind in NodeKind::all() {
+            let label = nodes::def(kind).label;
+            let text = operator_help(kind).expect("operator help");
+            assert!(useful(label, &text), "{label}: {text}");
+            for (index, param) in nodes::def(kind).params.iter().enumerate() {
+                let help = param_help(kind, index).expect("parameter help");
+                assert!(
+                    useful(param.label, &help),
+                    "{label}.{}: {help}",
+                    param.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_finds_ramps_blend_and_parameters() {
+        let ramp = search("ramp", 100);
+        assert!(
+            ramp.iter().any(|hit| {
+                hit.operator == "Attribute Expression" && hit.param.as_deref() == Some("Ramp")
+            }),
+            "search('ramp') must document the Attribute Expression Ramp parameter"
+        );
+        let blend = search("blend", 100);
+        assert!(
+            blend
+                .iter()
+                .any(|hit| hit.operator == "Blend" && hit.param.is_none()),
+            "search('blend') must find the Blend operator"
+        );
+        let all = search("", 25);
+        assert_eq!(all.len(), 25);
+        assert!(all.iter().all(|hit| hit.param.is_none()));
+        let tex = search("VEXpression", 100);
+        assert!(tex.iter().any(|hit| hit.param.is_some()));
+    }
+
+    #[test]
+    fn operator_versions_are_one_or_two() {
+        assert_eq!(operator_version(NodeKind::AttributeCast), 2);
+        assert_eq!(operator_version(NodeKind::AttributeExpression), 2);
+        assert_eq!(operator_version(NodeKind::GroupExpression), 2);
+        assert_eq!(operator_version(NodeKind::ForEach), 2);
+        assert_eq!(operator_version(NodeKind::ObjectMerge), 2);
+        assert_eq!(operator_version(NodeKind::Switch), 2);
+        assert_eq!(operator_version(NodeKind::Box), 1);
+        for &kind in NodeKind::all() {
+            let version = operator_version(kind);
+            assert!(
+                (1..=2).contains(&version),
+                "{}: v{version}",
+                nodes::def(kind).label
+            );
+        }
+    }
+}

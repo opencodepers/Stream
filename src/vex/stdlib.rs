@@ -325,6 +325,15 @@ impl<'a> Interp<'a> {
                 let position = position.clamp(0.0, 1.0);
                 Ok(Value::Float(start + (end - start) * position))
             }
+            "chramp" => {
+                let position = self.num(self.arg(&args, 0, "chramp needs a position")?)?;
+                if self.context.ramp.is_empty() {
+                    return Err(self.rt("chramp needs a Ramp parameter on this node"));
+                }
+                Ok(Value::Float(
+                    super::sample_ramp(&self.context.ramp, position as f32) as f64,
+                ))
+            }
             "sprintf" => self.sprintf(&args),
             "strlen" => Ok(Value::Int(self.str(&args, 0)?.chars().count() as i64)),
             "find" => {

@@ -12,7 +12,7 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
 
-**Version 0.9.0** adds the polygon editing tools PolyDraw, PolyFill, PolyFrame, PolyExpand2D, PolyPath and PolyKnit, multiple UV sets, UDIM tiles up to 10 x 10, Texture Border, per-face Material Assign and Normal/AO/Curvature UV bakes, the point/vertex/edge/primitive group tools with group visualisation, and the VEX gaps: struct methods, DOP/POP volume bindings and `hou.vex()` ([CHANGELOG.md](CHANGELOG.md), [docs/VEX.md](docs/VEX.md), [docs/UV.md](docs/UV.md)).
+**Version 0.10.0** adds attribute expressions with ramps, typed string / dictionary / array attribute columns, metadata and Attribute Cast, Group Expression and group visualisation in the Geometry Spreadsheet, For-Each and block loops with progress and Cancel, the data flow nodes Switch, Blend, Time Shift, Cache and Object Merge with clear error states, and node presets, recipes, searchable operator help and node versioning ([CHANGELOG.md](CHANGELOG.md), [docs/ATTRIBUTES.md](docs/ATTRIBUTES.md), [docs/LOOPS.md](docs/LOOPS.md), [docs/HELP.md](docs/HELP.md)).
 
 ## Networks
 
@@ -57,6 +57,24 @@ Cannot do: volume rendering (volumes preview as a slice or box and polygonize th
 ![Constraints: a fractured block glued by a Constraint Network and solved by RBD Solve, with the parameters open](docs/shots/sim-constraints/1440x900.png)
 
 ![Constraints headless capture: the same constrained sim rendered at frame 24](docs/shots/sim-constraints/headless.png)
+
+### Attribute expressions, loops, data flow and help (v0.10.0)
+
+**Attribute Expression** runs one VEX snippet per element with `chramp(t)` sampling an editable, visible Ramp parameter. VEX writes strings, dictionaries and arrays, and the Geometry Spreadsheet shows every column with its type (`str`, `dict`, `f32[]`, `vec3[]`, `str[]`, `int`, `f32`, `vec3`). Attribute Create stores a Description as metadata; **Attribute Cast** converts any column between eight types on any class; **Group Expression** builds point, primitive, vertex and edge groups from a VEX condition and the spreadsheet draws each group column with the same colour as the Scene View overlay, a member count and a dot per member. Parameter expressions show in place of the control and re-evaluate on every cook. See [docs/ATTRIBUTES.md](docs/ATTRIBUTES.md).
+
+![Attribute Expression: a ramp-coloured surface with the VEX snippet and ramp editor open](docs/shots/data-depth/data-depth-dark-1440x900.png)
+
+![Group Expression: primitive groups in the Geometry Spreadsheet with colour dots, counts and typed columns](docs/shots/group-expr/group-expr-dark-1440x900.png)
+
+**For-Each** and **Block Begin / Block End** run loops over pieces or iterations, feedback chains and compile blocks with iteration metadata and nested subnet prefixes. In the app loops run in batches, show progress in the status bar and can be cancelled. **Switch**, **Blend**, **Time Shift**, **Cache**, **Merge**, **Null**, **File** and **Object Merge** cover the data flow workflows; every missing input reports a clear message under the node's parameters and in the status bar. See [docs/LOOPS.md](docs/LOOPS.md).
+
+![For-Each: three iteration copies of a grid fanned out by @iteration in the child network](docs/shots/loops/loops-dark-1440x900.png)
+
+![Data flow: Grid and tile through Transform, Null, Blend, Time Shift, Cache and Switch](docs/shots/data-flow/data-flow-dark-1440x900.png)
+
+Every node has operator and parameter help: hover any parameter, read the **Operator Help** card with the node version, or open **Help → Help Browser…** to search operator and parameter documentation. The **Presets** list applies and saves reusable parameter presets, **Network options → Recipes** applies and saves reusable node fragments, and old scenes migrate their parameters on load. A guard test fails if any node or parameter has no help. See [docs/HELP.md](docs/HELP.md).
+
+![Help, presets and parameter docs in the Parameters pane for Blend](docs/shots/help-recipes/help-recipes-dark-1440x900.png)
 
 ### DOP (Dynamic Operators)
 
