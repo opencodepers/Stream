@@ -154,7 +154,8 @@ The target is the documented Houdini SOP surface, not just the current starter s
 
 ### Terrain and world building
 - [ ] Complete heightfield layer model, masks, erosion, sediment, flow, deposition, remapping and compositing.
-- [ ] Add interactive heightfield sculpt, paint, flatten, smooth, terrace, draw, mask and layer brushes.
+- [x] Heightfield sculpt layers and masks (v0.11.0): the Heightfield SOP holds a Base layer plus named layers with opacity, Add / Multiply / Max / Mix blends and painted mask layers (`src/sculpt.rs`), cooked as a real grid with a `height` attribute that flows into erosion, noise and remap nodes.
+- [x] Interactive heightfield sculpt brushes (v0.11.0): Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask brushes with radius, strength, falloff and X / Z / XZ symmetry, painted with the Scene View Sculpt tool with brush cursor feedback, a layers window and one undo step per stroke.
 - [ ] Add terrain tile streaming, LOD, erosion at scale, river networks, roads, paths, sediment and biome tools.
 - [ ] Add procedural vegetation, scattering, instancing, environment dressing, art-directed distribution and collision-aware placement.
 - [ ] Add Houdini 22-style world-building and layout workflows, including USD-native and SOP-native variants.
@@ -223,15 +224,19 @@ The target is the documented Houdini SOP surface, not just the current starter s
 ### Rigid bodies and destruction
 - [ ] Complete RBD objects, packed pieces, constraints, glue, pin, hinge, slider, spring, cone twist, soft constraints and constraint breaking.
 - [ ] Add robust collision detection, continuous collision detection, friction, restitution, sleeping, substeps and high-speed stability.
-- [ ] Complete fracture workflows: Voronoi, boolean, material-based, impact, procedural fracture, cluster, interior surfaces, constraints and repair.
+- [x] Voronoi fracture and repair (v0.11.0): Fracture builds cells from scattered seed points with count, seed, jitter, clustering, impact point bias and cut-plane restriction, an interior `shop_materialpath`, open and degenerate cell repair, and one merged mesh or packed fragments with `name`, `piece`, `centroid`, `volume` and `pivot` (`src/sop_fracture.rs`).
+- [x] Fracture glue constraints (v0.11.0): Fracture Configure writes Glue constraints with a breaking force for the pieces so the Constraint Network and RBD Solve use them from input 2.
+- [ ] Complete fracture workflows: boolean and material-based fracture, procedural fracture, clusters and further repair cases.
 - [ ] Add deforming/animated colliders, packed fragments, active/passive objects and proxy workflows.
 - [ ] Add production behavior, caching, retiming and large-scale simulations.
 
 ### Vellum, cloth, grains and soft bodies
 - [ ] Complete Vellum cloth: stretch, bend, shear, stitch, attach, pin, plasticity, tearing, self-collision and friction.
+- [x] Vellum stitch, tearing, plasticity and self-collision (v0.11.0): the Vellum SOP sews two edge groups with strength and search distance, tears links and stitches at a threshold and writes `broken` and the `tear` group back, grows rest lengths that persist across frames with stiffness falloff, and resolves self-collision through a spatial hash broad phase with thickness and skip distance; exposed on the node, in the CLI and in MCP (`src/sim.rs`).
+- [x] Vellum substeps (v0.11.0): Substeps run several constraint iterations per frame so hanging cloth stays stiff, with per-link rest length, stiffness and broken state.
 - [ ] Add hair, fur, strings, wires, balloons, soft bodies, grains and fluid-like Vellum constraints.
 - [ ] Add constraint painting, constraint geometry, post-solve constraints, collision layers and per-constraint attributes.
-- [ ] Add stable high-resolution solving, substeps, pressure, tearing, rest-length changes and cache workflows.
+- [ ] Add stable high-resolution solving, pressure and cache workflows beyond substeps.
 
 ### Fluids, Pyro, volumes and oceans
 - [ ] Complete FLIP fluids: sourcing, reseeding, viscosity, surface tension, narrow band, boundaries, colliders, whitewater, foam, spray and meshing.

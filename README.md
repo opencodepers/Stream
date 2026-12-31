@@ -12,7 +12,7 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
 
-**Version 0.10.0** adds attribute expressions with ramps, typed string / dictionary / array attribute columns, metadata and Attribute Cast, Group Expression and group visualisation in the Geometry Spreadsheet, For-Each and block loops with progress and Cancel, the data flow nodes Switch, Blend, Time Shift, Cache and Object Merge with clear error states, and node presets, recipes, searchable operator help and node versioning ([CHANGELOG.md](CHANGELOG.md), [docs/ATTRIBUTES.md](docs/ATTRIBUTES.md), [docs/LOOPS.md](docs/LOOPS.md), [docs/HELP.md](docs/HELP.md)).
+**Version 0.11.0** adds Voronoi fracture with packed fragments and Fracture Configure glue, Vellum cloth with stitch, tearing, plasticity and self-collision, and heightfield sculpting with brushes, layers, masks and a Scene View sculpt tool, plus the spline patch modelling, Curve Edit, Subdivision and sharp viewport preview from batch 12 ([CHANGELOG.md](CHANGELOG.md)).
 
 ## Networks
 
@@ -26,9 +26,13 @@ Houdini geometry files: the File SOP imports `.bgeo` (binary JSON, Houdini 13 an
 
 Terrain nodes build and erode heightfields: Heightfield Noise (Perlin, Simplex, Worley), Heightfield Pattern (cone, ridge, island falloff, ramp), Heightfield Blur, Heightfield Adjust, Mask by Slope, Mask by Height, Mask by Curvature, Hydraulic Erosion, Thermal Erosion, Slump, Heightfield to Mesh and Scatter on Heightfield. Scatter feeds Copy to Points to place trees on flat ground and rocks on steep slopes.
 
+Heightfield sculpting: the Heightfield SOP holds a sculpt layer stack in its Sculpt layers parameter (a Base layer plus named layers with opacity, Add / Multiply / Max / Mix blend and painted mask layers) and cooks it as a real grid with a `height` attribute that feeds erosion, noise and remap nodes. Brushes are Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask with radius, strength, falloff, symmetry (X, Z or XZ mirror) and terrace steps. The Scene View **Sculpt** tool paints the selected Heightfield while dragging over the terrain, draws brush cursor rings with the falloff ring and mirrored copies, shows a Sculpt layers window and records one undo step per stroke.
+
+Vellum cloth: the Vellum SOP solves structural and bend links with substeps and iterations and adds stitch (sew two edge groups with strength and search distance), tearing (a threshold that breaks links and stitches and writes the `broken` attribute and the `tear` point group back), plasticity (rest length grows under strain and persists across frames while stiffness falls off) and self-collision (thickness, skip distance and a spatial hash broad phase). The same controls are on the node, in the CLI (`stream vellum`) and in the MCP tool `stream_vellum_sim`.
+
 Cloth and fluid simulation nodes: Cloth Grid, Cloth Pin, Cloth Solve and Wind build position-based cloth with pin sets, wind with simple noise, and collision against a ground plane and a sphere. Fluid Source, Fluid Solve, Fluid to Points and Fluid Surface build an SPH fluid with a box container, viscosity, surface tension and an isosurface mesh. Both solvers are deterministic for a seed, follow the frame range, and write and resume per-frame cache files for playback.
 
-Fracture and rigid body nodes: Fracture cuts a closed mesh into seeded Voronoi pieces with jitter, clustering, an optional impact-point bias and a minimum piece volume. Each piece has a point group, a piece id and a centroid, and Fracture Points puts one point at each centroid. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse or distance threshold passes.
+Fracture and rigid body nodes: the Fracture SOP builds Voronoi cells from scattered seed points inside the input geometry (piece count, seed, jitter, clustering, impact point and bias, minimum piece volume, optional cut plane with origin and normal). Each cell is clipped from the real mesh; interior cut faces carry a `shop_materialpath` material, and Repair cells fills open boundary loops and removes degenerate triangles. Output is one merged mesh or packed fragments (one packed prim per piece with `name`, `piece`, `centroid`, `volume` and `pivot`). Fracture Configure writes Glue constraints with a breaking force for the pieces, so the Constraint Network and RBD Solve use them directly. Glue bonds neighbouring pieces, and RBD Solve gives every piece a mass from its volume, gravity, contacts against a Collision Ground plane and a sphere, restitution, friction and damping. Glue holds until a contact impulse or distance threshold passes. Fracture Points puts one point at each centroid.
 
 The Constraint Network SOP writes constraints as geometry attributes the existing solvers read through input 2: Pin (hard lock to a target or rest position), Hinge (one axis with angle limits), Spring (stiffness and damping), Glue (break above an impulse or distance threshold and write `broken` back) and Soft (distance goal with stiffness falloff). RBD Solve and Cloth Solve both respect the constraints; no second solver is used. Settings save with the scene and edit in the Parameters pane.
 
@@ -38,7 +42,7 @@ The Fur CVEX SOP runs one VEX snippet over Hair Guides ribbons or point curves, 
 
 Curves, volumes and packed primitives: the Curve SOP builds real NURBS and Bezier curves from control points, order, closed state and divisions, draws the sampled curve with point handles, keeps one curve primitive with point and primitive attributes, and the Convert Curves SOP turns it into polygons (or a polyline), while Carve slices a curve span. The Volume SOP builds a dense scalar volume from a box or sphere with a named field, resolution, voxel size and a slice or box viewport preview, and the Volume IsoSurface SOP (marching tetrahedra) turns it into polygon geometry for the rest of the graph. Pack Geometry packs geometry into one primitive carrying a source geometry and a transform, with a Copies count for shared-source instances, Unpack Geometry expands it, Packed Transform edits the transform of a packed primitive, and `export --gltf` / MCP `stream_export gltf` writes glTF 2.0 with one instanced node per packed primitive and one shared mesh per source. All three types save and load in scene JSON and work in the browser build.
 
-Cannot do: volume rendering (volumes preview as a slice or box and polygonize through IsoSurface), polygon soup repair, interactive heightfield sculpting, cloth self-collision, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or collision-aware hinge stops and joint motors beyond the point constraint goals.
+Cannot do: volume rendering (volumes preview as a slice or box and polygonize through IsoSurface), polygon soup repair, boolean or material-based fracture, Vellum shear, attach and friction constraints, whitewater or foam, piece-to-piece mesh collision (pieces use bounding spheres), or collision-aware hinge stops and joint motors beyond the point constraint goals.
 
 ![SOP network: a box twisted and painted, with the paint operator selected](docs/shots/sop.png)
 
@@ -52,7 +56,7 @@ Cannot do: volume rendering (volumes preview as a slice or box and polygonize th
 
 ![Cloth: a pinned cloth draped over a sphere and the ground](docs/shots/sim/cloth_drape.png)
 
-![Fracture: a fractured wall breaking apart over the ground](docs/shots/fracture/mid_break.png)
+![Voronoi fracture: a fractured wall of packed cells held by glue constraints and dropped onto the ground](docs/shots/fracture/fracture-dark-1440x900.png)
 
 ![Constraints: a fractured block glued by a Constraint Network and solved by RBD Solve, with the parameters open](docs/shots/sim-constraints/1440x900.png)
 
@@ -75,6 +79,20 @@ Cannot do: volume rendering (volumes preview as a slice or box and polygonize th
 Every node has operator and parameter help: hover any parameter, read the **Operator Help** card with the node version, or open **Help → Help Browser…** to search operator and parameter documentation. The **Presets** list applies and saves reusable parameter presets, **Network options → Recipes** applies and saves reusable node fragments, and old scenes migrate their parameters on load. A guard test fails if any node or parameter has no help. See [docs/HELP.md](docs/HELP.md).
 
 ![Help, presets and parameter docs in the Parameters pane for Blend](docs/shots/help-recipes/help-recipes-dark-1440x900.png)
+
+### Voronoi fracture, Vellum cloth and heightfield sculpting (v0.11.0)
+
+**Voronoi fracture.** The Fracture SOP clips Voronoi cells from a closed mesh with jitter, clustering, impact bias, cut-plane restriction, an interior `shop_materialpath` and cell repair, and outputs one merged mesh or packed fragments (`name`, `piece`, `centroid`, `volume`, `pivot`). Fracture Configure generates Glue constraints with a breaking force for the Constraint Network and RBD Solve. In the `fracture` docs scene a 12-cell wall is glued and dropped onto the ground, where the glue breaks on impact and the pieces pile up.
+
+![Voronoi fracture: a fractured wall of beige and grey cells resting on the ground with the Fracture Configure parameters open](docs/shots/fracture/fracture-dark-1440x900.png)
+
+**Vellum cloth.** Stitch, tearing, plasticity and self-collision on the Vellum SOP, with the same controls in the CLI and MCP. In the `vellum-cloth` docs scene two 9 x 9 panels hang from a pinned top row; the facing columns are stitched, the low tear threshold snaps the seam and the right panel drops away while the left panel stays hanging.
+
+![Vellum cloth: the left panel hangs intact while the right panel tears off the stitched seam and falls](docs/shots/vellum-cloth/vellum-cloth-dark-1440x900.png)
+
+**Heightfield sculpting.** The Heightfield SOP layer stack with Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask brushes, painted in the Scene View with the Sculpt tool. In the `heightfield-sculpt` docs scene a base terrain carries a raised Ridge layer, a terraced Terraces layer and a painted mask, then cooks through thermal erosion and an Attribute Remap of its `height` attribute; the brush cursor rings and the Sculpt layers window are in view.
+
+![Heightfield sculpting: a layered terrain with a ridge and terraces, brush cursor rings on the surface and the Sculpt layers window](docs/shots/heightfield-sculpt/heightfield-sculpt-dark-1440x900.png)
 
 ### Spline patches, curves, subdivision and a sharp viewport (batch 12)
 
