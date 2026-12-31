@@ -129,6 +129,18 @@ pub fn start() -> Result<(), JsValue> {
                             "help-recipes"
                         };
                         app = crate::app::App::docs(scene).unwrap_or(app);
+                    } else if search.contains("pane=fracture") {
+                        // `?pane=fracture` opens the Voronoi fracture docs
+                        // scene: packed cells, glue constraints and RBD Solve.
+                        app = crate::app::App::docs("fracture").unwrap_or(app);
+                    } else if search.contains("pane=vellum-cloth") {
+                        // `?pane=vellum-cloth` opens the Vellum cloth docs
+                        // scene: a stitched seam that tears under its own weight.
+                        app = crate::app::App::docs("vellum-cloth").unwrap_or(app);
+                    } else if search.contains("pane=heightfield-sculpt") {
+                        // `?pane=heightfield-sculpt` opens the heightfield sculpt
+                        // docs scene: a layered terrain with the Sculpt tool live.
+                        app = crate::app::App::docs("heightfield-sculpt").unwrap_or(app);
                     } else if search.contains("pane=spline-draw")
                         || search.contains("pane=spline-preview")
                         || search.contains("pane=spline-frozen")

@@ -372,6 +372,8 @@ pub enum NodeKind {
     Fracture,
     /// One point at every fractured piece centroid.
     FracturePoints,
+    /// Glue constraint geometry for fractured pieces with a breaking force.
+    FractureConfigure,
     /// Impulse-based rigid body solver for fractured pieces.
     RbdSolve,
     /// Ground plane collider for the RBD solver.
@@ -464,7 +466,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 288] = [
+    pub const PRIMARY: [NodeKind; 289] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -722,6 +724,7 @@ impl NodeKind {
         NodeKind::Wind,
         NodeKind::Fracture,
         NodeKind::FracturePoints,
+        NodeKind::FractureConfigure,
         NodeKind::RbdSolve,
         NodeKind::CollisionGround,
         NodeKind::Glue,
@@ -755,7 +758,7 @@ impl NodeKind {
         NodeKind::Subdivision,
     ];
 
-    /// Every node kind: the 250 primary kinds and the breadth batch.
+    /// Every node kind: the primary kinds and the breadth batch.
     pub fn all() -> &'static [NodeKind] {
         static ALL: OnceLock<Vec<NodeKind>> = OnceLock::new();
         ALL.get_or_init(|| {
@@ -1055,6 +1058,7 @@ impl NodeKind {
             NodeKind::Wind => "Wind",
             NodeKind::Fracture => "Fracture",
             NodeKind::FracturePoints => "Fracture Points",
+            NodeKind::FractureConfigure => "Fracture Configure",
             NodeKind::RbdSolve => "RBD Solve",
             NodeKind::CollisionGround => "Collision Ground",
             NodeKind::Glue => "Glue",
@@ -1359,6 +1363,7 @@ impl NodeKind {
             | NodeKind::Rig
             | NodeKind::Fracture
             | NodeKind::FracturePoints
+            | NodeKind::FractureConfigure
             | NodeKind::RbdSolve
             | NodeKind::Glue
             | NodeKind::ConstraintNetwork => Category::Modifier,
@@ -3837,6 +3842,13 @@ fn field_input(inputs: &[Option<&Geometry>]) -> Option<crate::heightfield::Heigh
 }
 
 fn eval_heightfield(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // A sculpted layer stack replaces the plain noise base and cooks the
+    // baked grid with its height attribute and heightfield.
+    if !p.string(crate::sculpt::P_SCULPT).trim().is_empty()
+        && let Some(doc) = crate::sculpt::SculptDoc::decode(p.string(crate::sculpt::P_SCULPT))
+    {
+        return doc.to_geometry();
+    }
     let size = p.f(0).max(0.01);
     let resolution = p.iv(1).max(1) as u32;
     let mut geometry = crate::sop_labs::heightfield(
@@ -4080,11 +4092,15 @@ fn eval_wind(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_fracture(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::fracture::fracture_geometry(primary(inputs), p)
+    crate::sop_fracture::fracture_geometry(primary(inputs), p)
 }
 
 fn eval_fracture_points(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::fracture::centroids_geometry(primary(inputs), p)
+}
+
+fn eval_fracture_configure(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::sop_fracture::configure_geometry(primary(inputs), p)
 }
 
 fn eval_rbd_solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -4953,6 +4969,17 @@ for point in geo.points():
                 float("Floor", 0.0, -20.0, 20.0),
                 float("Damping", 0.02, 0.0, 0.99),
                 boolean("Manual Time", false),
+                text("Stitch group A", ""),
+                text("Stitch group B", ""),
+                float("Stitch strength", 0.8, 0.0, 1.0),
+                float("Stitch distance", 0.15, 0.0, 100.0),
+                float("Tear threshold", 0.0, 0.0, 1000.0),
+                float("Plasticity", 0.0, 0.0, 1.0),
+                float("Plastic falloff", 0.5, 0.0, 1.0),
+                boolean("Self collision", false),
+                float("Self thickness", 0.03, 0.0, 10.0),
+                float("Self skip distance", 0.02, 0.0, 100.0),
+                int("Substeps", 4, 1, 8),
             ],
             eval: eval_vellum,
         },
@@ -7139,6 +7166,13 @@ for point in geo.points():
                 int("Octaves", 4, 1, 8),
                 int("Seed", 1, 0, 9999),
                 boolean("Ridged", false),
+                text("Sculpt layers", ""),
+                choice("Brush", 0, &crate::sculpt::BRUSH_NAMES),
+                float("Brush radius", 1.5, 0.05, 50.0),
+                float("Brush strength", 0.6, 0.0, 1.0),
+                float("Brush falloff", 0.7, 0.0, 1.0),
+                choice("Symmetry", 0, &crate::sculpt::SYMMETRY_NAMES),
+                int("Terrace steps", 5, 1, 32),
             ],
             eval: eval_heightfield,
         },
@@ -7448,6 +7482,12 @@ for point in geo.points():
                 float("Impact bias", 0.0, 0.0, 1.0),
                 float("Min piece volume", 0.0002, 0.0, 100.0),
                 boolean("Color pieces", true),
+                choice("Output", 0, &["Merged mesh", "Packed fragments"]),
+                boolean("Cut plane", false),
+                vector("Plane origin", Vec3::ZERO),
+                vector("Plane normal", Vec3::Y),
+                text("Interior material", "interior"),
+                boolean("Repair cells", true),
             ],
             eval: eval_fracture,
         },
@@ -7460,6 +7500,20 @@ for point in geo.points():
                 boolean("Color by piece", true),
             ],
             eval: eval_fracture_points,
+        },
+        NodeDef {
+            kind: NodeKind::FractureConfigure,
+            label: "Fracture Configure",
+            category: Category::Modifier,
+            params: vec![
+                float("Breaking force", 3.0, 0.0, 100000.0),
+                float("Bond radius", 0.12, 0.001, 100.0),
+                float("Stiffness", 0.9, 0.0, 10.0),
+                float("Damping", 0.15, 0.0, 10.0),
+                float("Breaking distance", 0.0, 0.0, 1000.0),
+                float("Max distance", 0.0, 0.0, 1000.0),
+            ],
+            eval: eval_fracture_configure,
         },
         NodeDef {
             kind: NodeKind::Glue,
@@ -9377,17 +9431,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_588_kinds_and_584_geometry_sops() {
+    fn the_library_has_589_kinds_and_585_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 588);
-        assert_eq!(NodeKind::PRIMARY.len(), 288);
+        assert_eq!(all.len(), 589);
+        assert_eq!(NodeKind::PRIMARY.len(), 289);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            584
+            585
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 588, "node labels must be unique");
+        assert_eq!(labels.len(), 589, "node labels must be unique");
     }
 
     #[test]

@@ -63,17 +63,17 @@ impl FractureConfig {
     }
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         let state = seed
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .wrapping_add(0xda3e_39cb_94b9_5bdb);
         Self(state | 1)
     }
 
-    fn next_u32(&mut self) -> u32 {
+    pub(crate) fn next_u32(&mut self) -> u32 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -82,16 +82,16 @@ impl Rng {
         (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32
     }
 
-    fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         (self.next_u32() >> 8) as f32 / 16_777_216.0
     }
 
-    fn range(&mut self, min: f32, max: f32) -> f32 {
+    pub(crate) fn range(&mut self, min: f32, max: f32) -> f32 {
         min + (max - min) * self.unit()
     }
 
     /// Uniform point in the unit ball by rejection.
-    fn in_ball(&mut self) -> Vec3 {
+    pub(crate) fn in_ball(&mut self) -> Vec3 {
         for _ in 0..64 {
             let p = Vec3::new(
                 self.range(-1.0, 1.0),
@@ -121,7 +121,7 @@ pub fn piece_color(id: u32, seed: u32) -> Vec3 {
     PALETTE[index] * shade
 }
 
-fn triangle_inside(point: Vec3, tris: &[[Vec3; 3]]) -> bool {
+pub(crate) fn triangle_inside(point: Vec3, tris: &[[Vec3; 3]]) -> bool {
     let direction = Vec3::new(0.937, 0.321, 0.148).normalize();
     let mut hits = 0usize;
     for tri in tris {
@@ -152,7 +152,7 @@ fn triangle_inside(point: Vec3, tris: &[[Vec3; 3]]) -> bool {
     hits % 2 == 1
 }
 
-fn sample_inside(rng: &mut Rng, min: Vec3, max: Vec3, tris: &[[Vec3; 3]]) -> Vec3 {
+pub(crate) fn sample_inside(rng: &mut Rng, min: Vec3, max: Vec3, tris: &[[Vec3; 3]]) -> Vec3 {
     for _ in 0..2048 {
         let candidate = Vec3::new(
             rng.range(min.x, max.x),
@@ -166,7 +166,12 @@ fn sample_inside(rng: &mut Rng, min: Vec3, max: Vec3, tris: &[[Vec3; 3]]) -> Vec
     (min + max) * 0.5
 }
 
-fn generate_seeds(cfg: &FractureConfig, min: Vec3, max: Vec3, tris: &[[Vec3; 3]]) -> Vec<Vec3> {
+pub(crate) fn generate_seeds(
+    cfg: &FractureConfig,
+    min: Vec3,
+    max: Vec3,
+    tris: &[[Vec3; 3]],
+) -> Vec<Vec3> {
     let count = cfg.pieces.max(1);
     let mut rng = Rng::new(u64::from(cfg.seed) ^ 0x51ed_270b_9a3c_7f11);
     let size = max - min;
@@ -217,7 +222,7 @@ fn generate_seeds(cfg: &FractureConfig, min: Vec3, max: Vec3, tris: &[[Vec3; 3]]
     seeds
 }
 
-fn point_key(p: Vec3) -> (i64, i64, i64) {
+pub(crate) fn point_key(p: Vec3) -> (i64, i64, i64) {
     (
         (p.x * 4096.0).round() as i64,
         (p.y * 4096.0).round() as i64,
@@ -225,7 +230,7 @@ fn point_key(p: Vec3) -> (i64, i64, i64) {
     )
 }
 
-fn cap_segments(out: &mut Vec<[Vec3; 3]>, segments: &[(Vec3, Vec3)], normal: Vec3) {
+pub(crate) fn cap_segments(out: &mut Vec<[Vec3; 3]>, segments: &[(Vec3, Vec3)], normal: Vec3) {
     let mut adjacency: HashMap<(i64, i64, i64), Vec<(usize, Vec3)>> = HashMap::new();
     for (index, &(a, b)) in segments.iter().enumerate() {
         adjacency.entry(point_key(a)).or_default().push((index, b));
@@ -320,7 +325,7 @@ fn cap_segments(out: &mut Vec<[Vec3; 3]>, segments: &[(Vec3, Vec3)], normal: Vec
     }
 }
 
-fn clip_against(tris: Vec<[Vec3; 3]>, normal: Vec3, plane_d: f32) -> Vec<[Vec3; 3]> {
+pub(crate) fn clip_against(tris: Vec<[Vec3; 3]>, normal: Vec3, plane_d: f32) -> Vec<[Vec3; 3]> {
     let mut out = Vec::with_capacity(tris.len() + 8);
     let mut segments: Vec<(Vec3, Vec3)> = Vec::new();
     for tri in tris {
@@ -384,7 +389,7 @@ fn clip_against(tris: Vec<[Vec3; 3]>, normal: Vec3, plane_d: f32) -> Vec<[Vec3; 
     out
 }
 
-fn mesh_properties(tris: &[[Vec3; 3]]) -> (f32, Vec3) {
+pub(crate) fn mesh_properties(tris: &[[Vec3; 3]]) -> (f32, Vec3) {
     let mut volume = 0.0f32;
     let mut centroid_sum = Vec3::ZERO;
     for tri in tris {

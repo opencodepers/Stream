@@ -593,7 +593,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 288] = [
+const NEW: [ShelfTool; 289] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -990,6 +990,11 @@ const NEW: [ShelfTool; 288] = [
     tool("Spline Patches", Icon::Grid, NodeKind::SplinePatches),
     tool("Curve Edit", Icon::Curve, NodeKind::CurveEdit),
     tool("Subdivision", Icon::Shaded, NodeKind::Subdivision),
+    tool(
+        "Fracture Configure",
+        Icon::Group,
+        NodeKind::FractureConfigure,
+    ),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1062,6 +1067,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::SplinePatches => Icon::Grid,
         NodeKind::CurveEdit => Icon::Curve,
         NodeKind::Subdivision => Icon::Shaded,
+        NodeKind::FractureConfigure => Icon::Group,
         NodeKind::Carve => Icon::Curve,
         NodeKind::Reverse => Icon::Line,
         NodeKind::Delete => Icon::Close,

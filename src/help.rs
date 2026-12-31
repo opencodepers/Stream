@@ -589,7 +589,7 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Vellum",
-        "Solves a position-based cloth or soft-body verlet simulation over the input mesh.",
+        "Solves a position-based cloth simulation over the input mesh: stitches two point groups together, tears links past a strain threshold (writing the broken attribute and the tear group), keeps plastic rest-length stretch with a stiffness falloff, and resolves self-collision with a spatial hash broad phase.",
     ),
     (
         "RBD",
@@ -1317,11 +1317,15 @@ const OP_HELP: &[(&str, &str)] = &[
     ("Wind", "Adds constant and noise wind to the cloth solver."),
     (
         "Fracture",
-        "Cuts a closed mesh into seeded Voronoi pieces with clustering and minimum volume.",
+        "Cuts a closed mesh into seeded Voronoi cells with clustering, an optional cut plane, interior material, cell repair and merged or packed fragment output.",
     ),
     (
         "Fracture Points",
         "Places one point at every fractured piece centroid.",
+    ),
+    (
+        "Fracture Configure",
+        "Writes glue constraint geometry for fractured pieces with a breaking force, read directly by RBD Solve and in the Constraint Network format.",
     ),
     (
         "RBD Solve",
@@ -2759,9 +2763,110 @@ const PARAM_HELP: &[(&str, &str)] = &[
     ("Percent", "Target percentage of primitives or edges kept."),
     ("Phase", "Phase offset of the wave or noise."),
     ("Piece count", "Number of fracture pieces to generate."),
+    (
+        "Output",
+        "Merged mesh keeps every piece in one surface primitive; Packed fragments writes one packed prim per piece.",
+    ),
+    (
+        "Cut plane",
+        "Restrict the fracture to the positive side of the cut plane; no cell crosses the plane.",
+    ),
+    (
+        "Plane origin",
+        "A point on the cut plane. Geometry on the negative side of Plane normal is removed.",
+    ),
+    (
+        "Plane normal",
+        "Normal direction of the cut plane; the side the normal points to is kept.",
+    ),
+    (
+        "Interior material",
+        "Value written to the shop_materialpath primitive attribute on interior cut faces.",
+    ),
+    (
+        "Repair cells",
+        "Remove degenerate triangles and close open cell boundaries so every piece stays a closed solid.",
+    ),
+    (
+        "Breaking force",
+        "Contact impulse a glue bond holds before it breaks; 0 makes the bond permanent.",
+    ),
+    (
+        "Bond radius",
+        "Search distance between piece vertices that creates a glue bond between two pieces.",
+    ),
     ("Pin", "Pin the selected points so they do not move."),
     ("Pin end", "Pin the end of the curve or chain."),
     ("Pin group", "Group of points that are pinned."),
+    (
+        "Stitch group A",
+        "First point group of the seam; every point of it is sewn to the nearest point of group B within the stitch distance.",
+    ),
+    (
+        "Stitch group B",
+        "Second point group of the seam; every point of it is sewn to the nearest point of group A within the stitch distance.",
+    ),
+    (
+        "Stitch strength",
+        "Constraint stiffness of the stitch links.",
+    ),
+    (
+        "Stitch distance",
+        "Search radius between the two stitch groups; a point with no partner inside it stays unsewn.",
+    ),
+    (
+        "Tear threshold",
+        "Strain past which a cloth or stitch link snaps and stays broken; zero disables tearing.",
+    ),
+    (
+        "Plasticity",
+        "How much of each stretched link's excess length becomes its new rest length; zero keeps the cloth elastic.",
+    ),
+    (
+        "Plastic falloff",
+        "How much each plastic step softens the stretched links' stiffness.",
+    ),
+    (
+        "Self collision",
+        "Resolve cloth points that come closer than the self thickness.",
+    ),
+    (
+        "Self thickness",
+        "Minimum distance kept between cloth points that are not neighbours.",
+    ),
+    (
+        "Self skip distance",
+        "Points closer than this in the rest shape are neighbours and never collide with each other.",
+    ),
+    (
+        "Substeps",
+        "Solver substeps per frame; more substeps make the cloth stiffer at the same iteration count.",
+    ),
+    (
+        "Sculpt layers",
+        "Layer stack written by the Scene View sculpt tool: the base noise plus named layers with opacity and blend mode, and the mask layer.",
+    ),
+    (
+        "Brush",
+        "Heightfield sculpt brush: Draw, Smooth, Flatten, Erase, Terrace, Noise or Mask.",
+    ),
+    ("Brush radius", "Radius of the sculpt brush in world units."),
+    (
+        "Brush strength",
+        "How strongly one dab of the sculpt brush changes the layer.",
+    ),
+    (
+        "Brush falloff",
+        "Softness of the brush edge: zero is a hard disc, one fades smoothly to the radius.",
+    ),
+    (
+        "Symmetry",
+        "Mirror the sculpt brush across the X axis, the Z axis, or both.",
+    ),
+    (
+        "Terrace steps",
+        "Number of height steps the Terrace brush quantises the surface to.",
+    ),
     (
         "Pin radius",
         "Radius around pinned points that stays fixed.",

@@ -145,6 +145,8 @@ mod recipes;
 mod render;
 #[path = "../src/rigid.rs"]
 mod rigid;
+#[path = "../src/sculpt.rs"]
+mod sculpt;
 #[path = "../src/settings.rs"]
 mod settings;
 #[path = "../src/shader.rs"]
@@ -171,6 +173,8 @@ mod sop_deform2;
 mod sop_extra;
 #[path = "../src/sop_flow.rs"]
 mod sop_flow;
+#[path = "../src/sop_fracture.rs"]
+mod sop_fracture;
 #[path = "../src/sop_fx.rs"]
 mod sop_fx;
 #[path = "../src/sop_groups.rs"]

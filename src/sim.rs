@@ -109,17 +109,357 @@ fn hash(mut value: u32, seed: u32) -> f32 {
 // ---- vellum -------------------------------------------------------------------
 
 /// Verlet cloth: distance constraints (structural, shear and bending), gravity,
-/// wind, pins and floor collision. Input geometry keeps its topology and point
+/// wind, pins, floor collision, stitches between two point groups, tearing,
+/// plasticity and self-collision. Input geometry keeps its topology and point
 /// attributes; generated cloth is a grid that hangs above the floor.
+pub const V_STITCH_A: usize = 8;
+pub const V_STITCH_B: usize = 9;
+pub const V_STITCH_STRENGTH: usize = 10;
+pub const V_STITCH_DISTANCE: usize = 11;
+pub const V_TEAR: usize = 12;
+pub const V_PLASTICITY: usize = 13;
+pub const V_PLASTIC_FALLOFF: usize = 14;
+pub const V_SELF_COLLISION: usize = 15;
+pub const V_SELF_THICKNESS: usize = 16;
+pub const V_SELF_SKIP: usize = 17;
+pub const V_SUBSTEPS: usize = 18;
+
+/// The purpose of a Vellum link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VellumLinkKind {
+    /// A mesh edge (structural or shear).
+    Structural,
+    /// A bending pair around a shared point.
+    Bend,
+    /// A stitch sewn between the two stitch groups.
+    Stitch,
+}
+
+/// One distance constraint of the Vellum solver.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VellumLink {
+    pub a: u32,
+    pub b: u32,
+    /// Current rest length. Plasticity grows it and it persists in the state.
+    pub rest: f32,
+    /// Original rest length, used for tearing strain and plastic falloff.
+    pub rest0: f32,
+    pub stiffness: f32,
+    pub kind: VellumLinkKind,
+    pub broken: bool,
+}
+
+/// Vellum settings read from the Vellum node parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VellumConfig {
+    pub gravity: f32,
+    pub stiffness: f32,
+    pub iterations: usize,
+    pub pin_group: String,
+    pub floor: f32,
+    pub damping: f32,
+    pub stitch_a: String,
+    pub stitch_b: String,
+    pub stitch_strength: f32,
+    pub stitch_distance: f32,
+    pub tear_threshold: f32,
+    pub plasticity: f32,
+    pub plastic_falloff: f32,
+    pub self_collision: bool,
+    pub self_thickness: f32,
+    pub self_skip: f32,
+    /// Extra acceleration: the CLI and tests use it to pull and release cloth.
+    pub external: Vec3,
+    /// Solver substeps per step; more substeps stiffen the cloth.
+    pub substeps: usize,
+}
+
+impl VellumConfig {
+    pub fn from_values(p: &Values) -> Self {
+        Self {
+            gravity: p.f(1),
+            stiffness: p.f(2).clamp(0.02, 1.0),
+            iterations: p.iv(3).clamp(1, 8) as usize,
+            pin_group: p.string(4).trim().to_string(),
+            floor: p.f(5),
+            damping: p.f(6).clamp(0.0, 0.99),
+            stitch_a: p.string(V_STITCH_A).trim().to_string(),
+            stitch_b: p.string(V_STITCH_B).trim().to_string(),
+            stitch_strength: p.f(V_STITCH_STRENGTH).clamp(0.0, 1.0),
+            stitch_distance: p.f(V_STITCH_DISTANCE).clamp(0.0, 100.0),
+            tear_threshold: p.f(V_TEAR).clamp(0.0, 1000.0),
+            plasticity: p.f(V_PLASTICITY).clamp(0.0, 1.0),
+            plastic_falloff: p.f(V_PLASTIC_FALLOFF).clamp(0.0, 1.0),
+            self_collision: p.bv(V_SELF_COLLISION),
+            self_thickness: p.f(V_SELF_THICKNESS).clamp(0.0, 10.0),
+            self_skip: p.f(V_SELF_SKIP).clamp(0.0, 100.0),
+            external: Vec3::ZERO,
+            substeps: p.iv(V_SUBSTEPS).clamp(1, 8) as usize,
+        }
+    }
+}
+
+/// Cloth state across steps: positions, velocities and link rest lengths.
+#[derive(Clone, Debug)]
+pub struct VellumState {
+    pub positions: Vec<Vec3>,
+    pub previous: Vec<Vec3>,
+    /// Initial positions, used for pins and the rest-distance skip test.
+    pub home: Vec<Vec3>,
+    pub pinned: Vec<bool>,
+    pub links: Vec<VellumLink>,
+    pub steps: usize,
+    /// Collision pairs pushed apart over the whole solve.
+    pub collisions: usize,
+}
+
+impl VellumState {
+    pub fn new(geometry: &Geometry, config: &VellumConfig) -> Self {
+        let positions = geometry.positions.clone();
+        let pinned = pin_mask(geometry, &config.pin_group);
+        let mut links = cloth_links(geometry, config);
+        links.extend(build_stitches(geometry, config));
+        Self {
+            previous: positions.clone(),
+            home: positions.clone(),
+            positions,
+            pinned,
+            links,
+            steps: 0,
+            collisions: 0,
+        }
+    }
+
+    pub fn stitch_count(&self) -> usize {
+        self.links
+            .iter()
+            .filter(|link| link.kind == VellumLinkKind::Stitch)
+            .count()
+    }
+
+    pub fn broken_count(&self) -> usize {
+        self.links.iter().filter(|link| link.broken).count()
+    }
+
+    /// Mean rest length over original rest length for the structural links.
+    pub fn rest_scale(&self) -> f32 {
+        let mut total = 0.0f32;
+        let mut count = 0usize;
+        for link in &self.links {
+            if link.kind == VellumLinkKind::Structural && link.rest0 > 1e-6 {
+                total += link.rest / link.rest0;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            1.0
+        } else {
+            total / count as f32
+        }
+    }
+
+    /// Mean stiffness of the structural links.
+    pub fn mean_stiffness(&self) -> f32 {
+        let mut total = 0.0f32;
+        let mut count = 0usize;
+        for link in &self.links {
+            if link.kind == VellumLinkKind::Structural {
+                total += link.stiffness;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            0.0
+        } else {
+            total / count as f32
+        }
+    }
+
+    /// One frame step: `substeps` Verlet substeps of equal length, then one
+    /// plasticity pass over the stretched links.
+    pub fn step(&mut self, config: &VellumConfig, dt: f32) {
+        let substeps = config.substeps.max(1) as f32;
+        for _ in 0..config.substeps.max(1) {
+            self.substep(config, dt / substeps);
+        }
+        self.plastic(config);
+    }
+
+    /// Plasticity: a stretched link keeps part of its stretch as its new rest
+    /// length and loses stiffness; both stay changed on later steps.
+    fn plastic(&mut self, config: &VellumConfig) {
+        if config.plasticity <= 0.0 {
+            return;
+        }
+        let count = self.positions.len();
+        let falloff = (1.0 - config.plastic_falloff * config.plasticity * 0.5).clamp(0.2, 1.0);
+        for link in &mut self.links {
+            if link.kind == VellumLinkKind::Stitch || link.broken {
+                continue;
+            }
+            let ia = link.a as usize;
+            let ib = link.b as usize;
+            if ia >= count || ib >= count {
+                continue;
+            }
+            let length = self.positions[ia].distance(self.positions[ib]);
+            if length > link.rest {
+                link.rest += (length - link.rest) * config.plasticity;
+                link.stiffness = (link.stiffness * falloff).max(0.03);
+            }
+        }
+    }
+
+    /// One Verlet substep: integrate, project the links, resolve
+    /// self-collision, apply pins and floor, then apply plasticity.
+    fn substep(&mut self, config: &VellumConfig, dt: f32) {
+        let count = self.positions.len();
+        if count == 0 || self.pinned.len() != count || dt <= 0.0 {
+            return;
+        }
+        let now = self.steps as f32 * dt;
+        self.steps += 1;
+        for index in 0..count {
+            if self.pinned[index] {
+                self.positions[index] = self.home[index];
+                continue;
+            }
+            let position = self.positions[index];
+            let velocity =
+                (position - self.previous[index]) * (1.0 - config.damping * dt * 6.0).max(0.0);
+            self.previous[index] = position;
+            let wind = Vec3::new(
+                (now * 1.35 + position.y * 2.1).sin() * 0.35,
+                0.0,
+                (now * 1.1 + position.x * 1.7).cos() * 0.22,
+            );
+            self.positions[index] =
+                position + velocity + (Vec3::Y * config.gravity + wind + config.external) * dt * dt;
+        }
+        let iterations = config.iterations.max(1);
+        for _ in 0..iterations {
+            for link_index in 0..self.links.len() {
+                let link = self.links[link_index];
+                if link.broken {
+                    continue;
+                }
+                let ia = link.a as usize;
+                let ib = link.b as usize;
+                if ia >= count || ib >= count {
+                    continue;
+                }
+                let delta = self.positions[ib] - self.positions[ia];
+                let length = delta.length();
+                if length < 1e-6 {
+                    continue;
+                }
+                // Tearing: a link past the threshold strain snaps for good.
+                if config.tear_threshold > 0.0
+                    && link.rest0 > 1e-6
+                    && (length - link.rest0) / link.rest0 > config.tear_threshold
+                {
+                    self.links[link_index].broken = true;
+                    continue;
+                }
+                let correction = delta * ((length - link.rest) / length) * 0.5 * link.stiffness;
+                match (self.pinned[ia], self.pinned[ib]) {
+                    (false, false) => {
+                        self.positions[ia] += correction;
+                        self.positions[ib] -= correction;
+                    }
+                    (true, false) => self.positions[ib] -= correction * 2.0,
+                    (false, true) => self.positions[ia] += correction * 2.0,
+                    (true, true) => {}
+                }
+            }
+            if config.self_collision && config.self_thickness > 0.0 {
+                self.collide_self(config);
+            }
+            for index in 0..count {
+                if self.pinned[index] {
+                    self.positions[index] = self.home[index];
+                }
+                if self.positions[index].y < config.floor {
+                    self.positions[index].y = config.floor;
+                }
+            }
+        }
+    }
+
+    /// Cheap spatial hash broad phase: every pair of points closer than the
+    /// thickness is pushed apart, unless their initial rest distance is smaller
+    /// than the skip distance (neighbouring points of the same sheet).
+    fn collide_self(&mut self, config: &VellumConfig) {
+        let count = self.positions.len();
+        let thickness = config.self_thickness;
+        let skip = config.self_skip;
+        let cell = thickness.max(skip).max(1e-3);
+        let key = |point: Vec3| -> (i32, i32, i32) {
+            (
+                (point.x / cell).floor() as i32,
+                (point.y / cell).floor() as i32,
+                (point.z / cell).floor() as i32,
+            )
+        };
+        let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+        for (index, point) in self.positions.iter().enumerate() {
+            grid.entry(key(*point)).or_default().push(index as u32);
+        }
+        let mut pairs: Vec<(usize, usize, Vec3, f32)> = Vec::new();
+        for index in 0..count {
+            let (kx, ky, kz) = key(self.positions[index]);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(list) = grid.get(&(kx + dx, ky + dy, kz + dz)) else {
+                            continue;
+                        };
+                        for &other in list {
+                            let other = other as usize;
+                            if other <= index {
+                                continue;
+                            }
+                            if self.pinned[index] && self.pinned[other] {
+                                continue;
+                            }
+                            if self.home[index].distance(self.home[other]) < skip {
+                                continue;
+                            }
+                            let delta = self.positions[other] - self.positions[index];
+                            let distance = delta.length();
+                            if distance >= thickness {
+                                continue;
+                            }
+                            let direction = if distance > 1e-6 {
+                                delta / distance
+                            } else {
+                                Vec3::Y
+                            };
+                            pairs.push((index, other, direction, thickness - distance));
+                        }
+                    }
+                }
+            }
+        }
+        for (index, other, direction, push) in pairs {
+            let (wa, wb) = match (self.pinned[index], self.pinned[other]) {
+                (false, false) => (0.5, 0.5),
+                (true, false) => (0.0, 1.0),
+                (false, true) => (1.0, 0.0),
+                (true, true) => (0.0, 0.0),
+            };
+            self.positions[index] -= direction * (push * wa);
+            self.positions[other] += direction * (push * wb);
+            self.collisions += 1;
+        }
+    }
+}
+
+/// Vellum node evaluation: simulate from the rest geometry (or a generated
+/// cloth grid) to `Time`, then write the result and the tear readback.
 pub fn vellum(input: Option<&Geometry>, p: &Values) -> Geometry {
     let time = p.f(0).max(0.0);
-    let gravity = p.f(1);
-    let stiffness = p.f(2).clamp(0.02, 1.0);
-    let iterations = p.iv(3).clamp(1, 8) as usize;
-    let pin_spec = p.string(4).trim().to_string();
-    let floor = p.f(5);
-    let damping = p.f(6).clamp(0.0, 0.99);
-
+    let config = VellumConfig::from_values(p);
     let mut out = match input.filter(|geo| !geo.positions.is_empty()) {
         Some(geometry) => geometry.clone(),
         None => cloth(),
@@ -127,77 +467,93 @@ pub fn vellum(input: Option<&Geometry>, p: &Values) -> Geometry {
     if out.positions.len() < 2 || out.indices.len() < 3 {
         return out;
     }
+    let steps = (time * 60.0).ceil().clamp(0.0, 240.0) as usize;
+    vellum_solve_geometry(out, &config, steps)
+}
 
-    let pins = pin_mask(&out, &pin_spec);
-    let links = cloth_links(&out, stiffness);
-    let mut positions = out.positions.clone();
-    let mut previous = positions.clone();
-    let pinned = positions.clone();
-    let steps = (time * 60.0).ceil().clamp(0.0, 120.0) as usize;
-    let dt = 1.0 / 60.0;
-
-    for step in 0..steps {
-        let now = step as f32 * dt;
-        for (index, position) in positions.iter_mut().enumerate() {
-            if pins[index] {
-                continue;
-            }
-            let velocity = (*position - previous[index]) * (1.0 - damping * dt * 6.0).max(0.0);
-            previous[index] = *position;
-            let wind = Vec3::new(
-                (now * 1.35 + position.y * 2.1).sin() * 0.35,
-                0.0,
-                (now * 1.1 + position.x * 1.7).cos() * 0.22,
-            );
-            *position += velocity + (Vec3::Y * gravity + wind) * dt * dt;
-        }
-
-        for _ in 0..iterations {
-            for link in &links {
-                let a = link.a as usize;
-                let b = link.b as usize;
-                let delta = positions[b] - positions[a];
-                let length = delta.length();
-                if length < 1e-6 {
-                    continue;
-                }
-                let correction = delta * ((length - link.rest) / length) * 0.5 * link.stiffness;
-                match (pins[a], pins[b]) {
-                    (false, false) => {
-                        positions[a] += correction;
-                        positions[b] -= correction;
-                    }
-                    (true, false) => positions[b] -= correction * 2.0,
-                    (false, true) => positions[a] += correction * 2.0,
-                    (true, true) => {}
-                }
-            }
-            for index in 0..positions.len() {
-                if pins[index] {
-                    positions[index] = pinned[index];
-                }
-                if positions[index].y < floor {
-                    positions[index].y = floor;
-                }
-            }
-        }
+/// Solve cloth with an explicit config and step count (the CLI and MCP tools
+/// use it for pulls), and return the output with the readback attributes.
+pub fn vellum_solve(input: Option<&Geometry>, config: &VellumConfig, steps: usize) -> Geometry {
+    let out = match input.filter(|geo| !geo.positions.is_empty()) {
+        Some(geometry) => geometry.clone(),
+        None => cloth(),
+    };
+    if out.positions.len() < 2 || out.indices.len() < 3 {
+        return out;
     }
+    vellum_solve_geometry(out, config, steps)
+}
 
-    let mut velocity = Vec::with_capacity(positions.len());
-    for index in 0..positions.len() {
-        out.positions[index] = positions[index];
-        velocity.push((positions[index] - previous[index]) / dt);
+fn vellum_solve_geometry(mut out: Geometry, config: &VellumConfig, steps: usize) -> Geometry {
+    let mut state = VellumState::new(&out, config);
+    let dt = 1.0 / 60.0;
+    for _ in 0..steps {
+        state.step(config, dt);
+    }
+    let count = out.positions.len();
+    let mut velocity = Vec::with_capacity(count);
+    for index in 0..count {
+        out.positions[index] = state.positions[index];
+        velocity.push((state.positions[index] - state.previous[index]) / dt);
     }
     out.compute_normals();
     out.attributes.vectors.insert("v".to_string(), velocity);
+    let mut broken = vec![0.0f32; count];
+    let mut broken_links = 0usize;
+    for link in &state.links {
+        if !link.broken {
+            continue;
+        }
+        broken_links += 1;
+        if let Some(slot) = broken.get_mut(link.a as usize) {
+            *slot = 1.0;
+        }
+        if let Some(slot) = broken.get_mut(link.b as usize) {
+            *slot = 1.0;
+        }
+    }
+    let torn: Vec<u32> = broken
+        .iter()
+        .enumerate()
+        .filter(|(_, flag)| **flag >= 0.5)
+        .map(|(index, _)| index as u32)
+        .collect();
+    out.attributes.floats.insert("broken".to_string(), broken);
+    if torn.is_empty() {
+        out.groups.points.remove("tear");
+    } else {
+        out.groups.points.insert("tear".to_string(), torn);
+    }
+    let stitches = state.stitch_count() as f32;
+    let broken_stitches = state
+        .links
+        .iter()
+        .filter(|link| link.kind == VellumLinkKind::Stitch && link.broken)
+        .count() as f32;
+    out.detail_attributes
+        .floats
+        .insert("vellum_links".to_string(), vec![state.links.len() as f32]);
+    out.detail_attributes
+        .floats
+        .insert("vellum_stitches".to_string(), vec![stitches]);
+    out.detail_attributes
+        .floats
+        .insert("vellum_broken".to_string(), vec![broken_links as f32]);
+    out.detail_attributes
+        .floats
+        .insert("vellum_broken_stitches".to_string(), vec![broken_stitches]);
+    out.detail_attributes.floats.insert(
+        "vellum_plastic_rest_scale".to_string(),
+        vec![state.rest_scale()],
+    );
+    out.detail_attributes
+        .floats
+        .insert("vellum_stiffness".to_string(), vec![state.mean_stiffness()]);
+    out.detail_attributes.floats.insert(
+        "vellum_self_collisions".to_string(),
+        vec![state.collisions as f32],
+    );
     out
-}
-
-struct Link {
-    a: u32,
-    b: u32,
-    rest: f32,
-    stiffness: f32,
 }
 
 fn cloth() -> Geometry {
@@ -264,10 +620,31 @@ fn pin_mask(geometry: &Geometry, spec: &str) -> Vec<bool> {
     pins
 }
 
-fn cloth_links(geometry: &Geometry, stiffness: f32) -> Vec<Link> {
+fn cloth_links(geometry: &Geometry, config: &VellumConfig) -> Vec<VellumLink> {
+    let stiffness = config.stiffness;
     let mut seen: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut links = Vec::new();
     let mut adjacency: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); geometry.positions.len()];
+    let mut push = |links: &mut Vec<VellumLink>,
+                    seen: &mut BTreeSet<(u32, u32)>,
+                    a: u32,
+                    b: u32,
+                    stiffness: f32,
+                    kind: VellumLinkKind| {
+        let key = if a < b { (a, b) } else { (b, a) };
+        if seen.insert(key) {
+            let rest = geometry.positions[a as usize].distance(geometry.positions[b as usize]);
+            links.push(VellumLink {
+                a,
+                b,
+                rest,
+                rest0: rest,
+                stiffness,
+                kind,
+                broken: false,
+            });
+        }
+    };
     for triangle in geometry.indices.chunks_exact(3) {
         for (a, b) in [
             (triangle[0], triangle[1]),
@@ -276,15 +653,14 @@ fn cloth_links(geometry: &Geometry, stiffness: f32) -> Vec<Link> {
         ] {
             adjacency[a as usize].insert(b);
             adjacency[b as usize].insert(a);
-            let key = if a < b { (a, b) } else { (b, a) };
-            if seen.insert(key) {
-                links.push(Link {
-                    a,
-                    b,
-                    rest: geometry.positions[a as usize].distance(geometry.positions[b as usize]),
-                    stiffness,
-                });
-            }
+            push(
+                &mut links,
+                &mut seen,
+                a,
+                b,
+                stiffness,
+                VellumLinkKind::Structural,
+            );
         }
     }
     // Bend constraints: pairs of neighbours around a point that are not
@@ -294,16 +670,70 @@ fn cloth_links(geometry: &Geometry, stiffness: f32) -> Vec<Link> {
         for first in 0..neighbours.len() {
             for second in (first + 1)..neighbours.len() {
                 let (a, b) = (neighbours[first], neighbours[second]);
-                let key = if a < b { (a, b) } else { (b, a) };
-                if seen.insert(key) {
-                    links.push(Link {
-                        a,
-                        b,
-                        rest: geometry.positions[a as usize]
-                            .distance(geometry.positions[b as usize]),
-                        stiffness: stiffness * 0.25,
-                    });
-                }
+                push(
+                    &mut links,
+                    &mut seen,
+                    a,
+                    b,
+                    stiffness * 0.25,
+                    VellumLinkKind::Bend,
+                );
+            }
+        }
+    }
+    links
+}
+
+/// Stitch links: for every point of group A, the nearest point of group B
+/// within the search distance becomes a stitch link with the stitch strength.
+fn build_stitches(geometry: &Geometry, config: &VellumConfig) -> Vec<VellumLink> {
+    let mut links = Vec::new();
+    if config.stitch_a.is_empty()
+        || config.stitch_b.is_empty()
+        || config.stitch_distance <= 0.0
+        || config.stitch_strength <= 0.0
+    {
+        return links;
+    }
+    let set_a = geometry.point_group(&config.stitch_a);
+    let set_b = geometry.point_group(&config.stitch_b);
+    if set_a.is_empty() || set_b.is_empty() {
+        return links;
+    }
+    let mut seen: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for &a in &set_a {
+        let Some(&pa) = geometry.positions.get(a as usize) else {
+            continue;
+        };
+        let mut best: Option<(f32, u32)> = None;
+        for &b in &set_b {
+            if a == b {
+                continue;
+            }
+            let Some(&pb) = geometry.positions.get(b as usize) else {
+                continue;
+            };
+            let distance = pa.distance(pb);
+            if distance > config.stitch_distance {
+                continue;
+            }
+            if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                best = Some((distance, b));
+            }
+        }
+        if let Some((distance, b)) = best {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if seen.insert(key) {
+                let rest = distance.max(1e-4);
+                links.push(VellumLink {
+                    a,
+                    b,
+                    rest,
+                    rest0: rest,
+                    stiffness: config.stitch_strength,
+                    kind: VellumLinkKind::Stitch,
+                    broken: false,
+                });
             }
         }
     }
@@ -1335,6 +1765,389 @@ mod tests {
         let b = particles(None, &seeded);
         assert_eq!(a.point_count(), b.point_count());
         assert_ne!(a.positions[0], b.positions[0]);
+    }
+
+    fn vellum_values(time: f32) -> Values {
+        let mut values = eight(time);
+        // Stitch group A, Stitch group B, Stitch strength, Stitch distance,
+        // Tear threshold, Plasticity, Plastic falloff, Self collision,
+        // Self thickness, Self skip distance.
+        values.0.push(Value::Text(String::new()));
+        values.0.push(Value::Text(String::new()));
+        values.0.push(Value::Float(0.8));
+        values.0.push(Value::Float(0.15));
+        values.0.push(Value::Float(0.0));
+        values.0.push(Value::Float(0.0));
+        values.0.push(Value::Float(0.5));
+        values.0.push(Value::Bool(false));
+        values.0.push(Value::Float(0.03));
+        values.0.push(Value::Float(0.02));
+        values
+    }
+
+    /// Two 7 by 9 cloth panels side by side with a 0.12 seam. The left panel is
+    /// held by its top row ("pin"); the facing columns are "seam_a" and
+    /// "seam_b", so the right panel hangs from the seam stitches.
+    fn curtain_geometry() -> Geometry {
+        let columns = 7usize;
+        let rows = 9usize;
+        let spacing = 0.1f32;
+        let mut geometry = Geometry::new();
+        for panel in 0..2 {
+            let offset = if panel == 0 { -0.66 } else { 0.06 };
+            for row in 0..rows {
+                for column in 0..columns {
+                    let x = offset + column as f32 * spacing;
+                    let y = 1.6 - row as f32 * spacing;
+                    geometry.add_point(
+                        Vec3::new(x, y, 0.0),
+                        Vec3::Z,
+                        Vec3::new(0.3, 0.55, 0.85),
+                        1.0,
+                    );
+                }
+            }
+        }
+        let panel_size = (columns * rows) as u32;
+        for panel in 0..2u32 {
+            let base = panel * panel_size;
+            for row in 0..(rows - 1) as u32 {
+                for column in 0..(columns - 1) as u32 {
+                    let a = base + row * columns as u32 + column;
+                    let b = a + 1;
+                    let c = a + columns as u32;
+                    let d = c + 1;
+                    geometry.add_tri(a, b, d);
+                    geometry.add_tri(a, d, c);
+                }
+            }
+        }
+        let mut pin = Vec::new();
+        let mut seam_a = Vec::new();
+        let mut seam_b = Vec::new();
+        for row in 0..rows as u32 {
+            pin.push(row * columns as u32);
+            seam_a.push(row * columns as u32 + columns as u32 - 1);
+            seam_b.push(panel_size + row * columns as u32);
+        }
+        geometry.groups.points.insert("pin".to_string(), pin);
+        geometry.groups.points.insert("seam_a".to_string(), seam_a);
+        geometry.groups.points.insert("seam_b".to_string(), seam_b);
+        geometry.compute_normals();
+        geometry
+    }
+
+    fn curtain_values(time: f32, tear: f32) -> Values {
+        let mut values = vellum_values(time);
+        values.0[4] = Value::Text("pin".to_string());
+        values.0[V_STITCH_A] = Value::Text("seam_a".to_string());
+        values.0[V_STITCH_B] = Value::Text("seam_b".to_string());
+        values.0[V_STITCH_STRENGTH] = Value::Float(1.0);
+        values.0[V_STITCH_DISTANCE] = Value::Float(0.2);
+        values.0[V_TEAR] = Value::Float(tear);
+        values
+    }
+
+    fn seam_gap(geometry: &Geometry) -> f32 {
+        let a = &geometry.groups.points["seam_a"];
+        let b = &geometry.groups.points["seam_b"];
+        let mut total = 0.0f32;
+        let mut count = 0usize;
+        for (&ia, &ib) in a.iter().zip(b) {
+            total += geometry.positions[ia as usize].distance(geometry.positions[ib as usize]);
+            count += 1;
+        }
+        total / count.max(1) as f32
+    }
+
+    #[test]
+    fn stitched_curtain_stays_closed_until_the_stitch_breaks() {
+        let geometry = curtain_geometry();
+        let initial_gap = seam_gap(&geometry);
+        // Short time with tearing off: the seam holds the unpinned right panel.
+        let held = vellum(Some(&geometry), &curtain_values(0.05, 0.0));
+        assert_eq!(held.detail_attributes.floats["vellum_stitches"][0], 9.0);
+        assert_eq!(held.detail_attributes.floats["vellum_broken"][0], 0.0);
+        assert!(
+            (seam_gap(&held) - initial_gap).abs() < 0.01,
+            "the stitched seam stays closed at first: {} vs {initial_gap}",
+            seam_gap(&held)
+        );
+        assert!(!held.groups.points.contains_key("tear"));
+        // Low tear threshold: the hanging right panel pulls the stitches apart.
+        let torn = vellum(Some(&geometry), &curtain_values(0.6, 0.02));
+        let broken_stitches = torn.detail_attributes.floats["vellum_broken_stitches"][0];
+        assert!(
+            broken_stitches >= 1.0,
+            "the seam stitches break: {broken_stitches}"
+        );
+        assert!(
+            seam_gap(&torn) > initial_gap + 0.2,
+            "the seam opens once the stitch breaks: {} vs {initial_gap}",
+            seam_gap(&torn)
+        );
+        assert!(torn.groups.points.contains_key("tear"));
+        // Tearing off at the same time: the seam still holds.
+        let closed = vellum(Some(&geometry), &curtain_values(0.6, 0.0));
+        assert_eq!(closed.detail_attributes.floats["vellum_broken"][0], 0.0);
+        assert!(
+            seam_gap(&closed) < 0.6,
+            "without tearing the seam keeps holding: {}",
+            seam_gap(&closed)
+        );
+        let seam_b_y = |geo: &Geometry| {
+            let seam = &geo.groups.points["seam_b"];
+            seam.iter()
+                .map(|&index| geo.positions[index as usize].y)
+                .sum::<f32>()
+                / seam.len() as f32
+        };
+        assert!(
+            seam_b_y(&closed) > seam_b_y(&torn) + 0.3,
+            "the broken seam lets the right panel fall: {} vs {}",
+            seam_b_y(&closed),
+            seam_b_y(&torn)
+        );
+    }
+
+    #[test]
+    fn cloth_tears_at_the_low_threshold_seam_and_the_tear_group_matches_torn_edges() {
+        let geometry = curtain_geometry();
+        let values = curtain_values(0.6, 0.02);
+        let config = VellumConfig::from_values(&values);
+        let mut state = VellumState::new(&geometry, &config);
+        for _ in 0..36 {
+            state.step(&config, 1.0 / 60.0);
+        }
+        let torn: Vec<VellumLink> = state
+            .links
+            .iter()
+            .filter(|link| link.broken)
+            .copied()
+            .collect();
+        assert!(
+            torn.iter().any(|link| link.kind == VellumLinkKind::Stitch),
+            "the cloth tears at the seam"
+        );
+        assert!(
+            torn.iter()
+                .filter(|link| link.kind == VellumLinkKind::Stitch)
+                .count()
+                >= 3,
+            "most seam stitches snap"
+        );
+        let mut expected: Vec<u32> = torn.iter().flat_map(|link| [link.a, link.b]).collect();
+        expected.sort_unstable();
+        expected.dedup();
+        let out = vellum(Some(&geometry), &values);
+        let tear = out.groups.points.get("tear").cloned().unwrap_or_default();
+        assert_eq!(
+            tear, expected,
+            "the tear group holds exactly the torn edges' points"
+        );
+        let broken = &out.attributes.floats["broken"];
+        assert_eq!(broken.len(), out.point_count());
+        for (index, flag) in broken.iter().enumerate() {
+            assert_eq!(
+                *flag >= 0.5,
+                tear.contains(&(index as u32)),
+                "the broken attribute agrees with the tear group at point {index}"
+            );
+        }
+        assert_eq!(
+            out.detail_attributes.floats["vellum_broken"][0] as usize,
+            torn.len()
+        );
+    }
+
+    fn interior_mean_x(positions: &[Vec3]) -> f32 {
+        let mut total = 0.0f32;
+        let mut count = 0.0f32;
+        for row in 1..14 {
+            for column in 1..14 {
+                total += positions[row * 15 + column].x;
+                count += 1.0;
+            }
+        }
+        total / count
+    }
+
+    #[test]
+    fn plastic_cloth_keeps_its_stretched_rest_length_after_the_force_is_removed() {
+        let rest = cloth();
+        let dt = 1.0 / 60.0;
+        let mut values = vellum_values(0.0);
+        values.0[1] = Value::Float(0.0);
+        values.0[2] = Value::Float(1.0);
+        values.0[3] = Value::Int(4);
+        values.0[4] = Value::Text("border".to_string());
+        values.0[5] = Value::Float(-100.0);
+        values.0[6] = Value::Float(0.9);
+        values.0[V_PLASTICITY] = Value::Float(0.6);
+        values.0[V_PLASTIC_FALLOFF] = Value::Float(0.6);
+        let mut config = VellumConfig::from_values(&values);
+        config.external = Vec3::new(90.0, 0.0, 0.0);
+        let mut elastic_config = config.clone();
+        elastic_config.plasticity = 0.0;
+        elastic_config.plastic_falloff = 0.0;
+        let mut plastic = VellumState::new(&rest, &config);
+        let mut elastic = VellumState::new(&rest, &elastic_config);
+        for _ in 0..24 {
+            plastic.step(&config, dt);
+            elastic.step(&elastic_config, dt);
+        }
+        let pulled_rest = plastic.rest_scale();
+        let pulled_stiffness = plastic.mean_stiffness();
+        let pulled_x = interior_mean_x(&plastic.positions);
+        assert!(
+            pulled_rest > 1.02,
+            "the force stretches the rest length: {pulled_rest}"
+        );
+        assert!(
+            pulled_stiffness < 0.95,
+            "plastic stretch softens the links: {pulled_stiffness}"
+        );
+        assert!(pulled_x > 0.15, "the pull drags the interior: {pulled_x}");
+        // Remove the force and keep stepping.
+        config.external = Vec3::ZERO;
+        elastic_config.external = Vec3::ZERO;
+        for _ in 0..90 {
+            plastic.step(&config, dt);
+            elastic.step(&elastic_config, dt);
+        }
+        let kept_rest = plastic.rest_scale();
+        assert!(
+            kept_rest >= pulled_rest - 0.01 && kept_rest > 1.3,
+            "the stretched rest length persists after release: {kept_rest} vs {pulled_rest}"
+        );
+        assert!(
+            plastic.mean_stiffness() <= pulled_stiffness + 1e-6,
+            "the stiffness falloff persists"
+        );
+        let kept_x = interior_mean_x(&plastic.positions);
+        assert!(
+            kept_x > pulled_x * 0.6,
+            "the plastic cloth stays stretched after the force is gone: {kept_x} vs {pulled_x}"
+        );
+        // Control: the elastic cloth keeps its original rest lengths and returns.
+        assert!(
+            (elastic.rest_scale() - 1.0).abs() < 1e-6,
+            "an elastic cloth never changes its rest length"
+        );
+        let elastic_x = interior_mean_x(&elastic.positions);
+        assert!(
+            elastic_x.abs() < 0.05,
+            "the elastic cloth returns after release: {elastic_x}"
+        );
+    }
+
+    /// A cloth strip folded back over itself: rows 0..=10 lie on y = 0 (the
+    /// pinned bottom layer); rows 11..=20 lie 0.07 above it (the top layer).
+    fn folded_geometry() -> Geometry {
+        let columns = 9usize;
+        let rows = 21usize;
+        let mut geometry = Geometry::new();
+        for row in 0..rows {
+            let (z, y) = if row <= 10 {
+                (row as f32 * 0.05, 0.0)
+            } else {
+                (0.5 - (row - 10) as f32 * 0.05, 0.07)
+            };
+            for column in 0..columns {
+                let x = column as f32 * 0.05;
+                geometry.add_point(
+                    Vec3::new(x, y, z),
+                    Vec3::Y,
+                    Vec3::new(0.85, 0.55, 0.25),
+                    1.0,
+                );
+            }
+        }
+        for row in 0..(rows - 1) {
+            for column in 0..(columns - 1) {
+                let a = (row * columns + column) as u32;
+                let b = a + 1;
+                let c = a + columns as u32;
+                let d = c + 1;
+                geometry.add_tri(a, b, d);
+                geometry.add_tri(a, d, c);
+            }
+        }
+        // The bottom layer and the fold row are pinned, so the top layer is a
+        // pinned cantilever that sags straight onto the bottom layer.
+        let pinned: Vec<u32> = (0..(12 * columns) as u32).collect();
+        geometry.groups.points.insert("pin".to_string(), pinned);
+        geometry.compute_normals();
+        geometry
+    }
+
+    #[test]
+    fn self_collision_stops_a_folded_cloth_from_passing_through_itself() {
+        let geometry = folded_geometry();
+        let columns = 9usize;
+        let bottom: Vec<u32> = (0..(11 * columns) as u32).collect();
+        let top: Vec<u32> = ((11 * columns) as u32..geometry.point_count() as u32).collect();
+        let min_gap = |geo: &Geometry| -> f32 {
+            let mut best = f32::INFINITY;
+            for &a in &top {
+                for &b in &bottom {
+                    let distance = geo.positions[a as usize].distance(geo.positions[b as usize]);
+                    best = best.min(distance);
+                }
+            }
+            best
+        };
+        let lowest_top = |geo: &Geometry| {
+            top.iter()
+                .map(|&index| geo.positions[index as usize].y)
+                .fold(f32::INFINITY, f32::min)
+        };
+        let mut values = vellum_values(1.0);
+        values.0[4] = Value::Text("pin".to_string());
+        values.0[5] = Value::Float(-5.0);
+        let open = vellum(Some(&geometry), &values);
+        let mut collide_values = values.clone();
+        collide_values.0[V_SELF_COLLISION] = Value::Bool(true);
+        // Thickness larger than half the 0.05 grid diagonal closes the holes
+        // between bottom points; the skip distance keeps immediate neighbours
+        // (0.05 apart) from colliding with each other.
+        collide_values.0[V_SELF_THICKNESS] = Value::Float(0.048);
+        collide_values.0[V_SELF_SKIP] = Value::Float(0.055);
+        let held = vellum(Some(&geometry), &collide_values);
+        assert!(
+            held.detail_attributes.floats["vellum_self_collisions"][0] > 0.0,
+            "the spatial hash broad phase finds penetrating pairs"
+        );
+        // Top-layer points strictly inside the bottom footprint must stay on
+        // top of the bottom sheet; points at the free edge may drape over it.
+        let inside_below = |geo: &Geometry, limit: f32| -> usize {
+            top.iter()
+                .filter(|&&index| {
+                    let p = geo.positions[index as usize];
+                    p.x > 0.051 && p.x < 0.349 && p.z > 0.051 && p.z < 0.449 && p.y < limit
+                })
+                .count()
+        };
+        assert!(
+            min_gap(&held) >= 0.038,
+            "thickness keeps the folded layers apart: {}",
+            min_gap(&held)
+        );
+        assert_eq!(
+            inside_below(&held, 0.02),
+            0,
+            "no top-layer point inside the bottom footprint dips through the bottom sheet (lowest top point {})",
+            lowest_top(&held)
+        );
+        assert!(
+            inside_below(&open, -0.1) > 0,
+            "without self-collision the top layer passes through the bottom sheet"
+        );
+        assert!(
+            lowest_top(&open) < -0.2,
+            "without self-collision the top layer falls through the bottom: {}",
+            lowest_top(&open)
+        );
     }
 
     #[test]

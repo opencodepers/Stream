@@ -79,6 +79,7 @@ mod python;
 mod recipes;
 mod render;
 mod rigid;
+mod sculpt;
 mod settings;
 mod shader;
 mod shader_export;
@@ -94,6 +95,7 @@ mod sop_data;
 mod sop_deform2;
 mod sop_extra;
 mod sop_flow;
+mod sop_fracture;
 mod sop_fx;
 mod sop_groups;
 mod sop_labs;
@@ -213,6 +215,7 @@ fn main() -> eframe::Result<()> {
             "lights" => cli_lights(&args),
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
+            "vellum" => cli_vellum(&args),
             "top" => cli_top(&args),
             "cop" => cli_cop(&args),
             "info" => cli_info(&args),
@@ -230,6 +233,7 @@ fn main() -> eframe::Result<()> {
                 | "lights"
                 | "bundle"
                 | "chop"
+                | "vellum"
                 | "top"
                 | "cop"
                 | "info"
@@ -3986,6 +3990,142 @@ fn cli_chop(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `stream vellum`: solve the Vellum cloth with stitches, tearing, plasticity
+/// and self-collision, and print a one-line readback.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_vellum(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use glam::Vec3;
+    let mut time = 0.5f32;
+    let mut gravity = -9.8f32;
+    let mut stiffness = 0.8f32;
+    let mut iterations = 4i32;
+    let mut pin = "border".to_string();
+    let mut floor = 0.0f32;
+    let mut damping = 0.02f32;
+    let mut stitch_a = String::new();
+    let mut stitch_b = String::new();
+    let mut stitch_strength = 0.8f32;
+    let mut stitch_distance = 0.15f32;
+    let mut tear = 0.0f32;
+    let mut plasticity = 0.0f32;
+    let mut plastic_falloff = 0.5f32;
+    let mut self_collision = false;
+    let mut self_thickness = 0.03f32;
+    let mut self_skip = 0.02f32;
+    let mut pull = Vec3::ZERO;
+    let mut substeps = 4i32;
+    let mut steps: Option<usize> = None;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("vellum: {flag} needs a number, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("vellum: {flag} needs a value"))?;
+        match flag {
+            "--time" => time = parse(value, flag)?,
+            "--gravity" => gravity = parse(value, flag)?,
+            "--stiffness" => stiffness = parse(value, flag)?,
+            "--iterations" => iterations = parse(value, flag)?.round() as i32,
+            "--pin" | "--pin-group" => pin = value.clone(),
+            "--floor" => floor = parse(value, flag)?,
+            "--damping" => damping = parse(value, flag)?,
+            "--stitch-a" => stitch_a = value.clone(),
+            "--stitch-b" => stitch_b = value.clone(),
+            "--stitch-strength" => stitch_strength = parse(value, flag)?,
+            "--stitch-distance" => stitch_distance = parse(value, flag)?,
+            "--tear" => tear = parse(value, flag)?,
+            "--plasticity" => plasticity = parse(value, flag)?,
+            "--plastic-falloff" => plastic_falloff = parse(value, flag)?,
+            "--self-collision" => {
+                self_collision = match value.as_str() {
+                    "1" | "true" | "on" | "yes" => true,
+                    "0" | "false" | "off" | "no" => false,
+                    other => {
+                        return Err(format!(
+                            "vellum: --self-collision needs on or off, got {other:?}"
+                        ));
+                    }
+                }
+            }
+            "--self-thickness" => self_thickness = parse(value, flag)?,
+            "--self-skip" => self_skip = parse(value, flag)?,
+            "--substeps" => substeps = parse(value, flag)?.round() as i32,
+            "--pull" => {
+                let parts: Vec<f32> = value
+                    .split(',')
+                    .map(|part| part.trim().parse::<f32>())
+                    .collect::<Result<Vec<f32>, _>>()
+                    .map_err(|_| format!("vellum: --pull needs X,Y,Z, got {value:?}"))?;
+                if parts.len() != 3 {
+                    return Err(format!("vellum: --pull needs X,Y,Z, got {value:?}"));
+                }
+                pull = Vec3::new(parts[0], parts[1], parts[2]);
+            }
+            "--steps" => {
+                steps = Some(parse(value, flag)?.round().max(0.0) as usize);
+            }
+            other => return Err(format!("vellum: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let values = Values(vec![
+        Value::Float(time),
+        Value::Float(gravity),
+        Value::Float(stiffness),
+        Value::Int(iterations),
+        Value::Text(pin),
+        Value::Float(floor),
+        Value::Float(damping),
+        Value::Bool(false),
+        Value::Text(stitch_a),
+        Value::Text(stitch_b),
+        Value::Float(stitch_strength),
+        Value::Float(stitch_distance),
+        Value::Float(tear),
+        Value::Float(plasticity),
+        Value::Float(plastic_falloff),
+        Value::Bool(self_collision),
+        Value::Float(self_thickness),
+        Value::Float(self_skip),
+        Value::Int(substeps),
+    ]);
+    let mut config = crate::sim::VellumConfig::from_values(&values);
+    config.external = pull;
+    let count = steps.unwrap_or_else(|| (time * 60.0).ceil().clamp(0.0, 240.0) as usize);
+    let out = crate::sim::vellum_solve(None, &config, count);
+    let detail = |name: &str| -> f32 {
+        out.detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    let torn = out
+        .groups
+        .points
+        .get("tear")
+        .map(|points| points.len())
+        .unwrap_or(0);
+    println!(
+        "vellum: steps {count} points {} links {:.0} stitches {:.0} broken {:.0} broken_stitches {:.0} tear_points {torn} collisions {:.0} rest_scale {:.3} stiffness {:.3}",
+        out.point_count(),
+        detail("vellum_links"),
+        detail("vellum_stitches"),
+        detail("vellum_broken"),
+        detail("vellum_broken_stitches"),
+        detail("vellum_self_collisions"),
+        detail("vellum_plastic_rest_scale"),
+        detail("vellum_stiffness"),
+    );
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -5251,7 +5391,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_apex_cook","description":"Cook the APEX skin.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"clip":{"type":"string"}}}},
         {"name":"stream_addons_install","description":"Install a Houdini add-on (.hda or .otl) into the add-on store and return the operators and parameters read from it.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"stream_addons_list","description":"List installed Houdini add-on assets with their operators, parameters and promoted parameters.","inputSchema":{"type":"object","properties":{}}},
-        {"name":"stream_addons_remove","description":"Remove an installed Houdini add-on by id, file name or operator type.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}
+        {"name":"stream_addons_remove","description":"Remove an installed Houdini add-on by id, file name or operator type.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
+        {"name":"stream_vellum_sim","description":"Solve Vellum cloth with stitches (stitch_a, stitch_b, stitch_strength, stitch_distance), tearing (tear, writes the broken attribute and tear group), plasticity (plasticity, plastic_falloff) and self-collision (self_collision, self_thickness, self_skip). Generates a cloth grid, or simulates the cooked geometry of the open scene with input=true. pull is an external X,Y,Z acceleration.","inputSchema":{"type":"object","properties":{"time":{"type":"number"},"gravity":{"type":"number"},"stiffness":{"type":"number"},"iterations":{"type":"integer"},"pin":{"type":"string"},"floor":{"type":"number"},"damping":{"type":"number"},"stitch_a":{"type":"string"},"stitch_b":{"type":"string"},"stitch_strength":{"type":"number"},"stitch_distance":{"type":"number"},"tear":{"type":"number"},"plasticity":{"type":"number"},"plastic_falloff":{"type":"number"},"self_collision":{"type":"boolean"},"self_thickness":{"type":"number"},"self_skip":{"type":"number"},"substeps":{"type":"integer"},"pull":{"type":"string","description":"External acceleration X,Y,Z"},"steps":{"type":"integer"},"input":{"type":"boolean"}}}}
     ]);
 
     for line in stdin.lock().lines() {
@@ -6634,6 +6775,104 @@ fn run_mcp() -> Result<(), String> {
                         } else {
                             ("no scene open".to_string(), true)
                         }
+                    }
+                    "stream_vellum_sim" => {
+                        use crate::nodes::{Value, Values};
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let flag = |name: &str, fallback: bool| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(fallback)
+                        };
+                        let values = Values(vec![
+                            Value::Float(number("time", 0.5)),
+                            Value::Float(number("gravity", -9.8)),
+                            Value::Float(number("stiffness", 0.8)),
+                            Value::Int(number("iterations", 4.0).round() as i32),
+                            Value::Text(text("pin", "border")),
+                            Value::Float(number("floor", 0.0)),
+                            Value::Float(number("damping", 0.02)),
+                            Value::Bool(false),
+                            Value::Text(text("stitch_a", "")),
+                            Value::Text(text("stitch_b", "")),
+                            Value::Float(number("stitch_strength", 0.8)),
+                            Value::Float(number("stitch_distance", 0.15)),
+                            Value::Float(number("tear", 0.0)),
+                            Value::Float(number("plasticity", 0.0)),
+                            Value::Float(number("plastic_falloff", 0.5)),
+                            Value::Bool(flag("self_collision", false)),
+                            Value::Float(number("self_thickness", 0.03)),
+                            Value::Float(number("self_skip", 0.02)),
+                            Value::Int(number("substeps", 4.0).round() as i32),
+                        ]);
+                        let mut config = crate::sim::VellumConfig::from_values(&values);
+                        let pull = text("pull", "");
+                        if !pull.trim().is_empty() {
+                            let parts: Vec<f32> = pull
+                                .split(',')
+                                .filter_map(|part| part.trim().parse::<f32>().ok())
+                                .collect();
+                            if parts.len() == 3 {
+                                config.external = glam::Vec3::new(parts[0], parts[1], parts[2]);
+                            }
+                        }
+                        let input = if flag("input", false) {
+                            match &mut state_graph {
+                                Some(graph) => graph.evaluate(),
+                                None => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let steps = arguments
+                            .get("steps")
+                            .and_then(|value| value.as_i64())
+                            .map(|steps| steps.max(0) as usize)
+                            .unwrap_or_else(|| {
+                                (number("time", 0.5) * 60.0).ceil().clamp(0.0, 240.0) as usize
+                            });
+                        let out = crate::sim::vellum_solve(input.as_deref(), &config, steps);
+                        let detail = |name: &str| -> f32 {
+                            out.detail_attributes
+                                .floats
+                                .get(name)
+                                .and_then(|values| values.first().copied())
+                                .unwrap_or(0.0)
+                        };
+                        let torn = out
+                            .groups
+                            .points
+                            .get("tear")
+                            .map(|points| points.len())
+                            .unwrap_or(0);
+                        (
+                            format!(
+                                "points {} links {:.0} stitches {:.0} broken {:.0} broken_stitches {:.0} tear_points {torn} collisions {:.0} rest_scale {:.3} stiffness {:.3}",
+                                out.point_count(),
+                                detail("vellum_links"),
+                                detail("vellum_stitches"),
+                                detail("vellum_broken"),
+                                detail("vellum_broken_stitches"),
+                                detail("vellum_self_collisions"),
+                                detail("vellum_plastic_rest_scale"),
+                                detail("vellum_stiffness"),
+                            ),
+                            false,
+                        )
                     }
                     "stream_apex_cook" => {
                         if let Some(graph) = &mut state_graph {

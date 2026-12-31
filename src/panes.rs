@@ -25,6 +25,7 @@ use crate::matrender;
 use crate::nodes::{self, NodeKind, Value};
 use crate::pop;
 use crate::pop_vop;
+use crate::sculpt::{BlendMode, BrushKind, SculptDoc};
 use crate::shader;
 use crate::shelf;
 use crate::theme;
@@ -2312,6 +2313,9 @@ impl PaneViewer<'_> {
         if pointer_in_view && *self.active_tool == ViewportTool::SplinePen {
             self.spline_pen_edit(ui, pick_rect, &response);
         }
+        if *self.active_tool == ViewportTool::Sculpt {
+            self.sculpt_edit(ui, pick_rect, viewport_rect, &response, pointer_in_view);
+        }
 
         // Houdini's marquee selection: drag a box with the Select tool and
         // every point inside it is selected on release.
@@ -3304,6 +3308,315 @@ impl PaneViewer<'_> {
     /// draw a smooth curve through them. Click the first point of the curve
     /// again or press Enter to finish it; Esc cancels the curve in progress.
     /// With no Spline Network selected the first click creates one.
+    /// The node the sculpt tool edits: the selected Heightfield, or the
+    /// display node when it is a Heightfield.
+    fn sculpt_target(&self) -> Option<NodeId> {
+        if let Some(id) = *self.selected
+            && self
+                .graph
+                .node(id)
+                .is_some_and(|node| node.kind == NodeKind::Heightfield)
+        {
+            return Some(id);
+        }
+        self.graph.display.filter(|&id| {
+            self.graph
+                .node(id)
+                .is_some_and(|node| node.kind == NodeKind::Heightfield)
+        })
+    }
+
+    /// Scene View sculpt tool: load the selected Heightfield node's layer
+    /// stack, apply brush dabs while the pointer presses or drags over the
+    /// terrain plane, write the layer blob back to the node, draw the brush
+    /// cursor and show the sculpt layers window.
+    fn sculpt_edit(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        viewport_rect: egui::Rect,
+        response: &egui::Response,
+        pointer_in_view: bool,
+    ) {
+        let Some(id) = self.sculpt_target() else {
+            return;
+        };
+        let frame = self.frame();
+        let Some(node) = self.graph.node(id) else {
+            return;
+        };
+        let values = node.resolved(frame);
+        let blob = values.string(crate::sculpt::P_SCULPT).to_string();
+        // Reload when the session is missing, moved to another node, or the
+        // node blob changed underneath it (undo, redo, parameter edits).
+        let reload = match self.sculpt_session.as_ref() {
+            Some(session) => session.node != id || session.last_blob != blob,
+            None => true,
+        };
+        if reload {
+            let doc = SculptDoc::from_values(&values);
+            *self.sculpt_session = Some(crate::app::SculptSession {
+                node: id,
+                doc,
+                last_blob: blob,
+                cursor: None,
+                last_dab: None,
+            });
+        }
+        // Sync the brush settings from the node parameters.
+        if let Some(session) = self.sculpt_session.as_mut() {
+            let brush = &mut session.doc.brush;
+            brush.kind = BrushKind::from_index(values.ev(crate::sculpt::P_BRUSH));
+            brush.radius = values.f(crate::sculpt::P_RADIUS).clamp(0.01, 1_000.0);
+            brush.strength = values.f(crate::sculpt::P_STRENGTH).clamp(0.0, 1.0);
+            brush.falloff = values.f(crate::sculpt::P_FALLOFF).clamp(0.0, 1.0);
+            brush.symmetry = values
+                .ev(crate::sculpt::P_SYMMETRY)
+                .min(crate::sculpt::SYMMETRY_NAMES.len() - 1);
+            brush.terrace_steps = values.iv(crate::sculpt::P_TERRACE_STEPS).clamp(1, 64) as u32;
+            brush.seed = values.iv(5).max(0) as u32 + 1;
+        }
+
+        let dragging = response.dragged_by(egui::PointerButton::Primary);
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        if response.drag_started_by(egui::PointerButton::Primary) || clicked {
+            self.sculpt_stroke_started = true;
+            if clicked {
+                self.sculpt_stroke_stopped = true;
+            }
+            if let Some(session) = self.sculpt_session.as_mut() {
+                session.doc.begin_stroke();
+                session.last_dab = None;
+            }
+        }
+        let mut changed = false;
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        if let Some(pos) = pointer.filter(|_| pointer_in_view || dragging)
+            && let Some(world) = self.viewport.plane_position(rect, pos, 0.0)
+            && let Some(session) = self.sculpt_session.as_mut()
+        {
+            session.cursor = Some((world.x, world.z));
+            let spacing = session.doc.size / session.doc.resolution as f32;
+            let step = (session.doc.brush.radius * 0.3).max(spacing * 0.75);
+            let far_enough = session.last_dab.is_none_or(|(lx, lz)| {
+                ((lx - world.x).powi(2) + (lz - world.z).powi(2)).sqrt() >= step
+            });
+            if (dragging || clicked) && far_enough {
+                session.doc.dab(world.x, world.z);
+                session.last_dab = Some((world.x, world.z));
+                changed = true;
+            }
+        }
+        if response.drag_stopped()
+            && let Some(session) = self.sculpt_session.as_mut()
+        {
+            session.doc.end_stroke();
+            self.sculpt_stroke_stopped = true;
+        }
+        if changed {
+            // Write the layer stack back into the node and cook it.
+            let text = self
+                .sculpt_session
+                .as_ref()
+                .map(|session| session.doc.encode())
+                .unwrap_or_default();
+            if let Some(session) = self.sculpt_session.as_mut() {
+                session.last_blob = text.clone();
+            }
+            if let Some(node) = self.graph.node_mut(id) {
+                node.params.0[crate::sculpt::P_SCULPT] = Value::Text(text);
+            }
+            self.graph.touch(id);
+            *self.selected = Some(id);
+            self.mutated = true;
+            if let Some(session) = self.sculpt_session.as_ref() {
+                self.set_feedback(format!("Sculpt | {} brush", session.doc.brush.kind.label()));
+            }
+        }
+        self.sculpt_paint_cursor(ui, viewport_rect);
+        self.sculpt_layers_window(ui.ctx(), viewport_rect);
+    }
+
+    /// Brush cursor feedback: rings on the terrain under the pointer (or at
+    /// the stored cursor) show the brush radius, the falloff edge and every
+    /// mirrored copy, with a drop line to the ground plane.
+    fn sculpt_paint_cursor(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(session) = self.sculpt_session.as_ref() else {
+            return;
+        };
+        let Some(&(cx, cz)) = session.cursor.as_ref() else {
+            return;
+        };
+        let doc = &session.doc;
+        let brush = &doc.brush;
+        let accent = ui.visuals().selection.stroke.color;
+        let painter = ui.painter_at(rect);
+        let mut points = vec![(cx, cz)];
+        if brush.symmetry & 1 != 0 {
+            points.push((-cx, cz));
+        }
+        if brush.symmetry & 2 != 0 {
+            points.push((cx, -cz));
+        }
+        if brush.symmetry & 3 == 3 {
+            points.push((-cx, -cz));
+        }
+        let half = doc.size * 0.5;
+        if cx.abs() > half + brush.radius || cz.abs() > half + brush.radius {
+            return;
+        }
+        for &(px, pz) in &points {
+            let h = doc.height_at(px, pz);
+            let height = (h + 0.03).max(0.03);
+            let Some(centre) = self
+                .viewport
+                .screen_position(rect, glam::Vec3::new(px, height, pz))
+            else {
+                continue;
+            };
+            let Some(edge) = self
+                .viewport
+                .screen_position(rect, glam::Vec3::new(px + brush.radius, height, pz))
+            else {
+                continue;
+            };
+            let radius = (edge - centre).length().clamp(5.0, rect.width());
+            painter.circle_stroke(centre, radius, Stroke::new(1.8, accent));
+            let inner = radius * (1.0 - brush.falloff * 0.55).max(0.35);
+            painter.circle_stroke(centre, inner, Stroke::new(1.0, accent.gamma_multiply(0.55)));
+            painter.circle_filled(centre, 2.4, accent);
+            // Drop line from the cursor down to the ground plane.
+            if let Some(ground) = self
+                .viewport
+                .screen_position(rect, glam::Vec3::new(px, 0.0, pz))
+            {
+                let mut line = egui::epaint::PathShape::line(
+                    vec![centre, ground],
+                    Stroke::new(1.0, accent.gamma_multiply(0.5)),
+                );
+                line.closed = false;
+                painter.add(line);
+            }
+        }
+    }
+
+    /// The sculpt layers window: the layer stack with the active layer, each
+    /// layer's opacity, the blend mode of height layers, the mask layer and
+    /// the stroke undo and redo.
+    fn sculpt_layers_window(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        let Some(id) = self.sculpt_target() else {
+            return;
+        };
+        let Some(session) = self.sculpt_session.as_ref() else {
+            return;
+        };
+        let mut doc = session.doc.clone();
+        let mut changed = false;
+        let mut select: Option<usize> = None;
+        egui::Window::new("Sculpt Layers")
+            .id(egui::Id::new("stream-sculpt-layers"))
+            .fixed_pos(egui::pos2(
+                (viewport.right() - 252.0).max(viewport.left() + 8.0),
+                viewport.top() + 44.0,
+            ))
+            .default_width(236.0)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Sculpt layers").strong());
+                ui.horizontal(|ui| {
+                    if ui.small_button("+ Layer").clicked() {
+                        let name = format!("Layer {}", doc.layers.len());
+                        doc.add_layer(&name, BlendMode::Add, 0.8);
+                        changed = true;
+                    }
+                    if ui.small_button("+ Mask").clicked() {
+                        let index = doc.ensure_mask();
+                        doc.active = index;
+                        changed = true;
+                    }
+                    if ui.small_button("Undo").clicked() && doc.undo() {
+                        changed = true;
+                    }
+                    if ui.small_button("Redo").clicked() && doc.redo() {
+                        changed = true;
+                    }
+                });
+                ui.separator();
+                let active = doc.active;
+                for index in 0..doc.layers.len() {
+                    let is_active = index == active;
+                    let mask = doc.layers[index].mask;
+                    let name = doc.layers[index].name.clone();
+                    ui.horizontal(|ui| {
+                        let label = if mask {
+                            format!("[mask] {name}")
+                        } else {
+                            name.clone()
+                        };
+                        if ui.selectable_label(is_active, label).clicked() {
+                            select = Some(index);
+                        }
+                        if index > 0 {
+                            let opacity = doc.layers[index].opacity;
+                            if ui.small_button("-").clicked() {
+                                doc.layers[index].opacity = (opacity - 0.1).clamp(0.0, 1.0);
+                                changed = true;
+                            }
+                            ui.label(format!("{:.2}", doc.layers[index].opacity));
+                            if ui.small_button("+").clicked() {
+                                doc.layers[index].opacity = (opacity + 0.1).clamp(0.0, 1.0);
+                                changed = true;
+                            }
+                            if !mask {
+                                let blend = doc.layers[index].blend;
+                                if ui
+                                    .small_button(blend.label())
+                                    .on_hover_text(
+                                        "Blend mode: click to cycle Add, Multiply, Max, Mix",
+                                    )
+                                    .clicked()
+                                {
+                                    doc.layers[index].blend = BlendMode::from_index(
+                                        (blend as usize + 1) % crate::sculpt::BLEND_NAMES.len(),
+                                    );
+                                    changed = true;
+                                }
+                            }
+                        }
+                    });
+                }
+                if let Some(index) = select {
+                    doc.active = index;
+                    changed = true;
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new(format!(
+                        "{} brush | radius {:.2} | strength {:.2}",
+                        doc.brush.kind.label(),
+                        doc.brush.radius,
+                        doc.brush.strength
+                    ))
+                    .small()
+                    .weak(),
+                );
+            });
+        if changed {
+            let text = doc.encode();
+            if let Some(session) = self.sculpt_session.as_mut() {
+                session.last_blob = text.clone();
+                session.doc = doc;
+            }
+            if let Some(node) = self.graph.node_mut(id) {
+                node.params.0[crate::sculpt::P_SCULPT] = Value::Text(text);
+            }
+            self.graph.touch(id);
+            self.mutated = true;
+        }
+    }
+
     fn spline_pen_edit(&mut self, ui: &mut egui::Ui, rect: egui::Rect, response: &egui::Response) {
         let pointer = ui.input(|input| input.pointer.interact_pos());
         let Some(id) = self.spline_target().or_else(|| {
@@ -3532,6 +3845,7 @@ impl PaneViewer<'_> {
                     ViewportTool::Curve,
                     ViewportTool::PolyDraw,
                     ViewportTool::SplinePen,
+                    ViewportTool::Sculpt,
                     ViewportTool::Null,
                 ] {
                     if icons::icon_button_sized(

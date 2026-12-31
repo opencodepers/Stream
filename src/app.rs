@@ -16,6 +16,7 @@ use crate::graph::{Graph, NodeId};
 use crate::icons::{self, Icon};
 use crate::network::NetworkEditor;
 use crate::nodes::{self, NodeKind, Value, Values};
+use crate::sculpt::{BlendMode, Brush, BrushKind, SculptDoc};
 use crate::shelf::{self, ShelfTab, ShelfTool};
 use crate::theme;
 use crate::tokens;
@@ -333,6 +334,16 @@ impl<'de> Deserialize<'de> for Pane {
     }
 }
 
+/// The live state of the Scene View sculpt tool for one Heightfield node: its
+/// layer stack, the layer blob last written to the node, and the brush cursor.
+pub struct SculptSession {
+    pub node: NodeId,
+    pub doc: crate::sculpt::SculptDoc,
+    pub last_blob: String,
+    pub cursor: Option<(f32, f32)>,
+    pub last_dab: Option<(f32, f32)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceTab {
     Build,
@@ -358,6 +369,8 @@ pub enum ViewportTool {
     PolyDraw,
     /// Draw pen curves through placed vertices on a Spline Network node.
     SplinePen,
+    /// Paint a Heightfield node's sculpt layers in the viewport.
+    Sculpt,
     Null,
     Orbit,
     Dolly,
@@ -381,6 +394,7 @@ impl ViewportTool {
             ViewportTool::Curve => "Curve",
             ViewportTool::PolyDraw => "Poly Draw",
             ViewportTool::SplinePen => "Spline Pen",
+            ViewportTool::Sculpt => "Sculpt",
             ViewportTool::Null => "Null",
             ViewportTool::Orbit => "Orbit view",
             ViewportTool::Dolly => "Dolly view",
@@ -404,6 +418,7 @@ impl ViewportTool {
             ViewportTool::Curve => Icon::Curve,
             ViewportTool::PolyDraw => Icon::Pencil,
             ViewportTool::SplinePen => Icon::Pencil,
+            ViewportTool::Sculpt => Icon::Pencil,
             ViewportTool::Null => Icon::Null,
             ViewportTool::Orbit => Icon::Compass,
             ViewportTool::Dolly => Icon::Search,
@@ -723,6 +738,11 @@ pub struct App {
     curve_drag: Option<(NodeId, usize)>,
     /// The spline network and control points of the pen curve in progress.
     spline_pen: Option<(NodeId, Vec<u32>)>,
+    /// The sculpt tool session: the Heightfield node and its layer stack.
+    sculpt_session: Option<SculptSession>,
+    /// One undo step per sculpt stroke, like the viewport transform drag.
+    sculpt_drag_active: bool,
+    sculpt_drag_recorded: bool,
     /// The axis handle under a transform drag, or held down via X/C/V.
     handle_axis: Option<usize>,
     /// True while a viewport Move/Rotate/Scale drag is in progress. All graph
@@ -1095,6 +1115,9 @@ impl App {
             parameters_window: false,
             curve_drag: None,
             spline_pen: None,
+            sculpt_session: None,
+            sculpt_drag_active: false,
+            sculpt_drag_recorded: false,
             handle_axis: None,
             transform_drag_active: false,
             transform_drag_recorded: false,
@@ -1286,7 +1309,7 @@ impl App {
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
-        if self.transform_drag_active {
+        if self.transform_drag_active || self.sculpt_drag_active {
             return;
         }
         if undo_step(
@@ -1296,6 +1319,9 @@ impl App {
             &mut self.selected,
             &mut self.timeline,
         ) {
+            // The restored graph may hold an older layer blob; the sculpt
+            // tool reloads its session from the node on the next frame.
+            self.sculpt_session = None;
             self.notify(ctx, "Undo");
         } else {
             self.notify(ctx, "Nothing to undo");
@@ -1303,7 +1329,7 @@ impl App {
     }
 
     fn redo(&mut self, ctx: &egui::Context) {
-        if self.transform_drag_active {
+        if self.transform_drag_active || self.sculpt_drag_active {
             return;
         }
         if redo_step(
@@ -1313,6 +1339,7 @@ impl App {
             &mut self.selected,
             &mut self.timeline,
         ) {
+            self.sculpt_session = None;
             self.notify(ctx, "Redo");
         } else {
             self.notify(ctx, "Nothing to redo");
@@ -5144,6 +5171,7 @@ impl App {
             subnet_labels: &mut self.subnet_labels,
             curve_drag: &mut self.curve_drag,
             spline_pen: &mut self.spline_pen,
+            sculpt_session: &mut self.sculpt_session,
             handle_axis: &mut self.handle_axis,
             selected: &mut self.selected,
             viewport: &mut self.viewport,
@@ -5161,6 +5189,8 @@ impl App {
             key_all_requested: false,
             transform_drag_started: false,
             transform_drag_stopped: false,
+            sculpt_stroke_started: false,
+            sculpt_stroke_stopped: false,
             mutated: false,
             vop_selected: &mut self.vop_selected,
             vop_selected_many: &mut self.vop_selected_many,
@@ -5466,6 +5496,9 @@ impl App {
                 | "curve-tools"
                 | "subdivision-cage"
                 | "subdivision-smooth"
+                | "fracture"
+                | "vellum-cloth"
+                | "heightfield-sculpt"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -6687,6 +6720,482 @@ impl App {
                 app.graph.set_display(Some(sim));
                 app.selected = Some(sim);
                 Some(Pane::DopNetwork)
+            }
+            "fracture" => {
+                // A wall cracks into 12 packed Voronoi cells, Fracture
+                // Configure writes the glue bonds with a breaking force and
+                // RBD Solve drops the wall onto the ground so the bonds break
+                // and the pieces scatter. The Fracture Configure node is
+                // selected so its breaking force and bond radius are in view.
+                let wall = docs_add(&mut app.graph, "wall", NodeKind::Box, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    wall,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.2, 1.4, 0.5)),
+                );
+                let lift = docs_add(&mut app.graph, "lift", NodeKind::Transform, [200.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    lift,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 1.1, 0.0)),
+                );
+                let fracture =
+                    docs_add(&mut app.graph, "fracture", NodeKind::Fracture, [400.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    fracture,
+                    crate::sop_fracture::P_COUNT,
+                    Value::Int(12),
+                );
+                docs_set(
+                    &mut app.graph,
+                    fracture,
+                    crate::sop_fracture::P_SEED,
+                    Value::Int(7),
+                );
+                docs_set(
+                    &mut app.graph,
+                    fracture,
+                    crate::sop_fracture::P_JITTER,
+                    Value::Float(0.3),
+                );
+                docs_set(
+                    &mut app.graph,
+                    fracture,
+                    crate::sop_fracture::P_CLUSTERING,
+                    Value::Float(0.2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    fracture,
+                    crate::sop_fracture::P_OUTPUT,
+                    Value::Enum(crate::sop_fracture::OUTPUT_PACKED),
+                );
+                let glue = docs_add(
+                    &mut app.graph,
+                    "glue",
+                    NodeKind::FractureConfigure,
+                    [600.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    glue,
+                    crate::sop_fracture::C_BREAK_FORCE,
+                    Value::Float(0.8),
+                );
+                docs_set(
+                    &mut app.graph,
+                    glue,
+                    crate::sop_fracture::C_BOND_RADIUS,
+                    Value::Float(0.22),
+                );
+                let ground = docs_add(
+                    &mut app.graph,
+                    "ground",
+                    NodeKind::CollisionGround,
+                    [600.0, 200.0],
+                );
+                let solve = docs_add(
+                    &mut app.graph,
+                    "rbd_solve",
+                    NodeKind::RbdSolve,
+                    [820.0, 0.0],
+                );
+                docs_set(&mut app.graph, solve, 0, Value::Float(36.0));
+                docs_set(&mut app.graph, solve, 12, Value::Int(60));
+                docs_connect(&mut app.graph, wall, lift);
+                docs_connect(&mut app.graph, lift, fracture);
+                docs_connect(&mut app.graph, fracture, glue);
+                docs_connect(&mut app.graph, fracture, solve);
+                app.graph.connect(ground, solve, 1);
+                app.graph.connect(glue, solve, 2);
+                app.graph.set_display(Some(solve));
+                app.selected = Some(glue);
+                None
+            }
+            "vellum-cloth" => {
+                // Two 9 by 9 cloth panels hang from the left panel's top row.
+                // The facing columns are the seam groups: stitch links sew them
+                // together, the low tear threshold snaps the seam and the right
+                // panel drops onto the floor while the left one stays pinned.
+                // The Vellum node is selected so its stitch, tear, plasticity
+                // and self-collision parameters and operator help are in view.
+                let left_grid = docs_add(
+                    &mut app.graph,
+                    "left_panel",
+                    NodeKind::ClothGrid,
+                    [0.0, 0.0],
+                );
+                docs_set(&mut app.graph, left_grid, 0, Value::Float(0.84));
+                docs_set(&mut app.graph, left_grid, 1, Value::Float(1.0));
+                docs_set(&mut app.graph, left_grid, 2, Value::Int(9));
+                docs_set(&mut app.graph, left_grid, 3, Value::Int(9));
+                docs_set(
+                    &mut app.graph,
+                    left_grid,
+                    4,
+                    Value::Vec3(glam::Vec3::new(-0.45, 1.7, 0.0)),
+                );
+                let left_hang = docs_add(
+                    &mut app.graph,
+                    "left_hang",
+                    NodeKind::Transform,
+                    [190.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    left_hang,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 1.7, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    left_hang,
+                    1,
+                    Value::Vec3(glam::Vec3::new(90.0, 0.0, 0.0)),
+                );
+                let left_seam = docs_add(
+                    &mut app.graph,
+                    "left_seam",
+                    NodeKind::GroupExpression,
+                    [380.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    left_seam,
+                    0,
+                    Value::Text("seam_a".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    left_seam,
+                    1,
+                    Value::Text("@P.x > -0.05".to_string()),
+                );
+                let left_pin = docs_add(
+                    &mut app.graph,
+                    "left_pin",
+                    NodeKind::GroupExpression,
+                    [570.0, 0.0],
+                );
+                docs_set(&mut app.graph, left_pin, 0, Value::Text("pin".to_string()));
+                docs_set(
+                    &mut app.graph,
+                    left_pin,
+                    1,
+                    Value::Text("@P.y > 2.15".to_string()),
+                );
+                let right_grid = docs_add(
+                    &mut app.graph,
+                    "right_panel",
+                    NodeKind::ClothGrid,
+                    [0.0, 180.0],
+                );
+                docs_set(&mut app.graph, right_grid, 0, Value::Float(0.84));
+                docs_set(&mut app.graph, right_grid, 1, Value::Float(1.0));
+                docs_set(&mut app.graph, right_grid, 2, Value::Int(9));
+                docs_set(&mut app.graph, right_grid, 3, Value::Int(9));
+                docs_set(
+                    &mut app.graph,
+                    right_grid,
+                    4,
+                    Value::Vec3(glam::Vec3::new(0.45, 1.7, 0.0)),
+                );
+                let right_hang = docs_add(
+                    &mut app.graph,
+                    "right_hang",
+                    NodeKind::Transform,
+                    [190.0, 180.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    right_hang,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 1.7, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    right_hang,
+                    1,
+                    Value::Vec3(glam::Vec3::new(90.0, 0.0, 0.0)),
+                );
+                let right_seam = docs_add(
+                    &mut app.graph,
+                    "right_seam",
+                    NodeKind::GroupExpression,
+                    [380.0, 180.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    right_seam,
+                    0,
+                    Value::Text("seam_b".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    right_seam,
+                    1,
+                    Value::Text("@P.x < 0.05".to_string()),
+                );
+                let merge = docs_add(&mut app.graph, "panels", NodeKind::Merge, [760.0, 90.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(2));
+                let vellum = docs_add(
+                    &mut app.graph,
+                    "vellum_cloth",
+                    NodeKind::Vellum,
+                    [940.0, 90.0],
+                );
+                docs_set(&mut app.graph, vellum, 0, Value::Float(0.5));
+                docs_set(&mut app.graph, vellum, 2, Value::Float(1.0));
+                docs_set(&mut app.graph, vellum, 3, Value::Int(8));
+                docs_set(&mut app.graph, vellum, 4, Value::Text("pin".to_string()));
+                docs_set(&mut app.graph, vellum, 6, Value::Float(0.03));
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_STITCH_A,
+                    Value::Text("seam_a".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_STITCH_B,
+                    Value::Text("seam_b".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_STITCH_STRENGTH,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_STITCH_DISTANCE,
+                    Value::Float(0.1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_TEAR,
+                    Value::Float(0.04),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_PLASTICITY,
+                    Value::Float(0.1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_SELF_COLLISION,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_SELF_THICKNESS,
+                    Value::Float(0.03),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_SELF_SKIP,
+                    Value::Float(0.11),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vellum,
+                    crate::sim::V_SUBSTEPS,
+                    Value::Int(8),
+                );
+                docs_set(&mut app.graph, vellum, 7, Value::Bool(true));
+                docs_connect(&mut app.graph, left_grid, left_hang);
+                docs_connect(&mut app.graph, left_hang, left_seam);
+                docs_connect(&mut app.graph, left_seam, left_pin);
+                docs_connect(&mut app.graph, right_grid, right_hang);
+                docs_connect(&mut app.graph, right_hang, right_seam);
+                app.graph.connect(left_pin, merge, 0);
+                app.graph.connect(right_seam, merge, 1);
+                docs_connect(&mut app.graph, merge, vellum);
+                app.graph.set_display(Some(vellum));
+                app.selected = Some(vellum);
+                app.viewport.camera.target = glam::Vec3::new(0.0, 1.1, 1.1);
+                None
+            }
+            "heightfield-sculpt" => {
+                // A Heightfield node sculpted in the Scene View: a hilly base
+                // terrain, a raised ridge layer, a terraced plateau layer and a
+                // painted mask, then thermal erosion and an Attribute Remap of
+                // the baked height attribute. The Heightfield node stays
+                // selected with the Sculpt tool active so the brush cursor and
+                // the sculpt layers window are in view.
+                let field = docs_add(&mut app.graph, "terrain", NodeKind::Heightfield, [0.0, 0.0]);
+                docs_set(&mut app.graph, field, 0, Value::Float(10.0));
+                docs_set(&mut app.graph, field, 1, Value::Int(44));
+                docs_set(&mut app.graph, field, 2, Value::Float(5.0));
+                docs_set(&mut app.graph, field, 3, Value::Float(0.5));
+                docs_set(&mut app.graph, field, 4, Value::Int(4));
+                docs_set(&mut app.graph, field, 5, Value::Int(4));
+                docs_set(&mut app.graph, field, 6, Value::Bool(false));
+                let values = app.graph.node(field).expect("terrain node").params.clone();
+                let mut doc = SculptDoc::from_values(&values);
+                // Ridge layer: a raised diagonal ridge painted with Draw.
+                let ridge = doc.add_layer("Ridge", BlendMode::Add, 0.9);
+                doc.brush = Brush {
+                    kind: BrushKind::Draw,
+                    radius: 1.2,
+                    strength: 0.85,
+                    falloff: 0.8,
+                    symmetry: 0,
+                    terrace_steps: 4,
+                    seed: 5,
+                };
+                doc.begin_stroke();
+                for step in 0..13 {
+                    let t = step as f32 / 12.0;
+                    doc.dab(-3.3 + t * 4.0, -1.9 + t * 1.3);
+                }
+                doc.end_stroke();
+                // A spur off the ridge, painted with the mirrored brush.
+                doc.brush.radius = 0.8;
+                doc.brush.strength = 0.7;
+                doc.brush.symmetry = 1;
+                doc.begin_stroke();
+                for step in 0..5 {
+                    let t = step as f32 / 4.0;
+                    doc.dab(0.3 + t * 0.5, -0.9 + t * 0.7);
+                }
+                doc.end_stroke();
+                doc.brush.symmetry = 0;
+                // Terraced layer: a raised plateau on the right side, lifted
+                // with the Draw brush then cut into steps with the Terrace
+                // brush and blended with Max.
+                let terraces = doc.add_layer("Terraces", BlendMode::Max, 0.9);
+                doc.brush.kind = BrushKind::Draw;
+                doc.brush.radius = 1.9;
+                doc.brush.strength = 0.8;
+                doc.brush.falloff = 0.75;
+                doc.begin_stroke();
+                for step in 0..6 {
+                    let t = step as f32 / 5.0;
+                    doc.dab(1.3 + t * 1.5, 0.3 + t * 1.5);
+                }
+                doc.end_stroke();
+                doc.brush.kind = BrushKind::Terrace;
+                doc.brush.radius = 2.4;
+                doc.brush.strength = 1.0;
+                doc.brush.falloff = 0.5;
+                doc.brush.terrace_steps = 4;
+                doc.begin_stroke();
+                for step in 0..8 {
+                    let t = step as f32 / 7.0;
+                    doc.dab(1.2 + t * 1.7, 0.2 + t * 1.7);
+                }
+                doc.end_stroke();
+                // Mask layer: a soft-edged blob on the lower-left corner that
+                // limits any later strokes painted there.
+                doc.ensure_mask();
+                doc.brush.kind = BrushKind::Mask;
+                doc.brush.radius = 2.0;
+                doc.brush.strength = 0.9;
+                doc.brush.falloff = 0.5;
+                doc.begin_stroke();
+                doc.dab(-2.9, 2.3);
+                doc.end_stroke();
+                doc.active = ridge;
+                doc.clear_history();
+                doc.brush = Brush {
+                    kind: BrushKind::Draw,
+                    radius: 1.2,
+                    strength: 0.85,
+                    falloff: 0.8,
+                    symmetry: 2,
+                    terrace_steps: 4,
+                    seed: 5,
+                };
+                let blob = doc.encode();
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_SCULPT,
+                    Value::Text(blob.clone()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_BRUSH,
+                    Value::Enum(0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_RADIUS,
+                    Value::Float(1.2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_STRENGTH,
+                    Value::Float(0.85),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_FALLOFF,
+                    Value::Float(0.8),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_SYMMETRY,
+                    Value::Enum(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    field,
+                    crate::sculpt::P_TERRACE_STEPS,
+                    Value::Int(4),
+                );
+                let erode = docs_add(
+                    &mut app.graph,
+                    "thermal_erosion",
+                    NodeKind::HeightfieldThermalErosion,
+                    [240.0, 0.0],
+                );
+                docs_set(&mut app.graph, erode, 0, Value::Float(42.0));
+                docs_set(&mut app.graph, erode, 1, Value::Int(8));
+                docs_set(&mut app.graph, erode, 2, Value::Float(0.3));
+                let remap = docs_add(
+                    &mut app.graph,
+                    "remap",
+                    NodeKind::AttributeRemap,
+                    [470.0, 0.0],
+                );
+                docs_set(&mut app.graph, remap, 2, Value::Text("height".to_string()));
+                docs_set(&mut app.graph, remap, 3, Value::Text("height".to_string()));
+                docs_set(&mut app.graph, remap, 4, Value::Float(0.0));
+                docs_set(&mut app.graph, remap, 5, Value::Float(3.0));
+                docs_set(&mut app.graph, remap, 6, Value::Float(0.0));
+                docs_set(&mut app.graph, remap, 7, Value::Float(1.0));
+                docs_connect(&mut app.graph, field, erode);
+                docs_connect(&mut app.graph, erode, remap);
+                app.graph.set_display(Some(remap));
+                app.selected = Some(field);
+                app.active_tool = ViewportTool::Sculpt;
+                app.viewport.camera.target = glam::Vec3::new(0.0, 0.35, 0.0);
+                // Start the session with the brush cursor parked on the ridge.
+                app.sculpt_session = Some(SculptSession {
+                    node: field,
+                    doc,
+                    last_blob: blob,
+                    cursor: Some((1.5, 0.45)),
+                    last_dab: None,
+                });
+                None
             }
             "sim-constraints" => {
                 // A fractured block glued by a Constraint Network and dropped
@@ -8914,6 +9423,25 @@ impl App {
             app.viewport.camera.pitch = 0.82;
             app.viewport.camera.yaw = 0.42;
         }
+        // The fracture scene looks down at the broken wall on the ground; a
+        // closer camera fills the viewport with the scattered pieces.
+        if what == "fracture" {
+            app.viewport.camera.pitch = 0.52;
+            app.viewport.camera.yaw = 0.68;
+            app.viewport.camera.zoom(230.0);
+        }
+        // The vellum scene faces the two hanging panels and the seam that tears.
+        if what == "vellum-cloth" {
+            app.viewport.camera.pitch = 0.14;
+            app.viewport.camera.yaw = 0.32;
+            app.viewport.camera.zoom(250.0);
+        }
+        // The sculpt scene looks down on the terrain from the front right.
+        if what == "heightfield-sculpt" {
+            app.viewport.camera.pitch = 0.62;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.zoom(430.0);
+        }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
                 if let Some(node) = app.graph.node(id) {
@@ -9264,6 +9792,9 @@ impl App {
             || name == "curve-tools"
             || name == "subdivision-cage"
             || name == "subdivision-smooth"
+            || name == "fracture"
+            || name == "vellum-cloth"
+            || name == "heightfield-sculpt"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -9405,6 +9936,8 @@ impl App {
             key_all_requested,
             transform_drag_started,
             transform_drag_stopped,
+            sculpt_stroke_started,
+            sculpt_stroke_stopped,
             open_env_map_prompt,
         ) = {
             let mut viewer = self.pane_viewer();
@@ -9432,6 +9965,8 @@ impl App {
                 viewer.key_all_requested,
                 viewer.transform_drag_started,
                 viewer.transform_drag_stopped,
+                viewer.sculpt_stroke_started,
+                viewer.sculpt_stroke_stopped,
                 viewer.open_env_map_prompt,
             )
         };
@@ -9500,11 +10035,18 @@ impl App {
         }
         let drag_ended = transform_drag_stopped
             || (self.transform_drag_active && !ctx.input(|input| input.pointer.primary_down()));
+        // One sculpt stroke is one undo step too: record the state before the
+        // press and ignore later frames until the pointer is released.
+        if sculpt_stroke_started {
+            self.sculpt_drag_active = true;
+            self.sculpt_drag_recorded = false;
+        }
         if mutated {
-            if self.transform_drag_active {
-                if !self.transform_drag_recorded {
+            if self.transform_drag_active || self.sculpt_drag_active {
+                if !(self.transform_drag_recorded || self.sculpt_drag_recorded) {
                     self.record(before, before_selected, before_timeline);
                     self.transform_drag_recorded = true;
+                    self.sculpt_drag_recorded = true;
                 }
                 self.undo_baseline = None;
             } else {
@@ -9518,6 +10060,12 @@ impl App {
             self.transform_drag_active = false;
             self.transform_drag_recorded = false;
         }
+        let sculpt_ended = sculpt_stroke_stopped
+            || (self.sculpt_drag_active && !ctx.input(|input| input.pointer.primary_down()));
+        if sculpt_ended {
+            self.sculpt_drag_active = false;
+            self.sculpt_drag_recorded = false;
+        }
     }
 }
 
@@ -9527,6 +10075,7 @@ pub(crate) struct PaneViewer<'a> {
     pub(crate) subnet_labels: &'a mut Vec<String>,
     pub(crate) curve_drag: &'a mut Option<(NodeId, usize)>,
     pub(crate) spline_pen: &'a mut Option<(NodeId, Vec<u32>)>,
+    pub(crate) sculpt_session: &'a mut Option<SculptSession>,
     pub(crate) handle_axis: &'a mut Option<usize>,
     pub(crate) selected: &'a mut Option<NodeId>,
     pub(crate) viewport: &'a mut Viewport,
@@ -9546,6 +10095,9 @@ pub(crate) struct PaneViewer<'a> {
     /// Signals for the one-undo-step viewport transform drag.
     pub(crate) transform_drag_started: bool,
     pub(crate) transform_drag_stopped: bool,
+    /// Signals for the one-undo-step sculpt stroke.
+    pub(crate) sculpt_stroke_started: bool,
+    pub(crate) sculpt_stroke_stopped: bool,
     pub(crate) mutated: bool,
     /// The VOP node the VOP Network pane has selected.
     pub(crate) vop_selected: &'a mut u32,
@@ -9687,6 +10239,116 @@ mod tests {
                 assert!(prims.iter().filter(|prim| prim.kind == "spline").count() >= 2);
             }
         }
+    }
+
+    #[test]
+    fn vellum_cloth_docs_scene_stitches_then_tears_the_seam() {
+        let mut app = App::docs("vellum-cloth").expect("vellum-cloth docs scene");
+        let geometry = app.graph.evaluate().expect("vellum-cloth scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        assert!(
+            geometry.point_count() >= 162,
+            "two 9 by 9 panels: {}",
+            geometry.point_count()
+        );
+        let detail = |name: &str| geometry.detail_attributes.floats[name][0];
+        assert_eq!(
+            detail("vellum_stitches"),
+            9.0,
+            "nine seam stitches are sewn"
+        );
+        assert!(
+            detail("vellum_broken_stitches") >= 1.0,
+            "the seam tears at the low threshold: {}",
+            detail("vellum_broken_stitches")
+        );
+        let tear = geometry
+            .groups
+            .points
+            .get("tear")
+            .expect("the tear group is written back");
+        assert!(!tear.is_empty(), "the torn seam has tear points");
+        let broken = &geometry.attributes.floats["broken"];
+        assert_eq!(broken.len(), geometry.point_count());
+        assert!(tear.iter().all(|&index| broken[index as usize] >= 0.5));
+        let top = geometry
+            .positions
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (top - 2.2).abs() < 0.1,
+            "the pinned top edge of the left panel stays up: {top}"
+        );
+        let lowest = geometry
+            .positions
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            lowest >= -0.05,
+            "the torn panel rests on the floor: {lowest}"
+        );
+        // Only the seam stitches tear; the left panel hangs intact and the
+        // right panel ends up on the floor.
+        assert_eq!(
+            detail("vellum_broken"),
+            detail("vellum_broken_stitches"),
+            "only stitch links break in the scene"
+        );
+        let left_low = geometry.positions[..81]
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        let right_low = geometry.positions[81..]
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            left_low > 0.9,
+            "the stitched left panel stays up: {left_low}"
+        );
+        assert!(
+            right_low < 0.9,
+            "the torn right panel drops from the seam: {right_low}"
+        );
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Vellum);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Vellum);
+        assert_eq!(selected.params.string(crate::sim::V_STITCH_A), "seam_a");
+        assert_eq!(selected.params.string(crate::sim::V_STITCH_B), "seam_b");
+        assert_eq!(selected.params.f(crate::sim::V_TEAR), 0.04);
+        assert!(selected.params.bv(crate::sim::V_SELF_COLLISION));
+    }
+
+    #[test]
+    fn fracture_docs_scene_solves_broken_glue_on_the_ground() {
+        let mut app = App::docs("fracture").expect("fracture docs scene");
+        let geometry = app.graph.evaluate().expect("fracture scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let info = geometry.fracture.as_ref().expect("fractured pieces");
+        assert_eq!(info.pieces.len(), 12, "the wall cracks into 12 cells");
+        assert!(
+            geometry.detail_attributes.floats["rbd_broken"][0] > 0.0,
+            "the glue breaks when the wall hits the ground"
+        );
+        assert_eq!(
+            geometry.detail_attributes.floats["rbd_bonds"][0],
+            geometry.detail_attributes.floats["constraint_count"][0],
+            "every Fracture Configure bond reaches RBD Solve"
+        );
+        let lowest = geometry
+            .positions
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(lowest >= -0.05, "the pieces rest on the ground: {lowest}");
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::RbdSolve);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::FractureConfigure);
+        assert_eq!(selected.params.f(crate::sop_fracture::C_BREAK_FORCE), 0.8);
     }
 
     #[test]
@@ -11183,5 +11845,211 @@ mod history_tests {
             assert_eq!(app.undo.len(), 1);
             assert!(app.redo.is_empty());
         }
+    }
+    #[test]
+    fn heightfield_sculpt_docs_scene_paints_layers_into_erosion_and_remap() {
+        let mut app = App::docs("heightfield-sculpt").expect("heightfield-sculpt docs scene");
+        let geometry = app.graph.evaluate().expect("heightfield scene evaluates");
+        assert!(
+            geometry.heightfield.is_some(),
+            "the display is a real heightfield grid"
+        );
+        let height = &geometry.attributes.floats["height"];
+        assert_eq!(height.len(), geometry.point_count());
+        assert!(geometry.point_count() >= 45 * 44);
+        let remap = app.graph.display.expect("remap display");
+        assert_eq!(
+            app.graph.node(remap).expect("remap node").kind,
+            NodeKind::AttributeRemap
+        );
+        // Erosion thins the sculpted relief and the Attribute Remap normalises
+        // the height attribute into 0..1.
+        let low = height.iter().cloned().fold(f32::INFINITY, f32::min);
+        let high = height.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            low >= -0.001 && high <= 1.001,
+            "the remapped height stays in 0..1: {low}..{high}"
+        );
+        assert!(
+            high - low > 0.5,
+            "the sculpted terrain has relief: {low}..{high}"
+        );
+        // The selected Heightfield node carries the sculpted layer stack.
+        let field = app.selected.expect("Heightfield selected");
+        let node = app.graph.node(field).expect("terrain node");
+        assert_eq!(node.kind, NodeKind::Heightfield);
+        let doc = SculptDoc::decode(node.params.string(crate::sculpt::P_SCULPT))
+            .expect("layer blob decodes");
+        let names: Vec<&str> = doc.layers.iter().map(|layer| layer.name.as_str()).collect();
+        assert_eq!(names, vec!["Base", "Ridge", "Terraces", "Mask"]);
+        assert_eq!(doc.layers[1].blend, BlendMode::Add);
+        assert_eq!(doc.layers[2].blend, BlendMode::Max);
+        assert!(doc.layers[3].mask);
+        let peak = |layer: &crate::sculpt::Layer| {
+            layer
+                .heights
+                .iter()
+                .cloned()
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        assert!(peak(&doc.layers[1]) > 0.05, "the ridge layer holds paint");
+        assert!(peak(&doc.layers[2]) > 0.02, "the terrace layer holds paint");
+        assert!(peak(&doc.layers[3]) > 0.1, "the mask layer holds paint");
+        // The Sculpt tool is active on the Heightfield node with the cursor parked.
+        assert_eq!(app.active_tool, ViewportTool::Sculpt);
+        let session = app.sculpt_session.as_ref().expect("sculpt session");
+        assert_eq!(session.node, field);
+        assert!(session.cursor.is_some(), "the brush cursor has a position");
+    }
+
+    #[test]
+    fn sculpt_tool_paints_in_the_scene_view_with_one_undo_step_per_stroke() {
+        use egui_kittest::Harness;
+
+        let app = App::docs("heightfield-sculpt").expect("heightfield-sculpt docs scene");
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, app: &mut App| {
+                    if ui.ctx().cumulative_pass_nr() == 0 {
+                        crate::theme::apply(ui.ctx());
+                        return;
+                    }
+                    app.shot_ui("heightfield-sculpt", ui);
+                },
+                app,
+            );
+        harness.run();
+        let field = harness.state().selected.expect("Heightfield selected");
+        assert_eq!(
+            harness.state().graph.node(field).expect("terrain").kind,
+            NodeKind::Heightfield
+        );
+        let blob_of = |harness: &Harness<'_, App>| {
+            harness
+                .state()
+                .graph
+                .node(field)
+                .expect("terrain")
+                .params
+                .string(crate::sculpt::P_SCULPT)
+                .to_string()
+        };
+        let blob_before = blob_of(&harness);
+        let before = SculptDoc::decode(&blob_before).expect("blob decodes");
+        let undo_before = harness.state().undo.len();
+
+        // First stroke: press on the terrain and drag across it.
+        let start = egui::pos2(560.0, 330.0);
+        let middle = egui::pos2(600.0, 340.0);
+        let finish = egui::pos2(650.0, 352.0);
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.step();
+        harness.hover_at(middle);
+        harness.run();
+        harness.hover_at(finish);
+        harness.run();
+        harness.drop_at(finish);
+        harness.run();
+        let blob_one = blob_of(&harness);
+        assert_ne!(
+            blob_one, blob_before,
+            "the stroke writes the layer blob into the Heightfield node"
+        );
+        let after_one = SculptDoc::decode(&blob_one).expect("blob decodes");
+        let active = after_one.active;
+        let painted: f32 = after_one.layers[active]
+            .heights
+            .iter()
+            .zip(before.layers[active].heights.iter())
+            .map(|(now, then)| (now - then).abs())
+            .sum();
+        assert!(
+            painted > 0.05,
+            "the brush changed the active layer inside the stroke: {painted}"
+        );
+        assert_eq!(
+            harness
+                .state()
+                .sculpt_session
+                .as_ref()
+                .expect("sculpt session")
+                .doc
+                .undo_depth(),
+            1,
+            "the stroke is one doc undo step"
+        );
+        assert_eq!(
+            harness.state().undo.len(),
+            undo_before + 1,
+            "the drag is one app undo step"
+        );
+        assert_eq!(
+            harness.state().graph.display,
+            Some(
+                harness
+                    .state()
+                    .graph
+                    .nodes()
+                    .into_iter()
+                    .find(|id| {
+                        harness
+                            .state()
+                            .graph
+                            .node(*id)
+                            .is_some_and(|node| node.kind == NodeKind::AttributeRemap)
+                    })
+                    .expect("remap node")
+            ),
+            "the display chain is unchanged"
+        );
+
+        // Second stroke elsewhere on the terrain.
+        let start = egui::pos2(480.0, 310.0);
+        let finish = egui::pos2(520.0, 290.0);
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.step();
+        harness.hover_at(finish);
+        harness.run();
+        harness.drop_at(finish);
+        harness.run();
+        let blob_two = blob_of(&harness);
+        assert_ne!(blob_two, blob_one, "the second stroke paints again");
+        assert_eq!(
+            harness.state().undo.len(),
+            undo_before + 2,
+            "the second stroke is a second undo step"
+        );
+
+        // One undo restores the state after the first stroke in a single step.
+        harness.hover_at(egui::pos2(20.0, 20.0));
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(
+            blob_of(&harness),
+            blob_one,
+            "one undo removes only the second stroke"
+        );
+        let reloaded = harness
+            .state()
+            .sculpt_session
+            .as_ref()
+            .expect("the session reloads from the restored node");
+        assert_eq!(reloaded.last_blob, blob_one);
+        assert_eq!(reloaded.doc.undo_depth(), 0);
+        // A second undo restores the original sculpted terrain.
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(
+            blob_of(&harness),
+            blob_before,
+            "the second undo removes the first stroke"
+        );
     }
 }
