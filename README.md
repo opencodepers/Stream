@@ -144,6 +144,12 @@ Every node has operator and parameter help: hover any parameter, read the **Oper
 
 ![Catmull-Clark limit surface in Smooth display](docs/shots/subdivision-smooth/subdivision-smooth-dark-1440x900.png)
 
+### Sparse VDB volumes (OpenVDB) (v0.14.0)
+
+**Sparse volume data.** VDB grids are real OpenVDB float volumes stored sparsely as 8x8x8 leaves and constant 8/128/4096-voxel tiles with background values, active masks, transforms, grid names and metadata. **VDB from Polygons** builds a narrow-band level set or a fog volume from a mesh or point cloud; **VDB Combine** does Union, Intersection, Difference, Sum and Max; **VDB Smooth**, **VDB Resample** and **VDB Activate** filter, resample and fill grids; **Convert VDB** meshes a level set watertight at an iso value or builds a grid from polygons. `.vdb` files are written in the OpenVDB file format (file version 224, 5_4_3 tree, metadata, AffineMap; zlib, active-mask and Blosc files are read) through the **File** SOP and **File > Export VDB…**, so Houdini and Blender open what Stream writes. The Scene View, browser view and still renderer draw fog volumes and level sets as an iso-surface with coloured slice planes, and VEX `volumesample` / `volumegradient` read the grids ([docs/VDB.md](docs/VDB.md)).
+
+![VDB: a smoothed torus level set with the iso-surface, blue/amber slice planes and the VDB from Polygons parameters](docs/shots/vdb-volume/vdb-volume-dark-1440x900.png)
+
 ### DOP (Dynamic Operators)
 
 A rigid-body and particle simulation network. Objects fall under gravity, collide with colliders, and settle. Microsolvers run in order, including a VEX Microsolver that runs over points, primitives or volume voxels: a volume run binds each dense field as `@density` (and other field names), reads `@P` as the voxel centre and writes edited or new fields back to the volume; objects without volumes still report the original error. State can be resumed from a cached frame.

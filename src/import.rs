@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::geometry::{self, Geometry};
 
-pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA · BGEO";
+pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA · BGEO · VDB";
 
 /// Refuse gigantic assets before `std::fs::read` can exhaust memory.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -39,6 +39,8 @@ pub enum Format {
     Bgeo,
     /// Gzip-wrapped Houdini binary JSON geometry (`.bgeo.sc`).
     BgeoSc,
+    /// OpenVDB sparse float volumes (`.vdb`).
+    Vdb,
 }
 
 impl Format {
@@ -58,6 +60,7 @@ impl Format {
             "fbx" => Some(Format::Fbx),
             "usda" | "usd" => Some(Format::Usd),
             "bgeo" => Some(Format::Bgeo),
+            "vdb" => Some(Format::Vdb),
             _ => None,
         }
     }
@@ -70,6 +73,7 @@ impl Format {
             Format::Fbx => "FBX",
             Format::Usd => "USD",
             Format::Bgeo | Format::BgeoSc => "BGEO",
+            Format::Vdb => "VDB",
         }
     }
 }
@@ -112,6 +116,15 @@ pub fn load(bytes: &[u8], format: Format, base: Option<&Path>) -> Result<Geometr
         Format::Usd => parse_usda(bytes)?,
         Format::Bgeo => crate::bgeo::decode(bytes, false)?,
         Format::BgeoSc => crate::bgeo::decode(bytes, true)?,
+        Format::Vdb => {
+            let grids = crate::vdb_io::read_bytes(bytes)?;
+            if grids.is_empty() {
+                return Err("the VDB file contains no float grids".to_string());
+            }
+            let mut geometry = crate::vdb::vdb_geometry(grids[0].clone());
+            geometry.vdbs = grids;
+            return Ok(geometry);
+        }
     };
     if geometry.point_count() == 0 || geometry.tri_count() == 0 {
         return Err("the file contains no drawable triangles".to_string());

@@ -230,6 +230,10 @@ mod ui;
 mod uishot;
 #[path = "../src/uv_bake.rs"]
 mod uv_bake;
+#[path = "../src/vdb.rs"]
+mod vdb;
+#[path = "../src/vdb_io.rs"]
+mod vdb_io;
 #[path = "../src/vex/mod.rs"]
 mod vex;
 #[path = "../src/viewport.rs"]

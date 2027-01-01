@@ -1989,6 +1989,12 @@ pub fn transform_payload(geometry: &Geometry, out: &mut Geometry, matrix: Mat4) 
         volume.voxel_size = matrix.transform_vector3(volume.voxel_size).abs();
         out.volumes.push(volume);
     }
+    for grid in &geometry.vdbs {
+        let mut grid = grid.clone();
+        grid.transform.origin = matrix.transform_point3(grid.transform.origin);
+        grid.transform.voxel_size = matrix.transform_vector3(grid.transform.voxel_size).abs();
+        out.vdbs.push(grid);
+    }
     for prim in &geometry.packed {
         let mut prim = prim.clone();
         prim.transform = matrix * prim.transform;
@@ -1999,6 +2005,7 @@ pub fn transform_payload(geometry: &Geometry, out: &mut Geometry, matrix: Mat4) 
 /// Append payloads from another geometry, offsetting curve indices.
 pub fn append_payload(base: &mut Geometry, other: &Geometry, point_offset: u32) {
     base.volumes.extend(other.volumes.iter().cloned());
+    base.vdbs.extend(other.vdbs.iter().cloned());
     for curve in &other.curves {
         let mut curve = curve.clone();
         for index in &mut curve.handles {

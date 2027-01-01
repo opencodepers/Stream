@@ -812,8 +812,15 @@ fn push_display_curves(out: &mut Vec<Triangle>, geometry: &Geometry, forward: Ve
 }
 
 fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
-    // A Volume display is ray-marched in composite_volume below, so the still
-    // renderer must not draw the slice or box proxy on top of it.
+    // A VDB grid and a Volume display is ray-marched in composite_volume below,
+    // so the still renderer draws the VDB preview proxy (iso-surface plus slice
+    // planes) here, and must not draw the slice or box proxy of a ray-marched
+    // dense volume on top of it.
+    if !geometry.vdbs.is_empty() {
+        if let Some(proxy) = geometry.display_proxy() {
+            return triangles(&proxy, forward, right, up);
+        }
+    }
     if !geometry.volumes.is_empty() && !crate::geometry_types::volume_is_volume_display(geometry) {
         if let Some(proxy) = geometry.display_proxy() {
             return triangles(&proxy, forward, right, up);
