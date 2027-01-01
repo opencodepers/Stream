@@ -14,11 +14,14 @@ Source: `src/chop.rs` (engine), `src/graph.rs` (scene scene helpers),
 | Node | Parameters | What it does |
 | --- | --- | --- |
 | Constant | Value | A flat channel with one value. |
-| Wave | Shape (Sine, Square, Triangle, Saw), Amplitude, Period (s), Phase, Offset | A periodic waveform across the network sample range. Phase is in turns; period is in seconds. |
+| Wave | Shape (Sine, Square, Triangle, Saw, Sample & Hold), Amplitude, Period (s), Phase, Offset | A periodic waveform across the network sample range. Phase is in turns; period is in seconds. Sample & Hold repeats one random value per period. |
 | Noise | Amplitude, Frequency, Seed, Offset | Seeded smooth 1D noise. |
 | LFO | Shape (Sine, Square, Triangle, Saw), Frequency (Hz), Amplitude, Offset, Phase | A low frequency oscillator; frequency is in hertz rather than period in seconds. |
 | Math | Operation (Add, Multiply, Sine, Clamp, Fit Range), A, B, Min, Max | Channel math. Add/Multiply use the second input or B; Clamp uses Min/Max; Fit Range remaps the input range to Min..Max. |
-| Lag | Lag (s), Gain | One pole lag filter starting at rest. |
+| Lag | Lag (s), Gain, Order (First order, Second order), Initial | One or two pole lag filter starting at rest or at Initial. |
+| Spring | Spring constant, Damping, Mass, Initial value | A spring-damper that chases its input, integrated with enough substeps to stay stable. |
+| Trigger | Threshold, Hold, Hysteresis, Edge (Rising, Falling, Both) | Fires for Hold samples on a threshold crossing and re-arms after the input leaves the hysteresis band. |
+| Expression | Channels (`name = expression` lines) | Channels from the expression language; input channels are read by name or ch("name") and $I, $C, $NC, $V, $FF, $T describe the sample. See `docs/CHOP-ANIMATION.md`. |
 | Limit | Min, Max | Clamps every sample. |
 | Channel Merge | (two inputs) | Concatenates the channels of both inputs. |
 | Channel Rename | Node name | Renames the input channel (or every channel as name, name2, ...). |
@@ -67,6 +70,12 @@ A network's graph itself (nodes, wires, values and targets) lives in the
 
 An Export node has an optional **channel name** (node name field) and a target
 in its `text` field, written `node.parameter` or `node.parameter.x`/`.y`/`.z`.
+A target can also be qualified with a network path: `/obj/object.parameter`
+names a top level object node (ObjXform, ObjMerge, ObjGeo and the rest) and
+`/obj/group/node.parameter` names a node inside a subnet, so two objects with
+the same child title do not collide. Targets are validated when the Export node
+is added: a missing node, unknown parameter or `.x/.y/.z` on a non-vector
+parameter is refused with a message naming the problem.
 At each cook every Export node collects its channel into a binding. When the
 graph evaluates a node at a frame, the binding takes over the target parameter
 on a resolved copy of the node's values:
@@ -139,12 +148,23 @@ access, export and clearExports; scene JSON channels; and the CHOP pane shot.
 
 Screenshots: `docs/shots/chops/1440x900.png` and `docs/shots/chops/1280x800.png`.
 
+## Baking and the Animation Editor
+
+A channel can be written into keyframes on a target parameter with
+`stream chop scene.json --bake TARGET --channel NAME --interp hold|linear|smooth|bezier --save`,
+the MCP tool `stream_chop_bake`, or the **Bake to keys** section of the CHOP
+Network pane. The Animation Editor edits keys, tangents and the timeline
+range. Both are described in `docs/CHOP-ANIMATION.md`.
+
 ## Limits
 
-- No Clip, Sequence, Trim, Count, Shift, Sort, Filter, Hold, Cycle or Audio
-  operator, no channel editor beyond the viewer, and no MIDI/OSC/mocap input.
+- No Clip, Sequence, Trim, Count, Shift, Sort, Filter, Cycle or Audio
+  operator, and no MIDI/OSC/mocap input. The Animation Editor edits one node's
+  channels at a time; there is no multi-node dope sheet.
 - Multiple CHOP Networks can each export parameters, but channels published to
   parameter expressions (`ch("...")`) are keyed by the network's Name field;
   two networks with the same Name replace each other's published channels.
 - Export validation covers scalar, vector/colour and enum parameters; text
-  parameters receive the numeric string.
+  parameters receive the numeric string. Qualified targets resolve top-level
+  objects and nodes inside subnets; a target on a missing node or parameter
+  reports a cook error on the CHOP Network.

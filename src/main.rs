@@ -2390,7 +2390,7 @@ fn chop_benchmark() {
         fps: 24.0,
         start: 1.0,
     };
-    let keys = |_spec: &str| None;
+    let keys = |_spec: &str| -> Option<crate::anim::Channel> { None };
     let (channels, report) = chop::run(&graph, &settings, &keys).expect("chop cook");
     println!(
         "CHOP {} nodes, {} steps, {} channels at {} samples: {:.2} ms",
@@ -3676,56 +3676,10 @@ fn cli_top(args: &[String]) -> Result<(), String> {
 /// and parameter in the scene.
 #[cfg(not(target_arch = "wasm32"))]
 fn validate_chop_target(graph: &crate::graph::Graph, target: &str) -> Result<(), String> {
-    let parts: Vec<&str> = target.trim().split('.').collect();
-    if parts.len() < 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
-        return Err(format!(
-            "chop: export target needs node.parameter, got {target:?}"
-        ));
-    }
-    if let Some(component) = parts.get(2) {
-        if !matches!(
-            component.trim().to_ascii_lowercase().as_str(),
-            "x" | "y" | "z"
-        ) {
-            return Err(format!(
-                "chop: export component must be x, y or z, got {component}"
-            ));
-        }
-    }
-    let node_name = parts[0].trim();
-    let Some(id) = find_node_by_path(graph, node_name) else {
-        return Err(format!("chop: no node named {node_name}"));
-    };
-    let kind = graph.node(id).unwrap().kind;
-    let wanted: String = parts[1]
-        .trim()
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .map(|ch| ch.to_ascii_lowercase())
-        .collect();
-    let def = crate::nodes::def(kind);
-    let known = parts[1]
-        .trim()
-        .parse::<usize>()
-        .is_ok_and(|index| index < def.params.len())
-        || def.params.iter().any(|param| {
-            param
-                .label
-                .chars()
-                .filter(|ch| ch.is_ascii_alphanumeric())
-                .map(|ch| ch.to_ascii_lowercase())
-                .collect::<String>()
-                == wanted
-        });
-    if !known {
-        return Err(format!(
-            "chop: {} ({:?}) has no parameter named {}",
-            parts[0].trim(),
-            kind,
-            parts[1].trim()
-        ));
-    }
-    Ok(())
+    graph
+        .chop_export_target(target)
+        .map(|_| ())
+        .map_err(|error| format!("chop: {error}"))
 }
 
 /// Format a COP cook as lines shared by the CLI and MCP.
@@ -3843,6 +3797,8 @@ fn cli_chop(args: &[String]) -> Result<(), String> {
     let mut channel: Option<String> = None;
     let mut export: Option<String> = None;
     let mut unexport: Option<String> = None;
+    let mut bake: Option<String> = None;
+    let mut interp = crate::anim::Interpolation::Linear;
     let mut save = false;
     let mut index = 1;
     while index < args.len() {
@@ -3888,6 +3844,21 @@ fn cli_chop(args: &[String]) -> Result<(), String> {
                 unexport = args.get(index + 1).cloned();
                 index += 2;
             }
+            "--bake" => {
+                bake = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--interp" => {
+                let value = args.get(index + 1).ok_or_else(|| {
+                    "chop: --interp needs smooth, linear, hold or bezier".to_string()
+                })?;
+                interp = crate::anim::Interpolation::from_label(value).ok_or_else(|| {
+                    format!(
+                        "chop: unknown interpolation {value:?}; use smooth, linear, hold or bezier"
+                    )
+                })?;
+                index += 2;
+            }
             "--save" => {
                 save = true;
                 index += 1;
@@ -3922,6 +3893,18 @@ fn cli_chop(args: &[String]) -> Result<(), String> {
     if let Some(target) = &unexport {
         let removed = graph.remove_chop_exports(id, target)?;
         println!("removed {removed} export(s) from {title}");
+    }
+    graph.set_frame(playback.frame);
+    if let Some(target) = &bake {
+        let (keys, components) = graph
+            .bake_chop_channel(id, channel.as_deref(), target, interp)
+            .map_err(|error| format!("chop: {error}"))?;
+        println!(
+            "baked {keys} {} into {target} ({components} channel{}, {})",
+            if keys == 1 { "key" } else { "keys" },
+            if components == 1 { "" } else { "s" },
+            interp.label()
+        );
     }
     let frame = eval.unwrap_or(playback.frame);
     let (settings, channels, report) = graph
@@ -6282,6 +6265,7 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_chop_eval","description":"Evaluate CHOP Network channels at a frame.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]},"channel":{"type":"string"}}}},
         {"name":"stream_chop_export","description":"Add an Export node that drives a node parameter from a channel.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"},"channel":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_unexport","description":"Remove Export nodes aimed at a target, or every Export node when no target is given.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"}}}},
+        {"name":"stream_chop_bake","description":"Bake a CHOP Network output channel into keyframes on a target node parameter (node.parameter[.x|.y|.z] or /obj/object.parameter) over the network frame range. interp is smooth, linear, hold or bezier; use stream_save to keep the keys in the scene.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"channel":{"type":"string"},"target":{"type":"string"},"node":{"type":"string"},"param":{"type":"string"},"interp":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_chop_cook","description":"Alias of stream_chop_list: cook a CHOP Network and report its channels.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_top_cook","description":"Cook a TOP Network headless with local workers and a cook-key cache folder, reporting every item state.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"workers":{"type":"integer"},"cache":{"type":"string"},"log":{"type":"string"},"frame":{"type":["number","string"]}}}},
         {"name":"stream_top_plan","description":"Plan a TOP Network without running work, reporting item states.","inputSchema":{"type":"object","properties":{"net":{"type":"string"},"cache":{"type":"string"},"frame":{"type":["number","string"]}}}},
@@ -7211,6 +7195,77 @@ fn run_mcp() -> Result<(), String> {
                             }
                         } else {
                             ("no scene open".to_string(), true)
+                        }
+                    }
+                    "stream_chop_bake" => {
+                        let net = arguments.get("net").and_then(|value| value.as_str());
+                        let channel = arguments.get("channel").and_then(|value| value.as_str());
+                        let target = arguments
+                            .get("target")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                let node = arguments.get("node")?.as_str()?;
+                                let param = arguments.get("param")?.as_str()?;
+                                Some(format!("{node}.{param}"))
+                            })
+                            .unwrap_or_default();
+                        let interp_name = arguments
+                            .get("interp")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("linear");
+                        match crate::anim::Interpolation::from_label(interp_name) {
+                            None => (
+                                format!(
+                                    "unknown interpolation {interp_name}; use smooth, linear, hold or bezier"
+                                ),
+                                true,
+                            ),
+                            Some(interp) => {
+                                if let Some(graph) = &mut state_graph {
+                                    match graph.chop_network(net) {
+                                        Some(id) => {
+                                            let frame = arguments
+                                                .get("frame")
+                                                .and_then(|value| {
+                                                    value.as_f64().or_else(|| {
+                                                        value
+                                                            .as_str()
+                                                            .and_then(|text| text.parse().ok())
+                                                    })
+                                                })
+                                                .unwrap_or(graph.playback.frame as f64)
+                                                as f32;
+                                            graph.set_frame(frame);
+                                            match graph
+                                                .bake_chop_channel(id, channel, &target, interp)
+                                            {
+                                                Ok((keys, components)) => (
+                                                    format!(
+                                                        "baked {keys} {} into {target} ({components} channel{}, {})",
+                                                        if keys == 1 { "key" } else { "keys" },
+                                                        if components == 1 { "" } else { "s" },
+                                                        interp.label()
+                                                    ),
+                                                    false,
+                                                ),
+                                                Err(error) => (error, true),
+                                            }
+                                        }
+                                        None => (
+                                            match net {
+                                                Some(name) => {
+                                                    format!("no CHOP Network named {name}")
+                                                }
+                                                None => "no CHOP Network in scene".to_string(),
+                                            },
+                                            true,
+                                        ),
+                                    }
+                                } else {
+                                    ("no scene open".to_string(), true)
+                                }
+                            }
                         }
                     }
                     "stream_top_cook" | "stream_top_plan" => {

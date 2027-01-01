@@ -6571,8 +6571,10 @@ impl PaneViewer<'_> {
             empty_state(ui, "No Operator Selected", "");
             return;
         };
-        let mut channels: Vec<(u32, Channel)> = node
-            .anim
+        let kind = node.kind;
+        let title = node.title.clone();
+        let mut anim = node.anim.clone();
+        let mut channels: Vec<(u32, Channel)> = anim
             .iter()
             .filter(|(_, curve)| !curve.is_empty())
             .map(|(channel, curve)| (*channel, curve.clone()))
@@ -6582,30 +6584,371 @@ impl PaneViewer<'_> {
             empty_state(
                 ui,
                 "No Animated Channels",
-                "Click a parameter key diamond to add a key",
+                "Click a parameter key diamond to add a key, or bake a CHOP channel",
             );
             return;
         }
 
-        let kind = node.kind;
-        let title = node.title.clone();
         let range = *self.timeline;
-        let selected_channel = channels.first().map(|(channel, _)| *channel);
+        let mut anim_changed = false;
+        let mut timeline_changed = false;
+        let mut channel_id = ui
+            .data_mut(|data| data.get_temp::<u32>(egui::Id::new(("stream-anim-channel", id))))
+            .filter(|channel| channels.iter().any(|(value, _)| value == channel))
+            .unwrap_or(channels[0].0);
         let frame = self.timeline.frame;
+        // With no remembered key, start on the key nearest the playhead so the
+        // selected-key editor and the tangent handles show a real key at once.
+        let mut key_frame = ui
+            .data_mut(|data| data.get_temp::<u32>(egui::Id::new(("stream-anim-key", id))))
+            .map(f32::from_bits)
+            .filter(|selected| {
+                channels
+                    .iter()
+                    .find(|(channel, _)| *channel == channel_id)
+                    .is_some_and(|(_, curve)| curve.has_key(*selected))
+            })
+            .or_else(|| {
+                channels
+                    .iter()
+                    .find(|(channel, _)| *channel == channel_id)
+                    .and_then(|(_, curve)| {
+                        curve
+                            .keys
+                            .iter()
+                            .map(|key| key.frame)
+                            .min_by(|a, b| (a - frame).abs().total_cmp(&(b - frame).abs()))
+                    })
+            });
         let bounds = ui.max_rect().intersect(ui.clip_rect());
         let available = ui.available_rect_before_wrap().intersect(bounds);
-        let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
+        let (rect, _) = ui.allocate_exact_size(available.size(), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(0), theme::bg_canvas());
 
+        let sidebar_width = 214.0;
+        let control_h = 30.0;
+        let sidebar = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
+            egui::pos2(
+                (rect.left() + sidebar_width).min(rect.right()),
+                rect.bottom() - 8.0,
+            ),
+        );
+        let controls = egui::Rect::from_min_max(
+            egui::pos2(sidebar.right() + 8.0, rect.top() + 6.0),
+            egui::pos2(rect.right() - 8.0, rect.top() + 6.0 + control_h),
+        );
         let chart = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 50.0, rect.top() + 44.0),
+            egui::pos2(sidebar.right() + 54.0, rect.top() + 30.0 + control_h + 12.0),
             egui::pos2(rect.right() - 16.0, rect.bottom() - 22.0),
         );
-        if chart.width() < 40.0 || chart.height() < 30.0 {
+        if chart.width() < 60.0 || chart.height() < 40.0 {
             return;
         }
 
+        // ---- timeline range and key actions ----
+        let keys_low = channels
+            .iter()
+            .flat_map(|(_, curve)| curve.keys.iter().map(|key| key.frame))
+            .fold(f32::INFINITY, f32::min);
+        let keys_high = channels
+            .iter()
+            .flat_map(|(_, curve)| curve.keys.iter().map(|key| key.frame))
+            .fold(f32::NEG_INFINITY, f32::max);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(controls)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.label(
+                    RichText::new("Start")
+                        .font(theme::label_small())
+                        .color(theme::text_muted()),
+                );
+                let mut start = self.timeline.start;
+                if ui::number_f32(ui, &mut start, 0, 1.0, 52.0) {
+                    self.timeline.start = start.max(0.0);
+                    if self.timeline.start > self.timeline.end - 1.0 {
+                        self.timeline.end = self.timeline.start + 1.0;
+                    }
+                    timeline_changed = true;
+                }
+                ui.label(
+                    RichText::new("End")
+                        .font(theme::label_small())
+                        .color(theme::text_muted()),
+                );
+                let mut end = self.timeline.end;
+                if ui::number_f32(ui, &mut end, 0, 1.0, 52.0) {
+                    self.timeline.end = end.max(self.timeline.start + 1.0);
+                    timeline_changed = true;
+                }
+                if keys_low.is_finite() && theme::chip(ui, "Fit", false) {
+                    self.timeline.start = (keys_low - 2.0).floor().max(0.0);
+                    self.timeline.end = (keys_high + 2.0).ceil().max(self.timeline.start + 1.0);
+                    timeline_changed = true;
+                }
+                ui.add_space(8.0);
+                let add_at = frame.round();
+                if theme::chip(ui, "+ Key", false) {
+                    if let Some((_, curve)) = channels
+                        .iter_mut()
+                        .find(|(channel, _)| *channel == channel_id)
+                    {
+                        let value = curve.value(add_at).unwrap_or(0.0);
+                        curve.set_with(add_at, value, crate::anim::Interpolation::Smooth);
+                        key_frame = Some(add_at);
+                        anim_changed = true;
+                    }
+                }
+                let can_delete = key_frame.is_some();
+                if theme::chip(ui, "Delete key", false) && can_delete {
+                    if let Some((_, curve)) = channels
+                        .iter_mut()
+                        .find(|(channel, _)| *channel == channel_id)
+                        && let Some(remove) = key_frame
+                        && curve.remove(remove)
+                    {
+                        key_frame = None;
+                        anim_changed = true;
+                    }
+                }
+                if theme::chip(ui, "◀ Key", false)
+                    && let Some((_, curve)) =
+                        channels.iter().find(|(channel, _)| *channel == channel_id)
+                    && let Some(previous) = curve.previous_key_frame(key_frame.unwrap_or(frame))
+                {
+                    key_frame = Some(previous);
+                }
+                if theme::chip(ui, "Key ▶", false)
+                    && let Some((_, curve)) =
+                        channels.iter().find(|(channel, _)| *channel == channel_id)
+                    && let Some(next) = curve.next_key_frame(key_frame.unwrap_or(frame))
+                {
+                    key_frame = Some(next);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("keys · tangents · range")
+                            .font(theme::label_small())
+                            .color(theme::text_muted().gamma_multiply(0.8)),
+                    );
+                });
+            },
+        );
+
+        // ---- channel list and selected key editor ----
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(sidebar)
+                .layout(Layout::top_down(Align::LEFT)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("stream-anim-sidebar")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let palette = [
+                            theme::accent(),
+                            theme::warning(),
+                            theme::up(),
+                            theme::down(),
+                            theme::text_muted(),
+                        ];
+                        theme::overline(ui, "Channels");
+                        ui.add_space(2.0);
+                        for (index, (channel, curve)) in channels.iter().enumerate() {
+                            let color = palette[index % palette.len()];
+                            ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.5, color);
+                                let label = format!(
+                                    "{} · {} keys",
+                                    channel_label(kind, *channel),
+                                    curve.keys.len()
+                                );
+                                if ui.selectable_label(*channel == channel_id, label).clicked() {
+                                    channel_id = *channel;
+                                    key_frame = None;
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                        theme::overline(ui, "Keys");
+                        ui.add_space(2.0);
+                        let Some((_, curve)) =
+                            channels.iter().find(|(channel, _)| *channel == channel_id)
+                        else {
+                            return;
+                        };
+                        let mut rows: Vec<(f32, f32)> = curve
+                            .keys
+                            .iter()
+                            .map(|key| (key.frame, key.value))
+                            .collect();
+                        if rows.is_empty() {
+                            ui.label(
+                                RichText::new("No keys on this channel")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        }
+                        for (key_at, value) in &rows {
+                            let selected =
+                                key_frame.is_some_and(|frame| (frame - *key_at).abs() < 0.01);
+                            if ui
+                                .selectable_label(selected, format!("{key_at:>6.0}   {value:.3}"))
+                                .clicked()
+                            {
+                                key_frame = Some(*key_at);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        theme::overline(ui, "Selected key");
+                        ui.add_space(2.0);
+                        if let Some((_, curve)) = channels
+                            .iter_mut()
+                            .find(|(channel, _)| *channel == channel_id)
+                            && let Some(selected) = key_frame
+                            && let Some(index) = curve.key_index(selected)
+                        {
+                            let mut key = curve.keys[index];
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Frame")
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let mut key_at = key.frame;
+                                if ui::number_f32(ui, &mut key_at, 0, 1.0, 64.0)
+                                    && (key_at.round() - key.frame).abs() > 0.001
+                                {
+                                    let target = key_at.round();
+                                    if curve.move_key(key.frame, target) {
+                                        key_frame = Some(target);
+                                        anim_changed = true;
+                                    }
+                                }
+                            });
+                            if let Some(new_frame) = key_frame
+                                && let Some(index) = curve.key_index(new_frame)
+                            {
+                                key = curve.keys[index];
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Value")
+                                            .font(theme::label_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                    let mut value = key.value;
+                                    if ui::number_f32(ui, &mut value, 3, 0.02, 64.0) {
+                                        if curve.set_with(new_frame, value, key.interp) {
+                                            anim_changed = true;
+                                        }
+                                        key.value = value;
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    for mode in crate::anim::Interpolation::ALL {
+                                        if theme::chip(ui, mode.label(), key.interp == mode)
+                                            && key.interp != mode
+                                        {
+                                            if curve.set_interp(new_frame, mode) {
+                                                anim_changed = true;
+                                            }
+                                            key.interp = mode;
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                let auto_slope = curve.auto_slope(index);
+                                let mut out_auto = key.out_tangent.is_none();
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Out")
+                                            .font(theme::label_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                    if ui.checkbox(&mut out_auto, "Auto").changed() {
+                                        if out_auto {
+                                            curve.set_tangent(new_frame, false, None);
+                                            key.out_tangent = None;
+                                        } else {
+                                            curve.set_tangent(new_frame, false, Some(auto_slope));
+                                            key.out_tangent = Some(auto_slope);
+                                        }
+                                        anim_changed = true;
+                                    }
+                                    let mut slope = key.out_tangent.unwrap_or(auto_slope);
+                                    if !out_auto {
+                                        if ui::number_f32(ui, &mut slope, 2, 0.05, 56.0) {
+                                            curve.set_tangent(new_frame, false, Some(slope));
+                                            key.out_tangent = Some(slope);
+                                            anim_changed = true;
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(format!("{auto_slope:.2}"))
+                                                .font(theme::mono(theme::FONT_MONO))
+                                                .color(theme::text_muted()),
+                                        );
+                                    }
+                                });
+                                let mut in_auto = key.in_tangent.is_none();
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("In")
+                                            .font(theme::label_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                    if ui.checkbox(&mut in_auto, "Auto").changed() {
+                                        if in_auto {
+                                            curve.set_tangent(new_frame, true, None);
+                                            key.in_tangent = None;
+                                        } else {
+                                            curve.set_tangent(new_frame, true, Some(auto_slope));
+                                            key.in_tangent = Some(auto_slope);
+                                        }
+                                        anim_changed = true;
+                                    }
+                                    let mut slope = key.in_tangent.unwrap_or(auto_slope);
+                                    if !in_auto {
+                                        if ui::number_f32(ui, &mut slope, 2, 0.05, 56.0) {
+                                            curve.set_tangent(new_frame, true, Some(slope));
+                                            key.in_tangent = Some(slope);
+                                            anim_changed = true;
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(format!("{auto_slope:.2}"))
+                                                .font(theme::mono(theme::FONT_MONO))
+                                                .color(theme::text_muted()),
+                                        );
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(
+                                        "Tangents are value per frame and shape Bezier keys.",
+                                    )
+                                    .font(theme::label_small())
+                                    .color(theme::text_muted().gamma_multiply(0.85)),
+                                );
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("Select a key to edit its value and tangents")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        }
+                        rows.clear();
+                    });
+            },
+        );
+
+        // ---- curve canvas ----
+        let time_span = (range.end - range.start).max(1.0);
         let mut min_value = f32::INFINITY;
         let mut max_value = f32::NEG_INFINITY;
         for (_, curve) in &channels {
@@ -6622,7 +6965,12 @@ impl PaneViewer<'_> {
         min_value -= padding;
         max_value += padding;
         let value_span = (max_value - min_value).max(0.001);
-        let time_span = (range.end - range.start).max(1.0);
+        let to_x = |frame: f32| {
+            chart.left() + chart.width() * ((frame - range.start) / time_span).clamp(0.0, 1.0)
+        };
+        let to_y = |value: f32| {
+            chart.bottom() - ((value - min_value) / value_span).clamp(0.0, 1.0) * chart.height()
+        };
 
         painter.rect_filled(
             chart,
@@ -6633,18 +6981,7 @@ impl PaneViewer<'_> {
         for index in 0..=grid {
             let t = index as f32 / grid as f32;
             let y = chart.bottom() - chart.height() * t;
-            painter.hline(
-                chart.x_range(),
-                y,
-                Stroke::new(
-                    1.0,
-                    if index == 0 || index == grid {
-                        theme::border_subtle()
-                    } else {
-                        theme::border_subtle()
-                    },
-                ),
-            );
+            painter.hline(chart.x_range(), y, Stroke::new(1.0, theme::border_subtle()));
             painter.text(
                 egui::pos2(chart.left() - 8.0, y),
                 Align2::RIGHT_CENTER,
@@ -6679,18 +7016,19 @@ impl PaneViewer<'_> {
             theme::down(),
             theme::text_muted(),
         ];
+        let mut selected_index = channels
+            .iter()
+            .position(|(channel, _)| *channel == channel_id)
+            .unwrap_or(0);
         for (index, (channel, curve)) in channels.iter().enumerate() {
             let color = palette[index % palette.len()];
             let samples = (chart.width() / 3.0).clamp(32.0, 700.0) as usize;
             let mut points = Vec::with_capacity(samples + 1);
             for sample in 0..=samples {
                 let t = sample as f32 / samples as f32;
-                let frame = range.start + time_span * t;
-                if let Some(value) = curve.value(frame) {
-                    let x = chart.left() + chart.width() * t;
-                    let y = chart.bottom()
-                        - ((value - min_value) / value_span).clamp(0.0, 1.0) * chart.height();
-                    points.push(egui::pos2(x, y));
+                let sample_frame = range.start + time_span * t;
+                if let Some(value) = curve.value(sample_frame) {
+                    points.push(egui::pos2(to_x(sample_frame), to_y(value)));
                 }
             }
             if points.len() > 1 {
@@ -6700,11 +7038,11 @@ impl PaneViewer<'_> {
                 ));
             }
             for key in &curve.keys {
-                let t = ((key.frame - range.start) / time_span).clamp(0.0, 1.0);
-                let x = chart.left() + chart.width() * t;
-                let y = chart.bottom()
-                    - ((key.value - min_value) / value_span).clamp(0.0, 1.0) * chart.height();
-                let r = 3.4;
+                let x = to_x(key.frame);
+                let y = to_y(key.value);
+                let selected = Some(*channel) == Some(channel_id)
+                    && key_frame.is_some_and(|frame| (frame - key.frame).abs() < 0.01);
+                let r = if selected { 4.6 } else { 3.4 };
                 painter.add(egui::Shape::convex_polygon(
                     vec![
                         egui::pos2(x, y - r),
@@ -6712,18 +7050,53 @@ impl PaneViewer<'_> {
                         egui::pos2(x, y + r),
                         egui::pos2(x - r, y),
                     ],
-                    if Some(*channel) == selected_channel {
+                    if selected {
                         color
-                    } else {
+                    } else if index == selected_index {
                         theme::bg_sunken()
+                    } else {
+                        theme::bg_raised()
                     },
                     Stroke::new(1.2, color),
                 ));
             }
         }
 
-        let playhead_t = ((frame - range.start) / time_span).clamp(0.0, 1.0);
-        let playhead_x = chart.left() + chart.width() * playhead_t;
+        // Tangent handles for the selected Bezier key.
+        let mut handles: Option<(egui::Pos2, egui::Pos2)> = None;
+        if let Some((_, curve)) = channels.iter().find(|(channel, _)| *channel == channel_id)
+            && let Some(selected) = key_frame
+            && let Some(index) = curve.key_index(selected)
+            && curve.keys[index].interp == crate::anim::Interpolation::Bezier
+        {
+            let key = curve.keys[index];
+            let dt = time_span * 0.12;
+            let out_handle = egui::pos2(
+                to_x(key.frame + dt),
+                to_y(key.value + curve.out_slope(index) * dt),
+            );
+            let in_handle = egui::pos2(
+                to_x(key.frame - dt),
+                to_y(key.value - curve.in_slope(index) * dt),
+            );
+            let key_pos = egui::pos2(to_x(key.frame), to_y(key.value));
+            let color = palette[selected_index % palette.len()];
+            painter.line_segment(
+                [key_pos, out_handle],
+                Stroke::new(1.0, color.gamma_multiply(0.8)),
+            );
+            painter.line_segment(
+                [key_pos, in_handle],
+                Stroke::new(1.0, color.gamma_multiply(0.8)),
+            );
+            for handle in [out_handle, in_handle] {
+                painter.circle_filled(handle, 3.6, theme::bg_raised());
+                painter.circle_stroke(handle, 3.6, Stroke::new(1.2, color));
+            }
+            handles = Some((in_handle, out_handle));
+        }
+
+        let playhead_x = to_x(frame);
         painter.vline(
             playhead_x,
             chart.y_range(),
@@ -6731,14 +7104,18 @@ impl PaneViewer<'_> {
         );
 
         let legend = format!("{}   ·   {}", title, nodes::def(kind).label);
+        let legend_width = painter
+            .layout_no_wrap(legend.clone(), theme::title_small(), theme::text_primary())
+            .size()
+            .x;
         painter.text(
-            egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
-            Align2::LEFT_TOP,
+            egui::pos2(chart.left(), chart.top() - 20.0),
+            Align2::LEFT_BOTTOM,
             legend,
             theme::title_small(),
             theme::text_primary(),
         );
-        let mut legend_x = rect.left() + 14.0;
+        let mut legend_x = chart.left() + legend_width + 18.0;
         for (index, (channel, _)) in channels.iter().enumerate() {
             let channel_label = channel_label(kind, *channel);
             let color = palette[index % palette.len()];
@@ -6749,9 +7126,9 @@ impl PaneViewer<'_> {
             if legend_x + width > rect.right() - 16.0 {
                 break;
             }
-            painter.circle_filled(egui::pos2(legend_x + 3.0, rect.top() + 30.0), 3.0, color);
+            painter.circle_filled(egui::pos2(legend_x + 3.0, chart.top() - 25.0), 3.0, color);
             painter.text(
-                egui::pos2(legend_x + 10.0, rect.top() + 25.0),
+                egui::pos2(legend_x + 10.0, chart.top() - 30.0),
                 Align2::LEFT_TOP,
                 channel_label,
                 theme::micro(),
@@ -6760,13 +7137,147 @@ impl PaneViewer<'_> {
             legend_x += width + 24.0;
         }
 
-        if (response.clicked() || response.dragged())
-            && let Some(position) = ui.input(|input| input.pointer.interact_pos())
-            && chart.contains(position)
-        {
-            let t = ((position.x - chart.left()) / chart.width()).clamp(0.0, 1.0);
-            self.timeline.frame = (range.start + (range.end - range.start) * t).round();
+        // ---- canvas interaction: pick keys, drag keys, drag tangent handles ----
+        let canvas = ui.interact(
+            chart,
+            egui::Id::new(("stream-anim-canvas", id)),
+            Sense::click_and_drag(),
+        );
+        let drag_kind_id = egui::Id::new(("stream-anim-drag-kind", id));
+        let drag_pos_id = egui::Id::new(("stream-anim-drag-pos", id));
+        if let Some(position) = ui.input(|input| input.pointer.interact_pos()) {
+            if canvas.drag_started() || canvas.clicked() {
+                let mut grabbed = false;
+                if let Some((in_handle, out_handle)) = handles {
+                    if in_handle.distance(position) <= 9.0 {
+                        ui.data_mut(|data| data.insert_temp(drag_kind_id, 2u8));
+                        grabbed = true;
+                    } else if out_handle.distance(position) <= 9.0 {
+                        ui.data_mut(|data| data.insert_temp(drag_kind_id, 3u8));
+                        grabbed = true;
+                    }
+                }
+                if !grabbed {
+                    let mut nearest: Option<(f32, u32, f32)> = None;
+                    for (channel, curve) in &channels {
+                        for key in &curve.keys {
+                            let distance =
+                                egui::pos2(to_x(key.frame), to_y(key.value)).distance(position);
+                            if distance <= 9.0 && nearest.is_none_or(|(best, _, _)| distance < best)
+                            {
+                                nearest = Some((distance, *channel, key.frame));
+                            }
+                        }
+                    }
+                    if let Some((_, channel, at)) = nearest {
+                        channel_id = channel;
+                        key_frame = Some(at);
+                        selected_index = channels
+                            .iter()
+                            .position(|(value, _)| *value == channel)
+                            .unwrap_or(selected_index);
+                        ui.data_mut(|data| data.insert_temp(drag_kind_id, 1u8));
+                    } else if canvas.clicked() {
+                        let t = ((position.x - chart.left()) / chart.width()).clamp(0.0, 1.0);
+                        self.timeline.frame = (range.start + (range.end - range.start) * t).round();
+                    }
+                }
+                ui.data_mut(|data| data.insert_temp(drag_pos_id, position));
+            }
+            let drag_kind = ui
+                .data_mut(|data| data.get_temp::<u8>(drag_kind_id))
+                .unwrap_or(0);
+            if drag_kind > 0 && canvas.dragged() {
+                let last = ui
+                    .data_mut(|data| data.get_temp::<egui::Pos2>(drag_pos_id))
+                    .unwrap_or(position);
+                let delta = position - last;
+                if let Some((_, curve)) = channels
+                    .iter_mut()
+                    .find(|(channel, _)| *channel == channel_id)
+                {
+                    if drag_kind == 1 {
+                        if let Some(selected) = key_frame
+                            && let Some(index) = curve.key_index(selected)
+                        {
+                            let key = curve.keys[index];
+                            let new_frame =
+                                (key.frame + delta.x / chart.width() * time_span).round();
+                            let new_value = key.value - delta.y / chart.height() * value_span;
+                            let moved = if (new_frame - key.frame).abs() > 0.001 {
+                                curve.move_key(key.frame, new_frame)
+                            } else {
+                                true
+                            };
+                            if moved {
+                                key_frame = Some(new_frame);
+                                if curve.set_with(new_frame, new_value, key.interp) {
+                                    anim_changed = true;
+                                }
+                            }
+                        }
+                    } else {
+                        // Drag a tangent handle: slope = rise / run from the key.
+                        if let Some(selected) = key_frame
+                            && let Some(index) = curve.key_index(selected)
+                        {
+                            let key = curve.keys[index];
+                            let pointer_frame = range.start
+                                + ((position.x - chart.left()) / chart.width()).clamp(0.0, 1.0)
+                                    * time_span;
+                            let pointer_value = min_value
+                                + (1.0
+                                    - ((position.y - chart.top()) / chart.height())
+                                        .clamp(0.0, 1.0))
+                                    * value_span;
+                            let run = pointer_frame - key.frame;
+                            if run.abs() > 0.05 {
+                                let slope = (pointer_value - key.value) / run;
+                                let incoming = drag_kind == 2;
+                                if curve.set_tangent(key.frame, incoming, Some(slope))
+                                    && key.interp != crate::anim::Interpolation::Bezier
+                                {
+                                    curve.set_interp(key.frame, crate::anim::Interpolation::Bezier);
+                                }
+                                anim_changed = true;
+                            }
+                        }
+                    }
+                }
+                ui.data_mut(|data| data.insert_temp(drag_pos_id, position));
+            }
+            if canvas.drag_stopped() {
+                ui.data_mut(|data| data.remove::<u8>(drag_kind_id));
+            }
+        } else if canvas.drag_stopped() {
+            ui.data_mut(|data| data.remove::<u8>(drag_kind_id));
         }
+
+        // ---- write edits back ----
+        if timeline_changed {
+            self.timeline.clamp();
+        }
+        if anim_changed {
+            for (channel, curve) in &channels {
+                anim.insert(*channel, curve.clone());
+            }
+            if let Some(node) = self.graph.node_mut(id) {
+                node.anim = anim;
+            }
+            self.mutated = true;
+        }
+        ui.data_mut(|data| {
+            data.insert_temp(egui::Id::new(("stream-anim-channel", id)), channel_id);
+            match key_frame {
+                Some(frame) => {
+                    data.insert_temp(egui::Id::new(("stream-anim-key", id)), frame.to_bits());
+                }
+                None => {
+                    data.remove::<u32>(egui::Id::new(("stream-anim-key", id)));
+                }
+            }
+        });
+        let _ = selected_index;
     }
 
     // ---- geometry spreadsheet ---------------------------------------------
@@ -10745,7 +11256,7 @@ impl PaneViewer<'_> {
                                 if ui::text_input_sized(
                                     ui,
                                     &mut text,
-                                    "node.parameter or node.parameter.x",
+                                    "node.parameter or /obj/object.parameter.x",
                                     260.0,
                                     false,
                                 )
@@ -10755,7 +11266,33 @@ impl PaneViewer<'_> {
                                 }
                             });
                             ui.label(
-                                RichText::new("Channel name selects which input channel to export; empty exports the first one.")
+                                RichText::new("SOP node parameters and /obj/object parameters (for example /obj/box1.Translate.x) can be exported. Channel name selects which input channel to export; empty exports the first one.")
+                                    .font(theme::body_small())
+                                    .color(theme::text_muted()),
+                            );
+                        }
+                        if kind == chop::ChopKind::Expression {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Channels")
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                );
+                                let mut text = node.channels.clone();
+                                if ui::text_input_sized(
+                                    ui,
+                                    &mut text,
+                                    "gain = wave * 2 + 1",
+                                    600.0,
+                                    false,
+                                )
+                                .changed()
+                                {
+                                    channels_edit = Some(text);
+                                }
+                            });
+                            ui.label(
+                                RichText::new("One `name = expression` line per output channel. Input channels are read by name or ch(\"name\"); $I, $C, $NC, $V, $FF and $T describe the sample.")
                                     .font(theme::body_small())
                                     .color(theme::text_muted()),
                             );
@@ -11013,6 +11550,105 @@ impl PaneViewer<'_> {
                         ))
                         .font(theme::body_small())
                         .color(theme::accent()),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    theme::overline(ui, "Bake to keys");
+                    ui.label(
+                        RichText::new("write a channel into keyframes on a SOP or /obj parameter")
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                });
+                let target_id = egui::Id::new("stream-chop-bake-target");
+                let channel_id = egui::Id::new("stream-chop-bake-channel");
+                let interp_id = egui::Id::new("stream-chop-bake-interp");
+                let mut target = ui
+                    .data_mut(|data| data.get_temp::<String>(target_id))
+                    .unwrap_or_default();
+                let mut channel_name = ui
+                    .data_mut(|data| data.get_temp::<String>(channel_id))
+                    .unwrap_or_default();
+                let mut interp = ui
+                    .data_mut(|data| data.get_temp::<u32>(interp_id))
+                    .and_then(|index| crate::anim::Interpolation::ALL.get(index as usize).copied())
+                    .unwrap_or(crate::anim::Interpolation::Linear);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Target")
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    ui::text_input_sized(
+                        ui,
+                        &mut target,
+                        "ring.radius or /obj/box1.Translate.x",
+                        240.0,
+                        false,
+                    );
+                    ui.label(
+                        RichText::new("Channel")
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    ui::text_input_sized(ui, &mut channel_name, "first output", 120.0, false);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Mode")
+                            .font(theme::label_small())
+                            .color(theme::text_muted()),
+                    );
+                    for mode in crate::anim::Interpolation::ALL {
+                        if theme::chip(ui, mode.label(), interp == mode) {
+                            interp = mode;
+                        }
+                    }
+                    if theme::chip(ui, "Bake", false) {
+                        let channel = if channel_name.trim().is_empty() {
+                            None
+                        } else {
+                            Some(channel_name.trim())
+                        };
+                        match selected.map(|id| {
+                            self.graph.set_frame(self.timeline.frame);
+                            self.graph.bake_chop_channel(id, channel, target.trim(), interp)
+                        }) {
+                            Some(Ok((keys, components))) => {
+                                self.mutated = true;
+                                self.set_feedback(format!(
+                                    "Baked {keys} {} into {} ({components} channel{}, {})",
+                                    if keys == 1 { "key" } else { "keys" },
+                                    target.trim(),
+                                    if components == 1 { "" } else { "s" },
+                                    interp.label()
+                                ));
+                            }
+                            Some(Err(error)) => {
+                                self.set_feedback(format!("Bake failed: {error}"));
+                            }
+                            None => {
+                                self.set_feedback("Bake failed: select a CHOP Network");
+                            }
+                        }
+                    }
+                });
+                ui.data_mut(|data| {
+                    data.insert_temp(target_id, target);
+                    data.insert_temp(channel_id, channel_name);
+                    let index = crate::anim::Interpolation::ALL
+                        .iter()
+                        .position(|mode| *mode == interp)
+                        .unwrap_or(1) as u32;
+                    data.insert_temp(interp_id, index);
+                });
+                if let Some(message) = &self.feedback {
+                    ui.label(
+                        RichText::new(message)
+                            .font(theme::body_small())
+                            .color(theme::text_secondary()),
                     );
                 }
             });

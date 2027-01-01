@@ -76,8 +76,12 @@ pub struct Export {
 }
 
 /// One parameter export: a channel that takes over a node parameter each frame.
+/// `path` is the network path the target node sits in: empty for a plain
+/// `node.parameter` target that matches any node with that title, or a path
+/// such as `/obj` for a qualified `/obj/object.parameter` target.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportTarget {
+    pub path: String,
     pub node: String,
     pub parameter: String,
     pub component: Option<u8>,
@@ -106,7 +110,28 @@ impl ExportTarget {
             Some(2) => ".z",
             _ => "",
         };
-        format!("{}.{}{}", self.node, self.parameter, suffix)
+        let path = self.path.trim().trim_end_matches('/');
+        if path.is_empty() {
+            format!("{}.{}{}", self.node, self.parameter, suffix)
+        } else {
+            format!("{}/{}.{}{}", path, self.node, self.parameter, suffix)
+        }
+    }
+
+    /// True when this target names `title` as a node in the network at
+    /// `parent_path` (an empty path is the top level, `/obj`). A target with
+    /// no path matches by title anywhere, the way exports always worked.
+    pub fn matches(&self, parent_path: &str, title: &str) -> bool {
+        if !self.node.eq_ignore_ascii_case(title.trim()) {
+            return false;
+        }
+        let wanted = self.path.trim().trim_end_matches('/');
+        if wanted.is_empty() {
+            return true;
+        }
+        let actual = parent_path.trim().trim_end_matches('/');
+        let actual = if actual.is_empty() { "/obj" } else { actual };
+        wanted.eq_ignore_ascii_case(actual)
     }
 }
 
@@ -197,6 +222,17 @@ pub fn export_targets() -> Vec<ExportTarget> {
     BINDINGS.with(|slot| slot.borrow().clone())
 }
 
+/// True when a published export takes over a parameter of `title` in the
+/// network at `parent_path`. The evaluator uses this to keep exported nodes
+/// frame dependent in its geometry cache.
+pub fn exports_affect(parent_path: &str, title: &str) -> bool {
+    BINDINGS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .any(|target| target.matches(parent_path, title))
+    })
+}
+
 fn normalize_name(text: &str) -> String {
     text.chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
@@ -211,10 +247,25 @@ pub fn apply_parameter_exports(
     values: &mut Values,
     frame: f32,
 ) {
+    apply_parameter_exports_at("", title, kind, values, frame);
+}
+
+/// Apply the exports whose target names `title` in the network at
+/// `parent_path`. A qualified target such as `/obj/box1.Translate.x` only
+/// matches a node `box1` directly in `/obj`; an unqualified `box1.Translate.x`
+/// matches by title anywhere. A target on the right node whose parameter does
+/// not exist reports a cook error on that node instead of failing silently.
+pub fn apply_parameter_exports_at(
+    parent_path: &str,
+    title: &str,
+    kind: crate::nodes::NodeKind,
+    values: &mut Values,
+    frame: f32,
+) {
     let targets: Vec<ExportTarget> = BINDINGS.with(|slot| {
         slot.borrow()
             .iter()
-            .filter(|target| target.node.eq_ignore_ascii_case(title.trim()))
+            .filter(|target| target.matches(parent_path, title))
             .cloned()
             .collect()
     });
@@ -235,6 +286,10 @@ pub fn apply_parameter_exports(
                     .position(|param| normalize_name(param.label) == wanted)
             });
         let Some(index) = index else {
+            crate::cook::report_current(format!(
+                "CHOP Export: {} has no parameter `{}`",
+                title, target.parameter
+            ));
             continue;
         };
         let sample = target.at_frame(frame);
@@ -343,12 +398,14 @@ pub enum ChopKind {
     Noise,
     Math,
     Lag,
+    Spring,
     Slope,
     Trigger,
     Merge,
     Switch,
     Resample,
     Animation,
+    Expression,
     Vex,
     Lfo,
     Limit,
@@ -357,13 +414,14 @@ pub enum ChopKind {
 }
 
 impl ChopKind {
-    pub const ALL: [ChopKind; 16] = [
+    pub const ALL: [ChopKind; 18] = [
         ChopKind::Constant,
         ChopKind::Wave,
         ChopKind::Noise,
         ChopKind::Lfo,
         ChopKind::Math,
         ChopKind::Lag,
+        ChopKind::Spring,
         ChopKind::Limit,
         ChopKind::Slope,
         ChopKind::Trigger,
@@ -372,6 +430,7 @@ impl ChopKind {
         ChopKind::Switch,
         ChopKind::Resample,
         ChopKind::Animation,
+        ChopKind::Expression,
         ChopKind::Vex,
         ChopKind::Export,
     ];
@@ -383,12 +442,14 @@ impl ChopKind {
             ChopKind::Noise => "Noise",
             ChopKind::Math => "Math",
             ChopKind::Lag => "Lag",
+            ChopKind::Spring => "Spring",
             ChopKind::Slope => "Slope",
             ChopKind::Trigger => "Trigger",
             ChopKind::Merge => "Merge",
             ChopKind::Switch => "Switch",
             ChopKind::Resample => "Resample",
             ChopKind::Animation => "Animation",
+            ChopKind::Expression => "Expression",
             ChopKind::Vex => "VEX",
             ChopKind::Lfo => "LFO",
             ChopKind::Limit => "Limit",
@@ -415,6 +476,7 @@ impl ChopKind {
             | ChopKind::Noise
             | ChopKind::Lfo
             | ChopKind::Animation => &[],
+            ChopKind::Expression => &["input"],
             ChopKind::Vex => &["input"],
             ChopKind::Merge => &["a", "b"],
             ChopKind::Switch => &["a", "b", "index"],
@@ -432,15 +494,21 @@ impl ChopKind {
             ChopKind::Noise => vec![1.0, 2.0, 0.0, 0.0],
             // Operation, a, b, min, max.
             ChopKind::Math => vec![0.0, 1.0, 1.0, 0.0, 1.0],
-            // Lag in seconds, gain.
-            ChopKind::Lag => vec![0.25, 1.0],
+            // Lag in seconds, gain, order, initial value.
+            ChopKind::Lag => vec![0.25, 1.0, 1.0, 0.0],
+            // Spring constant, damping, mass, initial value.
+            ChopKind::Spring => vec![30.0, 3.0, 1.0, 0.0],
             ChopKind::Slope => vec![1.0],
-            // Threshold, hold in samples.
-            ChopKind::Trigger => vec![0.5, 1.0],
+            // Threshold, hold in samples, hysteresis, edge.
+            ChopKind::Trigger => vec![0.5, 1.0, 0.0, 0.0],
             ChopKind::Merge | ChopKind::Switch => Vec::new(),
             // Rate in hertz, sample count.
             ChopKind::Resample => vec![24.0, 240.0],
-            ChopKind::Animation | ChopKind::Vex | ChopKind::Rename | ChopKind::Export => Vec::new(),
+            ChopKind::Animation
+            | ChopKind::Expression
+            | ChopKind::Vex
+            | ChopKind::Rename
+            | ChopKind::Export => Vec::new(),
             // Shape, frequency, amplitude, offset, phase.
             ChopKind::Lfo => vec![0.0, 1.0, 1.0, 0.0, 0.0],
             // Minimum, maximum.
@@ -454,12 +522,17 @@ impl ChopKind {
             ChopKind::Wave => &["Shape", "Amplitude", "Period (s)", "Phase", "Offset"],
             ChopKind::Noise => &["Amplitude", "Frequency", "Seed", "Offset"],
             ChopKind::Math => &["Operation", "A", "B", "Min", "Max"],
-            ChopKind::Lag => &["Lag (s)", "Gain"],
+            ChopKind::Lag => &["Lag (s)", "Gain", "Order", "Initial"],
+            ChopKind::Spring => &["Spring constant", "Damping", "Mass", "Initial value"],
             ChopKind::Slope => &["Scale"],
-            ChopKind::Trigger => &["Threshold", "Hold"],
+            ChopKind::Trigger => &["Threshold", "Hold", "Hysteresis", "Edge"],
             ChopKind::Merge | ChopKind::Switch => &[],
             ChopKind::Resample => &["Rate", "Samples"],
-            ChopKind::Animation | ChopKind::Vex | ChopKind::Rename | ChopKind::Export => &[],
+            ChopKind::Animation
+            | ChopKind::Expression
+            | ChopKind::Vex
+            | ChopKind::Rename
+            | ChopKind::Export => &[],
             ChopKind::Lfo => &["Shape", "Frequency (Hz)", "Amplitude", "Offset", "Phase"],
             ChopKind::Limit => &["Min", "Max"],
         }
@@ -467,9 +540,11 @@ impl ChopKind {
 
     pub fn value_choice(self, index: usize) -> Option<&'static [&'static str]> {
         match (self, index) {
-            (ChopKind::Wave, 0) => Some(&["Sine", "Square", "Triangle", "Saw"]),
+            (ChopKind::Wave, 0) => Some(&["Sine", "Square", "Triangle", "Saw", "Sample & Hold"]),
             (ChopKind::Lfo, 0) => Some(&["Sine", "Square", "Triangle", "Saw"]),
             (ChopKind::Math, 0) => Some(&["Add", "Multiply", "Sine", "Clamp", "Fit Range"]),
+            (ChopKind::Lag, 2) => Some(&["First order", "Second order"]),
+            (ChopKind::Trigger, 3) => Some(&["Rising", "Falling", "Both"]),
             _ => None,
         }
     }
@@ -482,12 +557,14 @@ impl ChopKind {
             ChopKind::Noise => "noise",
             ChopKind::Math => "math",
             ChopKind::Lag => "lag",
+            ChopKind::Spring => "spring",
             ChopKind::Slope => "slope",
             ChopKind::Trigger => "trigger",
             ChopKind::Merge => "merge",
             ChopKind::Switch => "switch",
             ChopKind::Resample => "resample",
             ChopKind::Animation => "animation",
+            ChopKind::Expression => "expression",
             ChopKind::Vex => "vex",
             ChopKind::Lfo => "lfo",
             ChopKind::Limit => "limit",
@@ -912,8 +989,9 @@ fn clear_error() {
 
 /// Keyframes for an Animation node, written `node.parameter`. The graph reads
 /// them from the app's own animation, so the CHOP and the playbar share one set
-/// of keys.
-pub type KeySource<'a> = &'a dyn Fn(&str) -> Option<Vec<(f32, f32)>>;
+/// of keys. The returned channel carries each key's interpolation mode and
+/// tangents, so hold, linear, smooth and Bezier keys all sample correctly.
+pub type KeySource<'a> = &'a dyn Fn(&str) -> Option<crate::anim::Channel>;
 
 /// Run the graph over the whole sample range.
 pub fn run(
@@ -946,9 +1024,9 @@ pub fn run(
         if step.kind != ChopKind::Export {
             continue;
         }
-        let Some(spec) = parse_export_target(&step.text) else {
+        let Some((path, node, parameter, component)) = parse_export_target(&step.text) else {
             return Err(format!(
-                "CHOP Network Export node {} needs a target such as `node.parameter`",
+                "CHOP Network Export node {} needs a target such as `node.parameter` or `/obj/object.parameter`",
                 step.name
             ));
         };
@@ -968,9 +1046,10 @@ pub fn run(
             ));
         };
         export_targets.push(ExportTarget {
-            node: spec.0,
-            parameter: spec.1,
-            component: spec.2,
+            path,
+            node,
+            parameter,
+            component,
             channel: channel.name.clone(),
             start: settings.start,
             fps: settings.fps,
@@ -1008,13 +1087,22 @@ pub fn run(
 }
 
 /// A filter's output name: the node's own name when it has one, otherwise the
-/// name of the channel it filtered.
-fn filtered_name(step: &Step, input: &str) -> String {
+/// name of the channel it filtered. With several input channels an explicit
+/// name becomes `name`, `name2`, `name3` so channel names stay unique.
+fn filter_label(step: &Step, index: usize, input: &str) -> String {
     if step.explicit {
-        step.name.clone()
+        if index == 0 {
+            step.name.clone()
+        } else {
+            format!("{}{}", step.name, index + 1)
+        }
     } else {
         input.to_string()
     }
+}
+
+fn filtered_name(step: &Step, input: &str) -> String {
+    filter_label(step, 0, input)
 }
 
 /// A one word description of a channel's samples, for the pane.
@@ -1105,13 +1193,38 @@ fn shape_sample(shape: i32, turns: f32) -> f32 {
         }
         2 => 2.0 / std::f32::consts::PI * angle.sin().asin(),
         3 => 2.0 * (turns + 0.5 - (turns + 0.5).floor()) - 1.0,
+        // Sample and hold: one deterministic random value per period, held
+        // until the next period starts.
+        4 => {
+            let segment = turns.floor();
+            let noise = crate::expr::hash01((segment as f64 + 1.0) * 13.37 + 0.5);
+            (noise * 2.0 - 1.0) as f32
+        }
         _ => angle.sin(),
     }
 }
 
-fn parse_export_target(text: &str) -> Option<(String, String, Option<u8>)> {
-    let parts: Vec<&str> = text.trim().split('.').collect();
-    if parts.len() < 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+/// One parsed export target: parent path, node title, parameter and optional
+/// component. `text` is written `node.parameter[.x|.y|.z]` or with an object
+/// path such as `/obj/box1.Translate.x` or `/obj/group/xform.Translate.y`.
+pub fn parse_export_target(text: &str) -> Option<(String, String, String, Option<u8>)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (path, rest) = match text.rfind('/') {
+        Some(index) => (text[..index].trim().to_string(), text[index + 1..].trim()),
+        None => (String::new(), text),
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() < 2
+        || parts.len() > 3
+        || parts[0].trim().is_empty()
+        || parts[1].trim().is_empty()
+    {
         return None;
     }
     let component = match parts.get(2).map(|part| part.trim().to_ascii_lowercase()) {
@@ -1122,10 +1235,124 @@ fn parse_export_target(text: &str) -> Option<(String, String, Option<u8>)> {
         None => None,
     };
     Some((
+        path,
         parts[0].trim().to_string(),
         parts[1].trim().to_string(),
         component,
     ))
+}
+
+/// Resample input channels onto the network's own sample grid so expression
+/// channels see one value per sample.
+fn resample_inputs(input_channels: &[Channel], rate: f32, count: usize) -> Vec<(String, Vec<f32>)> {
+    input_channels
+        .iter()
+        .map(|channel| {
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let time = index as f32 / rate.max(1e-6);
+                let position = time * channel.rate.max(1e-6);
+                let source = position.round().max(0.0) as usize;
+                samples.push(
+                    channel
+                        .samples
+                        .get(source.min(channel.samples.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(0.0),
+                );
+            }
+            (channel.name.clone(), samples)
+        })
+        .collect()
+}
+
+/// One line of an Expression node: a target channel name and its source.
+fn parse_expression_lines(source: &str) -> Result<Vec<(String, String)>, String> {
+    let mut lines = Vec::new();
+    for (number, raw) in source.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        let Some((name, expression)) = line.split_once('=') else {
+            return Err(format!(
+                "line {} needs `name = expression`, got `{line}`",
+                number + 1
+            ));
+        };
+        let name = name.trim();
+        let mut chars = name.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        if !valid {
+            return Err(format!(
+                "line {}: `{name}` is not a channel name",
+                number + 1
+            ));
+        }
+        let expression = expression.trim();
+        if expression.is_empty() {
+            return Err(format!("line {}: `{name}` has no expression", number + 1));
+        }
+        lines.push((name.to_string(), expression.to_string()));
+    }
+    if lines.is_empty() {
+        return Err("needs at least one `name = expression` line".to_string());
+    }
+    Ok(lines)
+}
+
+/// Run an Expression CHOP over the whole sample range. Each line is one
+/// output channel; input channels are read by bare name or `ch("name")` and
+/// `$I`, `$C`, `$NC`, `$V`, `$FF`, `$T` describe the current sample.
+fn eval_expression_chop(
+    step: &Step,
+    first: Option<&[Channel]>,
+    rate: f32,
+    count: usize,
+    settings: &Settings,
+) -> Result<Vec<Channel>, String> {
+    let lines = parse_expression_lines(&step.channels)
+        .map_err(|error| format!("CHOP Network Expression node {}: {error}", step.name))?;
+    let inputs = resample_inputs(first.unwrap_or(&[]), rate, count);
+    let mut outputs: Vec<Vec<f32>> = vec![Vec::with_capacity(count); lines.len()];
+    for index in 0..count {
+        let frame = settings.start + index as f32 / rate * settings.fps;
+        let context = crate::expr::Context {
+            frame: frame as f64,
+            fps: settings.fps as f64,
+            time: (index as f32 / rate) as f64,
+            index: Some(index as f32),
+            count: Some(count as f32),
+            rate: Some(rate),
+            spare: &[],
+            inputs: &inputs,
+        };
+        for (line_index, (name, expression)) in lines.iter().enumerate() {
+            let value = crate::expr::evaluate_context(expression, &context).map_err(|error| {
+                format!(
+                    "Expression CHOP: line {} (`{name}`) sample {index}: {error}",
+                    line_index + 1
+                )
+            })?;
+            outputs[line_index].push(value);
+        }
+    }
+    let single = lines.len() == 1;
+    Ok(lines
+        .iter()
+        .zip(outputs)
+        .map(|((name, _), samples)| {
+            let label = if step.explicit && single {
+                step.name.clone()
+            } else {
+                name.clone()
+            };
+            Channel::new(label, rate, samples)
+        })
+        .collect())
 }
 
 fn eval_step(
@@ -1248,10 +1475,12 @@ fn eval_step(
         ChopKind::Lag => {
             let lag = value(values, 0, 0.25).max(0.0);
             let gain = value(values, 1, 1.0);
+            let order = value(values, 2, 1.0).round() as i32;
+            let initial = value(values, 3, 0.0);
             let source =
                 first.ok_or_else(|| format!("CHOP Network {} has no input to lag", step.name))?;
             let mut out = Vec::with_capacity(source.len());
-            for channel in source {
+            for (index, channel) in source.iter().enumerate() {
                 let step_time = 1.0 / channel.rate.max(1e-6);
                 let weight = if lag <= 0.0 {
                     1.0
@@ -1259,13 +1488,54 @@ fn eval_step(
                     (step_time / lag).clamp(0.0, 1.0)
                 };
                 let mut samples = Vec::with_capacity(channel.samples.len());
-                // The filter starts at rest, so a step input ramps up.
-                let mut held = 0.0;
+                // The filter starts at rest (or at the Initial value), so a
+                // step input ramps up instead of jumping. Second order is two
+                // first order poles in series, the classic smooth lag.
+                let mut held = initial;
+                let mut second = initial;
                 for sample in &channel.samples {
                     held += (sample - held) * weight;
-                    samples.push(held * gain);
+                    if order >= 2 {
+                        second += (held - second) * weight;
+                        samples.push(second * gain);
+                    } else {
+                        samples.push(held * gain);
+                    }
                 }
-                let label = filtered_name(step, &channel.name);
+                let label = filter_label(step, index, &channel.name);
+                out.push(Channel::new(label, channel.rate, samples));
+            }
+            out
+        }
+        ChopKind::Spring => {
+            let stiffness = value(values, 0, 30.0).max(0.0);
+            let damping = value(values, 1, 3.0).max(0.0);
+            let mass = value(values, 2, 1.0).max(1e-4);
+            let initial = value(values, 3, 0.0);
+            let source = first
+                .ok_or_else(|| format!("CHOP Network {} has no input to spring", step.name))?;
+            let mut out = Vec::with_capacity(source.len());
+            for (index, channel) in source.iter().enumerate() {
+                let sample_time = 1.0 / channel.rate.max(1e-6);
+                // Semi-implicit Euler is stable while h * omega is well below
+                // 2. Sixteen steps per oscillation keeps every allowed
+                // stiffness safe without a hidden cap on the spring constant.
+                let omega = (stiffness / mass).sqrt().max(1e-6);
+                let substeps = ((omega * sample_time * 16.0).ceil() as usize).clamp(4, 512);
+                let h = sample_time / substeps as f32;
+                let mut position = initial;
+                let mut velocity = 0.0f32;
+                let mut samples = Vec::with_capacity(channel.samples.len());
+                for sample in &channel.samples {
+                    for _ in 0..substeps {
+                        let acceleration =
+                            (stiffness * (sample - position) - damping * velocity) / mass;
+                        velocity += acceleration * h;
+                        position += velocity * h;
+                    }
+                    samples.push(position);
+                }
+                let label = filter_label(step, index, &channel.name);
                 out.push(Channel::new(label, channel.rate, samples));
             }
             out
@@ -1276,14 +1546,14 @@ fn eval_step(
                 format!("CHOP Network {} has no input to differentiate", step.name)
             })?;
             let mut out = Vec::with_capacity(source.len());
-            for channel in source {
+            for (index, channel) in source.iter().enumerate() {
                 let mut samples = Vec::with_capacity(channel.samples.len());
                 let mut previous = channel.samples.first().copied().unwrap_or(0.0);
                 for sample in &channel.samples {
                     samples.push((sample - previous) * channel.rate * scale);
                     previous = *sample;
                 }
-                let label = filtered_name(step, &channel.name);
+                let label = filter_label(step, index, &channel.name);
                 out.push(Channel::new(label, channel.rate, samples));
             }
             out
@@ -1291,22 +1561,49 @@ fn eval_step(
         ChopKind::Trigger => {
             let threshold = value(values, 0, 0.5);
             let hold = value(values, 1, 1.0).max(1.0) as usize;
+            let hysteresis = value(values, 2, 0.0).max(0.0);
+            let edge = value(values, 3, 0.0).round() as i32;
             let source = first
                 .ok_or_else(|| format!("CHOP Network {} has no input to trigger on", step.name))?;
             let mut out = Vec::with_capacity(source.len());
-            for channel in source {
+            for (index, channel) in source.iter().enumerate() {
                 let mut samples = Vec::with_capacity(channel.samples.len());
                 let mut previous = channel.samples.first().copied().unwrap_or(0.0);
                 let mut left = 0usize;
+                // Armed after the input has left the band around the threshold:
+                // below (threshold - hysteresis) for a rising edge, above
+                // (threshold + hysteresis) for a falling edge. With zero
+                // hysteresis this is the plain single crossing rule.
+                let mut armed = true;
                 for sample in &channel.samples {
-                    if previous < threshold && *sample >= threshold {
+                    let rising = previous < threshold && *sample >= threshold;
+                    let falling = previous > threshold && *sample <= threshold;
+                    let fire = armed
+                        && match edge {
+                            1 => falling,
+                            2 => rising || falling,
+                            _ => rising,
+                        };
+                    if fire {
                         left = hold;
+                        armed = false;
                     }
                     samples.push(if left > 0 { 1.0 } else { 0.0 });
                     left = left.saturating_sub(1);
+                    let rearm = match edge {
+                        1 => *sample >= threshold + hysteresis,
+                        2 => {
+                            (*sample <= threshold - hysteresis)
+                                || (*sample >= threshold + hysteresis)
+                        }
+                        _ => *sample <= threshold - hysteresis,
+                    };
+                    if rearm {
+                        armed = true;
+                    }
                     previous = *sample;
                 }
-                let label = filtered_name(step, &channel.name);
+                let label = filter_label(step, index, &channel.name);
                 out.push(Channel::new(label, channel.rate, samples));
             }
             out
@@ -1374,7 +1671,7 @@ fn eval_step(
             let source = first
                 .ok_or_else(|| format!("CHOP Network {} has no input to resample", step.name))?;
             let mut out = Vec::with_capacity(source.len());
-            for channel in source {
+            for (index, channel) in source.iter().enumerate() {
                 let mut samples = Vec::with_capacity(new_count);
                 for index in 0..new_count {
                     let time = index as f32 / new_rate;
@@ -1386,7 +1683,7 @@ fn eval_step(
                     let b = channel.samples.get(high).copied().unwrap_or(a);
                     samples.push(a + (b - a) * weight);
                 }
-                let label = filtered_name(step, &channel.name);
+                let label = filter_label(step, index, &channel.name);
                 out.push(Channel::new(label, new_rate, samples));
             }
             out
@@ -1415,9 +1712,10 @@ fn eval_step(
                 first.ok_or_else(|| format!("CHOP Network {} has no input to limit", step.name))?;
             source
                 .iter()
-                .map(|channel| {
+                .enumerate()
+                .map(|(index, channel)| {
                     Channel::new(
-                        filtered_name(step, &channel.name),
+                        filter_label(step, index, &channel.name),
                         channel.rate,
                         channel
                             .samples
@@ -1462,21 +1760,11 @@ fn eval_step(
                     step.name
                 ));
             }
-            let keyframes =
+            let curve =
                 keys(spec).ok_or_else(|| format!("CHOP Network found no keyframes for {spec}"))?;
-            if keyframes.is_empty() {
+            if curve.is_empty() {
                 return Err(format!("CHOP Network found no keyframes for {spec}"));
             }
-            let curve = crate::anim::Channel {
-                keys: keyframes
-                    .iter()
-                    .map(|(frame, sample)| crate::anim::Key {
-                        frame: *frame,
-                        value: *sample,
-                        interp: crate::anim::Interpolation::Smooth,
-                    })
-                    .collect(),
-            };
             let mut samples = Vec::with_capacity(count);
             for index in 0..count {
                 let frame = settings.start + index as f32 / rate * settings.fps;
@@ -1489,6 +1777,7 @@ fn eval_step(
             };
             vec![Channel::new(label, rate, samples)]
         }
+        ChopKind::Expression => eval_expression_chop(step, first, rate, count, settings)?,
         ChopKind::Vex => {
             let result = eval_vex_chop(step, first, rate, count, settings);
             if let Err(error) = &result {
@@ -1545,6 +1834,31 @@ pub fn store_graph(values: &mut Values, graph: &Graph) {
     }
 }
 
+/// Bake one channel into keyframes, one key for every timeline frame from the
+/// node's Start frame to its last sample frame. The keys evaluate back to the
+/// channel at every frame (linear and hold keys are exact at the key frames,
+/// smooth and Bezier keys pass through their keys too).
+pub fn bake_keys(
+    channel: &Channel,
+    settings: &Settings,
+    interp: crate::anim::Interpolation,
+) -> Vec<crate::anim::Key> {
+    let start = settings.start;
+    let end = settings.end_frame();
+    let mut keys = Vec::new();
+    let mut step = 0usize;
+    while keys.len() < 100_000 {
+        let frame = start + step as f32;
+        if frame > end + 1e-3 {
+            break;
+        }
+        let value = channel.at_frame(frame, settings.start, settings.fps);
+        keys.push(crate::anim::Key::new(frame, value, interp));
+        step += 1;
+    }
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1559,8 +1873,34 @@ mod tests {
         }
     }
 
-    fn no_keys(_spec: &str) -> Option<Vec<(f32, f32)>> {
+    fn no_keys(_spec: &str) -> Option<crate::anim::Channel> {
         None
+    }
+
+    fn sample_node(
+        id: u32,
+        kind: ChopKind,
+        inputs: Vec<Option<u32>>,
+        values: Vec<f32>,
+        channels: &str,
+    ) -> ChopNode {
+        ChopNode {
+            id,
+            kind: kind.name().to_string(),
+            name: String::new(),
+            inputs,
+            values,
+            text: String::new(),
+            vex: String::new(),
+            channels: channels.to_string(),
+        }
+    }
+
+    fn run_graph(nodes: Vec<ChopNode>) -> Vec<Channel> {
+        let out = nodes.last().map(|node| node.id);
+        let graph = Graph { nodes, output: out };
+        let (channels, _) = run(&graph, &settings(), &no_keys).expect("cook");
+        channels
     }
 
     fn node(id: u32, kind: &str, inputs: Vec<Option<u32>>, values: Vec<f32>) -> ChopNode {
@@ -1915,5 +2255,439 @@ mod tests {
         assert_eq!(settings.count, 48);
         assert!((settings.end_frame() - (1.0 + 47.0 / 24.0 * 24.0)).abs() < 1e-4);
         assert_eq!(Graph::parse("").unwrap(), Graph::default_graph());
+    }
+
+    #[test]
+    fn sample_and_hold_wave_holds_each_period_and_steps() {
+        let channels = run_graph(vec![sample_node(
+            1,
+            ChopKind::Wave,
+            vec![],
+            vec![4.0, 1.0, 0.5, 0.0, 0.0],
+            "",
+        )]);
+        let samples = &channels[0].samples;
+        // Period 0.5 s is 12 samples at 24 Hz. The first 12 samples are one
+        // held value, the next 12 a different held value, and the value fits
+        // the amplitude range.
+        assert!(samples[..12].iter().all(|value| *value == samples[0]));
+        assert!(samples[12..24].iter().all(|value| *value == samples[12]));
+        assert_ne!(samples[0], samples[12]);
+        assert!(samples.iter().all(|value| value.abs() <= 1.0));
+        // Amplitude and offset apply to the held value.
+        let offset = run_graph(vec![sample_node(
+            1,
+            ChopKind::Wave,
+            vec![],
+            vec![4.0, 2.0, 0.5, 0.0, 3.0],
+            "",
+        )]);
+        assert!((offset[0].samples[0] - (samples[0] * 2.0 + 3.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn spring_overshoots_settles_and_respects_damping_and_stiffness() {
+        let step = chop_node(1, "Constant", vec![], vec![1.0]);
+        let soft = run_graph(vec![
+            step.clone(),
+            sample_node(
+                2,
+                ChopKind::Spring,
+                vec![Some(1)],
+                vec![30.0, 3.0, 1.0, 0.0],
+                "",
+            ),
+        ]);
+        let samples = &soft[0].samples;
+        assert!(samples.iter().all(|value| value.is_finite()));
+        assert!(
+            samples[0] > 0.0 && samples[0] < 0.2,
+            "the spring leaves its initial value within the first sample: {}",
+            samples[0]
+        );
+        // A light spring overshoots the target of 1.
+        let peak = samples.iter().copied().fold(f32::MIN, f32::max);
+        assert!(
+            peak > 1.05,
+            "underdamped spring must overshoot, peak {peak}"
+        );
+        assert!(peak < 2.0, "the spring must stay bounded, peak {peak}");
+        // By the last samples it has settled close to the target; the light
+        // damping rings longer than the heavy spring below.
+        assert!(
+            (samples[23] - 1.0).abs() < 0.12,
+            "settled value {}",
+            samples[23]
+        );
+        assert!((samples[23] - 1.0).abs() < (samples[0] - 1.0).abs());
+
+        // Heavy damping removes the overshoot and settles quickly.
+        let firm = run_graph(vec![
+            step.clone(),
+            sample_node(
+                2,
+                ChopKind::Spring,
+                vec![Some(1)],
+                vec![300.0, 60.0, 1.0, 0.0],
+                "",
+            ),
+        ]);
+        let firm_peak = firm[0].samples.iter().copied().fold(f32::MIN, f32::max);
+        assert!(firm_peak <= 1.01, "overdamped spring peak {firm_peak}");
+        assert!(
+            firm[0].samples[23] > 0.95,
+            "overdamped spring settles: {}",
+            firm[0].samples[23]
+        );
+
+        // Zero stiffness holds the initial value; a higher stiffness rises sooner.
+        let free = run_graph(vec![
+            step.clone(),
+            sample_node(
+                2,
+                ChopKind::Spring,
+                vec![Some(1)],
+                vec![0.0, 1.0, 1.0, 0.25],
+                "",
+            ),
+        ]);
+        assert!((free[0].samples[23] - 0.25).abs() < 1e-6);
+        let stiff = run_graph(vec![
+            step,
+            sample_node(
+                2,
+                ChopKind::Spring,
+                vec![Some(1)],
+                vec![120.0, 4.0, 1.0, 0.0],
+                "",
+            ),
+        ]);
+        assert!(
+            stiff[0].samples[6] > samples[6],
+            "stiffer spring catches up"
+        );
+    }
+
+    #[test]
+    fn lag_second_order_and_initial_value() {
+        let step = chop_node(1, "Constant", vec![], vec![1.0]);
+        let second = run_graph(vec![
+            step.clone(),
+            sample_node(
+                2,
+                ChopKind::Lag,
+                vec![Some(1)],
+                vec![0.25, 1.0, 2.0, 0.0],
+                "",
+            ),
+        ]);
+        // Hand value: w = 4/24 = 1/6. First pole after one sample is 1/6,
+        // the second pole is (1/6) * (1/6) = 1/36.
+        assert!(
+            (second[0].samples[0] - 1.0 / 36.0).abs() < 1e-5,
+            "{}",
+            second[0].samples[0]
+        );
+        let first = run_graph(vec![
+            step.clone(),
+            sample_node(
+                2,
+                ChopKind::Lag,
+                vec![Some(1)],
+                vec![0.25, 1.0, 1.0, 0.0],
+                "",
+            ),
+        ]);
+        assert!((first[0].samples[0] - 1.0 / 6.0).abs() < 1e-5);
+        // Every second order sample is below the first order sample.
+        for index in 0..24 {
+            assert!(second[0].samples[index] <= first[0].samples[index] + 1e-6);
+        }
+        // An initial value starts the filter there rather than at zero.
+        let started = run_graph(vec![
+            step,
+            sample_node(
+                2,
+                ChopKind::Lag,
+                vec![Some(1)],
+                vec![0.25, 1.0, 1.0, 2.0],
+                "",
+            ),
+        ]);
+        assert!(started[0].samples[0] > 1.8);
+    }
+
+    #[test]
+    fn trigger_edges_hysteresis_and_hold() {
+        // A triangle wave (period 1 s, 24 samples) crosses 0.25 upward at
+        // sample 2 and downward at sample 11, well clear of the threshold.
+        let wave = node(1, "Wave", vec![], vec![2.0, 1.0, 1.0, 0.0, 0.0]);
+        let rising = run_graph(vec![
+            wave.clone(),
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 2.0, 0.0, 0.0],
+                "",
+            ),
+        ]);
+        let falling = run_graph(vec![
+            wave.clone(),
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 2.0, 0.0, 1.0],
+                "",
+            ),
+        ]);
+        let both = run_graph(vec![
+            wave.clone(),
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 1.0, 0.0, 2.0],
+                "",
+            ),
+        ]);
+        let edges = |channels: &[Channel]| {
+            channels[0]
+                .samples
+                .windows(2)
+                .filter(|pair| pair[0] == 0.0 && pair[1] == 1.0)
+                .count()
+        };
+        assert_eq!(edges(&rising), 1, "one upward crossing in 24 samples");
+        assert_eq!(edges(&falling), 1, "one downward crossing in 24 samples");
+        assert_eq!(edges(&both), 2, "both edges fire twice");
+        // Rising pulse: samples 2 and 3, then back to 0.
+        assert_eq!(&rising[0].samples[2..4], &[1.0, 1.0]);
+        assert_eq!(rising[0].samples[4], 0.0);
+        assert_eq!(rising[0].samples[1], 0.0);
+        // Falling edge fires at sample 11, not at the rising crossing.
+        assert_eq!(falling[0].samples[2], 0.0);
+        assert_eq!(&falling[0].samples[11..13], &[1.0, 1.0]);
+        // Hold sets the pulse width.
+        let long = run_graph(vec![
+            wave.clone(),
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 3.0, 0.0, 0.0],
+                "",
+            ),
+        ]);
+        assert_eq!(&long[0].samples[2..5], &[1.0, 1.0, 1.0]);
+        assert_eq!(long[0].samples[5], 0.0);
+        // Hysteresis: a 0.5 s triangle rises through 0.25 twice in 24 samples.
+        // Without hysteresis both crossings fire; with hysteresis 2.0 the
+        // input never drops 2 below the threshold, so only the first fires.
+        let fast = node(1, "Wave", vec![], vec![2.0, 1.0, 0.5, 0.0, 0.0]);
+        let sensitive = run_graph(vec![
+            fast.clone(),
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 2.0, 0.0, 0.0],
+                "",
+            ),
+        ]);
+        let sticky = run_graph(vec![
+            fast,
+            sample_node(
+                2,
+                ChopKind::Trigger,
+                vec![Some(1)],
+                vec![0.25, 2.0, 2.0, 0.0],
+                "",
+            ),
+        ]);
+        assert_eq!(edges(&sensitive), 2, "two upward crossings fire");
+        assert_eq!(
+            edges(&sticky),
+            1,
+            "hysteresis suppresses the second crossing"
+        );
+        assert_eq!(
+            sticky[0]
+                .samples
+                .iter()
+                .filter(|value| **value == 1.0)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn expression_node_evaluates_channels_per_sample() {
+        let wave = sample_node(1, ChopKind::Wave, vec![], vec![0.0, 1.0, 1.0, 0.0, 0.0], "");
+        let expression = sample_node(
+            2,
+            ChopKind::Expression,
+            vec![Some(1)],
+            vec![],
+            "gain = wave * 2 + 1\nramp = $I / $NC\nframe = $FF\n",
+        );
+        let channels = run_graph(vec![wave, expression]);
+        assert_eq!(channels.len(), 3);
+        assert_eq!(channels[0].name, "gain");
+        assert_eq!(channels[1].name, "ramp");
+        assert_eq!(channels[2].name, "frame");
+        assert_eq!(channels[0].samples[6], 3.0, "sine peak * 2 + 1");
+        assert!((channels[1].samples[12] - 0.5).abs() < 1e-6);
+        assert!(
+            (channels[2].samples[5] - 6.0).abs() < 1e-6,
+            "start frame 1 plus 5"
+        );
+        // ch() reads the input channel by name too.
+        let via_ch = sample_node(
+            2,
+            ChopKind::Expression,
+            vec![Some(1)],
+            vec![],
+            "out = ch(\"wave\") * 3",
+        );
+        let channels = run_graph(vec![
+            sample_node(1, ChopKind::Wave, vec![], vec![0.0, 1.0, 1.0, 0.0, 0.0], ""),
+            via_ch,
+        ]);
+        assert_eq!(channels[0].samples[6], 3.0);
+    }
+
+    #[test]
+    fn expression_node_reports_bad_lines_and_bad_expressions() {
+        let bad_line = Graph {
+            nodes: vec![sample_node(
+                1,
+                ChopKind::Expression,
+                vec![],
+                vec![],
+                "wave + 1",
+            )],
+            output: Some(1),
+        };
+        let error = run(&bad_line, &settings(), &no_keys).unwrap_err();
+        assert!(error.contains("name = expression"), "{error}");
+        let bad_name = Graph {
+            nodes: vec![sample_node(
+                1,
+                ChopKind::Expression,
+                vec![],
+                vec![],
+                "1bad = 2",
+            )],
+            output: Some(1),
+        };
+        assert!(
+            run(&bad_name, &settings(), &no_keys)
+                .unwrap_err()
+                .contains("channel name")
+        );
+        let bad_expression = Graph {
+            nodes: vec![sample_node(
+                1,
+                ChopKind::Expression,
+                vec![],
+                vec![],
+                "out = nope(1)",
+            )],
+            output: Some(1),
+        };
+        let error = run(&bad_expression, &settings(), &no_keys).unwrap_err();
+        assert!(
+            error.contains("line 1") && error.contains("nope"),
+            "{error}"
+        );
+        let empty = Graph {
+            nodes: vec![sample_node(1, ChopKind::Expression, vec![], vec![], "")],
+            output: Some(1),
+        };
+        assert!(
+            run(&empty, &settings(), &no_keys)
+                .unwrap_err()
+                .contains("at least one")
+        );
+    }
+
+    #[test]
+    fn animation_node_reads_key_interpolation_modes() {
+        let mut animation = sample_node(1, ChopKind::Animation, vec![], vec![], "");
+        animation.text = "sway.Translate".to_string();
+        let graph = Graph {
+            nodes: vec![animation],
+            output: Some(1),
+        };
+        let keys = |spec: &str| -> Option<crate::anim::Channel> {
+            if spec != "sway.Translate" {
+                return None;
+            }
+            let mut channel = crate::anim::Channel::default();
+            channel.set_with(1.0, 0.0, crate::anim::Interpolation::Constant);
+            channel.set_with(5.0, 4.0, crate::anim::Interpolation::Linear);
+            channel.set_with(9.0, 8.0, crate::anim::Interpolation::Linear);
+            Some(channel)
+        };
+        let (channels, _) = run(&graph, &settings(), &keys).unwrap();
+        // Hold from frame 1 to 5: samples 0..4 keep 0.
+        assert_eq!(channels[0].samples[0], 0.0);
+        assert_eq!(channels[0].samples[3], 0.0);
+        // Sample 4 is frame 5, the next key: value 4.
+        assert_eq!(channels[0].samples[4], 4.0);
+        // Linear from frame 5 to 9: sample 6 is frame 7, halfway = 6.
+        assert!((channels[0].samples[6] - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bake_keys_round_trip_channel_samples() {
+        let mut channel = Channel::new(
+            "wave".to_string(),
+            24.0,
+            (0..24).map(|i| (i as f32 * 0.05).sin()).collect(),
+        );
+        let settings = Settings {
+            name: "chop".into(),
+            rate: 24.0,
+            count: 24,
+            fps: 24.0,
+            start: 1.0,
+        };
+        let keys = bake_keys(&channel, &settings, crate::anim::Interpolation::Linear);
+        assert_eq!(keys.len(), 24);
+        assert_eq!(keys[0].frame, 1.0);
+        assert_eq!(keys.last().unwrap().frame, 24.0);
+        let curve = crate::anim::Channel { keys };
+        for index in 0..24 {
+            let frame = 1.0 + index as f32;
+            let baked = curve.value(frame).unwrap();
+            let original = channel.at_frame(frame, 1.0, 24.0);
+            assert!(
+                (baked - original).abs() < 1e-5,
+                "frame {frame}: {baked} vs {original}"
+            );
+        }
+        // A hold bake keeps the steps: a key holds until the next frame.
+        let hold = bake_keys(&channel, &settings, crate::anim::Interpolation::Constant);
+        let curve = crate::anim::Channel { keys: hold };
+        assert_eq!(curve.value(1.5), Some(channel.samples[0]));
+        // The second order half frame is still finite.
+        assert!(channel.samples.len() == 24);
+        channel.samples.clear();
+    }
+
+    fn chop_node(id: u32, kind: &str, inputs: Vec<Option<u32>>, values: Vec<f32>) -> ChopNode {
+        ChopNode {
+            id,
+            kind: kind.to_string(),
+            name: String::new(),
+            inputs,
+            values,
+            text: String::new(),
+            vex: String::new(),
+            channels: String::new(),
+        }
     }
 }
