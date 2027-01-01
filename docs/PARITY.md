@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 288 primary entries, 300 breadth presets, 588 node kinds total
+# 299 primary entries, 300 breadth presets, 599 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -50,9 +50,9 @@ EOF
 # solver functions
 grep -n "^pub fn" src/sim.rs src/sop_fx.rs
 
-# VEX functions (64) and expression functions (16)
+# VEX functions (72) and expression functions (41)
 grep -oE '^\s+"[a-z0-9_]+"' src/vex/stdlib.rs | sort -u
-grep -oE '"(sin|cos|tan|abs|floor|ceil|round|sqrt|exp|log|min|max|pow|atan2|clamp|lerp)"' src/expr.rs
+sed -n '/pub const FUNCTIONS/,/^];/p' src/expr.rs | grep -c '^    "'
 
 # test count
 grep -c "#\[test\]" src/*.rs | awk -F: '{s+=$2} END {print s}'
@@ -72,26 +72,32 @@ Camera and Light are scene objects, so **584 are geometry SOPs**. After batch 13
 (v0.11.0): 289 primary node entries + 300 presets = **589 node kinds**; Camera
 and Light are scene objects, so **585 are geometry SOPs**. After batch 14
 (v0.12.0): 292 primary node entries + 300 presets = **592 node kinds**; Camera
-and Light are scene objects, so **588 are geometry SOPs**. **300 of those
+and Light are scene objects, so **588 are geometry SOPs**. After batch 15
+(v0.13.0): 299 primary node entries + 300 presets = **599 node kinds**; Camera
+and Light are scene objects, so **595 are geometry SOPs**. **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
 Wire, Ocean, Hair Guides and the terrain pair in `src/sop_labs.rs`, the
 heightfield node family in `src/heightfield.rs`, the fluid and cloth solvers in
 `src/fluid.rs` and `src/cloth.rs`, the FLIP fluid solver in `src/flip.rs`, the
-sparse Pyro solver and Volume Visualize in `src/pyro.rs`, and the fracture and
-rigid body solvers in `src/fracture.rs` and `src/rigid.rs`; **72 VEX
-functions**; **16 expression functions**; **18 UI panes**; **1 node context**
+sparse Pyro solver and Volume Visualize in `src/pyro.rs`, the ocean spectrum
+and FLIP-driven surface in `src/ocean.rs`, the MPM and FEM soft-body solvers in
+`src/softbody.rs`, the fracture and rigid body solvers in `src/fracture.rs` and
+`src/rigid.rs`, KineFX rigging in `src/rigging.rs`, the APEX graph in
+`src/apex.rs`, and CHOP, expression and animation in `src/chop.rs`,
+`src/expr.rs` and `src/anim.rs`; **72 VEX functions**; **41 expression
+functions**; **29 UI panes**; **1 node context**
 (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that hold solver
 objects, particles, tetrahedral bodies, node graphs, channel graphs, USD stages
-and image graphs); **983 test functions** (864 in `src/` and 119 in `tests/`);
-the full `cargo test --locked` run reports 2,034 passed and 3 ignored.
+and image graphs); **996 test functions** (873 in `src/` and 123 in `tests/`);
+the full `cargo test --locked` run reports 2,162 passed and 3 ignored.
 
 ---
 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 256 primary kinds plus 300 breadth names, all
+and agent geometry. Stream: 299 primary kinds plus 300 breadth names, all
 triangle meshes.
 
 | Item | Houdini | Stream | Status | Size |
