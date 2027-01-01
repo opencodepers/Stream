@@ -517,12 +517,24 @@ const CONSTRAINTS: [ShelfTool; 5] = [
     tool("Blast", Icon::Close, NodeKind::Blast),
 ];
 
-const HAIR: [ShelfTool; 5] = [
+const HAIR: [ShelfTool; 13] = [
     tool("Line", Icon::Line, NodeKind::Line),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
     tool("Sweep", Icon::Curve, NodeKind::Sweep),
     tool("Hair Guides", Icon::Curve, NodeKind::Hair),
+    tool("Hair Grow", Icon::Curve, NodeKind::HairGrow),
+    tool("Hair Comb", Icon::Magnet, NodeKind::HairComb),
+    tool("Hair Brush", Icon::Scale, NodeKind::HairBrush),
+    tool("Hair Clump", Icon::CopyToPoints, NodeKind::HairClump),
+    tool("Hair Frizz", Icon::Spray, NodeKind::HairFrizz),
+    tool("Hair Width", Icon::Scale, NodeKind::HairWidth),
+    tool(
+        "Hair Interpolation",
+        Icon::CopyToPoints,
+        NodeKind::HairInterp,
+    ),
+    tool("Hair Cache", Icon::Frame, NodeKind::HairCache),
 ];
 
 const GUIDES: [ShelfTool; 4] = [
@@ -603,7 +615,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 305] = [
+const NEW: [ShelfTool; 319] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -1043,6 +1055,18 @@ const NEW: [ShelfTool; 305] = [
         Icon::Tree,
         NodeKind::AttributeFromPointCloud,
     ),
+    tool("Hair Grow", Icon::Curve, NodeKind::HairGrow),
+    tool("Hair Comb", Icon::Magnet, NodeKind::HairComb),
+    tool("Hair Brush", Icon::Scale, NodeKind::HairBrush),
+    tool("Hair Clump", Icon::CopyToPoints, NodeKind::HairClump),
+    tool("Hair Frizz", Icon::Spray, NodeKind::HairFrizz),
+    tool("Hair Width", Icon::Scale, NodeKind::HairWidth),
+    tool(
+        "Hair Interpolation",
+        Icon::CopyToPoints,
+        NodeKind::HairInterp,
+    ),
+    tool("Hair Cache", Icon::Frame, NodeKind::HairCache),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1369,6 +1393,14 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::CollisionGround => Icon::Box,
         NodeKind::Ocean => Icon::Scale,
         NodeKind::Hair => Icon::Curve,
+        NodeKind::HairGrow => Icon::Curve,
+        NodeKind::HairComb => Icon::Magnet,
+        NodeKind::HairBrush => Icon::Scale,
+        NodeKind::HairClump => Icon::CopyToPoints,
+        NodeKind::HairFrizz => Icon::Spray,
+        NodeKind::HairWidth => Icon::Scale,
+        NodeKind::HairInterp => Icon::CopyToPoints,
+        NodeKind::HairCache => Icon::Frame,
         NodeKind::Wire => Icon::Line,
         NodeKind::BezierSurface => Icon::Grid,
         NodeKind::AttributeConvert => Icon::Tree,

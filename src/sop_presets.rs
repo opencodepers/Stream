@@ -1980,7 +1980,7 @@ pub static EXTRA: [ExtraSpec; 300] = [
         4,
     ),
     s(
-        "Hair Clump",
+        "Hair Tangle",
         Category::Modifier,
         1,
         Icon::Move,

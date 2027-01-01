@@ -406,6 +406,22 @@ pub enum NodeKind {
     ConstraintNetwork,
     Ocean,
     Hair,
+    /// Grows groomable guide curves with width and root UV from a surface.
+    HairGrow,
+    /// Bends hair guides toward a direction.
+    HairComb,
+    /// Pushes, pulls or smooths guide points inside a brush ball.
+    HairBrush,
+    /// Pulls guide tips together into clumps.
+    HairClump,
+    /// Adds seeded noise along the guides.
+    HairFrizz,
+    /// Sets the per-point strand width.
+    HairWidth,
+    /// Interpolates guide curves to the full hair count from root UV.
+    HairInterp,
+    /// Saves and loads a groom cache.
+    HairCache,
     Wire,
     BezierSurface,
     AttributeConvert,
@@ -511,7 +527,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 305] = [
+    pub const PRIMARY: [NodeKind; 319] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -787,6 +803,14 @@ impl NodeKind {
         NodeKind::ConstraintNetwork,
         NodeKind::Ocean,
         NodeKind::Hair,
+        NodeKind::HairGrow,
+        NodeKind::HairComb,
+        NodeKind::HairBrush,
+        NodeKind::HairClump,
+        NodeKind::HairFrizz,
+        NodeKind::HairWidth,
+        NodeKind::HairInterp,
+        NodeKind::HairCache,
         NodeKind::Wire,
         NodeKind::BezierSurface,
         NodeKind::AttributeConvert,
@@ -1143,6 +1167,14 @@ impl NodeKind {
             NodeKind::ConstraintNetwork => "Constraint Network",
             NodeKind::Ocean => "Ocean",
             NodeKind::Hair => "Hair Guides",
+            NodeKind::HairGrow => "Hair Grow",
+            NodeKind::HairComb => "Hair Comb",
+            NodeKind::HairBrush => "Hair Brush",
+            NodeKind::HairClump => "Hair Clump",
+            NodeKind::HairFrizz => "Hair Frizz",
+            NodeKind::HairWidth => "Hair Width",
+            NodeKind::HairInterp => "Hair Interpolation",
+            NodeKind::HairCache => "Hair Cache",
             NodeKind::Wire => "Wire",
             NodeKind::BezierSurface => "Bezier Surface",
             NodeKind::AttributeConvert => "Attribute Convert",
@@ -1283,6 +1315,16 @@ impl NodeKind {
             "transformbyattribute" => Some(NodeKind::TransformByAttribute),
             "python_sop" | "pythonsop" => Some(NodeKind::PythonSop),
             "furcvex" | "fur_cvex_sop" => Some(NodeKind::CvexFur),
+            "hairgrow" | "hair_grow" => Some(NodeKind::HairGrow),
+            "haircomb" | "hair_comb" => Some(NodeKind::HairComb),
+            "hairbrush" | "hair_brush" => Some(NodeKind::HairBrush),
+            "hairclump" | "hair_clump" => Some(NodeKind::HairClump),
+            "hairfrizz" | "hair_frizz" => Some(NodeKind::HairFrizz),
+            "hairwidth" | "hair_width" => Some(NodeKind::HairWidth),
+            "hairinterpolation" | "hair_interpolation" | "hairinterp" | "hair_interp" => {
+                Some(NodeKind::HairInterp)
+            }
+            "haircache" | "hair_cache" | "groom_cache" | "groomcache" => Some(NodeKind::HairCache),
             "filecache" | "file_cache" => Some(NodeKind::FileCache),
             "dopnetwork" | "dop_network" => Some(NodeKind::DopNetwork),
             "popnetwork" | "pop_network" => Some(NodeKind::PopNetwork),
@@ -1451,7 +1493,8 @@ impl NodeKind {
             | NodeKind::Wind
             | NodeKind::FlipSource
             | NodeKind::CollisionGround
-            | NodeKind::Skeleton => Category::Generator,
+            | NodeKind::Skeleton
+            | NodeKind::HairGrow => Category::Generator,
             NodeKind::Curve => Category::Generator,
             NodeKind::Topology
             | NodeKind::Repair
@@ -2164,6 +2207,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::PointCloudToPoints => 1,
         NodeKind::PointCloudMerge => values.iv(crate::pointcloud::PCM_INPUTS).clamp(2, 8) as usize,
         NodeKind::AttributeFromPointCloud => 2,
+        NodeKind::HairGrow => 1,
         NodeKind::Crowd => 1,
         NodeKind::Capture => 2,
         NodeKind::PointDeform => 3,
@@ -8037,6 +8081,114 @@ for point in geo.points():
             eval: eval_hair,
         },
         NodeDef {
+            kind: NodeKind::HairGrow,
+            label: "Hair Grow",
+            category: Category::Generator,
+            params: vec![
+                float("Density", 220.0, 1.0, 20000.0),
+                int("Segments", 8, 2, 64),
+                float("Length", 0.45, 0.001, 10.0),
+                float("Length variance", 0.3, 0.0, 0.9),
+                float("Width", 0.008, 0.0001, 0.5),
+                float("Tip width", 0.001, 0.0, 0.5),
+                float("Lift", 1.0, 0.0, 4.0),
+                float("Droop", 0.35, 0.0, 2.0),
+                int("Seed", 1, 0, 99999),
+            ],
+            eval: crate::groom::eval_hair_grow,
+        },
+        NodeDef {
+            kind: NodeKind::HairComb,
+            label: "Hair Comb",
+            category: Category::Modifier,
+            params: vec![
+                vector("Direction", Vec3::new(1.0, 0.15, 0.0)),
+                float("Strength", 45.0, 0.0, 180.0),
+                float("Falloff", 1.2, 0.1, 4.0),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_comb,
+        },
+        NodeDef {
+            kind: NodeKind::HairBrush,
+            label: "Hair Brush",
+            category: Category::Modifier,
+            params: vec![
+                choice("Mode", 0, &["Push", "Pull", "Smooth"]),
+                vector("Center", Vec3::ZERO),
+                float("Radius", 0.35, 0.01, 10.0),
+                float("Strength", 0.5, 0.0, 1.0),
+                float("Falloff", 1.0, 0.1, 4.0),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_brush,
+        },
+        NodeDef {
+            kind: NodeKind::HairClump,
+            label: "Hair Clump",
+            category: Category::Modifier,
+            params: vec![
+                int("Clumps", 24, 1, 256),
+                float("Strength", 0.65, 0.0, 1.0),
+                float("Falloff", 2.0, 0.1, 8.0),
+                float("Shape", 0.5, 0.0, 1.0),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_clump,
+        },
+        NodeDef {
+            kind: NodeKind::HairFrizz,
+            label: "Hair Frizz",
+            category: Category::Modifier,
+            params: vec![
+                float("Amplitude", 0.03, 0.0, 2.0),
+                float("Frequency", 7.0, 0.1, 50.0),
+                float("Falloff", 1.5, 0.1, 4.0),
+                int("Seed", 1, 0, 99999),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_frizz,
+        },
+        NodeDef {
+            kind: NodeKind::HairWidth,
+            label: "Hair Width",
+            category: Category::Modifier,
+            params: vec![
+                float("Width", 0.008, 0.0001, 0.5),
+                float("Tip width", 0.001, 0.0, 0.5),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_width,
+        },
+        NodeDef {
+            kind: NodeKind::HairInterp,
+            label: "Hair Interpolation",
+            category: Category::Modifier,
+            params: vec![
+                int("Hair count", 2000, 1, 50000),
+                int("Segments", 8, 2, 64),
+                int("Seed", 1, 0, 99999),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_interp,
+        },
+        NodeDef {
+            kind: NodeKind::HairCache,
+            label: "Hair Cache",
+            category: Category::Modifier,
+            params: vec![
+                choice("Mode", 0, &["Save", "Load"]),
+                text("File", "groom.groom"),
+            ],
+            eval: crate::groom::eval_hair_cache,
+        },
+        NodeDef {
             kind: NodeKind::Wire,
             label: "Wire",
             category: Category::Modifier,
@@ -10060,17 +10212,18 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_605_kinds_and_601_geometry_sops() {
+    fn the_library_has_619_kinds_and_615_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 605);
-        assert_eq!(NodeKind::PRIMARY.len(), 305);
+        assert_eq!(all.len(), 619);
+        assert_eq!(NodeKind::PRIMARY.len(), 319);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            601
+            615
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 605, "node labels must be unique");
+        assert_eq!(labels.len(), 619, "node labels must be unique");
+    }
     }
 
     #[test]

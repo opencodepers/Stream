@@ -785,6 +785,9 @@ fn shade_scene_lit(
 /// The triangles of a SOP geometry, with its UVs where it has them and a planar
 /// UV from the position where it does not.
 pub fn mesh_from_geometry(geometry: &Geometry, material: SurfaceShader) -> Mesh {
+    // Hair curves are drawn as thin ribbons, the same proxy the viewport uses.
+    let ribbon = crate::groom::ribbon_geometry(geometry);
+    let geometry = ribbon.as_ref().unwrap_or(geometry);
     let uv_column = geometry.attributes.vectors.get("uv");
     let uv2_column = geometry.attributes.vectors.get("uv2");
     let uv_at = |index: u32, point: Vec3| {

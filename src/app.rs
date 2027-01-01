@@ -5511,6 +5511,7 @@ impl App {
                 | "sop"
                 | "cvex"
                 | "cvex-fur"
+                | "hair-groom"
                 | "hython-scene"
                 | "python-geometry"
                 | "poly-quads"
@@ -11065,6 +11066,139 @@ impl App {
                 app.selected = Some(apex_node);
                 Some(Pane::ApexRig)
             }
+            "hair-groom" => {
+                // A fur ball grown from a sphere, swept with a comb, gathered
+                // into clumps, roughened with frizz, tapered with Hair Width
+                // and interpolated to the full strand count. A Fur CVEX node
+                // with a fur_shader entry writes the root-to-tip colour that
+                // shades the ribbons in the viewport and the still renderer.
+                use crate::groom::{
+                    HC_DIRECTION, HC_FALLOFF, HC_GROUP, HC_MASK, HC_STRENGTH, HF_AMPLITUDE,
+                    HF_FALLOFF, HF_FREQUENCY, HF_GROUP, HF_MASK, HF_SEED, HG_DENSITY, HG_DROOP,
+                    HG_LENGTH, HG_LENGTH_VARIANCE, HG_LIFT, HG_SEED, HG_SEGMENTS, HG_TIP_WIDTH,
+                    HG_WIDTH, HI_GROUP, HI_HAIR_COUNT, HI_MASK, HI_SEED, HI_SEGMENTS, HL_CLUMPS,
+                    HL_FALLOFF, HL_GROUP, HL_MASK, HL_SHAPE, HL_STRENGTH, HW_GROUP, HW_MASK,
+                    HW_TIP_WIDTH, HW_WIDTH,
+                };
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 80.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.55));
+                docs_set(&mut app.graph, ball, 1, Value::Int(32));
+                let grow = docs_add(&mut app.graph, "grow", NodeKind::HairGrow, [220.0, 80.0]);
+                docs_set(&mut app.graph, grow, HG_DENSITY, Value::Float(260.0));
+                docs_set(&mut app.graph, grow, HG_SEGMENTS, Value::Int(10));
+                docs_set(&mut app.graph, grow, HG_LENGTH, Value::Float(0.42));
+                docs_set(&mut app.graph, grow, HG_LENGTH_VARIANCE, Value::Float(0.35));
+                docs_set(&mut app.graph, grow, HG_WIDTH, Value::Float(0.007));
+                docs_set(&mut app.graph, grow, HG_TIP_WIDTH, Value::Float(0.0008));
+                docs_set(&mut app.graph, grow, HG_LIFT, Value::Float(1.0));
+                docs_set(&mut app.graph, grow, HG_DROOP, Value::Float(0.45));
+                docs_set(&mut app.graph, grow, HG_SEED, Value::Int(7));
+                let comb = docs_add(&mut app.graph, "comb", NodeKind::HairComb, [440.0, 80.0]);
+                docs_set(
+                    &mut app.graph,
+                    comb,
+                    HC_DIRECTION,
+                    Value::Vec3(glam::Vec3::new(1.0, -0.15, 0.2)),
+                );
+                docs_set(&mut app.graph, comb, HC_STRENGTH, Value::Float(55.0));
+                docs_set(&mut app.graph, comb, HC_FALLOFF, Value::Float(1.3));
+                docs_set(
+                    &mut app.graph,
+                    comb,
+                    HC_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, comb, HC_GROUP, Value::Text(String::new()));
+                let clump = docs_add(&mut app.graph, "clump", NodeKind::HairClump, [660.0, 80.0]);
+                docs_set(&mut app.graph, clump, HL_CLUMPS, Value::Int(26));
+                docs_set(&mut app.graph, clump, HL_STRENGTH, Value::Float(0.75));
+                docs_set(&mut app.graph, clump, HL_FALLOFF, Value::Float(2.0));
+                docs_set(&mut app.graph, clump, HL_SHAPE, Value::Float(0.55));
+                docs_set(
+                    &mut app.graph,
+                    clump,
+                    HL_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, clump, HL_GROUP, Value::Text(String::new()));
+                let frizz = docs_add(&mut app.graph, "frizz", NodeKind::HairFrizz, [880.0, 80.0]);
+                docs_set(&mut app.graph, frizz, HF_AMPLITUDE, Value::Float(0.02));
+                docs_set(&mut app.graph, frizz, HF_FREQUENCY, Value::Float(9.0));
+                docs_set(&mut app.graph, frizz, HF_FALLOFF, Value::Float(1.6));
+                docs_set(&mut app.graph, frizz, HF_SEED, Value::Int(5));
+                docs_set(
+                    &mut app.graph,
+                    frizz,
+                    HF_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, frizz, HF_GROUP, Value::Text(String::new()));
+                let width = docs_add(&mut app.graph, "width", NodeKind::HairWidth, [1100.0, 80.0]);
+                docs_set(&mut app.graph, width, HW_WIDTH, Value::Float(0.0075));
+                docs_set(&mut app.graph, width, HW_TIP_WIDTH, Value::Float(0.0007));
+                docs_set(
+                    &mut app.graph,
+                    width,
+                    HW_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, width, HW_GROUP, Value::Text(String::new()));
+                let interp = docs_add(
+                    &mut app.graph,
+                    "interpolate",
+                    NodeKind::HairInterp,
+                    [1320.0, 80.0],
+                );
+                docs_set(&mut app.graph, interp, HI_HAIR_COUNT, Value::Int(4200));
+                docs_set(&mut app.graph, interp, HI_SEGMENTS, Value::Int(10));
+                docs_set(&mut app.graph, interp, HI_SEED, Value::Int(3));
+                docs_set(
+                    &mut app.graph,
+                    interp,
+                    HI_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, interp, HI_GROUP, Value::Text(String::new()));
+                let fur = docs_add(
+                    &mut app.graph,
+                    "fur_shader",
+                    NodeKind::CvexFur,
+                    [1540.0, 80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    fur,
+                    0,
+                    Value::Text(
+                        "void fur_shader() {\n    float t = @curveu;\n    @Cd = {0.12 + 0.62 * t, 0.06 + 0.40 * t, 0.025 + 0.20 * t};\n    @fur_tip = t;\n}"
+                            .to_string(),
+                    ),
+                );
+                docs_set(&mut app.graph, fur, 1, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    fur,
+                    2,
+                    Value::Text("fur_shader".to_string()),
+                );
+                docs_set(&mut app.graph, fur, 3, Value::Text(String::new()));
+                docs_set(&mut app.graph, fur, 4, Value::Bool(false));
+                docs_set(&mut app.graph, fur, 5, Value::Int(1));
+                for (source, dest) in [
+                    (ball, grow),
+                    (grow, comb),
+                    (comb, clump),
+                    (clump, frizz),
+                    (frizz, width),
+                    (width, interp),
+                    (interp, fur),
+                ] {
+                    docs_connect(&mut app.graph, source, dest);
+                }
+                app.graph.set_display(Some(fur));
+                app.selected = Some(clump);
+                None
+            }
             _ => unreachable!(),
         };
 
@@ -11161,6 +11295,13 @@ impl App {
             app.viewport.camera.pitch = 0.24;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.zoom(285.0);
+        }
+        // The groom scene frames the fur ball with its combed, clumped tips.
+        if what == "hair-groom" {
+            app.viewport.camera.target = glam::Vec3::new(0.05, 0.42, 0.0);
+            app.viewport.camera.pitch = 0.18;
+            app.viewport.camera.yaw = 0.55;
+            app.viewport.camera.distance = 3.0;
         }
         // The Pyro scene frames the fire column in the middle of the domain.
         if what == "pyro-fire" {
@@ -11548,6 +11689,7 @@ impl App {
             || name == "subdivision-smooth"
             || name == "fracture"
             || name == "vellum-cloth"
+            || name == "hair-groom"
             || name == "heightfield-sculpt"
             || name == "flip-fluid"
             || name == "pyro-fire"
@@ -14665,5 +14807,99 @@ mod history_tests {
             blue > 60,
             "the blue skinned body is visible: {blue} blue pixels"
         );
+    }
+
+    #[test]
+    fn hair_groom_docs_scene_grooms_interpolates_and_renders_shaded_strands() {
+        // Guides are grown, combed, clumped, frizzed, tapered and expanded to
+        // 4,200 strands from the root UV, then coloured by a Fur CVEX shader.
+        let mut app = App::docs("hair-groom").expect("hair-groom docs scene");
+        app.timeline.frame = 24.0;
+        let geometry = app.graph.evaluate().expect("hair-groom evaluates");
+        assert!(
+            geometry.indices.is_empty(),
+            "hair stays curves, no polygons"
+        );
+        let curves = crate::groom::read_guides(&geometry).expect("hair attributes");
+        let strands = geometry.detail_attributes.floats["hair_strands"][0] as usize;
+        let guides = geometry.detail_attributes.floats["hair_guides"][0] as usize;
+        let interpolated = geometry.detail_attributes.floats["hair_interpolated"][0] as usize;
+        assert!(guides > 900, "the sphere is covered with guides: {guides}");
+        assert!(
+            interpolated > 3000,
+            "interpolation adds strands: {interpolated}"
+        );
+        assert_eq!(strands, guides + interpolated);
+        assert_eq!(curves.len(), strands, "every strand is a curve");
+        let flags = geometry.attributes.floats.get("guide").expect("guide flag");
+        assert_eq!(
+            flags.iter().filter(|value| **value > 0.5).count(),
+            guides * 11
+        );
+        let widths = geometry.attributes.floats.get("width").expect("width");
+        let rootuv = geometry.attributes.vectors.get("rootuv").expect("rootuv");
+        let root_width = widths[curves[0][0]];
+        let tip_width = widths[*curves[0].last().unwrap()];
+        assert!(
+            root_width > tip_width && tip_width > 0.0,
+            "tapered width {root_width} -> {tip_width}"
+        );
+        for curve in &curves {
+            let uv = rootuv[curve[0]];
+            assert!(
+                (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y),
+                "root uv {uv}"
+            );
+            assert!(curve.len() == 11, "10 segments");
+        }
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        // Deterministic: the browser and desktop get the same groom.
+        let again = App::docs("hair-groom").unwrap().graph.evaluate().unwrap();
+        assert_eq!(geometry.positions, again.positions);
+        // The display proxy has thin ribbons and the fur shader's warm gradient.
+        let ribbons = crate::groom::ribbon_geometry(&geometry).expect("ribbons");
+        let expected_triangles: usize = curves.iter().map(|curve| (curve.len() - 1) * 2).sum();
+        assert_eq!(ribbons.indices.len(), expected_triangles * 3);
+        let warm = ribbons
+            .colors
+            .iter()
+            .filter(|color| color.x > color.z + 0.2)
+            .count();
+        assert!(
+            warm > ribbons.colors.len() / 2,
+            "fur shader colours on the ribbons: {warm}"
+        );
+        let white = ribbons
+            .colors
+            .iter()
+            .filter(|color| color.x > 0.99 && color.y > 0.99 && color.z > 0.99)
+            .count();
+        assert_eq!(white, 0, "every ribbon vertex is shaded by the fur shader");
+        // The headless renderer draws shaded strands, not a flat background.
+        let pixels = app.shot_scene(480, 270).expect("headless render");
+        assert_eq!(pixels.len(), 480 * 270 * 4);
+        let background = [pixels[0], pixels[1], pixels[2], pixels[3]];
+        let mut differing = 0usize;
+        let mut warm_pixels = 0usize;
+        for pixel in pixels.chunks_exact(4) {
+            if pixel != background {
+                differing += 1;
+            }
+            if pixel[0] as i32 > pixel[2] as i32 + 24 && pixel[0] > 70 {
+                warm_pixels += 1;
+            }
+        }
+        assert!(
+            differing > 1500,
+            "the hair is visible in the render: {differing}"
+        );
+        assert!(warm_pixels > 400, "the fur colour shows: {warm_pixels}");
+        // The scene keeps the groom and reopens to the same strands.
+        let text = app.graph.to_scene_json(&app.timeline).unwrap();
+        let (mut reopened, _) = Graph::from_scene_json(&text).unwrap();
+        reopened.set_frame(24.0);
+        let back = reopened.evaluate().expect("reopened groom evaluates");
+        assert_eq!(back.positions, geometry.positions);
+        assert_eq!(back.attributes.floats, geometry.attributes.floats);
     }
 }
