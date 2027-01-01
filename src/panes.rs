@@ -873,6 +873,103 @@ fn scene_volume_badge(
     }
 }
 
+/// Ocean readout in the Scene View: the sea preset and wind, the spectrum's
+/// significant height and peak period, the FLIP tank numbers and how much of
+/// the simulated surface carries fold foam.
+fn scene_ocean_badge(
+    ui: &mut egui::Ui,
+    viewport_rect: egui::Rect,
+    geometry: &crate::geometry::Geometry,
+) {
+    let detail = |name: &str| {
+        geometry
+            .detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+    };
+    let (Some(triangles), Some(particles)) = (detail("ocean_triangles"), detail("ocean_particles"))
+    else {
+        return;
+    };
+    let preset = geometry
+        .detail_attributes
+        .strings
+        .get("ocean_preset_name")
+        .and_then(|values| values.first())
+        .cloned()
+        .unwrap_or_else(|| "Custom".to_string());
+    let value = |name: &str| detail(name).unwrap_or(0.0);
+    let rows: Vec<(String, Color32)> = vec![
+        (
+            format!(
+                "Ocean  {}  |  wind {:.1} m/s",
+                preset,
+                value("ocean_wind_speed")
+            ),
+            theme::info(),
+        ),
+        (
+            format!(
+                "Sea  H_s {:.2} m  peak {:.2} s  range {:.2} m",
+                value("ocean_significant_height"),
+                value("ocean_peak_period"),
+                value("ocean_wave_range")
+            ),
+            theme::text_secondary(),
+        ),
+        (
+            format!(
+                "FLIP  {} particles  {} tris  frame {:.0}",
+                particles.round() as i64,
+                triangles.round() as i64,
+                value("ocean_frame")
+            ),
+            theme::text_secondary(),
+        ),
+        (
+            format!(
+                "Foam  {:.0}%  mean {:.2}  threshold {:.2}",
+                value("ocean_foam_coverage") * 100.0,
+                value("ocean_foam_mean"),
+                value("ocean_foam_threshold")
+            ),
+            theme::text_muted(),
+        ),
+    ];
+    let line_height = 14.0;
+    let width = 286.0;
+    let height = rows.len() as f32 * line_height + 14.0;
+    let origin = egui::pos2(
+        (viewport_rect.left() + 12.0).max(viewport_rect.left() + 8.0),
+        (viewport_rect.bottom() - height - 12.0).max(viewport_rect.top() + 8.0),
+    );
+    let panel = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+    let painter = ui.painter_at(viewport_rect);
+    painter.rect_filled(
+        panel,
+        CornerRadius::same(theme::SHAPE_S),
+        theme::alpha(theme::bg_overlay(), 220),
+    );
+    painter.rect_stroke(
+        panel,
+        CornerRadius::same(theme::SHAPE_S),
+        Stroke::new(1.0, theme::border_subtle()),
+        egui::StrokeKind::Inside,
+    );
+    let mut y = origin.y + 7.0;
+    for (text, colour) in rows {
+        painter.text(
+            egui::pos2(origin.x + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(10.5),
+            colour,
+        );
+        y += line_height;
+    }
+}
+
 fn uv_island_colour(index: usize) -> Color32 {
     let primary = theme::spectrum(index).ink;
     let secondary = theme::spectrum(index / 8 + 3).ink;
@@ -2243,6 +2340,7 @@ impl PaneViewer<'_> {
         if let Some(geometry) = &preview_geometry {
             scene_udim_badge(ui, viewport_rect, geometry);
             scene_volume_badge(ui, viewport_rect, geometry);
+            scene_ocean_badge(ui, viewport_rect, geometry);
         }
         // Picking works on the pane the live camera draws into; with the
         // quad layout open that is the top-left perspective pane.

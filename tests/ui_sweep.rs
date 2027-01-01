@@ -125,6 +125,8 @@ mod matrender;
 mod network;
 #[path = "../src/nodes.rs"]
 mod nodes;
+#[path = "../src/ocean.rs"]
+mod ocean;
 #[path = "../src/panels.rs"]
 mod panels;
 #[path = "../src/panes.rs"]

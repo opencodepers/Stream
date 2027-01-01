@@ -5501,6 +5501,7 @@ impl App {
                 | "heightfield-sculpt"
                 | "flip-fluid"
                 | "pyro-fire"
+                | "ocean-waves"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -7164,6 +7165,197 @@ impl App {
                 docs_connect(&mut app.graph, pyro, visualize);
                 app.graph.set_display(Some(visualize));
                 app.selected = Some(pyro);
+                None
+            }
+            "ocean-waves" => {
+                // Ocean Spectrum shapes a storm sea; Ocean Surface fills a
+                // FLIP tank with the spectrum's waves, drives the water with
+                // the wave pressure and wind, and meshes the simulated surface
+                // with white foam on the folding crests. Ocean Surface is
+                // selected so its tank and surface controls are in view.
+                let spectrum = docs_add(
+                    &mut app.graph,
+                    "ocean_spectrum",
+                    NodeKind::OceanSpectrum,
+                    [0.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_PRESET,
+                    Value::Enum(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_WIND_SPEED,
+                    Value::Float(14.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_WIND_DIRECTION,
+                    Value::Float(28.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_WAVE_SCALE,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_CHOPPINESS,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_SEED,
+                    Value::Int(3),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_RESOLUTION,
+                    Value::Int(96),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_FOAM_THRESHOLD,
+                    Value::Float(0.30),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_GRAVITY,
+                    Value::Float(9.81),
+                );
+                docs_set(
+                    &mut app.graph,
+                    spectrum,
+                    crate::ocean::OS_SPREAD,
+                    Value::Float(25.0),
+                );
+                let surface = docs_add(
+                    &mut app.graph,
+                    "ocean_surface",
+                    NodeKind::OceanSurface,
+                    [230.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_START,
+                    Value::Int(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_END,
+                    Value::Int(40),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_FPS,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_CONTAINER,
+                    Value::Vec3(glam::Vec3::new(4.6, 2.0, 3.2)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_FILL,
+                    Value::Float(1.05),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_SEPARATION,
+                    Value::Float(0.17),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_GRID,
+                    Value::Int(24),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_SUBSTEPS,
+                    Value::Int(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_GRAVITY,
+                    Value::Float(-9.8),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_WAVE_HEIGHT,
+                    Value::Float(1.25),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_WIND_FORCING,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_FOAM_AMOUNT,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_VOXEL,
+                    Value::Float(0.11),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_THRESHOLD,
+                    Value::Float(0.22),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_SMOOTH,
+                    Value::Int(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_VISCOSITY,
+                    Value::Float(0.03),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::ocean::SU_SEED,
+                    Value::Int(1),
+                );
+                docs_connect(&mut app.graph, spectrum, surface);
+                app.graph.set_display(Some(surface));
+                app.selected = Some(surface);
                 None
             }
             "vellum-cloth" => {
@@ -9808,6 +10000,14 @@ impl App {
             app.viewport.camera.yaw = 0.45;
             app.viewport.camera.distance = 4.4;
         }
+        // The ocean scene looks across the tank so the wave crests and their
+        // foam read against the water.
+        if what == "ocean-waves" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.72, 0.0);
+            app.viewport.camera.pitch = 0.27;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.distance = 4.7;
+        }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
                 if let Some(node) = app.graph.node(id) {
@@ -10143,6 +10343,7 @@ impl App {
             || name == "heightfield-sculpt"
             || name == "flip-fluid"
             || name == "pyro-fire"
+            || name == "ocean-waves"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -10672,6 +10873,84 @@ mod tests {
                 .iter()
                 .any(|value| *value > 0.0),
             "whitewater flags reach the particle output"
+        );
+    }
+
+    #[test]
+    fn ocean_waves_docs_scene_simulates_a_flipping_sea_with_fold_foam() {
+        let mut app = App::docs("ocean-waves").expect("ocean-waves docs scene");
+        let geometry = app.graph.evaluate().expect("ocean-waves scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::OceanSurface);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::OceanSurface);
+        assert_eq!(selected.params.f(crate::ocean::SU_FILL), 1.05);
+        assert_eq!(selected.params.f(crate::ocean::SU_SEPARATION), 0.17);
+        assert_eq!(selected.params.iv(crate::ocean::SU_GRID), 24);
+        let detail = |name: &str| {
+            geometry
+                .detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert!(
+            detail("ocean_triangles") > 100.0,
+            "the sea meshes to a water surface: {}",
+            detail("ocean_triangles")
+        );
+        assert!(detail("ocean_particles") > 1500.0);
+        assert_eq!(detail("ocean_frame"), 24.0);
+        assert_eq!(detail("ocean_stepped"), 23.0);
+        assert_eq!(
+            geometry.detail_attributes.strings["ocean_preset_name"][0],
+            "Storm"
+        );
+        assert!(
+            detail("ocean_wave_range") > 0.15,
+            "the storm sea has real height: {}",
+            detail("ocean_wave_range")
+        );
+        assert!(
+            detail("ocean_foam_vertices") > 0.0 && detail("ocean_foam_coverage") > 0.0,
+            "foam marks the folding crests: {} vertices, coverage {}",
+            detail("ocean_foam_vertices"),
+            detail("ocean_foam_coverage")
+        );
+        assert!(
+            geometry.attributes.floats["foam"].len() == geometry.point_count(),
+            "every water vertex carries the foam mask"
+        );
+        let (low, high) = geometry.positions.iter().fold(
+            (
+                glam::Vec3::splat(f32::INFINITY),
+                glam::Vec3::splat(f32::NEG_INFINITY),
+            ),
+            |(low, high), point| (low.min(*point), high.max(*point)),
+        );
+        assert!(
+            low.x >= -2.45
+                && high.x <= 2.45
+                && low.y >= 0.0
+                && high.y <= 2.05
+                && low.z >= -1.75
+                && high.z <= 1.75,
+            "the water stays in the tank: {low:?} to {high:?}"
+        );
+        // The spectrum node output is a real wave-component geometry.
+        let spectrum = app
+            .network_node(NodeKind::OceanSpectrum)
+            .expect("ocean_spectrum node");
+        app.graph.set_display(Some(spectrum));
+        let waves = app.graph.evaluate().expect("ocean spectrum output");
+        assert_eq!(waves.point_count(), 96);
+        assert_eq!(waves.detail_attributes.floats["ocean_components"][0], 96.0);
+        assert!(waves.attributes.floats["ocean_amplitude"].len() == 96);
+        assert!(
+            waves.detail_attributes.floats["ocean_significant_height"][0] > 0.3,
+            "the storm spectrum is a high sea"
         );
     }
 

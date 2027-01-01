@@ -145,6 +145,10 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=pyro-fire` opens the sparse Pyro docs scene:
                         // smoke and fire volumes shaded by Volume Visualize.
                         app = crate::app::App::docs("pyro-fire").unwrap_or(app);
+                    } else if search.contains("pane=ocean-waves") {
+                        // `?pane=ocean-waves` opens the Ocean docs scene: a storm
+                        // spectrum driving a FLIP water surface with fold foam.
+                        app = crate::app::App::docs("ocean-waves").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

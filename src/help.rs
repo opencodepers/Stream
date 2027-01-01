@@ -616,6 +616,14 @@ const OP_HELP: &[(&str, &str)] = &[
         "Selects a field from volume input and writes the render settings the viewport and still renderer use for volume, box or slice display.",
     ),
     (
+        "Ocean Spectrum",
+        "Evaluates a directional wind-sea wave spectrum: Pierson-Moskowitz frequencies, deep-water dispersion and a spread around the wind direction, with calm, swell and storm presets; the output is one point per wave component.",
+    ),
+    (
+        "Ocean Surface",
+        "Fills a FLIP tank from an Ocean Spectrum, drives the water with the spectrum's wave pressure and wind, and meshes the simulated surface with foam where the surface folds.",
+    ),
+    (
         "Clean",
         "Removes degenerate and duplicate primitives to the given tolerance.",
     ),
@@ -2299,6 +2307,152 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "RBD Solve",
         "Show glue",
         "Draws magenta glue beads between intact glue bonds and writes them into the render.",
+    ),
+    // Ocean spectrum and FLIP-driven ocean surface.
+    (
+        "Ocean Spectrum",
+        "Preset",
+        "Calm, Swell or Storm sets the wind speed, wave scale, choppiness, directional spread and foam threshold to that preset; Custom uses the node's own sliders.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Wind speed",
+        "Wind speed in metres per second; stronger wind raises both the peak wavelength and the significant wave height.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Wind direction",
+        "Direction the wind blows toward in degrees in the XZ plane: 0 is +X and 90 is +Z.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Wave scale",
+        "Multiplies every wavelength; periods stretch with the square root of the scale, as deep-water dispersion requires.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Choppiness",
+        "Gerstner horizontal displacement of the crests; higher values pinch crests until the surface folds and makes foam.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Seed",
+        "Random seed for the wave phases and direction jitter; the same seed repeats exactly.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Resolution",
+        "Number of wave components in the spectrum, from 8 to 512; more components resolve finer seas.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Foam threshold",
+        "Surface fold value above which Ocean Surface writes foam; lower values give more white water.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Gravity",
+        "Gravity in m/s^2 used by deep-water dispersion; lower gravity gives slower waves.",
+    ),
+    (
+        "Ocean Spectrum",
+        "Directional spread",
+        "Angular spread of the wave directions around the wind direction, in degrees.",
+    ),
+    (
+        "Ocean Surface",
+        "Frame",
+        "Simulation frame the FLIP tank cooks to; with Manual Time off the timeline drives it.",
+    ),
+    (
+        "Ocean Surface",
+        "Start frame",
+        "First simulated frame; frame 1 starts from the spectrum's initial displacement and orbital velocity.",
+    ),
+    (
+        "Ocean Surface",
+        "End frame",
+        "Last simulated frame the Frame control can reach.",
+    ),
+    (
+        "Ocean Surface",
+        "FPS",
+        "Frames per second used for the FLIP time step.",
+    ),
+    (
+        "Ocean Surface",
+        "Container",
+        "Tank size in metres: width X, height Y and depth Z; the water rests on the tank floor.",
+    ),
+    (
+        "Ocean Surface",
+        "Fill depth",
+        "Depth of the water at rest in metres, measured from the tank floor.",
+    ),
+    (
+        "Ocean Surface",
+        "Particle separation",
+        "Spacing of the FLIP water particles in metres; smaller values resolve finer waves and cost more time.",
+    ),
+    (
+        "Ocean Surface",
+        "Grid resolution",
+        "FLIP pressure grid cells along the longest tank axis, from 10 to 48.",
+    ),
+    (
+        "Ocean Surface",
+        "Substeps",
+        "FLIP solver steps per frame; more substeps keep fast choppy crests stable.",
+    ),
+    (
+        "Ocean Surface",
+        "Gravity",
+        "Downward acceleration in m/s^2 applied to the simulated water.",
+    ),
+    (
+        "Ocean Surface",
+        "Wave height",
+        "Multiplies the spectrum amplitudes in the tank; crests are capped at 55 percent of the fill depth.",
+    ),
+    (
+        "Ocean Surface",
+        "Wind forcing",
+        "Strength of the spectrum's wave pressure and wind drag on the FLIP free surface; 0 lets the initial waves decay.",
+    ),
+    (
+        "Ocean Surface",
+        "Foam amount",
+        "Scale of the fold foam mask written to the surface and blended into its white water colour.",
+    ),
+    (
+        "Ocean Surface",
+        "Voxel size",
+        "Narrow-band voxel size of the marching-tetrahedra surface extraction in metres.",
+    ),
+    (
+        "Ocean Surface",
+        "Threshold",
+        "Density isovalue of the water surface, 0.25 by default; lower values give a fuller, puffier mesh and higher values thin it out.",
+    ),
+    (
+        "Ocean Surface",
+        "Smooth iterations",
+        "Laplacian smoothing passes over the water mesh.",
+    ),
+    (
+        "Ocean Surface",
+        "Viscosity",
+        "FLIP viscosity diffusion strength; a little viscosity damps tiny ripples.",
+    ),
+    (
+        "Ocean Surface",
+        "Seed",
+        "Random seed for the solver jitter; the spectrum carries its own seed.",
+    ),
+    (
+        "Ocean Surface",
+        "Manual Time",
+        "Hold Frame at its parameter value instead of following the playhead.",
     ),
 ];
 

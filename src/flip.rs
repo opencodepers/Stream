@@ -1545,6 +1545,146 @@ fn step_frame(config: &FlipConfig, emitter: &[EmitterSample], state: &mut FlipSt
     state.frame += 1;
 }
 
+/// External body acceleration for [`ocean_step_frame`], evaluated at the free
+/// surface. Arguments are the world position of a surface cell centre and the
+/// simulation time in seconds; the return value is an acceleration in m/s^2.
+pub type SurfaceForce<'a> = &'a dyn Fn(Vec3, f32) -> Vec3;
+
+/// Add an external acceleration to the faces of every fluid cell that touches
+/// the free surface (a fluid cell with no fluid directly above it). The wave
+/// maker and wind drag of the Ocean Surface node enter the solver here, so the
+/// pressure projection turns them into real water motion.
+fn apply_surface_force(grid: &mut MacGrid, force: SurfaceForce<'_>, time: f32, dt: f32) {
+    if dt <= 0.0 {
+        return;
+    }
+    let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
+    let cells = nx * ny * nz;
+    let mut accel = vec![Vec3::ZERO; cells];
+    let mut any = false;
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let cell = cidx(nx, ny, i, j, k);
+                if !grid.active[cell] {
+                    continue;
+                }
+                let open_above = j + 1 >= ny || !grid.active[cidx(nx, ny, i, j + 1, k)];
+                if !open_above {
+                    continue;
+                }
+                let centre = grid.origin
+                    + Vec3::new(
+                        (i as f32 + 0.5) * grid.h.x,
+                        (j as f32 + 0.5) * grid.h.y,
+                        (k as f32 + 0.5) * grid.h.z,
+                    );
+                let value = force(centre, time) * dt;
+                if value.is_finite() {
+                    accel[cell] = value;
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    let at = |i: usize, j: usize, k: usize| accel[cidx(nx, ny, i, j, k)];
+    // u faces: average the two cells beside the face.
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..=nx {
+                let left = i > 0 && grid.active[cidx(nx, ny, i - 1, j, k)];
+                let right = i < nx && grid.active[cidx(nx, ny, i, j, k)];
+                if !left && !right {
+                    continue;
+                }
+                let a = if left { at(i - 1, j, k) } else { Vec3::ZERO };
+                let b = if right { at(i, j, k) } else { Vec3::ZERO };
+                grid.u[uidx(nx, ny, i, j, k)] += 0.5 * (a.x + b.x);
+            }
+        }
+    }
+    // v faces: average the cell below and the cell above the face.
+    for k in 0..nz {
+        for j in 0..=ny {
+            for i in 0..nx {
+                let lower = j > 0 && grid.active[cidx(nx, ny, i, j - 1, k)];
+                let upper = j < ny && grid.active[cidx(nx, ny, i, j, k)];
+                if !lower && !upper {
+                    continue;
+                }
+                let a = if lower { at(i, j - 1, k) } else { Vec3::ZERO };
+                let b = if upper { at(i, j, k) } else { Vec3::ZERO };
+                grid.v[vidx(nx, ny, i, j, k)] += 0.5 * (a.y + b.y);
+            }
+        }
+    }
+    // w faces.
+    for k in 0..=nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let back = k > 0 && grid.active[cidx(nx, ny, i, j, k - 1)];
+                let front = k < nz && grid.active[cidx(nx, ny, i, j, k)];
+                if !back && !front {
+                    continue;
+                }
+                let a = if back { at(i, j, k - 1) } else { Vec3::ZERO };
+                let b = if front { at(i, j, k) } else { Vec3::ZERO };
+                grid.w[widx(nx, ny, i, j, k)] += 0.5 * (a.z + b.z);
+            }
+        }
+    }
+}
+
+/// One frame of the FLIP pressure solve over an existing particle state, with
+/// an external force on the free surface and no emitter or reseeding. The
+/// Ocean Surface node fills a tank with particles, gives them the orbital
+/// velocity of its wave spectrum and calls this for every frame: the surface
+/// it then meshes is the simulated water, not a heightfield copy of the
+/// spectrum. The top boundary is closed, so the water stays in the tank.
+///
+pub fn ocean_step_frame(
+    config: &FlipConfig,
+    state: &mut FlipState,
+    time: f32,
+    force: SurfaceForce<'_>,
+) {
+    if state.positions.is_empty() {
+        state.frame += 1;
+        return;
+    }
+    let substeps = config.substeps.max(1);
+    let dt = 1.0 / (config.fps.max(1.0) * substeps as f32);
+    for step in 0..substeps {
+        if state.positions.is_empty() {
+            break;
+        }
+        let mut grid = MacGrid::new(config);
+        p2g(&mut grid, &state.positions, &state.velocities);
+        apply_boundary(&mut grid, false);
+        let old_u = grid.u.clone();
+        let old_v = grid.v.clone();
+        let old_w = grid.w.clone();
+        apply_gravity(&mut grid, config.gravity, dt);
+        apply_surface_force(&mut grid, force, time + step as f32 * dt, dt);
+        apply_viscosity(&mut grid, config.viscosity, dt);
+        apply_vorticity(&mut grid, config.vorticity, dt);
+        apply_surface_tension(&mut grid, config.surface_tension, dt);
+        apply_boundary(&mut grid, false);
+        let (_, max_after) = project(&mut grid, false);
+        apply_boundary(&mut grid, false);
+        state.max_divergence = max_after;
+        g2p(config, &grid, &old_u, &old_v, &old_w, state, dt);
+    }
+    let frame_dt = 1.0 / config.fps.max(1.0);
+    for age in &mut state.age {
+        *age += frame_dt;
+    }
+    state.frame += 1;
+}
+
 fn initial_state(config: &FlipConfig, emitter: &[EmitterSample]) -> FlipState {
     let count = emitter.len();
     let margin = collision_margin(config);

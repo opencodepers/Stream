@@ -448,7 +448,7 @@ const POLYGONS: [ShelfTool; 13] = [
     tool("Switch", Icon::Snap, NodeKind::Switch),
 ];
 
-const DEFORM: [ShelfTool; 25] = [
+const DEFORM: [ShelfTool; 27] = [
     tool("Vellum", Icon::Shaded, NodeKind::Vellum),
     tool("Cloth Grid", Icon::Grid, NodeKind::ClothGrid),
     tool("Cloth Pin", Icon::Magnet, NodeKind::ClothPin),
@@ -461,6 +461,8 @@ const DEFORM: [ShelfTool; 25] = [
     tool("FLIP Source", Icon::Box, NodeKind::FlipSource),
     tool("FLIP Surface", Icon::Shaded, NodeKind::FlipSurface),
     tool("Volume Visualize", Icon::Shaded, NodeKind::VolumeVisualize),
+    tool("Ocean Spectrum", Icon::Scale, NodeKind::OceanSpectrum),
+    tool("Ocean Surface", Icon::Shaded, NodeKind::OceanSurface),
     tool("Collision Ground", Icon::Box, NodeKind::CollisionGround),
     tool("Fluid Source", Icon::Box, NodeKind::FluidSource),
     tool("Fluid Solve", Icon::Sphere, NodeKind::FluidSolve),
@@ -596,7 +598,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 292] = [
+const NEW: [ShelfTool; 294] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -671,6 +673,8 @@ const NEW: [ShelfTool; 292] = [
     tool("FLIP Source", Icon::Box, NodeKind::FlipSource),
     tool("FLIP Surface", Icon::Shaded, NodeKind::FlipSurface),
     tool("Volume Visualize", Icon::Shaded, NodeKind::VolumeVisualize),
+    tool("Ocean Spectrum", Icon::Scale, NodeKind::OceanSpectrum),
+    tool("Ocean Surface", Icon::Shaded, NodeKind::OceanSurface),
     tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
@@ -1120,6 +1124,8 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::FlipSource => Icon::Box,
         NodeKind::FlipSurface => Icon::Shaded,
         NodeKind::VolumeVisualize => Icon::Shaded,
+        NodeKind::OceanSpectrum => Icon::Scale,
+        NodeKind::OceanSurface => Icon::Shaded,
         NodeKind::Clean => Icon::Spray,
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,
