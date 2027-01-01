@@ -1416,11 +1416,11 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "MPM",
-        "Runs a material point method snow or sand simulation over the input.",
+        "Solves a material point method soft body: snow with plastic hardening, sand with friction and cohesion, or mud with cohesive plastic flow. Input 1 is an optional point or closed-mesh source (a default block falls onto the floor), input 2 optional static sphere, box or ground colliders. Writes coloured blob geometry with velocity, stress, plastic strain and readback detail attributes.",
     ),
     (
         "FEM",
-        "Runs a tetrahedral finite-element soft-body simulation over the input.",
+        "Solves a tetrahedral finite-element soft body with corotated elasticity and plastic yield. Input 1 is an optional closed surface (a default soft block when absent), input 2 optional static sphere, box or ground colliders. Writes the deformed surface with normals, stress colour, velocity and readback detail attributes.",
     ),
     (
         "Crowd",
@@ -2568,6 +2568,211 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Ocean Surface",
         "Manual Time",
         "Hold Frame at its parameter value instead of following the playhead.",
+    ),
+    (
+        "MPM",
+        "Frame",
+        "Target frame to solve to. The solver always starts from Start frame and steps forward, so scrubbing is deterministic.",
+    ),
+    (
+        "MPM",
+        "Material",
+        "Constitutive model: Snow (fixed corotated with plastic singular-value clamp and exponential hardening), Sand (Hencky elastoplastic with friction and pressure-dependent yield) or Mud (cohesive, low-friction elastoplastic flow with viscosity).",
+    ),
+    (
+        "MPM",
+        "Particles",
+        "Number of particles to fill the default block or sample a closed source mesh with, up to 12000. An input point cloud keeps one particle per point.",
+    ),
+    (
+        "MPM",
+        "Grid resolution",
+        "Grid cells along each axis of the domain, 8 to 48. The cell size is Domain size divided by this number.",
+    ),
+    (
+        "MPM",
+        "Domain size",
+        "Width, height and depth of the cubic simulation domain in metres, 0.2 to 20. The floor is the bottom face.",
+    ),
+    (
+        "MPM",
+        "Gravity",
+        "Vertical acceleration in metres per second squared, negative downward.",
+    ),
+    (
+        "MPM",
+        "Friction",
+        "Internal friction coefficient used as tan(phi) in the granular yield surface, and the floor and collider friction.",
+    ),
+    (
+        "MPM",
+        "Cohesion",
+        "Cohesive stress in pascals that sand and mud can carry before yielding; also the tensile cutoff. Snow ignores it.",
+    ),
+    (
+        "MPM",
+        "Hardening",
+        "Snow hardening rate in exp(Hardening * (1 - Jp)), 0 disables it. On sand and mud it adds a small strain hardening of the cohesion.",
+    ),
+    (
+        "MPM",
+        "Young's modulus",
+        "Young's modulus in pascals. The Lamé constants and the elastic wave speed come from this and the Poisson ratio.",
+    ),
+    (
+        "MPM",
+        "Poisson ratio",
+        "Poisson ratio, 0 to 0.49, which sets the shear to bulk stiffness ratio.",
+    ),
+    (
+        "MPM",
+        "Plasticity",
+        "Plastic strain limit. On snow it clamps the singular values of the elastic deformation gradient to 1 - Plasticity .. 1 + 0.3 Plasticity per step; on sand and mud it is stored as the soft-body plastic rate scale.",
+    ),
+    (
+        "MPM",
+        "Viscosity",
+        "Velocity damping applied to particles every substep, 0 to 2. Mud uses it to creep instead of splash.",
+    ),
+    (
+        "MPM",
+        "Density",
+        "Material density in kilograms per cubic metre. Particle mass is density times particle volume.",
+    ),
+    (
+        "MPM",
+        "Group",
+        "Point group name of the source cloud, or a point index range such as 0-99, to simulate. Particles outside the group stay still.",
+    ),
+    (
+        "MPM",
+        "Substeps",
+        "Minimum solver substeps per frame. The CFL rule raises it when the elastic wave would otherwise cross more than CFL cells in one step.",
+    ),
+    (
+        "MPM",
+        "CFL",
+        "Courant number limiting the wave travel per substep, 0.05 to 2. At the 32 substep cap the modulus is scaled down and reported as mpm_stiffness_scale.",
+    ),
+    (
+        "MPM",
+        "Floor",
+        "Floor height in metres. A Collision Ground payload on input 2 overrides this height and the floor friction.",
+    ),
+    (
+        "MPM",
+        "Start frame",
+        "First simulated frame; frame 1 is the rest block or source.",
+    ),
+    (
+        "MPM",
+        "End frame",
+        "Last simulated frame the Frame parameter clamps to.",
+    ),
+    (
+        "MPM",
+        "FPS",
+        "Frames per second used for the frame time step.",
+    ),
+    (
+        "MPM",
+        "Seed",
+        "Deterministic random seed for the jitter of the default block and the mesh sampling.",
+    ),
+    (
+        "MPM",
+        "Manual Time",
+        "Hold Frame at its parameter value instead of following the playbar.",
+    ),
+    (
+        "FEM",
+        "Frame",
+        "Target frame to solve to. The solver always starts from Start frame and steps forward.",
+    ),
+    (
+        "FEM",
+        "Material",
+        "Display material: Jelly (rose), Rubber (charcoal) or Soft (pale blue). The physics comes from the parameters and the Jelly, Rubber and Soft presets.",
+    ),
+    (
+        "FEM",
+        "Resolution",
+        "Tetrahedra per axis of the surface bounding box, 2 to 10. Higher values give a finer lattice and more accurate deformation.",
+    ),
+    (
+        "FEM",
+        "Gravity",
+        "Vertical acceleration in metres per second squared, negative downward.",
+    ),
+    (
+        "FEM",
+        "Young's modulus",
+        "Young's modulus in pascals, 100 to 200000. Higher values make the body stiffer and raise the elastic wave speed.",
+    ),
+    (
+        "FEM",
+        "Poisson ratio",
+        "Poisson ratio, 0 to 0.49. Near 0.5 the material is nearly incompressible.",
+    ),
+    (
+        "FEM",
+        "Density",
+        "Density in kilograms per cubic metre; total mass is density times the tetrahedral volume.",
+    ),
+    (
+        "FEM",
+        "Damping",
+        "Velocity damping per second, 0 to 1. Higher values settle the body sooner after impact.",
+    ),
+    (
+        "FEM",
+        "Plasticity",
+        "Yield strain limit, 0 to 0.5. When a singular value of the elastic deformation leaves 1 - Plasticity .. 1 + Plasticity, the excess becomes plastic deformation and stays after unloading.",
+    ),
+    (
+        "FEM",
+        "Friction",
+        "Contact friction with the floor and static colliders.",
+    ),
+    (
+        "FEM",
+        "Floor",
+        "Floor height in metres. A Collision Ground payload on input 2 overrides this height and the floor friction.",
+    ),
+    (
+        "FEM",
+        "Pin group",
+        "Point group name on the input surface whose points stay fixed at rest. The tetrahedron nodes those points are embedded in are pinned.",
+    ),
+    (
+        "FEM",
+        "Substeps",
+        "Minimum solver substeps per frame. The CFL rule raises it from the elastic wave speed and shortest rest edge.",
+    ),
+    (
+        "FEM",
+        "CFL",
+        "Courant number limiting the wave travel per substep, 0.05 to 2. At the 32 substep cap the modulus is scaled down and reported as fem_stiffness_scale.",
+    ),
+    (
+        "FEM",
+        "Start frame",
+        "First simulated frame; frame 1 is the rest surface.",
+    ),
+    (
+        "FEM",
+        "End frame",
+        "Last simulated frame the Frame parameter clamps to.",
+    ),
+    (
+        "FEM",
+        "FPS",
+        "Frames per second used for the frame time step.",
+    ),
+    (
+        "FEM",
+        "Manual Time",
+        "Hold Frame at its parameter value instead of following the playbar.",
     ),
 ];
 

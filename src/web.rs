@@ -156,6 +156,14 @@ pub fn start() -> Result<(), JsValue> {
                     } else if search.contains("pane=rigging-apex") {
                         // `?pane=rigging-apex` opens the APEX canvas scene.
                         app = crate::app::App::docs("rigging-apex").unwrap_or(app);
+                    } else if search.contains("pane=mpm-softbody") {
+                        // `?pane=mpm-softbody` opens the MPM soft-body docs
+                        // scene: snow, sand and mud piles settling on the floor.
+                        app = crate::app::App::docs("mpm-softbody").unwrap_or(app);
+                    } else if search.contains("pane=fem-softbody") {
+                        // `?pane=fem-softbody` opens the FEM soft-body docs
+                        // scene: Jelly and Soft blocks deforming on impact.
+                        app = crate::app::App::docs("fem-softbody").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

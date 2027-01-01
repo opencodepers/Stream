@@ -253,8 +253,9 @@ The target is the documented Houdini SOP surface, not just the current starter s
 - [ ] Add ripple, wave, SDF and other documented fluid solver families.
 
 ### Other simulation systems
-- [ ] Complete MPM materials and solvers: snow, sand, soil, mud, concrete, metal, rubber, jello, water and honey, with colliders, containers and GPU paths.
-- [ ] Complete FEM: tetrahedralisation, material models, plasticity, fracture, attachments, targets, fusing and self-collision.
+- [x] MPM soft bodies and tetrahedral FEM (v0.13.0): the **MPM** SOP is a material point method for Snow, Sand and Mud with hardening, Drucker-Prager friction and cohesive viscous plasticity, friction, cohesion, Young's modulus, Poisson ratio, groups, Substeps and a CFL control; the **FEM** SOP is a tetrahedral finite element solver with corotated elasticity, plastic yield, material presets (Jelly, Rubber, Soft), Young's modulus, Poisson ratio, density, damping, plasticity, friction, pin groups, Substeps and a CFL control. Both read static colliders from input 2 like RBD Solve, write per-point velocity, stress, plastic strain and readback detail attributes, and show in the viewport, the headless renderer and the browser; exposed as `stream mpm` / `stream fem` and MCP `stream_mpm_sim` / `stream_fem_sim` (`src/softbody.rs`, `docs/SOFTBODY.md`, tests in `softbody::tests` and the `mpm-softbody`/`fem-softbody` docs scene tests).
+- [ ] Complete MPM materials and solvers: soil, concrete, metal, rubber, jello, water and honey, material mixing, containers and GPU paths.
+- [ ] Complete FEM: fracture, attachments, targets, fusing and self-collision beyond the pin group and static colliders.
 - [ ] Complete wire/filament simulation, collisions, plasticity, constraints and rendering.
 - [ ] Complete particle tools: emission, forces, collision, fluids, trails, sprites, instancing, advection, attributes and cache workflows.
 - [ ] Complete crowd agents: agent primitives, clips, layers, locomotion, steering, avoidance, crowd state, ragdolls and simulation.

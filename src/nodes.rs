@@ -1862,6 +1862,8 @@ pub fn manual_time(kind: NodeKind, params: &Values) -> bool {
         NodeKind::OceanSurface => params.bv(crate::ocean::SU_MANUAL_TIME),
         NodeKind::RigPose => params.bv(crate::rigging::R_MANUAL),
         NodeKind::ApexRig => params.bv(crate::rigging::A_MANUAL),
+        NodeKind::Mpm => params.bv(crate::softbody::M_MANUAL),
+        NodeKind::Fem => params.bv(crate::softbody::F_MANUAL),
         _ => params.bv(7),
     }
 }
@@ -2068,6 +2070,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Flip | NodeKind::Pyro | NodeKind::FlipSurface | NodeKind::VolumeVisualize => 1,
         NodeKind::FlipSource | NodeKind::OceanSpectrum => 0,
         NodeKind::OceanSurface => 1,
+        NodeKind::Mpm | NodeKind::Fem => 2,
         NodeKind::Crowd => 1,
         NodeKind::Capture => 2,
         NodeKind::PointDeform => 3,
@@ -4414,30 +4417,12 @@ fn eval_volume(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     )
 }
 
-fn eval_mpm(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::sop_fx::mpm(
-        p.f(0),
-        p.iv(1).max(8) as u32,
-        p.iv(2).max(16) as u32,
-        p.f(3),
-        p.ev(4),
-        p.f(5),
-        p.f(6),
-        p.iv(8).max(0) as u32,
-    )
+fn eval_mpm(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::softbody::mpm_geometry(inputs, p)
 }
 
 fn eval_fem(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::sop_fx::fem(
-        primary(inputs),
-        p.f(0),
-        p.iv(1).max(2) as u32,
-        p.f(2),
-        p.f(3),
-        p.f(4),
-        p.f(5),
-        p.f(6),
-    )
+    crate::softbody::fem_geometry(inputs, p)
 }
 
 fn eval_crowd(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -7914,15 +7899,29 @@ for point in geo.points():
             label: "MPM",
             category: Category::Generator,
             params: vec![
-                float("Time", 0.0, 0.0, 1000.0),
-                int("Resolution", 24, 8, 48),
-                int("Particles", 1200, 16, 20000),
+                float("Frame", 24.0, 1.0, 10000.0),
+                choice("Material", 0, &crate::softbody::MATERIALS),
+                int("Particles", 1200, 16, 12000),
+                int("Grid resolution", 24, 8, 48),
+                float("Domain size", 2.0, 0.2, 20.0),
                 float("Gravity", -9.8, -100.0, 100.0),
-                choice("Material", 0, &["Snow", "Sand"]),
-                float("Strength", 0.6, 0.0, 2.0),
-                float("Size", 1.6, 0.2, 20.0),
+                float("Friction", 0.55, 0.0, 1.0),
+                float("Cohesion", 0.0, 0.0, 5000.0),
+                float("Hardening", 10.0, 0.0, 20.0),
+                float("Young's modulus", 30000.0, 100.0, 200000.0),
+                float("Poisson ratio", 0.2, 0.0, 0.49),
+                float("Plasticity", 0.025, 0.0, 0.5),
+                float("Viscosity", 0.05, 0.0, 2.0),
+                float("Density", 300.0, 1.0, 5000.0),
+                text("Group", ""),
+                int("Substeps", 2, 1, 32),
+                float("CFL", 0.8, 0.05, 2.0),
+                float("Floor", 0.0, -100.0, 100.0),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 48, 1, 10000),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Seed", 1, 0, 100000),
                 boolean("Manual Time", false),
-                int("Seed", 1, 0, 9999),
             ],
             eval: eval_mpm,
         },
@@ -7931,13 +7930,23 @@ for point in geo.points():
             label: "FEM",
             category: Category::Modifier,
             params: vec![
-                float("Time", 0.0, 0.0, 1000.0),
-                int("Resolution", 4, 2, 12),
+                float("Frame", 24.0, 1.0, 10000.0),
+                choice("Material", 0, &crate::softbody::FEM_MATERIALS),
+                int("Resolution", 5, 2, 10),
                 float("Gravity", -9.8, -100.0, 100.0),
-                float("Stiffness", 20.0, 0.0, 100.0),
-                float("Damping", 0.1, 0.0, 1.0),
+                float("Young's modulus", 2500.0, 100.0, 200000.0),
+                float("Poisson ratio", 0.42, 0.0, 0.49),
+                float("Density", 1000.0, 1.0, 20000.0),
+                float("Damping", 0.12, 0.0, 1.0),
+                float("Plasticity", 0.0, 0.0, 0.5),
+                float("Friction", 0.35, 0.0, 1.0),
                 float("Floor", 0.0, -100.0, 100.0),
-                float("Size", 1.2, 0.2, 20.0),
+                text("Pin group", ""),
+                int("Substeps", 2, 1, 32),
+                float("CFL", 0.8, 0.05, 2.0),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 48, 1, 10000),
+                float("FPS", 24.0, 1.0, 240.0),
                 boolean("Manual Time", false),
             ],
             eval: eval_fem,
