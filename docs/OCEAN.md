@@ -108,6 +108,7 @@ so the control counts.
 | Viscosity | 0.03 | 0 .. 1 | FLIP viscosity diffusion strength |
 | Seed | 1 | 0 .. 100000 | Solver seed |
 | Manual Time | off | on / off | Hold Frame at its parameter value instead of following the playhead |
+| Absorbing layer | 0.16 | 0 .. 0.4 | Fraction of the smaller tank half extent used as a wave absorbing band along the four vertical walls; 0 turns it off |
 
 ## How Ocean Surface drives FLIP
 
@@ -121,11 +122,24 @@ so the control counts.
    the deep-water orbital velocity (`u = a ω cos θ e^{-k d}` along the wave
    direction, `w = a ω sin θ e^{-k d}` vertically). The wave height multiplier
    is capped so `H_s <= 55 %` of the fill depth.
-3. **FLIP solve.** For each frame from Start to Frame the solver runs
+3. **FLIP solve.** For each frame from Start to Frame (or from the cached
+   frame when resuming) the solver runs
    `flip::ocean_step_frame`: P2G onto the MAC grid, gravity, the ocean force,
    viscosity, vorticity confinement, surface tension, pressure projection, G2P
-   with the FLIP/PIC blend and wall collisions. There is no emitter and no
-   reseeding: this is a closed tank of water.
+   with the FLIP/PIC blend, wall collisions and the absorbing layer. There is
+   no emitter and no reseeding: this is a closed tank of water.
+3. **Absorbing layer.** After G2P, particles within the band
+   `Absorbing layer · min(Container X, Container Z) / 2` of the four vertical
+   walls have their velocity scaled by `1 - 0.8 · (1 - depth / band)²`, from
+   full speed at the inner edge to 0.2 at the wall. Wave crests lose their
+   energy in the band instead of bouncing off the walls; 0 turns the layer off.
+   The mesh is still trimmed to the walls.
+4. **Resume cache.** `cook_ocean_resumed` keeps the last tank state and its
+   config/spectrum fingerprint in memory on the thread. Cooking a later frame
+   of the same ocean steps only the frames in between (`ocean_stepped` counts
+   those frames, `ocean_resumed` is 1); the same frame returns the cached state
+   with no steps. An earlier frame, a changed tank, solver, forcing or spectrum
+   restarts from Start frame. `cook_ocean` always cooks fresh.
 4. **Ocean force.** On every fluid cell that touches the free surface (no
    fluid directly above it) the solver adds an acceleration:
    - the **wave pressure** of the spectrum, `Wind forcing · 0.16 · Σ g a_i k_i
@@ -193,7 +207,8 @@ also carries `v` (particle velocity). Detail floats: `ocean_frame`, `ocean_parti
 `ocean_foam_threshold`, `ocean_foam_amount`, `ocean_foam_particles`,
 `ocean_foam_vertices`, `ocean_foam_coverage`, `ocean_foam_mean`,
 `ocean_foam_max`, `ocean_wave_top`, `ocean_wave_bottom`, `ocean_wave_range`,
-`ocean_surface_volume`, `ocean_divergence`, `ocean_preset`, `ocean_capped`;
+`ocean_surface_volume`, `ocean_divergence`, `ocean_preset`, `ocean_capped`,
+`ocean_sponge`, `ocean_resumed`;
 detail strings `ocean_preset_name` and, on error, `ocean_error`. The mesh also
 keeps `flip_surface_volume` from the surface extractor.
 
@@ -311,8 +326,10 @@ resolution 96, foam threshold 0.30, spread 25°) and feeds Ocean Surface
 
 ## Limitations
 
-- The tank walls are solid and reflect waves; there is no absorbing/sponge
-  boundary and no open ocean domain. Waves reflect and cross in the tank.
+- The tank is closed. Waves are absorbed in the 0.16 band along the four
+  vertical walls instead of reflecting, but there is no open ocean domain,
+  no beach or sloping bathymetry, and waves that cross the tank still meet
+  and interfere in the open middle.
 - The surface is the narrow-band density isosurface of the free-surface
   particles, so edges are rounded at the splat radius and features thinner
   than the voxel size can drop out. The mesh is a single free-surface sheet,
@@ -323,9 +340,10 @@ resolution 96, foam threshold 0.30, spread 25°) and feeds Ocean Surface
 - The spectrum is a seeded statistical sampling of the Pierson-Moskowitz
   distribution, not an FFT spectrum; `Resolution` components are fewer than a
   spectral grid and change the sea slightly.
-- Ocean Surface runs the whole tank from Start frame to Frame on every cook:
-  there is no disk cache or incremental resume, and the particle count is
-  capped at 5200.
+- Incremental resume is an in-memory cache of one tank per thread: it is not
+  saved to disk, it is lost on scene reload or app restart, and scrubbing back
+  to an earlier frame restarts from Start frame. The particle count is capped
+  at 5200.
 - There is no coupling from the simulated ocean back into other objects
   (floating bodies, boats or RBD), and no shallow-water or flat-tank solver.
 - The peak-wavelength and significant-height relations are tank-scaled

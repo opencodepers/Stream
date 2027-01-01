@@ -131,22 +131,33 @@ as drawing them:
 - **Timeline range:** Start and End fields set the playbar range; **Fit** sets
   the range to the selected node's keys plus two frames of padding.
 - **Channel list:** every animated channel of the selected node, with its
-  key count and colour. Click a channel to select it.
-- **Key list:** every key of the channel with its frame and value. Click a key
-  to select it. **+ Key** adds a key at the playhead, **Delete key** removes the
-  selected key, and **◀ Key** / **Key ▶** step between keys.
+  key count and colour. Click a channel to select it. A vector parameter
+  (Translate, Scale, a colour, any parameter with X, Y and Z components) whose
+  components are animated appears as one **Label (vector)** channel: its
+  vector keys are the frames where any component has a key.
+- **Key list:** every key of the channel with its frame and value; a vector
+  key shows its X Y Z value. Click a key to select it. **+ Key** adds a key at
+  the playhead (a vector key for a vector channel), **Delete key** removes the
+  selected key (all three components of a vector key), and **◀ Key** /
+  **Key ▶** step between keys.
 - **Key editor:** Frame (moves the key, refusing to land on another key),
   Value, interpolation mode chips (**Smooth**, **Hold**, **Linear**,
   **Bezier**), and In/Out tangents. Each tangent has an **Auto** checkbox:
   Auto uses the Catmull-Rom slope of the neighbouring keys; unchecking stores
-  an explicit slope in value units per frame.
+  an explicit slope in value units per frame. A vector key edits X, Y and Z
+  in three value fields, applies the interpolation mode to every component
+  key at that frame, and has **X Y Z** axis chips that choose which component
+  the In/Out tangents (and the canvas tangent handles) edit; a component with
+  no key at the frame can be keyed with **Key axis**.
 - **Curve canvas:** draws every channel's curve with the playhead, keys as
-  diamonds and the selected key highlighted. Click a key to select it, drag a
-  key to change its frame (snapped to whole frames) and value, click empty
-  space to move the playhead. For a selected **Bezier** key the incoming and
-  outgoing tangent handles are drawn on the canvas; dragging a handle sets
-  that tangent's slope, and dragging a handle on a non-Bezier key switches the
-  key to Bezier.
+  diamonds and the selected key highlighted. A selected vector channel draws
+  its three component curves (X red, Y green, Z blue) with the shared key
+  frames as diamonds. Click a key to select it, drag a key to change its frame
+  (snapped to whole frames; a vector key drags all three components) and the
+  grabbed component's value, click empty space to move the playhead. For a
+  selected **Bezier** key the incoming and outgoing tangent handles are drawn
+  on the canvas; dragging a handle sets that tangent's slope, and dragging a
+  handle on a non-Bezier key switches the key to Bezier.
 - Edits write straight back into the node's keys and mark the scene changed, so
   undo/redo and scene save treat an animation edit like any other edit.
 
@@ -226,7 +237,8 @@ stay untouched.
   round trip.
 - `src/chop_scenarios.rs`: every CHOP node (now 18) makes finite samples;
   existing scenario files still pass; new `spring_expression.json`.
-- `src/app.rs`: the `chop-animation` docs scene test checks the Bezier keys and
+- `src/app.rs`: the `chop-animation` docs scene test checks the Translate
+  vector channel (three shared vector keys, nine component keys) and Bezier
   tangents, the exported channels at frames 1 and 7 on the SOP Transform and
   the ObjXform, and that the stored parameters stay untouched.
 - `tests/chops.rs`: CLI bake, MCP `stream_chop_bake`, and export of a qualified
@@ -234,8 +246,12 @@ stay untouched.
 
 ## Limits
 
-- Keys are scalar. Vector parameters animate per component; there is no vector
-  channel in a CHOP network.
+- Vector keys group the three component keys of one vector parameter for
+  editing; the scene still stores three scalar channels (`index * 4 + 0..2`),
+  and a vector key exists at every frame where any component has a key. CHOP
+  network channels, Expression channels, VEX CHOP channels and bake output
+  stay scalar per channel; there is no vector-valued CHOP channel in a
+  network.
 - The Animation Editor edits one node's channels at a time; there is no
   multi-node dope sheet, key copy/paste between nodes, or animation layer
   stack yet.

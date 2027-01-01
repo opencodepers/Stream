@@ -1291,23 +1291,87 @@ fn mpm_run(
     })
 }
 
-/// The MPM output: one octahedron blob per particle so the viewport and the
-/// still renderer show a solid pile, with the particle data on every vertex
-/// and on the detail attributes.
+/// The MPM output: one material cube per particle, transported and deformed
+/// by the particle's deformation gradient F, so the viewport and the still
+/// renderer show the real shape of each simulated block (stretch, squash,
+/// shear and rigid rotation) with the particle data on every vertex and on
+/// the detail attributes.
 fn mpm_geometry_from(run: &MpmRun, cfg: &MpmConfig) -> Geometry {
+    const CORNERS: usize = 24;
     let count = run.particles.len();
     let base = MPM_COLOURS[cfg.material.min(MPM_COLOURS.len() - 1)];
-    let mut out = Geometry::with_capacity(count * 6, count * 8);
-    let mut velocities = Vec::with_capacity(count * 6);
-    let mut centres = Vec::with_capacity(count * 6);
-    let mut speeds = Vec::with_capacity(count * 6);
-    let mut stress = Vec::with_capacity(count * 6);
-    let mut plastic = Vec::with_capacity(count * 6);
-    let mut material = Vec::with_capacity(count * 6);
-    let mut active = Vec::with_capacity(count * 6);
+    let mut out = Geometry::with_capacity(count * CORNERS, count * 12);
+    let mut velocities = Vec::with_capacity(count * CORNERS);
+    let mut centres = Vec::with_capacity(count * CORNERS);
+    let mut speeds = Vec::with_capacity(count * CORNERS);
+    let mut stress = Vec::with_capacity(count * CORNERS);
+    let mut plastic = Vec::with_capacity(count * CORNERS);
+    let mut material = Vec::with_capacity(count * CORNERS);
+    let mut active = Vec::with_capacity(count * CORNERS);
     let r = run.radius;
+    // Rest cube half extent: particles are seeded on a cubic lattice of side
+    // `spacing`, so rest cubes tile the material volume without gaps.
+    let half = run.spacing * 0.5;
+    let faces: [([Vec3; 4], Vec3); 6] = [
+        (
+            [
+                Vec3::new(1.0, -1.0, -1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(1.0, -1.0, 1.0),
+            ],
+            Vec3::X,
+        ),
+        (
+            [
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(-1.0, -1.0, 1.0),
+                Vec3::new(-1.0, 1.0, 1.0),
+                Vec3::new(-1.0, 1.0, -1.0),
+            ],
+            Vec3::NEG_X,
+        ),
+        (
+            [
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(-1.0, 1.0, 1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+            ],
+            Vec3::Y,
+        ),
+        (
+            [
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(1.0, -1.0, -1.0),
+                Vec3::new(1.0, -1.0, 1.0),
+                Vec3::new(-1.0, -1.0, 1.0),
+            ],
+            Vec3::NEG_Y,
+        ),
+        (
+            [
+                Vec3::new(-1.0, -1.0, 1.0),
+                Vec3::new(1.0, -1.0, 1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(-1.0, 1.0, 1.0),
+            ],
+            Vec3::Z,
+        ),
+        (
+            [
+                Vec3::new(-1.0, -1.0, -1.0),
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+                Vec3::new(1.0, -1.0, -1.0),
+            ],
+            Vec3::NEG_Z,
+        ),
+    ];
     for particle in &run.particles {
         let centre = particle.x;
+        let speed = particle.v.length();
+        let active_flag = if particle.active { 1.0 } else { 0.0 };
         let shade = 0.78 + 0.22 * (1.0 - (particle.plastic * 1.5).clamp(0.0, 1.0));
         let colour = base * shade;
         let tint = if particle.plastic > 0.02 {
@@ -1318,31 +1382,35 @@ fn mpm_geometry_from(run: &MpmRun, cfg: &MpmConfig) -> Geometry {
         } else {
             colour
         };
-        let start = out.positions.len() as u32;
-        let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
-        for axis in axes {
-            out.add_point(centre + axis * r, axis, tint, r);
-            velocities.push(particle.v);
-            centres.push(centre);
-            speeds.push(particle.v.length());
-            stress.push(particle.stress);
-            plastic.push(particle.plastic);
-            material.push(cfg.material as f32);
-            active.push(if particle.active { 1.0 } else { 0.0 });
-        }
-        // Octahedron faces, wound outward.
-        let faces: [[u32; 3]; 8] = [
-            [0, 2, 4],
-            [2, 1, 4],
-            [1, 3, 4],
-            [3, 0, 4],
-            [2, 0, 5],
-            [1, 2, 5],
-            [3, 1, 5],
-            [0, 3, 5],
-        ];
-        for face in faces {
-            out.add_tri(start + face[0], start + face[1], start + face[2]);
+        // Normals transform by the inverse transpose of F (the cofactor
+        // matrix). A collapsed or non-finite F falls back to the rest normal.
+        let normal_matrix = particle.f.inverse().transpose();
+        let normal_ok = normal_matrix.is_finite();
+        for (corners, local_normal) in faces {
+            let mut normal = if normal_ok {
+                normal_matrix * local_normal
+            } else {
+                Vec3::ZERO
+            };
+            if !normal.is_finite() || normal.length_squared() < 1e-10 {
+                normal = local_normal;
+            } else {
+                normal = normal.normalize();
+            }
+            let first = out.positions.len() as u32;
+            for corner in corners {
+                let point = centre + particle.f * (corner * half);
+                out.add_point(point, normal, tint, r);
+                velocities.push(particle.v);
+                centres.push(centre);
+                speeds.push(speed);
+                stress.push(particle.stress);
+                plastic.push(particle.plastic);
+                material.push(cfg.material as f32);
+                active.push(active_flag);
+            }
+            out.add_tri(first, first + 1, first + 2);
+            out.add_tri(first, first + 2, first + 3);
         }
     }
     out.attributes.vectors.insert("v".to_string(), velocities);
@@ -2048,7 +2116,7 @@ mod tests {
             .vectors
             .get("mpm_center")
             .expect("mpm_center attribute");
-        centres.chunks_exact(6).map(|chunk| chunk[0]).collect()
+        centres.chunks_exact(24).map(|chunk| chunk[0]).collect()
     }
 
     fn detail(geometry: &Geometry, name: &str) -> f32 {
@@ -2391,7 +2459,7 @@ mod tests {
         let start_centers = mpm_centers(&start);
         assert_eq!(start_centers.len(), 11 * 11 * 11);
         assert_eq!(start.colors.len(), start.point_count());
-        assert_eq!(start.tri_count(), start_centers.len() * 8);
+        assert_eq!(start.tri_count(), start_centers.len() * 12);
         assert!(start_centers[0].y > 0.7, "block starts above the floor");
         let end = mpm_geometry(&[], &values);
         let centers = mpm_centers(&end);
@@ -2410,13 +2478,88 @@ mod tests {
             "snow is compressed plastically"
         );
         assert!(detail(&end, "mpm_active") == centers.len() as f32);
-        // The blob geometry covers the same centres as the particles.
+        // The cube geometry covers the same centres as the particles.
         assert_eq!(
             end.attributes.vectors["mpm_center"].len(),
             end.point_count()
         );
         assert_eq!(end.attributes.vectors["v"].len(), end.point_count());
         assert!(end.attributes.floats["material"].iter().all(|m| *m == 0.0));
+    }
+
+    #[test]
+    fn mpm_output_cubes_follow_the_deformation_gradient() {
+        let cfg = MpmConfig::from_values(&mpm_params("Snow")).expect("mpm config");
+        let particle = |f: Mat3| MpmParticle {
+            x: Vec3::new(0.1, 0.5, -0.2),
+            v: Vec3::new(0.3, -0.4, 0.5),
+            c: Mat3::ZERO,
+            f,
+            jp: 1.0,
+            plastic: 0.0,
+            stress: 2.0,
+            volume: 0.008,
+            mass: 0.008,
+            active: true,
+        };
+        let run = |f: Mat3| MpmRun {
+            particles: vec![particle(f)],
+            radius: 0.05,
+            spacing: 0.2,
+            substeps: 1,
+            cfl: 0.8,
+            stiffness_scale: 1.0,
+            frames: 0,
+        };
+        // Stretch 2x in X, squash to half height in Y, rest length in Z.
+        let stretched =
+            mpm_geometry_from(&run(Mat3::from_diagonal(Vec3::new(2.0, 0.5, 1.0))), &cfg);
+        assert_eq!(stretched.point_count(), 24);
+        assert_eq!(stretched.tri_count(), 12);
+        let bounds = stretched.bounds();
+        let half = 0.1;
+        let centre = [0.1f32, 0.5, -0.2];
+        for (axis, low, high) in [
+            (0usize, -2.0 * half, 2.0 * half),
+            (1, -0.5 * half, 0.5 * half),
+            (2, -half, half),
+        ] {
+            assert!(
+                (bounds.min[axis] - (centre[axis] + low)).abs() < 1e-4,
+                "cube min on axis {axis}: {}",
+                bounds.min[axis]
+            );
+            assert!(
+                (bounds.max[axis] - (centre[axis] + high)).abs() < 1e-4,
+                "cube max on axis {axis}: {}",
+                bounds.max[axis]
+            );
+        }
+        // Face normals transform by the inverse transpose of F.
+        assert!((stretched.normals[0] - Vec3::X).length() < 1e-5);
+        assert!((stretched.normals[8] - Vec3::Y).length() < 1e-5);
+        assert!(
+            (stretched.attributes.vectors["mpm_center"][0] - Vec3::new(0.1, 0.5, -0.2)).length()
+                < 1e-6
+        );
+        assert!(
+            stretched.attributes.floats["active"]
+                .iter()
+                .all(|flag| *flag == 1.0)
+        );
+        // Shear rotates the +X face normal off axis.
+        let shear = Mat3::from_cols(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.6, 1.0, 0.0), Vec3::Z);
+        let sheared = mpm_geometry_from(&run(shear), &cfg);
+        let expected = (shear.inverse().transpose() * Vec3::X).normalize();
+        assert!(
+            expected.x > 0.7 && expected.y < -0.3,
+            "shear rotates the normal: {expected:?}"
+        );
+        assert!((sheared.normals[0] - expected).length() < 1e-5);
+        // A collapsed gradient falls back to the rest normal and finite points.
+        let flat = mpm_geometry_from(&run(Mat3::from_diagonal(Vec3::new(1.0, 0.0, 1.0))), &cfg);
+        assert!(flat.positions.iter().all(|p| p.is_finite()));
+        assert!((flat.normals[8] - Vec3::Y).length() < 1e-5);
     }
 
     #[test]
@@ -2607,7 +2750,7 @@ mod tests {
         let still = mpm_centers(&mpm_geometry(&[], &start_values));
         let mut moved = 0;
         for index in 0..centers.len() {
-            if active[index * 6] > 0.5 {
+            if active[index * 24] > 0.5 {
                 moved += 1;
                 assert!(
                     centers[index].distance(still[index]) > 0.01,

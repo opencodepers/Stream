@@ -3,7 +3,10 @@
 //! Channels are keyed by a numeric id so that they can animate any scalar
 //! parameter *and* the components of a vector parameter: the id is
 //! `parameter_index * 4 + component`. The graph resolves the animated value
-//! at the current frame before evaluating a node.
+//! at the current frame before evaluating a node. A vector parameter's three
+//! component channels are also edited together as a [`VectorChannel`], so one
+//! vector key sets X, Y and Z at the same frame and moves or deletes as one
+//! unit.
 //!
 //! A channel is a list of keys. Each key has a frame, a value, an
 //! interpolation mode and two optional tangent slopes (value units per frame):
@@ -15,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 /// Interpolation between two neighbouring keys.
@@ -433,6 +437,189 @@ impl Channel {
 /// Every animated channel on a node.
 pub type Anim = HashMap<u32, Channel>;
 
+/// One vector key: a frame and the X, Y and Z value of a vector parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VectorKey {
+    pub frame: f32,
+    pub value: Vec3,
+}
+
+/// A vector parameter animated as one unit: three scalar component channels
+/// (X, Y, Z) that carry shared vector keys. Scenes still store the three
+/// scalar channels in [`Anim`], so old files load unchanged; this type groups
+/// them for vector key editing and CHOP export.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VectorChannel {
+    pub components: [Channel; 3],
+}
+
+impl VectorChannel {
+    /// Collect the X, Y and Z channels of parameter `index` from a node's
+    /// animation map. Missing components are empty curves.
+    pub fn from_anim(anim: &Anim, index: usize) -> Self {
+        let mut components = [Channel::default(), Channel::default(), Channel::default()];
+        for (axis, component) in components.iter_mut().enumerate() {
+            if let Some(curve) = anim.get(&channel(index, axis)) {
+                *component = curve.clone();
+            }
+        }
+        Self { components }
+    }
+
+    /// Write the component channels back to a node's animation map. Empty
+    /// curves are removed so deleting the last key leaves no dead channels.
+    pub fn write_to(&self, anim: &mut Anim, index: usize) {
+        for (axis, component) in self.components.iter().enumerate() {
+            let id = channel(index, axis);
+            if component.is_empty() {
+                anim.remove(&id);
+            } else {
+                anim.insert(id, component.clone());
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.components.iter().all(Channel::is_empty)
+    }
+
+    /// Number of scalar keys across the three component curves.
+    pub fn scalar_keys(&self) -> usize {
+        self.components.iter().map(|curve| curve.keys.len()).sum()
+    }
+
+    /// Distinct key frames in time order: every frame where at least one
+    /// component has a key.
+    pub fn key_frames(&self) -> Vec<f32> {
+        let mut frames: Vec<f32> = self
+            .components
+            .iter()
+            .flat_map(|curve| curve.keys.iter().map(|key| key.frame))
+            .collect();
+        frames.sort_by(|a, b| a.total_cmp(b));
+        frames.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        frames
+    }
+
+    /// Number of vector keys (distinct key frames).
+    pub fn key_count(&self) -> usize {
+        self.key_frames().len()
+    }
+
+    /// The vector keys in time order, each sampled from the component curves
+    /// at its frame.
+    pub fn keys(&self) -> Vec<VectorKey> {
+        self.key_frames()
+            .into_iter()
+            .map(|frame| VectorKey {
+                frame,
+                value: self.value(frame),
+            })
+            .collect()
+    }
+
+    pub fn has_key(&self, frame: f32) -> bool {
+        self.components.iter().any(|curve| curve.has_key(frame))
+    }
+
+    /// The X, Y and Z value of the parameter at `frame`; a component with no
+    /// keys reads as zero.
+    pub fn value(&self, frame: f32) -> Vec3 {
+        Vec3::new(
+            self.components[0].value(frame).unwrap_or(0.0),
+            self.components[1].value(frame).unwrap_or(0.0),
+            self.components[2].value(frame).unwrap_or(0.0),
+        )
+    }
+
+    /// Insert or update one vector key: all three components get a key at
+    /// `frame` with the matching value and interpolation.
+    pub fn set_key(&mut self, frame: f32, value: Vec3, interp: Interpolation) -> bool {
+        let parts = [value.x, value.y, value.z];
+        let mut changed = false;
+        for (axis, component) in self.components.iter_mut().enumerate() {
+            changed |= component.set_with(frame, parts[axis], interp);
+        }
+        changed
+    }
+
+    /// Insert or update one component of the vector key at `frame`, keeping
+    /// the key's interpolation (Smooth for a new key).
+    pub fn set_component(&mut self, frame: f32, axis: usize, value: f32) -> bool {
+        let Some(component) = self.components.get_mut(axis) else {
+            return false;
+        };
+        let interp = component
+            .keys
+            .iter()
+            .find(|key| (key.frame - frame).abs() < 0.01)
+            .map(|key| key.interp)
+            .unwrap_or(Interpolation::Smooth);
+        component.set_with(frame, value, interp)
+    }
+
+    /// Set the interpolation of every component key at `frame`.
+    pub fn set_interp(&mut self, frame: f32, interp: Interpolation) -> bool {
+        let mut changed = false;
+        for component in &mut self.components {
+            changed |= component.set_interp(frame, interp);
+        }
+        changed
+    }
+
+    /// Remove the vector key at `frame` from every component.
+    pub fn remove_key(&mut self, frame: f32) -> bool {
+        let mut changed = false;
+        for component in &mut self.components {
+            changed |= component.remove(frame);
+        }
+        changed
+    }
+
+    /// Move the vector key at `from` to `to`, keeping the value, mode and
+    /// tangents of every component. Refused when no component has a key at
+    /// `from` or any component already has a key at `to`.
+    pub fn move_key(&mut self, from: f32, to: f32) -> bool {
+        if !self.has_key(from)
+            || ((from - to).abs() >= 0.01 && self.components.iter().any(|curve| curve.has_key(to)))
+        {
+            return false;
+        }
+        let mut moved = false;
+        for component in &mut self.components {
+            if let Some(index) = component.key_index(from) {
+                let mut key = component.keys[index];
+                component.remove(from);
+                key.frame = to;
+                component.keys.push(key);
+                component.keys.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    /// The next key frame after `frame` across all components.
+    pub fn next_key_frame(&self, frame: f32) -> Option<f32> {
+        self.key_frames().into_iter().find(|at| *at > frame + 0.01)
+    }
+
+    /// The previous key frame before `frame` across all components.
+    pub fn previous_key_frame(&self, frame: f32) -> Option<f32> {
+        self.key_frames()
+            .into_iter()
+            .filter(|at| *at < frame - 0.01)
+            .next_back()
+    }
+
+    /// Shift every component key by `offset` frames.
+    pub fn shift(&mut self, offset: f32) {
+        for component in &mut self.components {
+            component.shift(offset);
+        }
+    }
+}
+
 /// The channel id for a parameter component.
 pub fn channel(index: usize, component: usize) -> u32 {
     index as u32 * 4 + component as u32
@@ -622,6 +809,86 @@ mod tests {
         assert_eq!(channel.in_slope(1), 1.0);
         channel.shift(1.0);
         assert_eq!(channel.keys[1].frame, 11.0);
+    }
+
+    #[test]
+    fn vector_channel_sets_moves_and_removes_vector_keys() {
+        let mut track = VectorChannel::default();
+        assert!(track.is_empty());
+        assert!(track.set_key(1.0, Vec3::new(0.0, 0.0, 0.0), Interpolation::Linear));
+        assert!(track.set_key(11.0, Vec3::new(1.0, 2.0, -1.0), Interpolation::Linear));
+        assert!(!track.is_empty());
+        assert_eq!(track.key_count(), 2);
+        assert_eq!(track.scalar_keys(), 6);
+        assert_eq!(track.key_frames(), vec![1.0, 11.0]);
+        assert_eq!(track.keys()[1].value, Vec3::new(1.0, 2.0, -1.0));
+        assert_eq!(track.value(6.0), Vec3::new(0.5, 1.0, -0.5));
+        assert_eq!(track.next_key_frame(1.0), Some(11.0));
+        assert_eq!(track.previous_key_frame(11.0), Some(1.0));
+        // Changing one component keeps the key's mode and the other values.
+        assert!(track.set_component(11.0, 1, 4.0));
+        assert_eq!(track.value(11.0), Vec3::new(1.0, 4.0, -1.0));
+        assert!(
+            track.components[1]
+                .keys
+                .iter()
+                .all(|key| key.interp == Interpolation::Linear)
+        );
+        // A vector key moves all three components together and refuses to
+        // land on an existing key.
+        assert!(!track.move_key(1.0, 11.0));
+        assert!(!track.move_key(5.0, 7.0));
+        assert!(track.move_key(1.0, 3.0));
+        assert_eq!(track.key_frames(), vec![3.0, 11.0]);
+        assert_eq!(track.value(3.0), Vec3::new(0.0, 0.0, 0.0));
+        // The interpolation mode applies to every component key at the frame.
+        assert!(track.set_interp(3.0, Interpolation::Constant));
+        for component in &track.components {
+            assert_eq!(component.keys[0].interp, Interpolation::Constant);
+        }
+        // Deleting a vector key removes it from all three curves.
+        assert!(track.remove_key(3.0));
+        assert_eq!(track.scalar_keys(), 3);
+        assert!(!track.has_key(3.0));
+        // An isolated component key is still one vector key.
+        let mut single = VectorChannel::default();
+        assert!(single.set_component(5.0, 1, 3.0));
+        assert_eq!(single.key_count(), 1);
+        assert_eq!(single.value(5.0), Vec3::new(0.0, 3.0, 0.0));
+        // Components with no keys read as zero; a lone key holds its value.
+        assert_eq!(single.value(0.0), Vec3::new(0.0, 3.0, 0.0));
+        let empty = VectorChannel::default();
+        assert_eq!(empty.value(0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn vector_channel_round_trips_through_the_node_animation_map() {
+        let mut anim = Anim::new();
+        anim.insert(
+            channel(2, 1),
+            Channel {
+                keys: vec![Key::new(4.0, 1.5, Interpolation::Smooth)],
+            },
+        );
+        let mut track = VectorChannel::from_anim(&anim, 2);
+        assert_eq!(track.value(4.0), Vec3::new(0.0, 1.5, 0.0));
+        assert!(track.set_key(8.0, Vec3::new(-1.0, 2.0, 0.5), Interpolation::Bezier));
+        track.write_to(&mut anim, 2);
+        assert!(anim.contains_key(&channel(2, 0)));
+        assert!(anim.contains_key(&channel(2, 1)));
+        assert!(anim.contains_key(&channel(2, 2)));
+        assert_eq!(anim[&channel(2, 1)].keys.len(), 2);
+        assert_eq!(VectorChannel::from_anim(&anim, 2), track);
+        // Another parameter index is untouched.
+        assert!(!anim.contains_key(&channel(3, 0)));
+        // Removing every key removes all three component channels.
+        assert!(track.remove_key(4.0));
+        assert!(track.remove_key(8.0));
+        assert!(track.is_empty());
+        track.write_to(&mut anim, 2);
+        assert!(anim.is_empty());
+        // An empty track reads as an empty channel.
+        assert!(VectorChannel::from_anim(&anim, 0).is_empty());
     }
 
     #[test]

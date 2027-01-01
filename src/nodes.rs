@@ -5427,6 +5427,7 @@ for point in geo.points():
                 float("Viscosity", 0.03, 0.0, 1.0),
                 int("Seed", 1, 0, 100000),
                 boolean("Manual Time", false),
+                float("Absorbing layer", 0.16, 0.0, 0.4),
             ],
             eval: eval_ocean_surface,
         },
@@ -10223,7 +10224,6 @@ mod tests {
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
         assert_eq!(labels.len(), 619, "node labels must be unique");
-    }
     }
 
     #[test]

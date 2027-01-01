@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-12; counts refreshed 2026-12-30 for batch 12.
+- Audited: 2026-12-12; counts refreshed 2027-01-01 for batch 16 (v0.14.0).
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 299 primary entries, 300 breadth presets, 599 node kinds total
+# 319 primary entries, 300 breadth presets, 619 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -50,7 +50,7 @@ EOF
 # solver functions
 grep -n "^pub fn" src/sim.rs src/sop_fx.rs
 
-# VEX functions (72) and expression functions (41)
+# VEX functions (92) and expression functions (41)
 grep -oE '^\s+"[a-z0-9_]+"' src/vex/stdlib.rs | sort -u
 sed -n '/pub const FUNCTIONS/,/^];/p' src/expr.rs | grep -c '^    "'
 
@@ -74,7 +74,9 @@ and Light are scene objects, so **585 are geometry SOPs**. After batch 14
 (v0.12.0): 292 primary node entries + 300 presets = **592 node kinds**; Camera
 and Light are scene objects, so **588 are geometry SOPs**. After batch 15
 (v0.13.0): 299 primary node entries + 300 presets = **599 node kinds**; Camera
-and Light are scene objects, so **595 are geometry SOPs**. **300 of those
+and Light are scene objects, so **595 are geometry SOPs**. After batch 16
+(v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
+and Light are scene objects, so **615 are geometry SOPs**. **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
 Wire, Ocean, Hair Guides and the terrain pair in `src/sop_labs.rs`, the
@@ -84,13 +86,15 @@ sparse Pyro solver and Volume Visualize in `src/pyro.rs`, the ocean spectrum
 and FLIP-driven surface in `src/ocean.rs`, the MPM and FEM soft-body solvers in
 `src/softbody.rs`, the fracture and rigid body solvers in `src/fracture.rs` and
 `src/rigid.rs`, KineFX rigging in `src/rigging.rs`, the APEX graph in
-`src/apex.rs`, and CHOP, expression and animation in `src/chop.rs`,
-`src/expr.rs` and `src/anim.rs`, and hair grooming in `src/groom.rs`; **72 VEX functions**; **41 expression
-functions**; **29 UI panes**; **1 node context**
-(SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that hold solver
-objects, particles, tetrahedral bodies, node graphs, channel graphs, USD stages
-and image graphs); **996 test functions** (873 in `src/` and 123 in `tests/`);
-the full `cargo test --locked` run reports 2,162 passed and 3 ignored.
+`src/apex.rs`, CHOP, expression and animation in `src/chop.rs`, `src/expr.rs`
+and `src/anim.rs`, hair grooming in `src/groom.rs`, sparse VDB grids and
+OpenVDB files in `src/vdb.rs` and `src/vdb_io.rs`, and point clouds, PLY/PCF
+files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`;
+**92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
+context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
+hold solver objects, particles, tetrahedral bodies, node graphs, channel
+graphs, USD stages and image graphs); **1,059 test functions** (936 in `src/`
+and 123 in `tests/`); the full `cargo test --locked` run reports 2,288 passed and 3 ignored.
 
 ---
 
@@ -173,8 +177,8 @@ fields and no full 70-node POP library yet.
 | Pyro extras | Sparse grids, temperature/fuel, combustion, microsolvers | `src/pyro.rs`: sparse blocks, temperature and fuel fields, combustion with burn temperature and rate, divergence projection, turbulence and wind; no gas microsolver graph, explosion sourcing, retiming, guiding or self-shadowing volume lighting | Partial | M |
 | POP network context | Particle stream with an ordered POP chain and cached state | One POP Network SOP node with two inputs: a particle stream with id, position, velocity, age, life, group, stuck, alpha and sprite attributes, the ordered chain Source, Birth, Emit Velocity, Force, Attractor, Replicate, Collision, Age, Kill, Color, Sprite, Group, Wrangle, VOP, and `pop.NNNN.pop` state that resumes (`src/pop.rs`, `tests/pop/*.json`, `docs/POP.md`) | Done | - |
 | POP node library | About 70 POP nodes | Birth, Emit Velocity, Force (gravity, drag, wind with noise, vortex), Collision (ground plane and object colliders, bounce, friction, `stuck` on hit), Age, Group, Wrangle, VOP, plus POP Source, POP Attractor, POP Replicate, POP Color, POP Sprite and POP Kill; every library node has parameters, group fields and defaults, appears in the POP pane Add node menu, saves with the scene and runs in the per-frame chain (`src/pop.rs`, `src/panes.rs`, `tests/pop_library.rs`, `docs/POP.md`, `docs/shots/pop-library/`) | Done | - |
-| MPM solver | Snow and sand material point simulation | One snow/sand SOP, CPU (`sop_fx.rs`) | Done | - |
-| MPM extras | Multiple materials, colliders, containers, GPU | None | Missing | XL |
+| MPM solver | Snow and sand material point simulation | **MPM** SOP with Snow, Sand and Mud, groups, colliders and CFL, CPU (`src/softbody.rs`); output is one deformed material cube per particle | Done | - |
+| MPM extras | More materials, material mixing, containers, GPU | Colliders, groups, 3 materials in `src/softbody.rs`; no soil, concrete, metal, rubber, jello, water or honey, no mixing, no GPU | Missing | XL |
 | FEM soft body | Tetrahedral soft body | One tetrahedral soft body (`sop_fx.rs`) | Done | - |
 | FEM network context | Tetrahedral bodies, an ordered FEM chain and cached state | One FEM Network SOP node with two inputs: a body with rest and current node positions, velocities, lumped masses and a tetrahedron index list, the fixed chain Tetrahedralize, Pin, Gravity, Elastic, Integrate, Collide, and `fem.NNNN.fem` state that resumes (`src/fem.rs`, `tests/fem/resume_20.json`, `docs/FEM.md`) | Done | - |
 | FEM tet meshing | Turn a closed surface or a box into tetrahedra | Grid fill of a closed surface with a resolution control, barycentric embedding of every surface point, mass lumping (`src/fem.rs`, `tests/fem/box_build.json`, `tests/fem/sphere_build.json`) | Done | - |
@@ -183,7 +187,7 @@ fields and no full 70-node POP library yet.
 | Crowd solver | Steering agents with seek and separation | Seek, arrive, separation, terrain (`sop_fx.rs`) | Done | - |
 | Crowd extras | Agent clips, layers, fuzzy logic, ragdoll | None | Missing | L |
 | Rig and skinning | Automatic bone chain and skin weights | Bone chain and LBS (`sop_fx.rs`) | Done | - |
-| Ocean simulation | Ocean spectrum, evaluate, flat tank, FLIP coupling | Surface only | Missing | L |
+| Ocean simulation | Ocean spectrum, evaluate, flat tank, FLIP coupling | **Ocean Spectrum** and FLIP-driven **Ocean Surface** with fold foam, absorbing wall layer and in-memory resume cache (`src/ocean.rs`, `src/flip.rs`); no flat tank, shallow water, spray or open ocean domain | Missing | L |
 | Hair dynamics | Hair simulation and grooming | Grooming SOPs, interpolation, cache and shaded ribbons in `src/groom.rs`; no hair dynamics simulation or guide skinning | Missing | L |
 | Ripple solver | Ripple configure/object/solver | Damped 2D wave equation on a heightfield, fixed edges, sub-stepped for stability, input points as sources (`src/sim.rs`, `tests/sim/ripple_*.json`) | Done | - |
 | Filament solver | Filament object/solver/source | None | Missing | L |
@@ -455,7 +459,8 @@ animation, 0.059 ms without.
 | --- | --- | --- | --- | --- |
 | Keyframes on any parameter | Scalar and vector channels | `src/anim.rs` (`anim::tests::constant_linear_smooth_at_midpoint`, `key_added_and_removed`, `value_outside_range_holds_end_value`, `one_key_holds_everywhere`) | Done | - |
 | Playbar, range and FPS | Transport, In/Out, FPS | `src/app.rs` (`anim::tests::playback_600_frames`) | Done | - |
-| Channel graph editor | Graph view with curves | Animation Editor | Done | - |
+| Channel graph editor | Graph view with curves | Animation Editor: channel list (a vector parameter as one vector channel), key list, key editor, curve canvas with tangent handles and timeline range | Done | - |
+| Vector channel keys | Vector keys set X, Y and Z together | `anim::VectorChannel` groups a vector parameter's three channels; shared vector keys set, move, delete and change mode on X, Y and Z together and are edited as one key in the Animation Editor (`src/anim.rs`, `src/panes.rs`, `anim::tests::vector_channel_*`, `chop-animation` scene) | Done | - |
 | Dope sheet | Key sheet with drag and trim | Dope Sheet pane | Done | - |
 | Smooth interpolation | Interpolation between keys | Smoothstep only (`anim::tests::constant_linear_smooth_at_midpoint`) | Done | - |
 | Bezier handles and interpolation modes | Editable handles, constant/linear/bezier | Constant, linear and smooth modes on each key (`src/anim.rs`, `anim::tests::constant_linear_smooth_at_midpoint`) | Done | - |

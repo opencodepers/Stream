@@ -19,7 +19,7 @@ borrowed by FEM), `src/dop.rs` (collider parsing). Docs scenes:
 
 | Node | Input 1 (source) | Input 2 (colliders) | Output |
 | --- | --- | --- | --- |
-| MPM | Optional points or a closed triangle mesh; no input = a default falling block | Optional colliders | One octahedron blob per particle with `v`, `speed`, `stress`, `plastic`, `material`, `active` and `mpm_center` |
+| MPM | Optional points or a closed triangle mesh; no input = a default falling block | Optional colliders | One deformed material cube per particle (a rest cube of side `mpm_spacing` transported by the particle deformation gradient F) with `v`, `speed`, `stress`, `plastic`, `material`, `active` and `mpm_center` |
 | FEM | Optional closed triangle surface; no input = a default block | Optional colliders | Deformed surface mesh with `v`, `fem_stress`, `fem_plastic`, `fem_pin` and normals |
 
 The Material parameter chooses the model and the display colour: Snow, Sand
@@ -223,7 +223,7 @@ Presets list (`recipes::builtin_presets`).
 
 ## Output attributes
 
-MPM, per point (six points and eight triangles per blob):
+MPM, per point (24 points and 12 triangles per particle cube: six quad faces split into two triangles):
 
 - `v` (vector), `speed` (float): particle velocity.
 - `stress` (float): von Mises stress of the particle at the end of the solve.
@@ -231,7 +231,12 @@ MPM, per point (six points and eight triangles per blob):
 - `material` (float): 0 snow, 1 sand, 2 mud.
 - `active` (float): 1 when the particle was simulated, 0 when a group
   excluded it.
-- `mpm_center` (vector): the blob centre repeated on its six points.
+- `mpm_center` (vector): the particle centre repeated on its 24 cube points.
+
+The cube corners are `centre + F * (corner * spacing / 2)`, so stretch, squash,
+shear and rigid rotation of F show as the real shape of each block. Face
+normals transform by the inverse transpose of F and fall back to the rest
+normal when F is singular.
 
 MPM detail attributes: `mpm_frame`, `mpm_material`, `mpm_material_name`,
 `mpm_particles`, `mpm_active`, `mpm_resolution`, `mpm_spacing`, `mpm_substeps`,
@@ -306,7 +311,7 @@ Both return an error text for an unknown preset or a bad number.
 
 ## Browser and desktop
 
-Both builds run the same Rust solvers in `src/softbody.rs`, so the MPM blobs
+Both builds run the same Rust solvers in `src/softbody.rs`, so the MPM cubes
 and FEM surfaces draw in the viewport and render in the headless renderer on
 desktop and in the browser. Both are CPU code and run in WebAssembly in the
 browser, slower than native. There is no disk cache for soft bodies; every
@@ -354,7 +359,9 @@ error paths, and FEM determinism and frame clamping.
 - MPM is a single material per node with three models (snow, sand, mud). There
   is no soil, concrete, metal, rubber, jello, water or honey preset, no mixing
   of materials in one run, and no GPU path.
-- MPM blobs are octahedron proxies drawn per particle, not a meshed surface.
+- MPM draws one deformed cube per particle (the material element transported by
+  F); the cubes are not welded into a single meshed surface, and surfaces inside
+  the material (self-contact) are not resolved.
 - MPM grid and particle caps: 48 cells per axis, 12000 particles, 32 substeps.
   When the CFL needs more substeps than 32 the stiffness is scaled down and
   `mpm_stiffness_scale` reports it; very stiff materials therefore behave

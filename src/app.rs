@@ -9655,10 +9655,12 @@ impl App {
             "chop-animation" => {
                 // Animation depth: a Spring-smoothed CHOP channel drives the X
                 // of a Transform and a second channel drives the Y of an ObjXform
-                // through Export nodes; the Transform also carries Bezier keys
-                // with manual tangents so the Animation Editor shows the curve,
-                // keys and tangent handles. The selection is the Transform, so
-                // the Parameters pane lists its CHOP Exports card beside the keys.
+                // through Export nodes; the Transform also carries Translate
+                // vector keys (X, Y and Z keyed together) with manual Bezier
+                // tangents so the Animation Editor shows the vector channel,
+                // its three component curves, keys and tangent handles. The
+                // selection is the Transform, so the Parameters pane lists its
+                // CHOP Exports card beside the keys.
                 let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
                 docs_set(&mut app.graph, ring, 0, Value::Float(0.95));
                 docs_set(&mut app.graph, ring, 1, Value::Float(0.26));
@@ -9670,35 +9672,27 @@ impl App {
                     Value::Vec3(glam::Vec3::new(24.0, 0.0, 0.0)),
                 );
                 if let Some(node) = app.graph.node_mut(sway) {
-                    use crate::anim::{Interpolation, Key};
-                    node.anim.insert(
-                        crate::anim::channel(0, 1),
-                        crate::anim::Channel {
-                            keys: vec![
-                                Key {
-                                    frame: 1.0,
-                                    value: 0.0,
-                                    interp: Interpolation::Bezier,
-                                    in_tangent: None,
-                                    out_tangent: Some(0.0),
-                                },
-                                Key {
-                                    frame: 12.0,
-                                    value: 0.42,
-                                    interp: Interpolation::Bezier,
-                                    in_tangent: Some(0.06),
-                                    out_tangent: Some(-0.06),
-                                },
-                                Key {
-                                    frame: 24.0,
-                                    value: 0.0,
-                                    interp: Interpolation::Bezier,
-                                    in_tangent: Some(0.0),
-                                    out_tangent: None,
-                                },
-                            ],
-                        },
+                    // One vector channel: a shared key at every frame sets X, Y
+                    // and Z together, with manual Bezier tangents.
+                    use crate::anim::{Interpolation, VectorChannel};
+                    let mut motion = VectorChannel::default();
+                    motion.set_key(1.0, glam::Vec3::new(0.0, 0.0, 0.0), Interpolation::Bezier);
+                    motion.set_key(
+                        12.0,
+                        glam::Vec3::new(0.18, 0.42, -0.12),
+                        Interpolation::Bezier,
                     );
+                    motion.set_key(24.0, glam::Vec3::new(0.0, 0.0, 0.0), Interpolation::Bezier);
+                    motion.components[0].set_tangents(1.0, None, Some(0.0));
+                    motion.components[0].set_tangents(12.0, Some(0.03), Some(-0.03));
+                    motion.components[0].set_tangents(24.0, Some(0.0), None);
+                    motion.components[1].set_tangents(1.0, None, Some(0.0));
+                    motion.components[1].set_tangents(12.0, Some(0.06), Some(-0.06));
+                    motion.components[1].set_tangents(24.0, Some(0.0), None);
+                    motion.components[2].set_tangents(1.0, None, Some(0.0));
+                    motion.components[2].set_tangents(12.0, Some(-0.015), Some(0.015));
+                    motion.components[2].set_tangents(24.0, Some(0.0), None);
+                    motion.write_to(&mut node.anim, 0);
                 }
                 let cube = docs_add(&mut app.graph, "cube", NodeKind::Box, [0.0, 220.0]);
                 docs_set(
@@ -12406,6 +12400,19 @@ mod tests {
         assert_eq!(curve.keys[1].out_tangent, Some(-0.06));
         assert_eq!(curve.value(1.0), Some(0.0));
         assert!((curve.value(12.0).unwrap() - 0.42).abs() < 1e-5);
+        // Translate is one vector channel: X, Y and Z share vector keys.
+        let track = crate::anim::VectorChannel::from_anim(&selected.anim, 0);
+        assert_eq!(track.key_count(), 3, "three vector keys");
+        assert_eq!(track.scalar_keys(), 9, "three components on three keys");
+        assert_eq!(track.key_frames(), vec![1.0, 12.0, 24.0]);
+        assert!(track.has_key(12.0));
+        let peak = track.value(12.0);
+        assert!((peak.x - 0.18).abs() < 1e-5);
+        assert!((peak.y - 0.42).abs() < 1e-5);
+        assert!((peak.z + 0.12).abs() < 1e-5);
+        for axis in 0..3 {
+            assert_eq!(selected.anim[&crate::anim::channel(0, axis)].keys.len(), 3);
+        }
         // The CHOP network runs the cascaded Lag and Expression channels and
         // exports one to a SOP parameter and one to an OBJ (Xform) parameter.
         let net = app
@@ -12501,8 +12508,8 @@ mod tests {
         assert_eq!(selected.params.ev(crate::softbody::M_MATERIAL), 1);
         assert_eq!(selected.params.f(crate::softbody::M_FRICTION), 0.75);
         assert_eq!(selected.params.f(crate::softbody::M_CFL), 0.8);
-        // Three 512 particle solvers, each with 8 triangles per blob.
-        assert_eq!(geometry.tri_count(), 3 * 512 * 8);
+        // Three 512 particle solvers, each with 12 triangles per particle cube.
+        assert_eq!(geometry.tri_count(), 3 * 512 * 12);
         assert!(geometry.tri_count() > 10000);
         // Every pile sits above the floor and inside its own column.
         let bounds = geometry.bounds();

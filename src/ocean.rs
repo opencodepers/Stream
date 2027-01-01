@@ -61,6 +61,7 @@ pub const SU_SMOOTH: usize = 15;
 pub const SU_VISCOSITY: usize = 16;
 pub const SU_SEED: usize = 17;
 pub const SU_MANUAL_TIME: usize = 18;
+pub const SU_SPONGE: usize = 19;
 
 /// Preset names for the Ocean Spectrum `Preset` choice.
 pub const PRESETS: [&str; 4] = ["Calm", "Swell", "Storm", "Custom"];
@@ -561,6 +562,9 @@ pub struct SurfaceConfig {
     pub smooth: usize,
     pub viscosity: f32,
     pub seed: u32,
+    /// Fraction of the smaller tank half extent used as an absorbing layer
+    /// along the four vertical walls; 0 turns the layer off.
+    pub sponge: f32,
 }
 
 impl SurfaceConfig {
@@ -595,6 +599,7 @@ impl SurfaceConfig {
             smooth: p.iv(SU_SMOOTH).clamp(0, 6) as usize,
             viscosity: p.f(SU_VISCOSITY).clamp(0.0, 1.0),
             seed: p.iv(SU_SEED).clamp(0, 100_000) as u32,
+            sponge: p.f(SU_SPONGE).clamp(0.0, 0.4),
         }
     }
 }
@@ -602,6 +607,7 @@ impl SurfaceConfig {
 /// The initial tank of FLIP particles: a regular lattice filled to `Fill
 /// depth`, displaced by the spectrum's surface elevation and Gerstner
 /// horizontal shift, with the linear orbital velocity at every depth.
+#[derive(Clone)]
 pub struct Tank {
     positions: Vec<Vec3>,
     velocities: Vec<Vec3>,
@@ -830,19 +836,137 @@ pub fn fold_masks(state: &FlipState, separation: f32, threshold: f32, amount: f3
 /// The simulation state at one frame and the numbers that produced it.
 pub struct OceanCook {
     pub state: FlipState,
+    /// Frames stepped by this call; zero when the requested frame was already
+    /// cached or is the start frame.
     pub stepped: i32,
     pub tank: Tank,
+    /// True when the run continued from the cached state instead of filling
+    /// the tank and starting at the start frame.
+    pub resumed: bool,
+}
+
+/// Memo of the last Ocean Surface simulation on this thread, so asking for a
+/// later frame of the same tank resumes from the cached water instead of
+/// restarting at the start frame. The cache lives in memory only and holds
+/// one tank; a different config, spectrum or an earlier frame discards it.
+struct OceanCache {
+    key: u64,
+    frame: i32,
+    state: FlipState,
+    tank: Tank,
+}
+
+thread_local! {
+    static OCEAN_CACHE: RefCell<Option<OceanCache>> = const { RefCell::new(None) };
+}
+
+/// Drop the per-thread Ocean Surface resume cache, so the next cook fills the
+/// tank and starts at the start frame.
+pub fn clear_ocean_cache() {
+    OCEAN_CACHE.with(|cache| {
+        cache.borrow_mut().take();
+    });
+}
+
+fn target_frame(config: &SurfaceConfig) -> i32 {
+    let start = config.start_frame.max(1);
+    let end = config.end_frame.max(start);
+    (config.frame.round() as i32).clamp(start, end)
+}
+
+/// Everything that changes the simulated water: tank, solver, forcing and the
+/// spectrum (which carries its own seed). Display-only controls (voxel size,
+/// threshold, smoothing, foam amount) are left out so changing them reuses the
+/// cached water.
+fn ocean_cache_key(config: &SurfaceConfig, spectrum: &Spectrum) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    config.start_frame.hash(&mut hasher);
+    config.fps.to_bits().hash(&mut hasher);
+    for value in config.container.to_array() {
+        value.to_bits().hash(&mut hasher);
+    }
+    config.fill.to_bits().hash(&mut hasher);
+    config.separation.to_bits().hash(&mut hasher);
+    config.grid.hash(&mut hasher);
+    config.substeps.hash(&mut hasher);
+    config.gravity.to_bits().hash(&mut hasher);
+    config.wave_height.to_bits().hash(&mut hasher);
+    config.wind_forcing.to_bits().hash(&mut hasher);
+    config.viscosity.to_bits().hash(&mut hasher);
+    config.seed.hash(&mut hasher);
+    config.sponge.to_bits().hash(&mut hasher);
+    format!("{spectrum:?}").hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Fill the tank from the spectrum and step the FLIP solver to the requested
 /// frame. The free-surface force is the spectrum's travelling wave pressure
-/// gradient plus wind drag along the wind direction.
+/// gradient plus wind drag along the wind direction. This always starts at the
+/// start frame; [`cook_ocean_resumed`] reuses the cached state.
 pub fn cook_ocean(config: &SurfaceConfig, spectrum: &Spectrum) -> OceanCook {
-    let tank = build_tank(config, spectrum);
+    let target = target_frame(config);
+    cook_ocean_from(config, spectrum, target, None)
+}
+
+/// Cook the requested frame, continuing from the cached state when the last
+/// Ocean Surface run on this thread used the same tank, spectrum and solver.
+/// A later frame steps only the frames in between; an earlier frame, or a
+/// changed control, restarts at the start frame.
+pub fn cook_ocean_resumed(config: &SurfaceConfig, spectrum: &Spectrum) -> OceanCook {
+    let target = target_frame(config);
+    let start = config.start_frame.max(1);
+    let key = ocean_cache_key(config, spectrum);
+    let resume = OCEAN_CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        match slot.take() {
+            Some(entry) if entry.key == key && entry.frame >= start && entry.frame <= target => {
+                Some(entry)
+            }
+            _ => None,
+        }
+    });
+    let cook = cook_ocean_from(config, spectrum, target, resume);
+    OCEAN_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(OceanCache {
+            key,
+            frame: cook.state.frame,
+            state: cook.state.clone(),
+            tank: cook.tank.clone(),
+        });
+    });
+    cook
+}
+
+fn cook_ocean_from(
+    config: &SurfaceConfig,
+    spectrum: &Spectrum,
+    target: i32,
+    resume: Option<OceanCache>,
+) -> OceanCook {
     let start = config.start_frame.max(1);
     let end = config.end_frame.max(start);
-    let target = (config.frame.round() as i32).clamp(start, end);
-    let count = tank.positions.len();
+    let resumed = resume.is_some();
+    let (tank, mut state) = match resume {
+        Some(cache) => (cache.tank, cache.state),
+        None => {
+            let tank = build_tank(config, spectrum);
+            let count = tank.positions.len();
+            let state = FlipState {
+                frame: start,
+                container: config.container,
+                separation: tank.separation,
+                positions: tank.positions.clone(),
+                velocities: tank.velocities.clone(),
+                foam: vec![0.0; count],
+                spray: vec![0.0; count],
+                bubble: vec![0.0; count],
+                age: vec![0.0; count],
+                max_divergence: 0.0,
+            };
+            (tank, state)
+        }
+    };
     let flip_config = FlipConfig {
         separation: tank.separation,
         grid: config.grid,
@@ -859,18 +983,6 @@ pub fn cook_ocean(config: &SurfaceConfig, spectrum: &Spectrum) -> OceanCook {
         fps: config.fps,
         seed: config.seed,
         open_top: false,
-    };
-    let mut state = FlipState {
-        frame: start,
-        container: config.container,
-        separation: tank.separation,
-        positions: tank.positions.clone(),
-        velocities: tank.velocities.clone(),
-        foam: vec![0.0; count],
-        spray: vec![0.0; count],
-        bubble: vec![0.0; count],
-        age: vec![0.0; count],
-        max_divergence: 0.0,
     };
     let forcing = config.wind_forcing;
     let gravity = spectrum.config.gravity;
@@ -909,13 +1021,14 @@ pub fn cook_ocean(config: &SurfaceConfig, spectrum: &Spectrum) -> OceanCook {
     let mut stepped = 0;
     while state.frame < target {
         let time = (state.frame - start) as f32 / config.fps;
-        flip::ocean_step_frame(&flip_config, &mut state, time, &force);
+        flip::ocean_step_frame(&flip_config, &mut state, time, &force, config.sponge);
         stepped += 1;
     }
     OceanCook {
         state,
         stepped,
         tank,
+        resumed,
     }
 }
 
@@ -943,7 +1056,7 @@ fn surface_settings(config: &SurfaceConfig) -> Values {
 }
 
 fn build_surface(spectrum: &Spectrum, config: &SurfaceConfig) -> Result<Geometry, String> {
-    let cook = cook_ocean(config, spectrum);
+    let cook = cook_ocean_resumed(config, spectrum);
     let state = &cook.state;
     let count = state.positions.len();
     if count == 0 {
@@ -1117,6 +1230,11 @@ fn build_surface(spectrum: &Spectrum, config: &SurfaceConfig) -> Result<Geometry
         "ocean_capped".into(),
         vec![if cook.tank.capped { 1.0 } else { 0.0 }],
     );
+    detail.insert("ocean_sponge".into(), vec![config.sponge]);
+    detail.insert(
+        "ocean_resumed".into(),
+        vec![if cook.resumed { 1.0 } else { 0.0 }],
+    );
     mesh.detail_attributes.strings.insert(
         "ocean_preset_name".into(),
         vec![preset_name(spectrum.config.preset).to_string()],
@@ -1241,6 +1359,7 @@ mod tests {
             Value::Float(0.03),
             Value::Int(1),
             Value::Bool(false),
+            Value::Float(0.16),
         ])
     }
 
@@ -1738,6 +1857,142 @@ mod tests {
         let half = fold_masks(&crowded, sep, 0.05, 0.5);
         assert!((sum(&half.foam) - 0.5 * sum(&loose.foam)).abs() < 1e-3);
         assert!(loose.foam.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+
+    #[test]
+    fn ocean_resumes_from_the_cached_frame_and_restarts_when_needed() {
+        clear_ocean_cache();
+        let spectrum = evaluate_spectrum(&SpectrumConfig::from_values(&preset_values(2, 2, 20)));
+        let container = Vec3::new(3.0, 1.5, 2.2);
+        let frame_values = |frame: f32| {
+            surface_values(
+                frame, 1, 16, container, 0.8, 0.17, 16, 1, 1.0, 1.0, 1.0, 0.13, 0.25, 1,
+            )
+        };
+        let cfg6 = SurfaceConfig::from_values(&frame_values(6.0));
+        let fresh = cook_ocean(&cfg6, &spectrum);
+        assert_eq!(fresh.stepped, 5);
+        assert!(!fresh.resumed);
+        assert_eq!(fresh.state.frame, 6);
+        // A resumed cook at the same frame hits the cache and steps nothing.
+        let first = cook_ocean_resumed(&cfg6, &spectrum);
+        assert_eq!(first.stepped, 5, "an empty cache starts at the start frame");
+        assert!(!first.resumed);
+        assert_eq!(first.state.positions, fresh.state.positions);
+        let hit = cook_ocean_resumed(&cfg6, &spectrum);
+        assert_eq!(hit.stepped, 0, "the cached frame is returned without steps");
+        assert!(hit.resumed);
+        assert_eq!(hit.state.positions, fresh.state.positions);
+        // A later frame continues from the cache and matches a fresh run.
+        let cfg9 = SurfaceConfig::from_values(&frame_values(9.0));
+        let later = cook_ocean_resumed(&cfg9, &spectrum);
+        assert_eq!(later.stepped, 3, "frames 7, 8 and 9 only");
+        assert!(later.resumed);
+        let fresh9 = cook_ocean(&cfg9, &spectrum);
+        assert_eq!(fresh9.stepped, 8);
+        assert_eq!(later.state.positions, fresh9.state.positions);
+        assert_eq!(later.state.velocities, fresh9.state.velocities);
+        // Going back to an earlier frame restarts from the start frame.
+        let cfg4 = SurfaceConfig::from_values(&frame_values(4.0));
+        let back = cook_ocean_resumed(&cfg4, &spectrum);
+        assert_eq!(back.stepped, 3);
+        assert!(!back.resumed);
+        assert_eq!(back.state.frame, 4);
+        // A changed sponge control discards the cache too.
+        let mut changed = frame_values(9.0);
+        changed.0[SU_SPONGE] = Value::Float(0.0);
+        let cfg_changed = SurfaceConfig::from_values(&changed);
+        let restarted = cook_ocean_resumed(&cfg_changed, &spectrum);
+        assert_eq!(restarted.stepped, 8);
+        assert!(!restarted.resumed);
+        let calm = evaluate_spectrum(&SpectrumConfig::from_values(&preset_values(0, 2, 20)));
+        let other = cook_ocean_resumed(&cfg6, &calm);
+        assert_eq!(other.stepped, 5, "a different spectrum restarts");
+        assert!(!other.resumed);
+        // The Ocean Surface node exposes the cache through detail attributes.
+        let geometry_spectrum = spectrum_geometry(&preset_values(2, 2, 20));
+        clear_ocean_cache();
+        let first_mesh = small_surface_values(&geometry_spectrum, 6.0, container, 0.8, 0.13);
+        assert_eq!(
+            detail(&first_mesh, "ocean_resumed"),
+            0.0,
+            "ocean error: {:?}",
+            first_mesh.detail_attributes.strings.get("ocean_error")
+        );
+        assert_eq!(detail(&first_mesh, "ocean_stepped"), 5.0);
+        let second_mesh = small_surface_values(&geometry_spectrum, 6.0, container, 0.8, 0.13);
+        assert_eq!(detail(&second_mesh, "ocean_resumed"), 1.0);
+        assert_eq!(detail(&second_mesh, "ocean_stepped"), 0.0);
+        assert_eq!(second_mesh.positions, first_mesh.positions);
+        clear_ocean_cache();
+    }
+
+    #[test]
+    fn sponge_layer_absorbs_wall_motion() {
+        let spectrum = evaluate_spectrum(&SpectrumConfig::from_values(&preset_values(2, 3, 24)));
+        let container = Vec3::new(3.0, 1.5, 2.2);
+        let values = |sponge: f32| {
+            let mut p = surface_values(
+                10.0, 1, 12, container, 0.8, 0.17, 16, 1, 1.2, 1.0, 1.0, 0.13, 0.25, 1,
+            );
+            p.0[SU_SPONGE] = Value::Float(sponge);
+            SurfaceConfig::from_values(&p)
+        };
+        let smooth = values(0.0);
+        let absorbing = values(0.16);
+        assert_eq!(smooth.sponge, 0.0);
+        assert!((absorbing.sponge - 0.16).abs() < 1e-6);
+        let off = cook_ocean(&smooth, &spectrum);
+        let on = cook_ocean(&absorbing, &spectrum);
+        let band = 0.16 * container.x.min(container.z) * 0.5;
+        let wall_horizontal_speed = |cook: &OceanCook| -> f32 {
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for (position, velocity) in cook
+                .state
+                .positions
+                .iter()
+                .zip(cook.state.velocities.iter())
+            {
+                let depth = (container.x * 0.5 - position.x.abs())
+                    .min(container.z * 0.5 - position.z.abs());
+                if depth < band * 0.6 {
+                    sum += glam::Vec2::new(velocity.x, velocity.z).length();
+                    count += 1;
+                }
+            }
+            assert!(count > 20, "particles sit in the wall band: {count}");
+            sum / count as f32
+        };
+        let damped = wall_horizontal_speed(&on);
+        let free = wall_horizontal_speed(&off);
+        assert!(
+            damped < free * 0.75,
+            "the absorbing layer slows water near the wall: damped {damped} vs free {free}"
+        );
+        assert!(on.state.positions.iter().all(|p| p.is_finite()));
+        assert!(on.state.velocities.iter().all(|v| v.is_finite()));
+        for point in &on.state.positions {
+            assert!(
+                point.x.abs() <= container.x * 0.5 + 1e-3
+                    && point.z.abs() <= container.z * 0.5 + 1e-3,
+                "sponged water stays inside the tank: {point:?}"
+            );
+        }
+        let steady = detail(
+            &small_surface_values(
+                &spectrum_geometry(&preset_values(2, 3, 24)),
+                4.0,
+                container,
+                0.8,
+                0.13,
+            ),
+            "ocean_sponge",
+        );
+        assert!(
+            (steady - 0.16).abs() < 1e-6,
+            "sponge detail attribute: {steady}"
+        );
     }
 
     #[test]

@@ -2650,6 +2650,11 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Hold Frame at its parameter value instead of following the playhead.",
     ),
     (
+        "Ocean Surface",
+        "Absorbing layer",
+        "Width of the wave absorbing band along the four vertical tank walls as a fraction of the smaller half extent, from 0 to 0.4. Inside the band particle speed decays to rest at the wall, so waves are absorbed instead of reflecting back into the tank; 0 turns the layer off.",
+    ),
+    (
         "MPM",
         "Frame",
         "Target frame to solve to. The solver always starts from Start frame and steps forward, so scrubbing is deterministic.",
@@ -2928,6 +2933,8 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Convert VDB",
         "Grid name",
         "Which grid to mesh in VDB to Polygons mode, or the name of the new grid in Polygons to VDB mode.",
+    ),
+    (
         "Point Cloud",
         "Count",
         "Number of points to generate, or the maximum number of points kept when an input geometry is connected.",
@@ -2991,6 +2998,7 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Attribute from Point Cloud",
         "Max points",
         "Largest number of source points blended for one target point in Weighted Average mode.",
+    ),
     // Hair Grow
     (
         "Hair Grow",

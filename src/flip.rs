@@ -1650,6 +1650,7 @@ pub fn ocean_step_frame(
     state: &mut FlipState,
     time: f32,
     force: SurfaceForce<'_>,
+    sponge: f32,
 ) {
     if state.positions.is_empty() {
         state.frame += 1;
@@ -1677,12 +1678,40 @@ pub fn ocean_step_frame(
         apply_boundary(&mut grid, false);
         state.max_divergence = max_after;
         g2p(config, &grid, &old_u, &old_v, &old_w, state, dt);
+        apply_sponge(state, config.container, sponge);
     }
     let frame_dt = 1.0 / config.fps.max(1.0);
     for age in &mut state.age {
         *age += frame_dt;
     }
     state.frame += 1;
+}
+
+/// Absorbing layer along the four vertical tank walls of [`ocean_step_frame`].
+/// Inside a band of width `sponge * min(half_x, half_z)` the particle velocity
+/// is scaled down by a quadratic ramp: full speed at the inner edge, a small
+/// fraction near the wall. Waves that enter the band lose their energy before
+/// they reach the wall, so they do not bounce back into the tank.
+fn apply_sponge(state: &mut FlipState, container: Vec3, sponge: f32) {
+    if sponge <= 0.0 || state.positions.is_empty() {
+        return;
+    }
+    let half_x = container.x * 0.5;
+    let half_z = container.z * 0.5;
+    let band = sponge * half_x.min(half_z);
+    if band <= 1e-4 {
+        return;
+    }
+    for (position, velocity) in state.positions.iter().zip(state.velocities.iter_mut()) {
+        let dx = (half_x - position.x.abs()).max(0.0);
+        let dz = (half_z - position.z.abs()).max(0.0);
+        let depth = dx.min(dz);
+        if depth < band {
+            let ramp = 1.0 - depth / band;
+            let keep = 1.0 - 0.8 * ramp * ramp;
+            *velocity *= keep;
+        }
+    }
 }
 
 fn initial_state(config: &FlipConfig, emitter: &[EmitterSample]) -> FlipState {
