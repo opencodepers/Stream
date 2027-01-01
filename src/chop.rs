@@ -16,7 +16,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use noise::{NoiseFn, Perlin};
 use serde::{Deserialize, Serialize};
@@ -993,6 +992,22 @@ fn clear_error() {
 /// tangents, so hold, linear, smooth and Bezier keys all sample correctly.
 pub type KeySource<'a> = &'a dyn Fn(&str) -> Option<crate::anim::Channel>;
 
+/// Milliseconds from the wall clock; the browser build has no `Instant`.
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0)
+    }
+}
+
 /// Run the graph over the whole sample range.
 pub fn run(
     graph: &Graph,
@@ -1001,7 +1016,7 @@ pub fn run(
 ) -> Result<(Vec<Channel>, Report), String> {
     clear_vex_error();
     let program = graph.compile()?;
-    let start = Instant::now();
+    let started = now_ms();
     let rate = settings.rate;
     let count = settings.count;
     let mut results: Vec<Vec<Channel>> = Vec::with_capacity(program.steps.len());
@@ -1016,7 +1031,7 @@ pub fn run(
         let channels = eval_step(step, &inputs, rate, count, settings, keys)?;
         results.push(channels);
     }
-    let milliseconds = start.elapsed().as_secs_f32() * 1000.0;
+    let milliseconds = (now_ms() - started).max(0.0) as f32;
     let channels = results.get(program.output).cloned().unwrap_or_default();
     // Export steps bind one of their input channels to a target node parameter.
     let mut export_targets: Vec<ExportTarget> = Vec::new();
