@@ -486,7 +486,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 297] = [
+    pub const PRIMARY: [NodeKind; 299] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -9780,17 +9780,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_597_kinds_and_593_geometry_sops() {
+    fn the_library_has_599_kinds_and_595_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 597);
-        assert_eq!(NodeKind::PRIMARY.len(), 297);
+        assert_eq!(all.len(), 599);
+        assert_eq!(NodeKind::PRIMARY.len(), 299);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            593
+            595
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 597, "node labels must be unique");
+        assert_eq!(labels.len(), 599, "node labels must be unique");
     }
 
     #[test]

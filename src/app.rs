@@ -10440,6 +10440,7 @@ impl App {
             app.viewport.camera.pitch = 0.27;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 4.7;
+        }
         // The rigging shot frames the bent, skinned body and the skeleton with
         // its FK and IK handles.
         if what == "rigging-pose" {
