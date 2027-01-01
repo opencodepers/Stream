@@ -10,6 +10,7 @@
 mod ast;
 mod eval;
 mod lexer;
+mod pointcloud;
 mod stdlib;
 #[cfg(test)]
 mod tests;

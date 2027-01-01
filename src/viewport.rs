@@ -1192,6 +1192,76 @@ struct Target {
     bind_group: wgpu::BindGroup,
 }
 
+/// Add one small octahedron per point of a point cloud to the vertex and
+/// index lists: its radius is the point's size (`psize` column or `pscale`)
+/// and its vertex colour is the point's colour. Clouds above 60,000 points are
+/// sampled evenly so the viewport preview stays responsive.
+fn append_point_cloud_glyphs(
+    cloud: &crate::pointcloud::PointCloud,
+    vertices: &mut Vec<MeshVertex>,
+    indices: &mut Vec<u32>,
+) -> bool {
+    let count = cloud.len();
+    if count == 0 {
+        return false;
+    }
+    let before = indices.len();
+    let stride = count.div_ceil(60_000).max(1);
+    let axes = [
+        glam::Vec3::X,
+        glam::Vec3::NEG_X,
+        glam::Vec3::Y,
+        glam::Vec3::NEG_Y,
+        glam::Vec3::Z,
+        glam::Vec3::NEG_Z,
+    ];
+    for i in (0..count).step_by(stride) {
+        let center = cloud.positions[i];
+        let radius = cloud.size_at(i);
+        if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            continue;
+        }
+        let color = cloud.color_at(i);
+        let base = vertices.len() as u32;
+        for axis in axes {
+            let point = center + axis * radius;
+            vertices.push(MeshVertex {
+                position: [point.x, point.y, point.z],
+                normal: [axis.x, axis.y, axis.z],
+                color: [color.x, color.y, color.z],
+                mask: 15.0,
+            });
+        }
+        indices.extend_from_slice(&[
+            base,
+            base + 2,
+            base + 4,
+            base + 2,
+            base + 1,
+            base + 4,
+            base + 1,
+            base + 3,
+            base + 4,
+            base + 3,
+            base,
+            base + 4,
+            base + 2,
+            base,
+            base + 5,
+            base + 1,
+            base + 2,
+            base + 5,
+            base + 3,
+            base + 1,
+            base + 5,
+            base,
+            base + 3,
+            base + 5,
+        ]);
+    }
+    indices.len() > before
+}
+
 /// CPU-side vertex and index data built from a geometry `Arc`.
 ///
 /// The `Arc` pointer is the dirty flag: the graphics layer hands out a new
@@ -1275,7 +1345,17 @@ impl MeshPrep {
                 self.curve_indices.push(base + step + 1);
             }
         }
-        let markers = if shown.indices.is_empty() {
+        // A point cloud payload draws as one small coloured octahedron per
+        // point, sized by the point's `psize`/`pscale` and coloured by `Cd`,
+        // so the shaded viewport shows the cloud's point size and colour in
+        // both the desktop and the browser build.
+        let mut cloud_glyphs = false;
+        if shown.indices.is_empty()
+            && let Some(cloud) = shown.pointcloud.as_ref()
+        {
+            cloud_glyphs = append_point_cloud_glyphs(cloud, &mut self.vertices, &mut self.indices);
+        }
+        let markers = if shown.indices.is_empty() && !cloud_glyphs {
             shown.marker_geometry()
         } else {
             Geometry::new()
@@ -2336,5 +2416,60 @@ mod tests {
         });
         assert!(!output.shapes.is_empty(), "group overlays paint shapes");
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn point_cloud_payload_builds_coloured_sized_glyph_mesh() {
+        use crate::pointcloud::PointCloud;
+        let mut cloud = PointCloud::new();
+        cloud.add_point(glam::Vec3::ZERO, glam::Vec3::new(1.0, 0.0, 0.0), 0.05);
+        cloud.add_point(
+            glam::Vec3::new(0.3, 0.0, 0.0),
+            glam::Vec3::new(0.0, 0.0, 1.0),
+            0.2,
+        );
+        let geometry = std::sync::Arc::new(cloud.to_geometry());
+        let mut prep = super::MeshPrep::default();
+        assert!(prep.prepare(&geometry));
+        assert_eq!(
+            prep.indices.len(),
+            2 * 24,
+            "two octahedra, 8 triangles each"
+        );
+        assert!(
+            prep.marker_indices.is_empty(),
+            "cloud points use the coloured glyphs, not grey crosses"
+        );
+        // The glyphs carry each point's colour and the second point's radius
+        // of 0.2 reaches x = 0.5 from its centre at x = 0.3.
+        // The first two vertices are the plain geometry points; the glyphs are
+        // appended after them.
+        let glyphs = &prep.vertices[geometry.point_count()..];
+        assert_eq!(glyphs.len(), 12);
+        let red = glyphs
+            .iter()
+            .filter(|vertex| vertex.color == [1.0, 0.0, 0.0])
+            .count();
+        assert_eq!(red, 6);
+        let max_x = prep
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (max_x - 0.5).abs() < 1e-5,
+            "second point radius 0.2: {max_x}"
+        );
+
+        // Above 60,000 points the preview is stride-sampled evenly.
+        let big = PointCloud {
+            positions: (0..120_000)
+                .map(|i| glam::Vec3::new(i as f32 * 0.001, 0.0, 0.0))
+                .collect(),
+            ..PointCloud::default()
+        };
+        let mut prep = super::MeshPrep::default();
+        assert!(prep.prepare(&std::sync::Arc::new(big.to_geometry())));
+        assert_eq!(prep.indices.len() / 24, 60_000);
     }
 }

@@ -1025,6 +1025,24 @@ const NEW: [ShelfTool; 305] = [
     tool("Rig Pose", Icon::Rotate, NodeKind::RigPose),
     tool("Point Deform", Icon::Shaded, NodeKind::PointDeform),
     tool("APEX Rig", Icon::Magnet, NodeKind::ApexRig),
+    tool("Point Cloud", Icon::Spray, NodeKind::PointCloud),
+    tool(
+        "Point Cloud Scatter",
+        Icon::Spray,
+        NodeKind::PointCloudSurface,
+    ),
+    tool("Point Cloud Filter", Icon::Tree, NodeKind::PointCloudFilter),
+    tool("Point Cloud Merge", Icon::Group, NodeKind::PointCloudMerge),
+    tool(
+        "Point Cloud to Points",
+        Icon::Circle,
+        NodeKind::PointCloudToPoints,
+    ),
+    tool(
+        "Attribute from Point Cloud",
+        Icon::Tree,
+        NodeKind::AttributeFromPointCloud,
+    ),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1369,6 +1387,12 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::RigPose => Icon::Rotate,
         NodeKind::PointDeform => Icon::Shaded,
         NodeKind::ApexRig => Icon::Magnet,
+        NodeKind::PointCloud => Icon::Spray,
+        NodeKind::PointCloudSurface => Icon::Spray,
+        NodeKind::PointCloudFilter => Icon::Tree,
+        NodeKind::PointCloudMerge => Icon::Group,
+        NodeKind::PointCloudToPoints => Icon::Circle,
+        NodeKind::AttributeFromPointCloud => Icon::Tree,
         NodeKind::ObjGeo
         | NodeKind::ObjXform
         | NodeKind::ObjMerge

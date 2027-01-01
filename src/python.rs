@@ -385,6 +385,7 @@ fn load_hou(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(_hom_load_scene, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_geometry, py)?)?;
     module.add_function(pyo3::wrap_pyfunction!(_hom_vex, py)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(_hom_pc_query, py)?)?;
     Ok(module)
 }
 
@@ -497,6 +498,96 @@ fn _hom_vex(
     }
     .map_err(|error| pyo3::exceptions::PyRuntimeError::new_err(error.to_string()))?;
     Ok(geometry_to_py(py, &result)?.into_any().unbind())
+}
+
+/// Answer one point cloud query from the `hou.Geometry` helper methods
+/// (`nearestPoint`, `nearestPoints`, `pointsInRadius`, `neighbourCount`,
+/// `averagePosition`). Returns a list of point numbers, a list of three
+/// coordinates, or None.
+#[pyfunction]
+#[pyo3(signature = (positions, kind, x, y, z, arg0=None, arg1=None))]
+fn _hom_pc_query(
+    positions: &Bound<'_, PyAny>,
+    kind: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    arg0: Option<f64>,
+    arg1: Option<f64>,
+) -> PyResult<Py<PyAny>> {
+    use pyo3::types::PyList;
+    let py = positions.py();
+    let items = positions.cast::<PyList>()?;
+    let mut points: Vec<Vec3> = Vec::with_capacity(items.len());
+    for item in items {
+        let coords: Vec<f64> = item.extract()?;
+        if coords.len() != 3 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "each point needs three coordinates",
+            ));
+        }
+        points.push(Vec3::new(
+            coords[0] as f32,
+            coords[1] as f32,
+            coords[2] as f32,
+        ));
+    }
+    let index = crate::pointcloud::SpatialIndex::build(&points);
+    let target = Vec3::new(x as f32, y as f32, z as f32);
+    let list = PyList::empty(py);
+    match kind {
+        "nearest" => {
+            if let Some((point, _)) = index.nearest(&points, target) {
+                list.append(point as i64)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        "knearest" => {
+            let count = arg0.unwrap_or(1.0).max(0.0) as usize;
+            let radius = arg1.unwrap_or(-1.0);
+            let hits: Vec<(usize, f32)> = if radius > 0.0 {
+                index
+                    .radius(&points, target, radius as f32)
+                    .into_iter()
+                    .take(count)
+                    .collect()
+            } else {
+                index.k_nearest(&points, target, count)
+            };
+            for (point, _) in hits {
+                list.append(point as i64)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        "radius" => {
+            let radius = arg0.unwrap_or(0.0) as f32;
+            for (point, _) in index.radius(&points, target, radius) {
+                list.append(point as i64)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        "count" => {
+            let radius = arg0.unwrap_or(0.0) as f32;
+            let count = index.radius(&points, target, radius).len();
+            list.append(count as i64)?;
+            Ok(list.into_any().unbind())
+        }
+        "average" => {
+            let radius = arg0.unwrap_or(0.0) as f32;
+            match index.average_position(&points, target, radius) {
+                Some(position) => {
+                    list.append(position.x as f64)?;
+                    list.append(position.y as f64)?;
+                    list.append(position.z as f64)?;
+                    Ok(list.into_any().unbind())
+                }
+                None => Ok(py.None()),
+            }
+        }
+        other => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "unknown point cloud query {other:?}"
+        ))),
+    }
 }
 
 /// Replace the live hython scene from a scene JSON file and return its HOM state.
@@ -2618,6 +2709,44 @@ mod tests {
         clear_context();
         assert_eq!(out.positions[0], Vec3::new(0.0, 0.5, 0.0));
         assert_eq!(out.positions[1], Vec3::new(1.0, 0.5, 0.0));
+    }
+
+    #[test]
+    fn hom_point_cloud_queries_find_points() {
+        init();
+        assert!(available(), "{}", status_text());
+        set_context(test_context());
+        let mut geometry = Geometry::new();
+        geometry.positions = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ];
+        let script = r#"
+import hou
+geo = hou.pwd().geometry()
+assert geo.nearestPoint((1.1, 0.0, 0.0)) == 1
+assert geo.nearestPoint((-3.0, 0.0, 0.0)) == 0
+assert geo.nearestPoints((0.0, 0.0, 0.0), 3) == [0, 1, 2]
+assert geo.nearestPoints((0.0, 0.0, 0.0), 10, 1.01) == [0, 1, 2, 3]
+assert geo.nearestPoints((0.0, 0.0, 0.0), 0) == []
+assert geo.pointsInRadius((0.0, 0.0, 0.0), 1.01) == [0, 1, 2, 3]
+assert geo.neighbourCount((0.0, 0.0, 0.0), 1.01) == 4
+assert geo.neighborCount((0.0, 0.0, 0.0), 0.5) == 1
+avg = geo.averagePosition((0.0, 0.0, 0.0), 1.01)
+assert abs(avg[0] - 0.25) < 1e-5 and abs(avg[1] - 0.25) < 1e-5 and abs(avg[2] - 0.25) < 1e-5
+assert geo.averagePosition((10.0, 0.0, 0.0), 0.5) is None
+try:
+    geo.nearestPoint((1.0, 2.0))
+except hou.OperationError:
+    pass
+else:
+    raise AssertionError("a two-number position must raise OperationError")
+"#;
+        run_sop(script, &geometry).expect("hom point cloud queries");
+        clear_context();
     }
 
     #[test]

@@ -5534,6 +5534,7 @@ impl App {
                 | "vex-cops-generator"
                 | "chop"
                 | "chop-animation"
+                | "point-cloud"
                 | "lop"
                 | "cop"
                 | "mat"
@@ -7936,7 +7937,7 @@ impl App {
                     &mut app.graph,
                     soft,
                     crate::softbody::F_FRICTION,
-                    Value::Float(0.50),
+                    Value::Float(0.66),
                 );
                 docs_set(
                     &mut app.graph,
@@ -7972,6 +7973,129 @@ impl App {
                 app.graph.connect(ground, soft, 1);
                 app.graph.set_display(Some(merge));
                 app.selected = Some(jelly);
+                None
+            }
+            "point-cloud" => {
+                // Point clouds: a sphere's polygons scatter into a 700-point
+                // cloud, a smaller Point Cloud node makes a bright 260-point
+                // core, and Attribute from Point Cloud samples the core's
+                // colours onto the shell by a falloff-weighted average. A
+                // Merge adds the core back so both clouds show, sized and
+                // coloured, in the viewport and the headless render. The
+                // selected transfer node shows the Attributes, Transfer,
+                // Radius, Falloff and Max points controls.
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.80));
+                let shell = docs_add(
+                    &mut app.graph,
+                    "shell",
+                    NodeKind::PointCloudSurface,
+                    [240.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    shell,
+                    crate::pointcloud::PCS_COUNT,
+                    Value::Int(700),
+                );
+                docs_set(
+                    &mut app.graph,
+                    shell,
+                    crate::pointcloud::PCS_SEED,
+                    Value::Int(7),
+                );
+                docs_set(
+                    &mut app.graph,
+                    shell,
+                    crate::pointcloud::PCS_SIZE,
+                    Value::Float(0.045),
+                );
+                docs_set(
+                    &mut app.graph,
+                    shell,
+                    crate::pointcloud::PCS_COLOUR,
+                    Value::Enum(0),
+                );
+                let core = docs_add(&mut app.graph, "core", NodeKind::PointCloud, [240.0, 170.0]);
+                docs_set(
+                    &mut app.graph,
+                    core,
+                    crate::pointcloud::PC_COUNT,
+                    Value::Int(200),
+                );
+                docs_set(
+                    &mut app.graph,
+                    core,
+                    crate::pointcloud::PC_RADIUS,
+                    Value::Float(0.66),
+                );
+                docs_set(
+                    &mut app.graph,
+                    core,
+                    crate::pointcloud::PC_SEED,
+                    Value::Int(3),
+                );
+                docs_set(
+                    &mut app.graph,
+                    core,
+                    crate::pointcloud::PC_SIZE,
+                    Value::Float(0.055),
+                );
+                docs_set(
+                    &mut app.graph,
+                    core,
+                    crate::pointcloud::PC_COLOUR,
+                    Value::Enum(2),
+                );
+                let transfer = docs_add(
+                    &mut app.graph,
+                    "transfer",
+                    NodeKind::AttributeFromPointCloud,
+                    [480.0, 60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    crate::pointcloud::AFPC_ATTRIBUTES,
+                    Value::Text("Cd".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    crate::pointcloud::AFPC_TRANSFER,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    crate::pointcloud::AFPC_RADIUS,
+                    Value::Float(0.45),
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    crate::pointcloud::AFPC_FALLOFF,
+                    Value::Float(1.5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    crate::pointcloud::AFPC_MAX_POINTS,
+                    Value::Int(12),
+                );
+                let cloud = docs_add(
+                    &mut app.graph,
+                    "cloud",
+                    NodeKind::PointCloudMerge,
+                    [720.0, 60.0],
+                );
+                docs_connect(&mut app.graph, ball, shell);
+                app.graph.connect(shell, transfer, 0);
+                app.graph.connect(core, transfer, 1);
+                app.graph.connect(transfer, cloud, 0);
+                app.graph.connect(core, cloud, 1);
+                app.graph.set_display(Some(cloud));
+                app.selected = Some(transfer);
                 None
             }
             "vellum-cloth" => {
@@ -11031,6 +11155,13 @@ impl App {
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.zoom(300.0);
         }
+        // The point cloud scene frames the scattered sphere cloud and its core.
+        if what == "point-cloud" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.0, 0.0);
+            app.viewport.camera.pitch = 0.24;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.zoom(285.0);
+        }
         // The Pyro scene frames the fire column in the middle of the domain.
         if what == "pyro-fire" {
             app.viewport.camera.target = glam::Vec3::new(0.0, 0.55, 0.0);
@@ -11426,6 +11557,7 @@ impl App {
             || name == "vdb-volume"
             || name == "rigging-pose"
             || name == "rigging-apex"
+            || name == "point-cloud"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -12343,6 +12475,112 @@ mod tests {
             assert!(bytes > 2000, "{scene} render has content: {bytes} bytes");
         }
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn point_cloud_docs_scene_scatters_transfers_and_merges_points() {
+        let mut app = App::docs("point-cloud").expect("point-cloud docs scene");
+        let geometry = app.graph.evaluate().expect("point-cloud scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::PointCloudMerge);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::AttributeFromPointCloud);
+        assert_eq!(
+            selected.params.string(crate::pointcloud::AFPC_ATTRIBUTES),
+            "Cd"
+        );
+        assert_eq!(selected.params.ev(crate::pointcloud::AFPC_TRANSFER), 1);
+        assert_eq!(selected.params.f(crate::pointcloud::AFPC_RADIUS), 0.45);
+        assert_eq!(selected.params.f(crate::pointcloud::AFPC_FALLOFF), 1.5);
+        assert_eq!(selected.params.iv(crate::pointcloud::AFPC_MAX_POINTS), 12);
+        let cloud = geometry.pointcloud.as_ref().expect("merged cloud payload");
+        assert_eq!(cloud.len(), geometry.positions.len());
+        assert!(
+            cloud.len() >= 700 + 190,
+            "the shell and the core merge: {} points",
+            cloud.len()
+        );
+        assert!(
+            geometry.indices.is_empty(),
+            "a point cloud has no triangles"
+        );
+
+        let find = |app: &App, title: &str| {
+            app.graph
+                .nodes()
+                .into_iter()
+                .find(|id| app.graph.node(*id).is_some_and(|node| node.title == title))
+                .expect("scene node")
+        };
+        let shell = find(&app, "shell");
+        app.graph.set_display(Some(shell));
+        let shell_geometry = app.graph.evaluate().expect("shell evaluates");
+        let shell_cloud = shell_geometry.pointcloud.as_ref().expect("shell cloud");
+        assert_eq!(shell_cloud.len(), 700);
+        let transfer = find(&app, "transfer");
+        app.graph.set_display(Some(transfer));
+        let transfer_geometry = app.graph.evaluate().expect("transfer evaluates");
+        let detail = |name: &str| {
+            transfer_geometry
+                .detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert_eq!(detail("afpc_target_points"), 700.0);
+        assert_eq!(detail("afpc_source_points"), 200.0);
+        assert_eq!(detail("afpc_attributes"), 1.0);
+        assert!(
+            detail("afpc_written") > 60.0,
+            "the core colours reach shell points near it: {}",
+            detail("afpc_written")
+        );
+        let transfer_cloud = transfer_geometry
+            .pointcloud
+            .as_ref()
+            .expect("transfer cloud");
+        assert_eq!(transfer_cloud.len(), shell_cloud.len());
+        let changed = shell_cloud
+            .colors
+            .iter()
+            .zip(&transfer_cloud.colors)
+            .filter(|(before, after)| (**before - **after).length() > 0.01)
+            .count();
+        assert!(
+            changed > 60,
+            "the weighted transfer recolours the shell: {changed} points changed"
+        );
+    }
+
+    #[test]
+    fn point_cloud_docs_scene_draws_coloured_points_in_the_headless_render() {
+        let mut app = App::docs("point-cloud").expect("point-cloud docs scene");
+        app.timeline.frame = 24.0;
+        let pixels = app.shot_scene(480, 270).expect("headless render");
+        assert_eq!(pixels.len(), 480 * 270 * 4);
+        let background = [pixels[0], pixels[1], pixels[2], pixels[3]];
+        let mut differing = 0usize;
+        let mut coloured = 0usize;
+        for pixel in pixels.chunks_exact(4) {
+            if pixel != background {
+                differing += 1;
+            }
+            let high = pixel[0].max(pixel[1]).max(pixel[2]);
+            let low = pixel[0].min(pixel[1]).min(pixel[2]);
+            if high > 90 && high - low > 40 {
+                coloured += 1;
+            }
+        }
+        assert!(
+            differing > 400,
+            "the point clouds are visible in the render: {differing} pixels differ from the background"
+        );
+        assert!(
+            coloured > 200,
+            "the cloud colours show in the render: {coloured} coloured pixels"
+        );
     }
 
     #[test]

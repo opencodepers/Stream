@@ -70,6 +70,7 @@ mod ocean;
 mod panels;
 mod panes;
 mod png;
+mod pointcloud;
 mod pop;
 #[cfg(test)]
 mod pop_scenarios;
@@ -3122,6 +3123,8 @@ fn cli_export(args: &[String]) -> Result<(), String> {
     let mut usda = None;
     let mut gltf = None;
     let mut bgeo = None;
+    let mut ply = None;
+    let mut pcf = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -3147,6 +3150,14 @@ fn cli_export(args: &[String]) -> Result<(), String> {
                 bgeo = args.get(index + 1).cloned();
                 index += 2;
             }
+            "--ply" => {
+                ply = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--pcf" => {
+                pcf = args.get(index + 1).cloned();
+                index += 2;
+            }
             _ => {
                 if file.is_none() {
                     file = Some(std::path::PathBuf::from(&args[index]));
@@ -3156,8 +3167,14 @@ fn cli_export(args: &[String]) -> Result<(), String> {
         }
     }
     let file = file.ok_or_else(|| "export: missing scene file".to_string())?;
-    if obj.is_none() && usda.is_none() && gltf.is_none() && bgeo.is_none() {
-        return Err("export: need --obj, --usda, --gltf or --bgeo".to_string());
+    if obj.is_none()
+        && usda.is_none()
+        && gltf.is_none()
+        && bgeo.is_none()
+        && ply.is_none()
+        && pcf.is_none()
+    {
+        return Err("export: need --obj, --usda, --gltf, --bgeo, --ply or --pcf".to_string());
     }
     let text = std::fs::read_to_string(&file)
         .map_err(|error| format!("export: could not read {}: {error}", file.display()))?;
@@ -3209,6 +3226,28 @@ fn cli_export(args: &[String]) -> Result<(), String> {
         let path = std::path::Path::new(path);
         crate::bgeo::write_path(path, &geometry).map_err(|error| format!("export: {error}"))?;
         println!("wrote {}", path.display());
+    }
+    if let Some(path) = &ply {
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
+        let cloud = crate::pointcloud::PointCloud::from_geometry(&geometry);
+        let bytes = crate::pointcloud::write_ply(&cloud, crate::pointcloud::PlyFormat::Binary)
+            .map_err(|error| format!("export: {error}"))?;
+        std::fs::write(path, bytes)
+            .map_err(|error| format!("export: could not write {path}: {error}"))?;
+        println!("wrote {path}");
+    }
+    if let Some(path) = &pcf {
+        let geometry = graph
+            .evaluate()
+            .ok_or_else(|| "export: the display node produced no geometry".to_string())?;
+        let cloud = crate::pointcloud::PointCloud::from_geometry(&geometry);
+        let bytes =
+            crate::pointcloud::write_pcf(&cloud).map_err(|error| format!("export: {error}"))?;
+        std::fs::write(path, bytes)
+            .map_err(|error| format!("export: could not write {path}: {error}"))?;
+        println!("wrote {path}");
     }
     Ok(())
 }
@@ -6749,7 +6788,7 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_set_parm","description":"Set a parameter on a node. Choice parameters accept a label or index.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"}},"required":["node","name","value"]}},
         {"name":"stream_light_link","description":"Set the node-pattern light linker on a Light or ObjLight: Include and Exclude are comma-separated name patterns (* and ? wildcards), exclude wins, empty include means every object.","inputSchema":{"type":"object","properties":{"node":{"type":"string"},"include":{"type":"string"},"exclude":{"type":"string"}},"required":["node"]}},
         {"name":"stream_cook","description":"Cook the display node.","inputSchema":{"type":"object","properties":{}}},
-        {"name":"stream_export","description":"Export the display geometry (obj, usda, gltf, glb, bgeo, bgeo.sc).","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
+        {"name":"stream_export","description":"Export the display geometry (obj, usda, gltf, glb, bgeo, bgeo.sc, ply, pcf).","inputSchema":{"type":"object","properties":{"format":{"type":"string"},"path":{"type":"string"}},"required":["format","path"]}},
         {"name":"stream_shot","description":"Render the display geometry to image files. Accepts sequence, format, AOV and precision fields.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_render","description":"Render frames of the open scene with PNG/EXR/JPG output, sequences and AOVs.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"frame":{"type":"number"},"frames":{"type":"string"},"format":{"type":"string"},"aov":{"type":"string"},"aov_output":{"type":"string"},"precision":{"type":"string"},"overwrite":{"type":"boolean"},"samples":{"type":"integer"},"path_trace":{"type":"boolean"},"bounces":{"type":"integer"},"focus_distance":{"type":"number"},"f_stop":{"type":"number"},"shutter":{"type":"number"},"motion_samples":{"type":"integer"}},"required":["path"]}},
         {"name":"stream_farm_submit","description":"Submit a render job to the local render farm HTTP JSON server. scene is a path to a scene JSON file; frames uses A-B[:step].","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"scene":{"type":"string"},"name":{"type":"string"},"frames":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"step":{"type":"integer"},"chunk_size":{"type":"integer"},"priority":{"type":"integer"},"depends_on":{"type":["array","string"],"items":{"type":"integer"}},"output":{"type":"string"},"format":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"samples":{"type":"integer"},"bounces":{"type":"integer"},"path_trace":{"type":"boolean"},"overwrite":{"type":"boolean"}},"required":["scene"]}},
@@ -7354,6 +7393,31 @@ fn run_mcp() -> Result<(), String> {
                                         match result {
                                             Ok(target) => (format!("wrote {target}"), false),
                                             Err(error) => (error, true),
+                                        }
+                                    }
+                                    None => ("cook failed".to_string(), true),
+                                }
+                            } else if format == "ply" || format == "pcf" {
+                                match graph.evaluate() {
+                                    Some(geometry) => {
+                                        let cloud =
+                                            crate::pointcloud::PointCloud::from_geometry(&geometry);
+                                        let bytes = if format == "ply" {
+                                            crate::pointcloud::write_ply(
+                                                &cloud,
+                                                crate::pointcloud::PlyFormat::Binary,
+                                            )
+                                        } else {
+                                            crate::pointcloud::write_pcf(&cloud)
+                                        };
+                                        match bytes {
+                                            Ok(bytes) => match std::fs::write(path, bytes) {
+                                                Ok(()) => (format!("wrote {path}"), false),
+                                                Err(error) => {
+                                                    (format!("write failed: {error}"), true)
+                                                }
+                                            },
+                                            Err(error) => (format!("export failed: {error}"), true),
                                         }
                                     }
                                     None => ("cook failed".to_string(), true),
