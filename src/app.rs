@@ -64,6 +64,8 @@ pub enum Pane {
     Settings,
     /// Installed Houdini add-on assets, their operators and parameters.
     Addons,
+    /// The APEX graph canvas and scene clip editor.
+    ApexRig,
     /// A user panel loaded from Python.  The string is the panel type name
     /// passed to `stream.panels.register`; it is stored in the saved layout.
     PythonPanel(String),
@@ -173,7 +175,7 @@ impl RenderPaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 27] = [
+    pub const ALL: [Pane; 28] = [
         Pane::SceneView,
         Pane::AnimationEditor,
         Pane::CompositeView,
@@ -201,6 +203,7 @@ impl Pane {
         Pane::Workbench,
         Pane::Settings,
         Pane::Addons,
+        Pane::ApexRig,
     ];
 
     pub fn python_panel(name: impl Into<String>) -> Pane {
@@ -237,6 +240,7 @@ impl Pane {
             Pane::Workbench => "Workbench".to_string(),
             Pane::Settings => "Settings".to_string(),
             Pane::Addons => "Addons".to_string(),
+            Pane::ApexRig => "ApexRig".to_string(),
             Pane::PythonPanel(name) => format!("python:{name}"),
         }
     }
@@ -271,6 +275,7 @@ impl Pane {
             "Workbench" => Pane::Workbench,
             "Settings" => Pane::Settings,
             "Addons" => Pane::Addons,
+            "ApexRig" => Pane::ApexRig,
             other => {
                 if let Some(panel) = other.strip_prefix("python:") {
                     Pane::PythonPanel(panel.to_string())
@@ -310,6 +315,8 @@ impl Pane {
             Pane::Workbench => "Workbench".to_string(),
             Pane::Settings => "Settings".to_string(),
             Pane::Addons => "Add-ons".to_string(),
+            Pane::ApexRig => "APEX Graph".to_string(),
+
             Pane::PythonPanel(name) => crate::panels::title(name).unwrap_or_else(|| name.clone()),
         }
     }
@@ -4927,6 +4934,7 @@ fn build_dock() -> DockState<Pane> {
             Pane::FemNetwork,
             Pane::VopNetwork,
             Pane::ChopNetwork,
+            Pane::ApexRig,
             Pane::LopNetwork,
             Pane::CopNetwork,
             Pane::MatNetwork,
@@ -5501,6 +5509,8 @@ impl App {
                 | "heightfield-sculpt"
                 | "flip-fluid"
                 | "pyro-fire"
+                | "rigging-pose"
+                | "rigging-apex"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -9737,6 +9747,226 @@ impl App {
                 app.selected = Some(subdiv);
                 None
             }
+            "rigging-pose" => {
+                // A subdivided box is captured to a five joint skeleton. Rig
+                // Pose swings joint 1 with FK and aims the tip with IK, and
+                // the stored `sway` clip turns the root at frame 24. Point
+                // Deform skins the captured box and Merge shows it with the
+                // posed skeleton, FK and IK handles.
+                use crate::rigging::{
+                    A_GRAPH, C_FALLOFF, C_MAX, R_CLIP, R_FK_JOINT, R_IK, R_IK_CHAIN, R_IK_ITER,
+                    R_IK_JOINT, R_IK_TARGET, R_ROTATE, SK_JOINTS, SK_PARENT, SK_RADIUS, SK_ROOT,
+                    SK_SPACING,
+                };
+                let skeleton = docs_add(&mut app.graph, "skeleton", NodeKind::Skeleton, [0.0, 0.0]);
+                docs_set(&mut app.graph, skeleton, SK_JOINTS, Value::Int(5));
+                docs_set(&mut app.graph, skeleton, SK_SPACING, Value::Float(0.55));
+                docs_set(&mut app.graph, skeleton, SK_PARENT, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    skeleton,
+                    SK_ROOT,
+                    Value::Vec3(glam::Vec3::new(0.0, -1.05, 0.0)),
+                );
+                docs_set(&mut app.graph, skeleton, SK_RADIUS, Value::Float(0.085));
+                let body = docs_add(&mut app.graph, "body", NodeKind::Box, [0.0, 160.0]);
+                docs_set(
+                    &mut app.graph,
+                    body,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.92, 2.2, 0.72)),
+                );
+                docs_set(&mut app.graph, body, 1, Value::Int(6));
+                let tint = docs_add(
+                    &mut app.graph,
+                    "skin_colour",
+                    NodeKind::Color,
+                    [210.0, 160.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.42, 0.60, 0.86)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.42, 0.60, 0.86)),
+                );
+                docs_set(&mut app.graph, tint, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, body, tint);
+                let capture = docs_add(&mut app.graph, "capture", NodeKind::Capture, [330.0, 90.0]);
+                docs_set(&mut app.graph, capture, C_MAX, Value::Int(4));
+                docs_set(&mut app.graph, capture, C_FALLOFF, Value::Float(2.4));
+                docs_connect(&mut app.graph, tint, capture);
+                app.graph.connect(skeleton, capture, 1);
+                let pose = docs_add(
+                    &mut app.graph,
+                    "rig_pose",
+                    NodeKind::RigPose,
+                    [330.0, 260.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    pose,
+                    R_CLIP,
+                    Value::Text("sway".to_string()),
+                );
+                docs_set(&mut app.graph, pose, R_FK_JOINT, Value::Int(1));
+                docs_set(
+                    &mut app.graph,
+                    pose,
+                    R_ROTATE,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.0, 22.0)),
+                );
+                docs_set(&mut app.graph, pose, R_IK, Value::Bool(true));
+                docs_set(&mut app.graph, pose, R_IK_JOINT, Value::Int(4));
+                docs_set(
+                    &mut app.graph,
+                    pose,
+                    R_IK_TARGET,
+                    Value::Vec3(glam::Vec3::new(0.45, 0.35, 0.0)),
+                );
+                docs_set(&mut app.graph, pose, R_IK_CHAIN, Value::Int(3));
+                docs_set(&mut app.graph, pose, R_IK_ITER, Value::Int(32));
+                docs_connect(&mut app.graph, skeleton, pose);
+                let deform = docs_add(
+                    &mut app.graph,
+                    "point_deform",
+                    NodeKind::PointDeform,
+                    [560.0, 130.0],
+                );
+                docs_connect(&mut app.graph, capture, deform);
+                app.graph.connect(pose, deform, 1);
+                // The skeleton and its handles sit beside the skinned body so
+                // the bones, the FK handle and the IK target are all in view.
+                let rig_view = docs_add(
+                    &mut app.graph,
+                    "rig_view",
+                    NodeKind::Transform,
+                    [560.0, 300.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    rig_view,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.15, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, pose, rig_view);
+                let result = docs_add(&mut app.graph, "result", NodeKind::Merge, [820.0, 130.0]);
+                docs_connect(&mut app.graph, deform, result);
+                app.graph.connect(rig_view, result, 1);
+                // The scene clip that Rig Pose plays at the current frame.
+                app.graph.apex.clips.push(
+                    crate::rigging::make_clip(
+                        "sway",
+                        "0:1:0,0,0; 0:24:0,0,8; 0:48:0,0,0",
+                        1.0,
+                        48.0,
+                        24.0,
+                        true,
+                    )
+                    .expect("docs sway clip"),
+                );
+                app.graph.set_display(Some(result));
+                app.selected = Some(pose);
+                None
+            }
+            "rigging-apex" => {
+                // The APEX graph on the canvas swings the root and middle
+                // joints with waves and aims the tip joint at a target with IK.
+                // Point Deform skins the captured box to the APEX posed
+                // skeleton; the scene also stores a `walk` clip for the pane.
+                use crate::rigging::{
+                    A_FRAME, A_GRAPH, C_FALLOFF, C_MAX, SK_JOINTS, SK_PARENT, SK_RADIUS, SK_ROOT,
+                    SK_SPACING,
+                };
+                let skeleton = docs_add(&mut app.graph, "skeleton", NodeKind::Skeleton, [0.0, 0.0]);
+                docs_set(&mut app.graph, skeleton, SK_JOINTS, Value::Int(5));
+                docs_set(&mut app.graph, skeleton, SK_SPACING, Value::Float(0.55));
+                docs_set(&mut app.graph, skeleton, SK_PARENT, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    skeleton,
+                    SK_ROOT,
+                    Value::Vec3(glam::Vec3::new(0.0, -1.05, 0.0)),
+                );
+                docs_set(&mut app.graph, skeleton, SK_RADIUS, Value::Float(0.085));
+                let body = docs_add(&mut app.graph, "body", NodeKind::Box, [0.0, 160.0]);
+                docs_set(
+                    &mut app.graph,
+                    body,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.92, 2.2, 0.72)),
+                );
+                docs_set(&mut app.graph, body, 1, Value::Int(6));
+                let tint = docs_add(
+                    &mut app.graph,
+                    "skin_colour",
+                    NodeKind::Color,
+                    [210.0, 160.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    0,
+                    Value::Color(glam::Vec3::new(0.86, 0.72, 0.52)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint,
+                    1,
+                    Value::Color(glam::Vec3::new(0.86, 0.72, 0.52)),
+                );
+                docs_set(&mut app.graph, tint, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, body, tint);
+                let capture = docs_add(&mut app.graph, "capture", NodeKind::Capture, [330.0, 90.0]);
+                docs_set(&mut app.graph, capture, C_MAX, Value::Int(4));
+                docs_set(&mut app.graph, capture, C_FALLOFF, Value::Float(2.4));
+                docs_connect(&mut app.graph, tint, capture);
+                app.graph.connect(skeleton, capture, 1);
+                let apex_node = docs_add(
+                    &mut app.graph,
+                    "apex_rig",
+                    NodeKind::ApexRig,
+                    [330.0, 260.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    apex_node,
+                    A_GRAPH,
+                    Value::Text(crate::apex::demo_graph().to_text()),
+                );
+                docs_set(&mut app.graph, apex_node, A_FRAME, Value::Float(24.0));
+                docs_connect(&mut app.graph, skeleton, apex_node);
+                let deform = docs_add(
+                    &mut app.graph,
+                    "point_deform",
+                    NodeKind::PointDeform,
+                    [560.0, 130.0],
+                );
+                docs_connect(&mut app.graph, capture, deform);
+                app.graph.connect(apex_node, deform, 1);
+                let result = docs_add(&mut app.graph, "result", NodeKind::Merge, [800.0, 130.0]);
+                docs_connect(&mut app.graph, deform, result);
+                app.graph.connect(apex_node, result, 1);
+                app.graph.apex.clips.push(
+                    crate::rigging::make_clip(
+                        "walk",
+                        "0:1:0,0,0; 0:24:0,0,20; 1:1:0,0,0; 1:12:0,0,-28; 1:24:0,0,0; 2:1:0,0,0; 2:24:0,0,16",
+                        1.0,
+                        24.0,
+                        24.0,
+                        true,
+                    )
+                    .expect("docs walk clip"),
+                );
+                app.graph.set_display(Some(result));
+                app.selected = Some(apex_node);
+                Some(Pane::ApexRig)
+            }
             _ => unreachable!(),
         };
 
@@ -9751,6 +9981,14 @@ impl App {
         }
         if what == "settings" {
             app.main_dock = DockState::new(vec![Pane::Settings]);
+        }
+        if what == "rigging-apex" {
+            // The APEX shot gives the graph canvas the main pane with the
+            // APEX Rig parameters beside it.
+            let mut state = DockState::new(vec![Pane::ApexRig]);
+            let surface = state.main_surface_mut();
+            let _ = surface.split_right(NodeIndex::root(), 0.80, vec![Pane::Parameters]);
+            app.main_dock = state;
         }
         app.graph.set_frame(24.0);
         if what == "hscript" {
@@ -9807,6 +10045,20 @@ impl App {
             app.viewport.camera.pitch = 0.14;
             app.viewport.camera.yaw = 0.45;
             app.viewport.camera.distance = 4.4;
+        }
+        // The rigging shot frames the bent, skinned body and the skeleton with
+        // its FK and IK handles.
+        if what == "rigging-pose" {
+            app.viewport.camera.target = glam::Vec3::new(0.3, 0.03, 0.0);
+            app.viewport.camera.pitch = 0.14;
+            app.viewport.camera.yaw = 0.32;
+            app.viewport.camera.zoom(260.0);
+        }
+        if what == "rigging-apex" {
+            app.viewport.camera.target = glam::Vec3::new(0.05, 0.1, 0.0);
+            app.viewport.camera.pitch = 0.16;
+            app.viewport.camera.yaw = 0.5;
+            app.viewport.camera.zoom(360.0);
         }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
@@ -10049,6 +10301,7 @@ impl App {
             Pane::Workbench => "workbench",
             Pane::Settings => "settings",
             Pane::Addons => "addons",
+            Pane::ApexRig => "apex",
             Pane::PythonPanel(_) => "python-panel",
         }
     }
@@ -10075,6 +10328,7 @@ impl App {
             "fem" => Some(Pane::FemNetwork),
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),
+            "apex" => Some(Pane::ApexRig),
             "lop" => Some(Pane::LopNetwork),
             "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
             "mat" | "vex-surface" | "textures" => Some(Pane::MatNetwork),
@@ -10143,6 +10397,8 @@ impl App {
             || name == "heightfield-sculpt"
             || name == "flip-fluid"
             || name == "pyro-fire"
+            || name == "rigging-pose"
+            || name == "rigging-apex"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -12607,6 +12863,155 @@ mod history_tests {
             blob_of(&harness),
             blob_before,
             "the second undo removes the first stroke"
+        );
+    }
+
+    #[test]
+    fn rigging_docs_scenes_pose_a_captured_mesh_and_run_an_apex_graph() {
+        // rigging-pose: Skeleton -> Capture -> Rig Pose -> Point Deform with a
+        // stored clip, FK and IK, and handles.
+        let mut app = App::docs("rigging-pose").expect("rigging-pose docs scene");
+        let geometry = app.graph.evaluate().expect("rigging-pose evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::RigPose);
+        let pose_id = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.title == "rig_pose")
+            })
+            .expect("pose node");
+        let pose_geo = app.graph.evaluate_node(pose_id).expect("pose evaluates");
+        assert_eq!(
+            pose_geo.detail_attributes.strings["rig_clip"],
+            vec!["sway".to_string()]
+        );
+        assert_eq!(
+            pose_geo.detail_attributes.floats["rig_ik_reached"],
+            vec![1.0]
+        );
+        assert!(pose_geo.detail_attributes.floats["rig_ik_error"][0] < 0.01);
+        assert_eq!(pose_geo.detail_attributes.floats["rig_joints"], vec![5.0]);
+        let deform_id = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.title == "point_deform")
+            })
+            .expect("deform node");
+        let deform_geo = app
+            .graph
+            .evaluate_node(deform_id)
+            .expect("deform evaluates");
+        assert!(
+            deform_geo.detail_attributes.floats["deform_max_move"][0] > 0.1,
+            "the captured box follows the posed skeleton"
+        );
+        assert!(deform_geo.detail_attributes.floats["deform_moved"][0] > 20.0);
+        assert!(deform_geo.attributes.arrays.contains_key("capture_joints"));
+        assert_eq!(app.graph.apex.clips.len(), 1);
+        assert_eq!(app.graph.apex.clips[0].name, "sway");
+        // The clip plays frame by frame: the root joint moves between frames.
+        let mut samples = Vec::new();
+        for frame in [1.0f32, 13.0, 24.0] {
+            app.graph.set_frame(frame);
+            let pose = app.graph.evaluate_node(pose_id).expect("pose at frame");
+            let parsed = crate::rigging::pose_from_geometry(&pose, 5);
+            samples.push(parsed.rotations[0].z);
+        }
+        assert!(
+            samples[0].abs() < 0.5,
+            "frame 1 root rotation {}",
+            samples[0]
+        );
+        assert!(
+            (samples[1] - 4.0).abs() < 0.6,
+            "frame 13 root rotation {}",
+            samples[1]
+        );
+        assert!(samples[2] > 6.0, "frame 24 root rotation {}", samples[2]);
+
+        // rigging-apex: the APEX graph drives the skeleton and the capture.
+        let mut app = App::docs("rigging-apex").expect("rigging-apex docs scene");
+        let geometry = app.graph.evaluate().expect("rigging-apex evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::ApexRig);
+        let apex_id = app.selected.unwrap();
+        let apex_geo = app.graph.evaluate_node(apex_id).expect("apex evaluates");
+        assert_eq!(apex_geo.detail_attributes.floats["apex_nodes"], vec![9.0]);
+        assert_eq!(apex_geo.detail_attributes.floats["apex_outputs"], vec![3.0]);
+        let pose = crate::rigging::pose_from_geometry(&apex_geo, 5);
+        assert!(pose.rotations[0].length() > 5.0);
+        assert!(pose.rotations[1].length() > 5.0);
+        assert!(pose.rotations[2].length() > 5.0);
+        let deform_id = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.title == "point_deform")
+            })
+            .expect("apex deform node");
+        let deform_geo = app
+            .graph
+            .evaluate_node(deform_id)
+            .expect("apex deform evaluates");
+        assert!(deform_geo.detail_attributes.floats["deform_max_move"][0] > 0.1);
+        assert_eq!(app.graph.apex.clips[0].name, "walk");
+        // The pane opened by this scene is the APEX canvas.
+        assert_eq!(App::shot_name(Pane::ApexRig), "apex");
+        assert!(matches!(
+            crate::app::App::pane_from_shot("apex"),
+            Some(Pane::ApexRig)
+        ));
+    }
+
+    #[test]
+    fn rigging_docs_scene_renders_in_the_headless_renderer() {
+        // The posed, skinned rig is ordinary geometry, so the CPU renderer
+        // that backs the Scene View and the headless still draws it: the blue
+        // skinned body beside the bones and handles, not a flat background.
+        let mut app = App::docs("rigging-pose").expect("rigging-pose docs scene");
+        app.timeline.frame = 24.0;
+        let pixels = app.shot_scene(480, 270).expect("headless render");
+        assert_eq!(pixels.len(), 480 * 270 * 4);
+        let _ = crate::png::write(
+            &std::env::temp_dir().join("stream-rig-headless-test.png"),
+            480,
+            270,
+            &pixels,
+        );
+        let background = [pixels[0], pixels[1], pixels[2], pixels[3]];
+        let mut differing = 0usize;
+        let mut blue = 0usize;
+        for pixel in pixels.chunks_exact(4) {
+            if pixel != background {
+                differing += 1;
+            }
+            let (red, green, blue_channel) = (pixel[0] as i32, pixel[1] as i32, pixel[2] as i32);
+            if blue_channel > red + 20 && blue_channel > 90 && green > 60 {
+                blue += 1;
+            }
+        }
+        assert!(
+            differing > 200,
+            "the rig is visible in the render: {differing} pixels differ from the background"
+        );
+        assert!(
+            blue > 60,
+            "the blue skinned body is visible: {blue} blue pixels"
         );
     }
 }

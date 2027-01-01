@@ -1423,6 +1423,26 @@ const OP_HELP: &[(&str, &str)] = &[
         "Builds an automatic bone chain with linear blend skinning over the input.",
     ),
     (
+        "Skeleton",
+        "Builds a joint hierarchy from input points, or a straight chain when there is no input, and draws joints and bones as geometry with the hierarchy in the skeleton detail attribute.",
+    ),
+    (
+        "Capture",
+        "Computes normalised skin weights from a mesh to a skeleton on input 2 and stores the weights, bone indices and rest positions as point attributes ready for Point Deform.",
+    ),
+    (
+        "Rig Pose",
+        "Poses a skeleton with FK rotation and translation on one joint, optional IK with a target and chain, and an optional animation clip stored with the scene, drawing FK and IK handles.",
+    ),
+    (
+        "Point Deform",
+        "Deforms a captured mesh with linear blend skinning from a posed skeleton on input 2, keeping points outside the group or without weights where they are.",
+    ),
+    (
+        "APEX Rig",
+        "Evaluates an APEX graph of joint, wave, constant, math, rotate, IK and output nodes on the input skeleton and outputs the posed skeleton.",
+    ),
+    (
         "Geo",
         "An object-level geometry node that owns a SOP network and cooks it.",
     ),
@@ -1519,6 +1539,101 @@ const OP_HELP: &[(&str, &str)] = &[
 ];
 
 const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
+    (
+        "Skeleton",
+        "Joints",
+        "Number of joints of the default chain built when the input has no points; ignored when points are connected.",
+    ),
+    (
+        "Skeleton",
+        "Parent",
+        "How points become a hierarchy: a chain in input order, the point's parent integer attribute, or each point under its nearest earlier point.",
+    ),
+    (
+        "Skeleton",
+        "Name prefix",
+        "Prefix for joint names when the input points carry no name attribute; names are prefix plus the one-based joint number.",
+    ),
+    (
+        "Capture",
+        "Max influences",
+        "How many joints may influence one point; the strongest weights are kept and normalised to sum to one.",
+    ),
+    (
+        "Capture",
+        "Falloff",
+        "Exponent on the inverse distance to a bone: higher values bind each point more tightly to its nearest bone.",
+    ),
+    (
+        "Capture",
+        "Reach",
+        "Maximum distance from a bone for an influence; zero means no limit and every point still follows its nearest joint.",
+    ),
+    (
+        "Rig Pose",
+        "Clip",
+        "Name of a scene clip to play at Frame; the clip is stored with the scene and its joint keys add to the FK and IK pose below.",
+    ),
+    (
+        "Rig Pose",
+        "FK joint",
+        "Joint that the FK rotate and translate controls act on; its children follow.",
+    ),
+    (
+        "Rig Pose",
+        "FK rotate",
+        "Euler XYZ rotation in degrees applied to the FK joint.",
+    ),
+    (
+        "Rig Pose",
+        "FK translate",
+        "Offset in metres applied to the FK joint and everything under it, before its rotation.",
+    ),
+    (
+        "Rig Pose",
+        "IK joint",
+        "End effector joint for the IK solve; the chain is walked up from this joint.",
+    ),
+    (
+        "Rig Pose",
+        "IK target",
+        "World position the IK end joint should reach.",
+    ),
+    (
+        "Rig Pose",
+        "IK chain",
+        "How many joints from the end effector upward may rotate; the end effector is counted and a value of 1 cannot rotate a parent.",
+    ),
+    (
+        "Rig Pose",
+        "IK iterations",
+        "Maximum cyclic coordinate descent sweeps over the chain; the solve stops early when the end joint is within tolerance.",
+    ),
+    (
+        "Rig Pose",
+        "IK weight",
+        "Blend from the FK pose at 0 to the solved IK pose at 1 for the joints in the IK chain.",
+    ),
+    (
+        "Rig Pose",
+        "Show handles",
+        "Draw the cyan FK handle on the selected joint and the red IK target handle in the posed skeleton geometry.",
+    ),
+    (
+        "Point Deform",
+        "Blend",
+        "Blend from the input positions at 0 to the fully skinned positions at 1.",
+    ),
+    (
+        "Point Deform",
+        "Rest skeleton",
+        "Where the bind pose comes from: the skeleton stored by Capture, or the skeleton connected on input 3.",
+    ),
+    (
+        "APEX Rig",
+        "Graph",
+        "APEX graph JSON as saved by the APEX pane: nodes with kind, canvas position, input wires and values.",
+    ),
     (
         "Spline Primitives",
         "Shape",

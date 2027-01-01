@@ -29,6 +29,8 @@
 mod addons;
 #[path = "../src/anim.rs"]
 mod anim;
+#[path = "../src/apex.rs"]
+mod apex;
 #[path = "../src/app.rs"]
 mod app;
 #[path = "../src/attr_ops.rs"]
@@ -147,6 +149,8 @@ mod python;
 mod recipes;
 #[path = "../src/render.rs"]
 mod render;
+#[path = "../src/rigging.rs"]
+mod rigging;
 #[path = "../src/rigid.rs"]
 mod rigid;
 #[path = "../src/sculpt.rs"]

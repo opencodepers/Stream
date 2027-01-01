@@ -412,6 +412,16 @@ pub enum NodeKind {
     Crowd,
     /// An automatic bone chain with linear blend skinning.
     Rig,
+    /// A joint hierarchy built from points, with bones as display geometry.
+    Skeleton,
+    /// Skin weights captured from a mesh to a skeleton.
+    Capture,
+    /// Forward and inverse kinematic posing of a skeleton.
+    RigPose,
+    /// Linear blend skinning of a captured mesh from a posed skeleton.
+    PointDeform,
+    /// An APEX graph that drives joint rotations on a skeleton.
+    ApexRig,
     /// An object node that owns a SOP network at /obj/<name>/sopnet.
     ObjGeo,
     /// An object node that transforms its input object.
@@ -472,7 +482,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 292] = [
+    pub const PRIMARY: [NodeKind; 297] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -765,6 +775,11 @@ impl NodeKind {
         NodeKind::SplinePatches,
         NodeKind::CurveEdit,
         NodeKind::Subdivision,
+        NodeKind::Skeleton,
+        NodeKind::Capture,
+        NodeKind::RigPose,
+        NodeKind::PointDeform,
+        NodeKind::ApexRig,
     ];
 
     /// Every node kind: the primary kinds and the breadth batch.
@@ -1090,6 +1105,11 @@ impl NodeKind {
             NodeKind::Fem => "FEM",
             NodeKind::Crowd => "Crowd",
             NodeKind::Rig => "Rig",
+            NodeKind::Skeleton => "Skeleton",
+            NodeKind::Capture => "Capture",
+            NodeKind::RigPose => "Rig Pose",
+            NodeKind::PointDeform => "Point Deform",
+            NodeKind::ApexRig => "APEX Rig",
             NodeKind::ObjGeo => "Geo",
             NodeKind::ObjXform => "Xform",
             NodeKind::ObjMerge => "Merge Object",
@@ -1346,7 +1366,8 @@ impl NodeKind {
             | NodeKind::ClothGrid
             | NodeKind::Wind
             | NodeKind::FlipSource
-            | NodeKind::CollisionGround => Category::Generator,
+            | NodeKind::CollisionGround
+            | NodeKind::Skeleton => Category::Generator,
             NodeKind::Curve => Category::Generator,
             NodeKind::Topology
             | NodeKind::Repair
@@ -1376,6 +1397,10 @@ impl NodeKind {
             | NodeKind::PackedTransform
             | NodeKind::Fem
             | NodeKind::Rig
+            | NodeKind::Capture
+            | NodeKind::RigPose
+            | NodeKind::PointDeform
+            | NodeKind::ApexRig
             | NodeKind::Fracture
             | NodeKind::FracturePoints
             | NodeKind::FractureConfigure
@@ -1810,6 +1835,8 @@ pub fn follows_frame(kind: NodeKind) -> bool {
             | NodeKind::FluidSolve
             | NodeKind::ClothSolve
             | NodeKind::RbdSolve
+            | NodeKind::RigPose
+            | NodeKind::ApexRig
     )
 }
 
@@ -1821,6 +1848,8 @@ pub fn follows_frame(kind: NodeKind) -> bool {
 pub fn manual_time(kind: NodeKind, params: &Values) -> bool {
     match kind {
         NodeKind::Flip | NodeKind::Pyro => params.bv(19),
+        NodeKind::RigPose => params.bv(crate::rigging::R_MANUAL),
+        NodeKind::ApexRig => params.bv(crate::rigging::A_MANUAL),
         _ => params.bv(7),
     }
 }
@@ -2027,6 +2056,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Flip | NodeKind::Pyro | NodeKind::FlipSurface | NodeKind::VolumeVisualize => 1,
         NodeKind::FlipSource => 0,
         NodeKind::Crowd => 1,
+        NodeKind::Capture => 2,
+        NodeKind::PointDeform => 3,
         NodeKind::ClothSolve | NodeKind::RbdSolve => 3,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::BlockBegin | NodeKind::BlockEnd | NodeKind::TimeShift | NodeKind::Cache => 1,
@@ -4410,6 +4441,26 @@ fn eval_rig(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         p.v(3),
         p.f(4),
     )
+}
+
+fn eval_skeleton(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigging::eval_skeleton(primary(inputs), p)
+}
+
+fn eval_capture(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigging::eval_capture(inputs, p)
+}
+
+fn eval_rig_pose(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigging::eval_rig_pose(inputs, p)
+}
+
+fn eval_point_deform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::rigging::eval_point_deform(inputs, p)
+}
+
+fn eval_apex_rig(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::apex::eval_apex_rig(inputs, p)
 }
 
 macro_rules! extra_def {
@@ -7855,6 +7906,81 @@ for point in geo.points():
             eval: eval_rig,
         },
         NodeDef {
+            kind: NodeKind::Skeleton,
+            label: "Skeleton",
+            category: Category::Generator,
+            params: vec![
+                int("Joints", 4, 1, 64),
+                float("Spacing", 0.8, 0.05, 10.0),
+                choice(
+                    "Parent",
+                    0,
+                    &["Chain", "Parent attribute", "Nearest earlier"],
+                ),
+                vector("Root", Vec3::new(0.0, 0.0, 0.0)),
+                text("Name prefix", "joint"),
+                float("Joint radius", 0.07, 0.005, 1.0),
+            ],
+            eval: eval_skeleton,
+        },
+        NodeDef {
+            kind: NodeKind::Capture,
+            label: "Capture",
+            category: Category::Modifier,
+            params: vec![
+                choice("Method", 0, &["Distance", "Nearest bone"]),
+                int("Max influences", 4, 1, 8),
+                float("Falloff", 2.0, 0.1, 16.0),
+                float("Reach", 0.0, 0.0, 20.0),
+                text("Group", ""),
+            ],
+            eval: eval_capture,
+        },
+        NodeDef {
+            kind: NodeKind::RigPose,
+            label: "Rig Pose",
+            category: Category::Modifier,
+            params: vec![
+                float("Frame", 24.0, 1.0, 10000.0),
+                text("Clip", ""),
+                int("FK joint", 1, 0, 63),
+                vector("FK rotate", Vec3::ZERO),
+                vector("FK translate", Vec3::ZERO),
+                boolean("IK", false),
+                int("IK joint", 3, 0, 63),
+                vector("IK target", Vec3::new(1.0, 1.5, 0.0)),
+                int("IK chain", 3, 1, 64),
+                int("IK iterations", 24, 1, 128),
+                float("IK tolerance", 0.001, 0.0001, 1.0),
+                float("IK weight", 1.0, 0.0, 1.0),
+                boolean("Show handles", true),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_rig_pose,
+        },
+        NodeDef {
+            kind: NodeKind::PointDeform,
+            label: "Point Deform",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", ""),
+                float("Blend", 1.0, 0.0, 1.0),
+                choice("Rest skeleton", 0, &["From capture", "Input 3"]),
+            ],
+            eval: eval_point_deform,
+        },
+        NodeDef {
+            kind: NodeKind::ApexRig,
+            label: "APEX Rig",
+            category: Category::Modifier,
+            params: vec![
+                float("Frame", 24.0, 1.0, 10000.0),
+                text("Graph", ""),
+                boolean("Manual Time", false),
+            ],
+            eval: eval_apex_rig,
+        },
+        NodeDef {
             kind: NodeKind::UvSmooth,
             label: "UV Smooth",
             category: Category::Modifier,
@@ -9588,17 +9714,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_592_kinds_and_588_geometry_sops() {
+    fn the_library_has_597_kinds_and_593_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 592);
-        assert_eq!(NodeKind::PRIMARY.len(), 292);
+        assert_eq!(all.len(), 597);
+        assert_eq!(NodeKind::PRIMARY.len(), 297);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            588
+            593
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 592, "node labels must be unique");
+        assert_eq!(labels.len(), 597, "node labels must be unique");
     }
 
     #[test]
