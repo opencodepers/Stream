@@ -65,6 +65,7 @@ mod mat_scenarios;
 mod matrender;
 mod network;
 mod nodes;
+mod ocean;
 mod panels;
 mod panes;
 mod png;
@@ -220,6 +221,7 @@ fn main() -> eframe::Result<()> {
             "vellum" => cli_vellum(&args),
             "flip" => cli_flip(&args),
             "pyro" => cli_pyro(&args),
+            "ocean" => cli_ocean(&args),
             "top" => cli_top(&args),
             "cop" => cli_cop(&args),
             "info" => cli_info(&args),
@@ -240,6 +242,7 @@ fn main() -> eframe::Result<()> {
                 | "vellum"
                 | "flip"
                 | "pyro"
+                | "ocean"
                 | "top"
                 | "cop"
                 | "info"
@@ -4324,6 +4327,365 @@ fn cli_flip(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// One-line Ocean readback shared by `stream ocean` and the MCP tool.
+#[cfg(not(target_arch = "wasm32"))]
+fn ocean_summary(
+    spectrum: &crate::geometry::Geometry,
+    surface: &crate::geometry::Geometry,
+) -> String {
+    let value = |geometry: &crate::geometry::Geometry, name: &str| -> f32 {
+        geometry
+            .detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    let preset = spectrum
+        .detail_attributes
+        .strings
+        .get("ocean_preset_name")
+        .and_then(|values| values.first())
+        .cloned()
+        .unwrap_or_else(|| "Custom".to_string());
+    format!(
+        "ocean: preset {preset} components {} wind {:.1} m/s direction {:.0} deg wave_scale {:.2} choppiness {:.2} significant_height {:.3} m peak_period {:.2} s peak_wavelength {:.2} m foam_threshold {:.2} frame {:.0} particles {} triangles {} foam_vertices {} foam_coverage {:.3} foam_mean {:.3} stepped {}",
+        value(spectrum, "ocean_components") as i64,
+        value(spectrum, "ocean_wind_speed"),
+        value(spectrum, "ocean_wind_direction"),
+        value(spectrum, "ocean_wave_scale"),
+        value(spectrum, "ocean_choppiness"),
+        value(spectrum, "ocean_significant_height"),
+        value(spectrum, "ocean_peak_period"),
+        value(spectrum, "ocean_peak_wavelength"),
+        value(spectrum, "ocean_foam_threshold"),
+        value(surface, "ocean_frame"),
+        value(surface, "ocean_particles") as i64,
+        value(surface, "ocean_triangles") as i64,
+        value(surface, "ocean_foam_vertices") as i64,
+        value(surface, "ocean_foam_coverage"),
+        value(surface, "ocean_foam_mean"),
+        value(surface, "ocean_stepped") as i64,
+    )
+}
+
+/// Map a preset name or index to the Ocean Spectrum Preset choice.
+#[cfg(not(target_arch = "wasm32"))]
+fn ocean_preset_index(name: &str) -> Option<usize> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "calm" | "0" => Some(0),
+        "swell" | "1" => Some(1),
+        "storm" | "2" => Some(2),
+        "custom" | "3" => Some(3),
+        _ => None,
+    }
+}
+
+/// Build the Ocean Spectrum values from the named preset and controls.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn ocean_spectrum_values(
+    preset: Option<usize>,
+    shaping_given: bool,
+    wind_speed: f32,
+    wind_direction: f32,
+    wave_scale: f32,
+    choppiness: f32,
+    seed: i32,
+    resolution: i32,
+    foam_threshold: f32,
+    gravity: f32,
+    spread: f32,
+) -> crate::nodes::Values {
+    use crate::nodes::{Value, Values};
+    // A shaping control without a preset means Custom, so the control counts.
+    let preset = preset.unwrap_or(if shaping_given { 3 } else { 1 });
+    Values(vec![
+        Value::Enum(preset),
+        Value::Float(wind_speed),
+        Value::Float(wind_direction),
+        Value::Float(wave_scale),
+        Value::Float(choppiness),
+        Value::Int(seed),
+        Value::Int(resolution),
+        Value::Float(foam_threshold),
+        Value::Float(gravity),
+        Value::Float(spread),
+    ])
+}
+
+/// `stream ocean`: evaluate an Ocean Spectrum, solve the FLIP-driven ocean
+/// surface and print a one-line readback.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_ocean(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use glam::Vec3;
+    let mut preset: Option<usize> = None;
+    let mut shaping_given = false;
+    let mut wind_speed = 8.0f32;
+    let mut wind_direction = 30.0f32;
+    let mut wave_scale = 1.0f32;
+    let mut choppiness = 0.6f32;
+    let mut seed = 1i32;
+    let mut resolution = 128i32;
+    let mut foam_threshold = 0.35f32;
+    let mut gravity = 9.81f32;
+    let mut spread = 45.0f32;
+    let mut frame = 24.0f32;
+    let mut start = 1i32;
+    let mut end = 40i32;
+    let mut fps = 24.0f32;
+    let mut container = Vec3::new(4.6, 2.0, 3.0);
+    let mut fill = 1.0f32;
+    let mut separation = 0.17f32;
+    let mut grid = 24i32;
+    let mut substeps = 2i32;
+    let mut tank_gravity = -9.8f32;
+    let mut wave_height = 1.0f32;
+    let mut forcing = 1.0f32;
+    let mut foam_amount = 1.0f32;
+    let mut voxel = 0.10f32;
+    let mut threshold = 0.25f32;
+    let mut smooth = 2i32;
+    let mut viscosity = 0.03f32;
+    let mut solver_seed = 1i32;
+    let mut save_scene: Option<String> = None;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("ocean: {flag} needs a number, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("ocean: {flag} needs a value"))?;
+        match flag {
+            "--preset" => {
+                preset = Some(ocean_preset_index(value).ok_or_else(|| {
+                    format!("ocean: --preset needs calm, swell, storm or custom, got {value:?}")
+                })?);
+            }
+            "--wind-speed" => {
+                wind_speed = parse(value, flag)?;
+                shaping_given = true;
+            }
+            "--wind-direction" => wind_direction = parse(value, flag)?,
+            "--wave-scale" => {
+                wave_scale = parse(value, flag)?;
+                shaping_given = true;
+            }
+            "--choppiness" => {
+                choppiness = parse(value, flag)?;
+                shaping_given = true;
+            }
+            "--seed" => seed = parse(value, flag)?.round() as i32,
+            "--resolution" => resolution = parse(value, flag)?.round() as i32,
+            "--foam-threshold" => {
+                foam_threshold = parse(value, flag)?;
+                shaping_given = true;
+            }
+            "--gravity" => gravity = parse(value, flag)?,
+            "--spread" | "--directional-spread" => {
+                spread = parse(value, flag)?;
+                shaping_given = true;
+            }
+            "--frame" => frame = parse(value, flag)?,
+            "--start" => start = parse(value, flag)?.round() as i32,
+            "--end" => end = parse(value, flag)?.round() as i32,
+            "--fps" => fps = parse(value, flag)?,
+            "--container" => container = cli_vec3(value, "ocean", flag)?,
+            "--fill" | "--fill-depth" => fill = parse(value, flag)?,
+            "--separation" => separation = parse(value, flag)?,
+            "--grid" => grid = parse(value, flag)?.round() as i32,
+            "--substeps" => substeps = parse(value, flag)?.round() as i32,
+            "--tank-gravity" => tank_gravity = parse(value, flag)?,
+            "--wave-height" => wave_height = parse(value, flag)?,
+            "--forcing" | "--wind-forcing" => forcing = parse(value, flag)?,
+            "--foam" | "--foam-amount" => foam_amount = parse(value, flag)?,
+            "--voxel" => voxel = parse(value, flag)?,
+            "--threshold" => threshold = parse(value, flag)?,
+            "--smooth" => smooth = parse(value, flag)?.round() as i32,
+            "--viscosity" => viscosity = parse(value, flag)?,
+            "--solver-seed" => solver_seed = parse(value, flag)?.round() as i32,
+            "--save-scene" => save_scene = Some(value.clone()),
+            other => return Err(format!("ocean: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let spectrum_values = ocean_spectrum_values(
+        preset,
+        shaping_given,
+        wind_speed,
+        wind_direction,
+        wave_scale,
+        choppiness,
+        seed,
+        resolution,
+        foam_threshold,
+        gravity,
+        spread,
+    );
+    let surface_values = Values(vec![
+        Value::Float(frame),
+        Value::Int(start),
+        Value::Int(end),
+        Value::Float(fps),
+        Value::Vec3(container),
+        Value::Float(fill),
+        Value::Float(separation),
+        Value::Int(grid),
+        Value::Int(substeps),
+        Value::Float(tank_gravity),
+        Value::Float(wave_height),
+        Value::Float(forcing),
+        Value::Float(foam_amount),
+        Value::Float(voxel),
+        Value::Float(threshold),
+        Value::Int(smooth),
+        Value::Float(viscosity),
+        Value::Int(solver_seed),
+        Value::Bool(false),
+    ]);
+    if let Some(path) = &save_scene {
+        // Write the same two-node graph as a scene the app can open or
+        // `stream --render` can render at a frame.
+        let mut graph = crate::graph::Graph::new();
+        let spectrum_node = graph.add_node(crate::nodes::NodeKind::OceanSpectrum, [0.0, 0.0]);
+        let surface_node = graph.add_node(crate::nodes::NodeKind::OceanSurface, [230.0, 0.0]);
+        if let Some(node) = graph.node_mut(spectrum_node) {
+            node.title = "ocean_spectrum".to_string();
+            node.params = spectrum_values.clone();
+        }
+        if let Some(node) = graph.node_mut(surface_node) {
+            node.title = "ocean_surface".to_string();
+            node.params = surface_values.clone();
+        }
+        graph.connect(spectrum_node, surface_node, 0);
+        graph.set_display(Some(surface_node));
+        let playback = crate::anim::Playback {
+            start: 1.0,
+            end: end.max(start) as f32,
+            fps,
+            frame: frame.clamp(start as f32, end.max(start) as f32),
+        };
+        let text = graph
+            .to_scene_json(&playback)
+            .map_err(|error| format!("ocean: cannot write {path}: {error}"))?;
+        std::fs::write(path, text)
+            .map_err(|error| format!("ocean: cannot write {path}: {error}"))?;
+    }
+    let spectrum = crate::ocean::spectrum_geometry(&spectrum_values);
+    let surface = crate::ocean::surface_geometry(Some(&spectrum), &surface_values);
+    if let Some(error) = crate::ocean::last_error() {
+        return Err(format!("ocean: {error}"));
+    }
+    println!("{}", ocean_summary(&spectrum, &surface));
+    Ok(())
+}
+
+/// The MCP `stream_ocean_sim` tool: evaluate a spectrum, solve the FLIP
+/// ocean surface and return the one-line readback or an error.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_ocean(arguments: &serde_json::Value) -> (String, bool) {
+    use crate::nodes::{Value, Values};
+    let number = |name: &str, fallback: f32| {
+        arguments
+            .get(name)
+            .and_then(|value| value.as_f64())
+            .map(|value| value as f32)
+            .unwrap_or(fallback)
+    };
+    let integer = |name: &str, fallback: i32| {
+        arguments
+            .get(name)
+            .and_then(|value| value.as_f64())
+            .map(|value| value.round() as i32)
+            .unwrap_or(fallback)
+    };
+    let flag = |name: &str, fallback: bool| {
+        arguments
+            .get(name)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(fallback)
+    };
+    let vector = |name: &str, fallback: glam::Vec3| {
+        arguments
+            .get(name)
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .split(',')
+            .filter_map(|part| part.trim().parse::<f32>().ok())
+            .collect::<Vec<f32>>()
+            .try_into()
+            .ok()
+            .map(|parts: [f32; 3]| glam::Vec3::new(parts[0], parts[1], parts[2]))
+            .unwrap_or(fallback)
+    };
+    let preset = match arguments.get("preset").and_then(|value| value.as_str()) {
+        Some(name) => match ocean_preset_index(name) {
+            Some(index) => Some(index),
+            None => {
+                return (
+                    format!("ocean: preset needs calm, swell, storm or custom, got {name:?}"),
+                    true,
+                );
+            }
+        },
+        None => None,
+    };
+    let shaping_given = [
+        "wind_speed",
+        "wave_scale",
+        "choppiness",
+        "foam_threshold",
+        "spread",
+    ]
+    .iter()
+    .any(|name| arguments.get(*name).is_some());
+    let spectrum_values = ocean_spectrum_values(
+        preset,
+        shaping_given,
+        number("wind_speed", 8.0),
+        number("wind_direction", 30.0),
+        number("wave_scale", 1.0),
+        number("choppiness", 0.6),
+        integer("seed", 1),
+        integer("resolution", 128),
+        number("foam_threshold", 0.35),
+        number("gravity", 9.81),
+        number("spread", 45.0),
+    );
+    let spectrum = crate::ocean::spectrum_geometry(&spectrum_values);
+    let values = Values(vec![
+        Value::Float(number("frame", 24.0)),
+        Value::Int(integer("start", 1)),
+        Value::Int(integer("end", 40)),
+        Value::Float(number("fps", 24.0)),
+        Value::Vec3(vector("container", glam::Vec3::new(4.6, 2.0, 3.0))),
+        Value::Float(number("fill", 1.0)),
+        Value::Float(number("separation", 0.17)),
+        Value::Int(integer("grid", 24)),
+        Value::Int(integer("substeps", 2)),
+        Value::Float(number("tank_gravity", -9.8)),
+        Value::Float(number("wave_height", 1.0)),
+        Value::Float(number("forcing", 1.0)),
+        Value::Float(number("foam", 1.0)),
+        Value::Float(number("voxel", 0.10)),
+        Value::Float(number("threshold", 0.25)),
+        Value::Int(integer("smooth", 2)),
+        Value::Float(number("viscosity", 0.03)),
+        Value::Int(integer("solver_seed", 1)),
+        Value::Bool(flag("manual_time", false)),
+    ]);
+    let surface = crate::ocean::surface_geometry(Some(&spectrum), &values);
+    match crate::ocean::last_error() {
+        Some(error) => (format!("ocean: {error}"), true),
+        None => (ocean_summary(&spectrum, &surface), false),
+    }
+}
+
 /// `stream pyro`: solve the sparse smoke and fire simulation and print a
 /// one-line readback of the density, temperature, fuel and active blocks.
 #[cfg(not(target_arch = "wasm32"))]
@@ -5688,6 +6050,7 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_vellum_sim","description":"Solve Vellum cloth with stitches (stitch_a, stitch_b, stitch_strength, stitch_distance), tearing (tear, writes the broken attribute and tear group), plasticity (plasticity, plastic_falloff) and self-collision (self_collision, self_thickness, self_skip). Generates a cloth grid, or simulates the cooked geometry of the open scene with input=true. pull is an external X,Y,Z acceleration.","inputSchema":{"type":"object","properties":{"time":{"type":"number"},"gravity":{"type":"number"},"stiffness":{"type":"number"},"iterations":{"type":"integer"},"pin":{"type":"string"},"floor":{"type":"number"},"damping":{"type":"number"},"stitch_a":{"type":"string"},"stitch_b":{"type":"string"},"stitch_strength":{"type":"number"},"stitch_distance":{"type":"number"},"tear":{"type":"number"},"plasticity":{"type":"number"},"plastic_falloff":{"type":"number"},"self_collision":{"type":"boolean"},"self_thickness":{"type":"number"},"self_skip":{"type":"number"},"substeps":{"type":"integer"},"pull":{"type":"string","description":"External acceleration X,Y,Z"},"steps":{"type":"integer"},"input":{"type":"boolean"}}}},
         {"name":"stream_flip_sim","description":"Solve a FLIP and PIC hybrid particle fluid (separation, grid, viscosity, surface_tension, substeps, reseed, vorticity, flip, gravity, container, start, end, fps, seed, open_top). Write and Read cache save and play back per-frame bgeo.sc state files in the cache directory so later frames can resume or be re-read. Optional input is a path to an emitter geometry (points carry a velocity attribute); without it the solver builds its own emitter lattice.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"separation":{"type":"number"},"grid":{"type":"integer"},"gravity":{"type":"number"},"viscosity":{"type":"number"},"surface_tension":{"type":"number"},"substeps":{"type":"integer"},"reseed":{"type":"boolean"},"vorticity":{"type":"number"},"flip":{"type":"number"},"container":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"seed":{"type":"integer"},"cache":{"type":"string"},"write":{"type":"boolean"},"read":{"type":"boolean"},"open_top":{"type":"boolean"},"input":{"type":"string"}}}},
         {"name":"stream_pyro_sim","description":"Solve a sparse Eulerian smoke and fire simulation with density, temperature and fuel fields (voxel, container, buoyancy, dissipation, cooling, turbulence, turbulence_freq, fuel, burn_temp, burn_rate, divergence, wind, source_radius, start, end, fps, substeps, seed). Optional source is a path to a geometry used as an SDF emitter; without it a default flame source near the bottom of the container is used.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"voxel":{"type":"number"},"container":{"type":"string"},"buoyancy":{"type":"number"},"dissipation":{"type":"number"},"cooling":{"type":"number"},"turbulence":{"type":"number"},"turbulence_freq":{"type":"number"},"fuel":{"type":"number"},"burn_temp":{"type":"number"},"burn_rate":{"type":"number"},"divergence":{"type":"integer"},"wind":{"type":"string"},"source_radius":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"substeps":{"type":"integer"},"seed":{"type":"integer"},"source":{"type":"string"}}}},
+        {"name":"stream_ocean_sim","description":"Evaluate an Ocean Spectrum (preset calm, swell, storm or custom; wind_speed, wind_direction, wave_scale, choppiness, seed, resolution, foam_threshold, gravity, spread) and solve the FLIP-driven Ocean Surface (frame, start, end, fps, container, fill, separation, grid, substeps, tank_gravity, wave_height, forcing, foam, voxel, threshold, smooth, viscosity, solver_seed). The water surface comes from the FLIP simulation and foam where the surface folds. Returns a one-line readback of spectrum and surface numbers.","inputSchema":{"type":"object","properties":{"preset":{"type":"string"},"wind_speed":{"type":"number"},"wind_direction":{"type":"number"},"wave_scale":{"type":"number"},"choppiness":{"type":"number"},"seed":{"type":"integer"},"resolution":{"type":"integer"},"foam_threshold":{"type":"number"},"gravity":{"type":"number"},"spread":{"type":"number"},"frame":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"container":{"type":"string"},"fill":{"type":"number"},"separation":{"type":"number"},"grid":{"type":"integer"},"substeps":{"type":"integer"},"tank_gravity":{"type":"number"},"wave_height":{"type":"number"},"forcing":{"type":"number"},"foam":{"type":"number"},"voxel":{"type":"number"},"threshold":{"type":"number"},"smooth":{"type":"integer"},"viscosity":{"type":"number"},"solver_seed":{"type":"integer"}}}},
     ]);
 
     for line in stdin.lock().lines() {
@@ -7319,6 +7682,7 @@ fn run_mcp() -> Result<(), String> {
                             }
                         }
                     }
+                    "stream_ocean_sim" => mcp_ocean(&arguments),
                     "stream_apex_cook" => {
                         if let Some(graph) = &mut state_graph {
                             if let Some(frame) =
