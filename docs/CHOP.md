@@ -74,12 +74,14 @@ and the graph reports a loop instead of cooking.
 | Node | Inputs | Values | What it does |
 | --- | --- | --- | --- |
 | Constant | none | Value | One channel that holds the value |
-| Wave | none | Shape, Amplitude, Period, Phase, Offset | Sine, square or triangle at the period in seconds |
+| Wave | none | Shape, Amplitude, Period, Phase, Offset | Sine, square, triangle, saw or sample-and-hold at the period in seconds |
 | Noise | none | Amplitude, Frequency, Seed, Offset | Smooth deterministic noise from the seed |
 | Math | input, b | Operation, A, B, Min, Max | Add, multiply, sine, clamp, or fit the input's own range to Min..Max |
-| Lag | input | Lag (s), Gain | First order filter that starts at rest |
+| Lag | input | Lag (s), Gain, Order, Initial | First or second order filter that starts at rest (or Initial) |
+| Spring | input | Spring constant, Damping, Mass, Initial value | Spring-damper chasing the input with stable substeps |
 | Slope | input | Scale | Difference between neighbours times the rate |
-| Trigger | input | Threshold, Hold | 1.0 for Hold samples when the input crosses the threshold upward |
+| Trigger | input | Threshold, Hold, Hysteresis, Edge | 1.0 for Hold samples on a rising, falling or either threshold crossing, re-armed after leaving the hysteresis band |
+| Expression | input (optional) | Channels | `name = expression` lines evaluated per sample over the expression language |
 | Merge | a, b | none | Both inputs' channels, in order |
 | Switch | a, b, index | none | Per sample, `b` when the index is 0.5 or more, else `a` |
 | Resample | input | Rate, Samples | Linear interpolation onto a new rate and count |
@@ -93,7 +95,7 @@ Numbers worth knowing:
 - Lag uses one step of `1/rate` seconds: `y += (x - y) * min(1, step / lag)`.
   It starts at rest, so a step input ramps up instead of jumping.
 - A slope is in units per second, so `(x[i] - x[i-1]) * rate`.
-- A trigger fires once per upward crossing, then holds for the given samples.
+- A trigger fires once per crossing, then holds for the given samples. Edge picks Rising, Falling or Both and Hysteresis widens the band the input must leave before it can fire again. See `docs/CHOP-ANIMATION.md` for the full expression language, Spring, sample-and-hold segments, export bindings and the Animation Editor.
 - Fit Range maps the input channel's own lowest and highest sample onto Min and
   Max, so it normalises whatever it is given.
 - VEX declares its output channels in the Channel declaration line, such as
@@ -199,22 +201,26 @@ a channel per frame is free next to the geometry that follows it.
 
 ## What the CHOP network still cannot do
 
-- Twelve nodes. There is no Count, Shift, Trim, Cycle, Sequence, Sort, Record,
-  Limit, Hold, Logic, Filter, Audio, Device, Keyboard, Mouse or subnetwork
-  node, and no channel editor or spreadsheet over whole channel collections.
+- Eighteen nodes. There is no Count, Shift, Trim, Cycle, Sequence, Sort,
+  Record, Logic, Filter, Audio, Device, Keyboard, Mouse or subnetwork node,
+  and no spreadsheet over whole channel collections. The Animation Editor edits
+  one node's keys at a time (see `docs/CHOP-ANIMATION.md`).
 - No audio, no MIDI or OSC input, and no device or mocap input.
 - No animation layers: there is one set of channels, not weighted layers with
   their own keys.
-- Export is by name into one global table. Two networks that publish the same
-  channel name collide, and the first one in the table answers while the other
-  is ignored without a warning.
-- The export table is not saved. It is rebuilt by the next cook.
-- A channel drives a parameter, not the other way around: there is no CHOP that
-  records a parameter over time.
+- Published channels are keyed by the network's Name field. Two networks that
+  publish the same channel name collide, and the first one in the table answers
+  while the other is ignored without a warning.
+- Exported parameters are rebuilt by the next cook and are not stored as scene
+  state, though baked keys are. An Export node whose target disappears reports
+  a cook error on its CHOP Network.
+- A channel drives a parameter, and can be baked into keyframes, but there is
+  no CHOP that records a parameter over time.
 - No constraints, no CHOP for parents, blends or look-at.
 - The graph is a JSON text parameter, not a wire canvas. The pane wires it with
   menus and rows.
 - A network cooks over its whole sample range every cook. There is no partial
   update, no cache between frames and no lazy evaluation of one sample.
 - Channels are scalar. There is no vector or matrix channel, so a CHOP cannot
-  drive a whole vector parameter as one value.
+  drive a whole vector parameter as one value; exports and bake apply one scalar
+  to a whole vector when no `.x/.y/.z` suffix is given.

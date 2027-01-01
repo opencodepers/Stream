@@ -1,0 +1,24 @@
+{
+  "op": "samples",
+  "name": "chop",
+  "rate": 24.0,
+  "count": 24,
+  "fps": 24.0,
+  "start": 1.0,
+  "tolerance": 0.03,
+  "channels": ["double", "ramp", "smooth", "smooth2"],
+  "at": {
+    "double": { "0": 2.0, "12": 2.0, "23": 2.0 },
+    "ramp": { "0": 0.0, "6": 0.25, "12": 0.5, "23": 0.9583 },
+    "smooth": { "23": 2.0 }
+  },
+  "graph": {
+    "nodes": [
+      { "id": 1, "kind": "Constant", "name": "step", "inputs": [], "values": [1.0] },
+      { "id": 2, "kind": "Expression", "name": "expr", "inputs": [1], "values": [], "channels": "double = step * 2\nramp = $I / $NC" },
+      { "id": 3, "kind": "Spring", "name": "smooth", "inputs": [2], "values": [120.0, 22.0, 1.0, 0.0] },
+      { "id": 4, "kind": "Merge", "inputs": [2, 3], "values": [] }
+    ],
+    "output": 4
+  }
+}

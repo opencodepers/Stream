@@ -5455,6 +5455,7 @@ impl App {
                 | "vex-cops"
                 | "vex-cops-generator"
                 | "chop"
+                | "chop-animation"
                 | "lop"
                 | "cop"
                 | "mat"
@@ -8719,6 +8720,182 @@ impl App {
                 app.selected = Some(motion);
                 Some(Pane::ChopNetwork)
             }
+            "chop-animation" => {
+                // Animation depth: a Spring-smoothed CHOP channel drives the X
+                // of a Transform and a second channel drives the Y of an ObjXform
+                // through Export nodes; the Transform also carries Bezier keys
+                // with manual tangents so the Animation Editor shows the curve,
+                // keys and tangent handles. The selection is the Transform, so
+                // the Parameters pane lists its CHOP Exports card beside the keys.
+                let ring = docs_add(&mut app.graph, "ring", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, ring, 0, Value::Float(0.95));
+                docs_set(&mut app.graph, ring, 1, Value::Float(0.26));
+                let sway = docs_add(&mut app.graph, "sway", NodeKind::Transform, [240.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    sway,
+                    1,
+                    Value::Vec3(glam::Vec3::new(24.0, 0.0, 0.0)),
+                );
+                if let Some(node) = app.graph.node_mut(sway) {
+                    use crate::anim::{Interpolation, Key};
+                    node.anim.insert(
+                        crate::anim::channel(0, 1),
+                        crate::anim::Channel {
+                            keys: vec![
+                                Key {
+                                    frame: 1.0,
+                                    value: 0.0,
+                                    interp: Interpolation::Bezier,
+                                    in_tangent: None,
+                                    out_tangent: Some(0.0),
+                                },
+                                Key {
+                                    frame: 12.0,
+                                    value: 0.42,
+                                    interp: Interpolation::Bezier,
+                                    in_tangent: Some(0.06),
+                                    out_tangent: Some(-0.06),
+                                },
+                                Key {
+                                    frame: 24.0,
+                                    value: 0.0,
+                                    interp: Interpolation::Bezier,
+                                    in_tangent: Some(0.0),
+                                    out_tangent: None,
+                                },
+                            ],
+                        },
+                    );
+                }
+                let cube = docs_add(&mut app.graph, "cube", NodeKind::Box, [0.0, 220.0]);
+                docs_set(
+                    &mut app.graph,
+                    cube,
+                    0,
+                    Value::Vec3(glam::Vec3::splat(0.46)),
+                );
+                let boom = docs_add(&mut app.graph, "boom", NodeKind::ObjXform, [240.0, 220.0]);
+                docs_set(
+                    &mut app.graph,
+                    boom,
+                    1,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.2, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    boom,
+                    2,
+                    Value::Vec3(glam::Vec3::new(18.0, 32.0, 0.0)),
+                );
+                let show = docs_add(&mut app.graph, "show", NodeKind::Merge, [480.0, 60.0]);
+                docs_connect(&mut app.graph, ring, sway);
+                docs_connect(&mut app.graph, cube, boom);
+                docs_connect(&mut app.graph, sway, show);
+                app.graph.connect(boom, show, 1);
+                let chop_node =
+                    |id: u32,
+                     kind: &str,
+                     name: &str,
+                     inputs: Vec<Option<u32>>,
+                     values: Vec<f32>,
+                     text: &str,
+                     channels: &str| crate::chop::ChopNode {
+                        id,
+                        kind: kind.to_string(),
+                        name: name.to_string(),
+                        inputs,
+                        values,
+                        text: text.to_string(),
+                        vex: String::new(),
+                        channels: channels.to_string(),
+                    };
+                let chop_graph = crate::chop::Graph {
+                    nodes: vec![
+                        chop_node(
+                            1,
+                            "Wave",
+                            "wave",
+                            vec![],
+                            vec![0.0, 1.0, 1.0, 0.0, 0.0],
+                            "",
+                            "",
+                        ),
+                        chop_node(
+                            2,
+                            "Lag",
+                            "lagged",
+                            vec![Some(1)],
+                            vec![0.14, 1.0, 2.0, 0.0],
+                            "",
+                            "",
+                        ),
+                        chop_node(
+                            3,
+                            "Expression",
+                            "expr",
+                            vec![Some(2)],
+                            vec![],
+                            "",
+                            "sway_x = lagged * 0.62\nlift = 0.22 + 0.22 * (0.5 + 0.5 * sin($T * 6.2832))",
+                        ),
+                        chop_node(
+                            4,
+                            "Export",
+                            "sway_x",
+                            vec![Some(3)],
+                            vec![],
+                            "sway.Translate.x",
+                            "",
+                        ),
+                        chop_node(
+                            5,
+                            "Export",
+                            "lift",
+                            vec![Some(3)],
+                            vec![],
+                            "/obj/boom.Translate.y",
+                            "",
+                        ),
+                    ],
+                    output: Some(5),
+                };
+                let motion = docs_add(
+                    &mut app.graph,
+                    "motion",
+                    NodeKind::ChopNetwork,
+                    [0.0, 220.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_NAME,
+                    Value::Text("motion".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_RATE,
+                    Value::Float(24.0),
+                );
+                docs_set(&mut app.graph, motion, crate::chop::P_COUNT, Value::Int(24));
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_FPS,
+                    Value::Float(24.0),
+                );
+                docs_set(&mut app.graph, motion, crate::chop::P_START, Value::Int(1));
+                docs_set(
+                    &mut app.graph,
+                    motion,
+                    crate::chop::P_GRAPH,
+                    Value::Text(chop_graph.to_text()),
+                );
+                app.graph.set_display(Some(show));
+                app.selected = Some(sway);
+                Some(Pane::AnimationEditor)
+            }
             "lop" => {
                 // A stage with a floor and a transformed block, painted for the viewport.
                 let block = docs_add(&mut app.graph, "block", NodeKind::Box, [0.0, 0.0]);
@@ -9752,7 +9929,17 @@ impl App {
         if what == "settings" {
             app.main_dock = DockState::new(vec![Pane::Settings]);
         }
-        app.graph.set_frame(24.0);
+        // The animation docs scene opens at the middle key so the ring is off
+        // its rest height and the selected key shows its manual tangents. Its
+        // timeline range is fitted to the 1..24 key range with two frames of
+        // padding, so the curve fills the editor.
+        let docs_frame = if what == "chop-animation" { 12.0 } else { 24.0 };
+        app.timeline.frame = docs_frame;
+        if what == "chop-animation" {
+            app.timeline.start = 1.0;
+            app.timeline.end = 26.0;
+        }
+        app.graph.set_frame(docs_frame);
         if what == "hscript" {
             app.console.prepare_docs(&mut app.graph, &mut app.timeline);
         }
@@ -9800,6 +9987,13 @@ impl App {
             app.viewport.camera.pitch = 0.46;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.zoom(340.0);
+        }
+        // The animation scene frames the spring-driven ring and the lifting cube.
+        if what == "chop-animation" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.35, 0.0);
+            app.viewport.camera.pitch = 0.34;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.zoom(300.0);
         }
         // The Pyro scene frames the fire column in the middle of the domain.
         if what == "pyro-fire" {
@@ -10075,6 +10269,7 @@ impl App {
             "fem" => Some(Pane::FemNetwork),
             "vop" => Some(Pane::VopNetwork),
             "chop" => Some(Pane::ChopNetwork),
+            "chop-animation" => Some(Pane::AnimationEditor),
             "lop" => Some(Pane::LopNetwork),
             "cop" | "vex-cops" | "vex-cops-generator" => Some(Pane::CopNetwork),
             "mat" | "vex-surface" | "textures" => Some(Pane::MatNetwork),
@@ -10673,6 +10868,117 @@ mod tests {
                 .any(|value| *value > 0.0),
             "whitewater flags reach the particle output"
         );
+    }
+
+    #[test]
+    fn chop_animation_docs_scene_drives_sop_and_obj_parameters_with_keys_and_tangents() {
+        let mut app = App::docs("chop-animation").expect("chop-animation docs scene");
+        assert_eq!(
+            App::pane_from_shot("chop-animation"),
+            Some(Pane::AnimationEditor),
+            "the scene opens the Animation Editor"
+        );
+        let sway_id = app.selected.expect("selected node");
+        let selected = app.graph.node(sway_id).expect("selected node").clone();
+        assert_eq!(selected.kind, NodeKind::Transform);
+        assert_eq!(selected.title, "sway");
+        // Bezier keys with manual tangents for the animation editor.
+        let curve = selected
+            .anim
+            .get(&crate::anim::channel(0, 1))
+            .expect("keyed Translate Y");
+        assert_eq!(curve.keys.len(), 3);
+        assert!(
+            curve
+                .keys
+                .iter()
+                .all(|key| key.interp == crate::anim::Interpolation::Bezier)
+        );
+        assert_eq!(curve.keys[1].in_tangent, Some(0.06));
+        assert_eq!(curve.keys[1].out_tangent, Some(-0.06));
+        assert_eq!(curve.value(1.0), Some(0.0));
+        assert!((curve.value(12.0).unwrap() - 0.42).abs() < 1e-5);
+        // The CHOP network runs the cascaded Lag and Expression channels and
+        // exports one to a SOP parameter and one to an OBJ (Xform) parameter.
+        let net = app
+            .graph
+            .chop_network(Some("motion"))
+            .expect("CHOP Network motion");
+        let (settings, channels, report) = app.graph.chop_run_at(net, 7.0).expect("chop run");
+        assert_eq!(settings.rate, 24.0);
+        let names: Vec<&str> = channels
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["sway_x", "lift"]);
+        let targets: Vec<String> = report
+            .export_targets
+            .iter()
+            .map(|target| target.target_text())
+            .collect();
+        assert_eq!(
+            targets,
+            vec![
+                "sway.Translate.x".to_string(),
+                "/obj/boom.Translate.y".to_string()
+            ]
+        );
+        let boom = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.title == "boom" && node.kind == NodeKind::ObjXform)
+            })
+            .expect("ObjXform boom");
+        let centroid = |geometry: &Geometry| {
+            let sum: glam::Vec3 = geometry.positions.iter().copied().sum();
+            sum / geometry.point_count().max(1) as f32
+        };
+        app.graph.set_frame(1.0);
+        let sway_first = centroid(
+            &app.graph
+                .evaluate_node(sway_id)
+                .expect("sway evaluates at frame 1"),
+        );
+        let boom_first = centroid(
+            &app.graph
+                .evaluate_node(boom)
+                .expect("boom evaluates at frame 1"),
+        );
+        app.graph.set_frame(7.0);
+        let sway_later = centroid(
+            &app.graph
+                .evaluate_node(sway_id)
+                .expect("sway evaluates at frame 7"),
+        );
+        let boom_later = centroid(
+            &app.graph
+                .evaluate_node(boom)
+                .expect("boom evaluates at frame 7"),
+        );
+        assert!(
+            sway_later.x - sway_first.x > 0.2,
+            "the exported channel drives the Transform X: {} -> {}",
+            sway_first.x,
+            sway_later.x
+        );
+        assert!(
+            (boom_later.y - boom_first.y - 0.11).abs() < 0.03,
+            "the exported channel drives the ObjXform Y: {} -> {}",
+            boom_first.y,
+            boom_later.y
+        );
+        // The stored parameters stay untouched; the export only overrides the
+        // resolved values during the cook.
+        assert_eq!(app.graph.node(sway_id).unwrap().params.v(0).x, 0.0);
+        assert_eq!(app.graph.node(boom).unwrap().params.v(1).y, 0.2);
+        app.graph.set_frame(24.0);
+        let geometry = app.graph.evaluate().expect("display evaluates");
+        assert!(geometry.point_count() > 100, "ring and cube are displayed");
+        assert!(crate::cook::error_for("motion").is_none());
     }
 
     #[test]

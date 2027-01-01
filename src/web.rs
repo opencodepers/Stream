@@ -250,6 +250,11 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=vop` opens the same scene with the panel
                         // closed, the same view as the `vop` docs shot.
                         app = crate::app::App::docs("vop").unwrap_or(app);
+                    } else if search.contains("pane=chop-animation") {
+                        // `?pane=chop-animation` opens the animation depth
+                        // scene: exported CHOP channels driving SOP and OBJ
+                        // parameters with the Animation Editor open.
+                        app = crate::app::App::docs("chop-animation").unwrap_or(app);
                     }
                     Ok(Box::new(app))
                 }),

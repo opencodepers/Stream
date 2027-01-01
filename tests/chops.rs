@@ -687,3 +687,277 @@ fn chop_pane_shot_draws_the_channel_viewer() {
     let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
     assert_eq!((width, height), (1440, 900));
 }
+
+#[test]
+fn chop_cli_bakes_channel_keys_and_exports_qualified_obj_targets() {
+    let home = temp_home("bake");
+    let scene = fixture(&home);
+    let scene_arg = path_arg(&scene);
+
+    // Bake the chop1 "value" channel (constant 3) into box1.Size.y with hold
+    // keys: 240 samples at 24 Hz cover frames 1 to 240.
+    let baked = run_ok(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--net",
+            "chop1",
+            "--bake",
+            "box1.Size.y",
+            "--channel",
+            "value",
+            "--interp",
+            "hold",
+            "--save",
+        ],
+    );
+    assert!(
+        baked.contains("baked 240 keys into box1.Size.y (1 channel, Hold)"),
+        "{baked}"
+    );
+
+    // Refusals name the problem and do not touch the scene.
+    let error = run_err(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--bake",
+            "missing.Size.y",
+            "--channel",
+            "value",
+        ],
+    );
+    assert!(error.contains("no node named missing"), "{error}");
+    let error = run_err(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--bake",
+            "box1.Bogus",
+            "--channel",
+            "value",
+        ],
+    );
+    assert!(error.contains("has no parameter named Bogus"), "{error}");
+    let error = run_err(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--bake",
+            "box1.Size.y",
+            "--channel",
+            "nope",
+        ],
+    );
+    assert!(error.contains("no channel named nope"), "{error}");
+    let error = run_err(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--bake",
+            "box1.Size.y",
+            "--interp",
+            "wobble",
+        ],
+    );
+    assert!(error.contains("unknown interpolation"), "{error}");
+
+    // The saved scene carries the baked keys on box1 (Size is parameter 0, so
+    // Size.y is channel 0*4+1 = 1).
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene).expect("read scene")).expect("json");
+    let box_node = saved["nodes"]
+        .as_array()
+        .and_then(|nodes| nodes.iter().find(|node| node["title"] == "box1"))
+        .expect("box1 node in the scene");
+    let keys = box_node["anim"]["1"]["keys"]
+        .as_array()
+        .expect("baked keys on box1.Size.y");
+    assert_eq!(keys.len(), 240, "one key per frame in the range");
+    assert_eq!(keys[0]["frame"], 1.0);
+    assert_eq!(keys[0]["value"], 3.0);
+    assert_eq!(keys[0]["interp"], "Constant", "hold keys are written");
+
+    // Remove the Export node: the baked keys alone keep box1.Size.y at 3.
+    let removed = run_ok(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--net",
+            "chop1",
+            "--unexport",
+            "box1.size.x",
+            "--save",
+        ],
+    );
+    assert!(removed.contains("removed 1 export(s)"), "{removed}");
+    let range = |home: &Path, scene: &Path| -> String {
+        hython(
+            home,
+            "bake_range.py",
+            scene,
+            "geo = hou.node('/obj/box1').geometry()\n\
+             xs = [p.position().x for p in geo.points()]\n\
+             ys = [p.position().y for p in geo.points()]\n\
+             print('XRANGE %.3f %.3f YRANGE %.3f %.3f' % (min(xs), max(xs), min(ys), max(ys)))",
+        )
+    };
+    let ranges = range(&home, &scene);
+    assert!(
+        ranges.contains("XRANGE -0.800 0.800"),
+        "export is gone: {ranges}"
+    );
+    assert!(
+        ranges.contains("YRANGE -1.500 1.500"),
+        "baked keys drive Size.y: {ranges}"
+    );
+
+    // Qualified OBJ target: /obj/box1.Size.z drives the object's Size.z.
+    let exported = run_ok(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--net",
+            "chop1",
+            "--export",
+            "/obj/box1.Size.z",
+            "--channel",
+            "value",
+            "--save",
+        ],
+    );
+    assert!(
+        exported.contains("exported /obj/box1.Size.z <- channel value"),
+        "{exported}"
+    );
+    let zrange = |home: &Path, scene: &Path| -> String {
+        hython(
+            home,
+            "zrange.py",
+            scene,
+            "geo = hou.node('/obj/box1').geometry()\n\
+             zs = [p.position().z for p in geo.points()]\n\
+             print('ZRANGE %.3f %.3f' % (min(zs), max(zs)))",
+        )
+    };
+    let z = zrange(&home, &scene);
+    assert!(
+        z.contains("ZRANGE -1.500 1.500"),
+        "qualified OBJ export drives Size.z: {z}"
+    );
+    let restored = run_ok(
+        &home,
+        &[
+            "chop",
+            &scene_arg,
+            "--net",
+            "chop1",
+            "--unexport",
+            "/obj/box1.Size.z",
+            "--save",
+        ],
+    );
+    assert!(restored.contains("removed 1 export(s)"), "{restored}");
+    let z = zrange(&home, &scene);
+    assert!(
+        z.contains("ZRANGE -0.800 0.800"),
+        "removing the OBJ export restores Size.z: {z}"
+    );
+}
+
+#[test]
+fn chop_mcp_bakes_a_channel_into_keys_and_refuses_bad_targets() {
+    let home = temp_home("mcp-bake");
+    let scene = fixture(&home);
+    let saved_dir = temp_home("mcp-bake-save");
+    let out = saved_dir.join("scene-saved.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stream"))
+        .arg("--mcp")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 1;
+    macro_rules! call {
+        ($name:expr, $arguments:expr $(,)?) => {{
+            let id = next_id;
+            next_id += 1;
+            mcp_call(&mut stdin, &mut stdout, id, $name, $arguments)
+        }};
+    }
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut init = String::new();
+    stdout.read_line(&mut init).unwrap();
+    assert!(init.contains("\"result\""), "initialize failed: {init}");
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+
+    let (text, error) = call!("stream_open", serde_json::json!({"path": path_arg(&scene)}));
+    assert!(!error, "open failed: {text}");
+
+    let (text, error) = call!(
+        "stream_chop_bake",
+        serde_json::json!({
+            "net": "chop1",
+            "target": "box1.Size.y",
+            "channel": "value",
+            "interp": "smooth"
+        })
+    );
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("baked 240 keys into box1.Size.y (1 channel, Smooth)"),
+        "{text}"
+    );
+
+    let (text, error) = call!(
+        "stream_chop_bake",
+        serde_json::json!({"net": "chop1", "target": "box1.Bogus"})
+    );
+    assert!(error, "{text}");
+    assert!(text.contains("has no parameter named Bogus"), "{text}");
+    let (text, error) = call!(
+        "stream_chop_bake",
+        serde_json::json!({"net": "chop1", "target": "box1.Size.y", "interp": "wobble"})
+    );
+    assert!(error, "{text}");
+    assert!(text.contains("unknown interpolation"), "{text}");
+
+    let (text, error) = call!("stream_save", serde_json::json!({"path": path_arg(&out)}));
+    assert!(!error, "save failed: {text}");
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).expect("read saved scene"))
+            .expect("json");
+    let node = saved["nodes"]
+        .as_array()
+        .and_then(|nodes| nodes.iter().find(|node| node["title"] == "box1"))
+        .expect("box1 node");
+    assert_eq!(
+        node["anim"]["1"]["keys"].as_array().map(Vec::len),
+        Some(240),
+        "the baked keys save with the scene"
+    );
+
+    drop(stdin);
+    let _ = child.wait();
+}

@@ -37,7 +37,7 @@ fn graph_of(scenario: &Json) -> Graph {
     })
 }
 
-fn no_keys(_spec: &str) -> Option<Vec<(f32, f32)>> {
+fn no_keys(_spec: &str) -> Option<crate::anim::Channel> {
     None
 }
 
@@ -103,18 +103,22 @@ fn hand_ease(from_frame: f32, from: f32, to_frame: f32, to: f32, frame: f32) -> 
     from + (to - from) * eased
 }
 
-fn keyframes_of(scenario: &Json, spec: &str) -> Option<Vec<(f32, f32)>> {
+fn keyframes_of(scenario: &Json, spec: &str) -> Option<crate::anim::Channel> {
     let keys = scenario["keys"].get(spec)?.as_array()?;
-    Some(
-        keys.iter()
-            .map(|key| {
-                (
-                    key["frame"].as_f64().unwrap_or(0.0) as f32,
-                    key["value"].as_f64().unwrap_or(0.0) as f32,
-                )
-            })
-            .collect(),
-    )
+    let parsed: Vec<crate::anim::Key> = keys
+        .iter()
+        .map(|key| crate::anim::Key {
+            frame: key["frame"].as_f64().unwrap_or(0.0) as f32,
+            value: key["value"].as_f64().unwrap_or(0.0) as f32,
+            interp: key["interp"]
+                .as_str()
+                .and_then(crate::anim::Interpolation::from_label)
+                .unwrap_or(crate::anim::Interpolation::Smooth),
+            in_tangent: key["in_tangent"].as_f64().map(|value| value as f32),
+            out_tangent: key["out_tangent"].as_f64().map(|value| value as f32),
+        })
+        .collect();
+    Some(crate::anim::Channel { keys: parsed })
 }
 
 /// The two frame proof: a wave into a Transform's Translate, cooked at two
@@ -460,10 +464,10 @@ fn every_chop_node_makes_finite_samples() {
             String::new()
         },
         vex: String::new(),
-        channels: if kind == ChopKind::Vex {
-            "float hold = 0.5;".to_string()
-        } else {
-            String::new()
+        channels: match kind {
+            ChopKind::Vex => "float hold = 0.5;".to_string(),
+            ChopKind::Expression => "out = $I / $NC".to_string(),
+            _ => String::new(),
         },
     };
     for kind in ChopKind::ALL {

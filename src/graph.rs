@@ -741,6 +741,10 @@ pub struct Graph {
     layout: Option<SceneLayout>,
     /// Camera lens and motion blur defaults saved with the scene.
     pub render: SceneRenderSettings,
+    /// Network path of this graph when it is a subnet (empty means `/obj`).
+    /// CHOP exports with a qualified `/obj/object.parameter` target match this
+    /// path so two objects with the same child title cannot collide.
+    object_path: String,
     /// Bumped whenever anything that can change the evaluation result changes.
     epoch: u64,
     /// Top-level display evaluation reuse: one result per unchanged graph/frame.
@@ -828,6 +832,48 @@ struct EvaluateKey {
     apex: u64,
 }
 
+/// Find a node for a CHOP export target. A non-empty `path` scopes the search
+/// to that network path: `/obj` is the top level, `/obj/group` is the subnet
+/// inside the node titled `group`. A relative path such as `group` is taken
+/// from `/obj`. An empty path matches any node with that title, searching
+/// subnets too.
+fn chop_find_node(graph: &Graph, prefix: &str, path: &str, title: &str) -> Option<NodeId> {
+    let prefix = if prefix.is_empty() {
+        "/obj"
+    } else {
+        prefix.trim_end_matches('/')
+    };
+    let path = path.trim().trim_end_matches('/');
+    if !path.is_empty() && !path.starts_with('/') {
+        return chop_find_node(graph, prefix, &format!("/obj/{path}"), title);
+    }
+    if path.is_empty() || path.eq_ignore_ascii_case(prefix) {
+        return graph.g.node_indices().find(|id| {
+            graph
+                .g
+                .node_weight(*id)
+                .is_some_and(|node| node.title.eq_ignore_ascii_case(title))
+        });
+    }
+    for id in graph.g.node_indices() {
+        let Some(node) = graph.g.node_weight(id) else {
+            continue;
+        };
+        let Some(child) = node.subnet.as_deref() else {
+            continue;
+        };
+        let child_prefix = format!("{prefix}/{}", node.title);
+        let head = path.get(..child_prefix.len());
+        let inside = path.eq_ignore_ascii_case(&child_prefix)
+            || (head.is_some_and(|head| head.eq_ignore_ascii_case(&child_prefix))
+                && path.as_bytes().get(child_prefix.len()) == Some(&b'/'));
+        if inside && let Some(found) = chop_find_node(child, &child_prefix, path, title) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 impl Default for Graph {
     fn default() -> Self {
         Self::new()
@@ -854,6 +900,7 @@ impl Graph {
             playback: Playback::default(),
             layout: None,
             render: SceneRenderSettings::default(),
+            object_path: String::new(),
             epoch: 0,
             memo: None,
             evaluate_runs: 0,
@@ -1589,6 +1636,13 @@ impl Graph {
             if !node.anim.is_empty() || !node.expr.is_empty() || follows_frame || frame_sensitive {
                 self.frame.to_bits().hash(&mut hasher);
             }
+            // A node whose parameter is taken over by a CHOP export changes
+            // with the frame and with every CHOP graph edit, even though the
+            // CHOP network is not wired into it.
+            if crate::chop::exports_affect(&self.object_path, &node.title) {
+                self.frame.to_bits().hash(&mut hasher);
+                self.epoch.hash(&mut hasher);
+            }
             // A Subnet or For-Each can hold animated nodes and simulations,
             // so its result can change with the playhead even when the parent
             // node itself is static.
@@ -1855,9 +1909,19 @@ impl Graph {
         } else {
             None
         };
+        let outer_bindings = if external.is_some() {
+            Some(crate::chop::export_targets())
+        } else {
+            None
+        };
         self.publish_chop_channels();
         let order = self.evaluation_order(root);
-        self.evaluate_branch_order(root, external, &order)
+        let result = self.evaluate_branch_order(root, external, &order);
+        // Exports published by a nested network must not leak to its siblings.
+        if let Some(outer) = outer_bindings {
+            crate::chop::publish_bindings(&outer);
+        }
+        result
     }
 
     fn evaluate_branch_order(
@@ -2189,6 +2253,14 @@ impl Graph {
         };
         let mut child = child?;
         child.set_frame(frame);
+        {
+            let parent = if self.object_path.is_empty() {
+                "/obj".to_string()
+            } else {
+                self.object_path.clone()
+            };
+            child.object_path = format!("{parent}/{title}");
+        }
         if let Some(interface) = interface.as_ref() {
             crate::hda::apply(interface, &hda_values, &mut child);
         }
@@ -2692,7 +2764,9 @@ impl Graph {
     /// network are collected together before they are published, so one
     /// network without exports does not clear another network's bindings.
     fn publish_chop_channels(&self) {
-        let mut targets: Vec<crate::chop::ExportTarget> = Vec::new();
+        // Bindings already published belong to an enclosing network and stay
+        // active while an inner network adds its own.
+        let mut targets: Vec<crate::chop::ExportTarget> = crate::chop::export_targets();
         for node in self
             .g
             .node_weights()
@@ -2703,13 +2777,148 @@ impl Graph {
             let Ok(graph) = crate::chop::Graph::parse(values.string(crate::chop::P_GRAPH)) else {
                 continue;
             };
-            let keys = |spec: &str| self.keyframes(spec);
-            if let Ok((channels, report)) = crate::chop::run(&graph, &settings, &keys) {
-                crate::chop::publish(&settings.name, settings.start, settings.fps, channels);
-                targets.extend(report.export_targets);
+            let keys = |spec: &str| self.keyframe_channel(spec);
+            match crate::chop::run(&graph, &settings, &keys) {
+                Ok((channels, report)) => {
+                    crate::chop::publish(&settings.name, settings.start, settings.fps, channels);
+                    for target in &report.export_targets {
+                        if let Err(error) = self.chop_export_target(&target.target_text()) {
+                            crate::cook::report(
+                                &node.title,
+                                format!("CHOP Export `{}`: {error}", target.target_text()),
+                            );
+                        }
+                    }
+                    targets.extend(report.export_targets);
+                }
+                Err(error) => {
+                    crate::cook::report(&node.title, format!("CHOP Network: {error}"));
+                }
             }
         }
         crate::chop::publish_bindings(&targets);
+    }
+
+    /// Resolve a CHOP export target `node.parameter[.x|.y|.z]` or
+    /// `/obj/object.parameter[.x|.y|.z]` (also `/obj/group/node.parameter`) to
+    /// a node, parameter index and optional component. Errors name the missing
+    /// node, parameter or component.
+    pub fn chop_export_target(&self, target: &str) -> Result<(NodeId, usize, Option<u8>), String> {
+        let Some((path, node_name, parameter, component)) =
+            crate::chop::parse_export_target(target)
+        else {
+            return Err(format!(
+                "export target needs `node.parameter` or `/obj/object.parameter`, got `{}`",
+                target.trim()
+            ));
+        };
+        let Some(id) = chop_find_node(self, "/obj", &path, &node_name) else {
+            return Err(if path.is_empty() {
+                format!("no node named {node_name}")
+            } else {
+                format!("no node named {node_name} under {path}")
+            });
+        };
+        let kind = self
+            .node(id)
+            .map(|node| node.kind)
+            .ok_or_else(|| format!("no node named {node_name}"))?;
+        let def = crate::nodes::def(kind);
+        let normalized: String = parameter
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
+        let index = parameter
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < def.params.len())
+            .or_else(|| {
+                def.params.iter().position(|param| {
+                    param
+                        .label
+                        .chars()
+                        .filter(|ch| ch.is_ascii_alphanumeric())
+                        .map(|ch| ch.to_ascii_lowercase())
+                        .collect::<String>()
+                        == normalized
+                })
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{node_name} ({}) has no parameter named {parameter}",
+                    def.label
+                )
+            })?;
+        if let Some(side) = component {
+            let vector = matches!(
+                def.params[index].default,
+                crate::nodes::Value::Vec3(_) | crate::nodes::Value::Color(_)
+            );
+            if !vector {
+                return Err(format!(
+                    "`{node_name}.{}` is not a vector parameter, so `{}` cannot pick a component",
+                    def.params[index].label,
+                    ["x", "y", "z"][side as usize]
+                ));
+            }
+        }
+        Ok((id, index, component))
+    }
+
+    /// Bake a CHOP Network output channel into keyframes on a target node
+    /// parameter. Without a channel name the first output channel is used;
+    /// without `.x/.y/.z` a vector parameter receives the curve on all three
+    /// components. Returns `(keys, channels written)`.
+    pub fn bake_chop_channel(
+        &mut self,
+        id: NodeId,
+        channel: Option<&str>,
+        target: &str,
+        interp: crate::anim::Interpolation,
+    ) -> Result<(usize, usize), String> {
+        let (settings, channels, _) = self.chop_run_at(id, self.frame)?;
+        let picked = match channel.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => channels
+                .iter()
+                .find(|item| item.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("the CHOP Network has no channel named {name}"))?,
+            None => channels
+                .first()
+                .ok_or_else(|| "the CHOP Network has no output channel to bake".to_string())?,
+        };
+        let (node_id, index, component) = self.chop_export_target(target)?;
+        let keys = crate::chop::bake_keys(picked, &settings, interp);
+        if keys.is_empty() {
+            return Err("the CHOP Network range has no frames to bake".to_string());
+        }
+        let vector = component.is_none()
+            && self
+                .node(node_id)
+                .and_then(|node| node.params.0.get(index))
+                .is_some_and(|value| {
+                    matches!(
+                        value,
+                        crate::nodes::Value::Vec3(_) | crate::nodes::Value::Color(_)
+                    )
+                });
+        let components: Vec<usize> = match component {
+            Some(side) => vec![side as usize],
+            None if vector => vec![0, 1, 2],
+            None => vec![0],
+        };
+        let node = self
+            .node_mut(node_id)
+            .ok_or_else(|| "the target node was removed".to_string())?;
+        for side in &components {
+            node.anim.insert(
+                crate::anim::channel(index, *side),
+                crate::anim::Channel { keys: keys.clone() },
+            );
+        }
+        let count = keys.len();
+        self.touch(node_id);
+        Ok((count, components.len()))
     }
 
     /// The id of a CHOP Network node, by title or as the first one when no
@@ -2764,7 +2973,7 @@ impl Graph {
         let values = node.resolved(frame);
         let settings = crate::chop::Settings::from_values(&values);
         let graph = crate::chop::Graph::parse(values.string(crate::chop::P_GRAPH))?;
-        let keys = |spec: &str| self.keyframes(spec);
+        let keys = |spec: &str| self.keyframe_channel(spec);
         let (channels, report) = crate::chop::run(&graph, &settings, &keys)?;
         Ok((settings, channels, report))
     }
@@ -2798,6 +3007,16 @@ impl Graph {
         target: &str,
         channel: Option<&str>,
     ) -> Result<String, String> {
+        // Validate the target before touching the graph so a typo names the
+        // missing node, parameter or component and changes nothing.
+        if !self
+            .g
+            .node_weight(id)
+            .is_some_and(|node| node.kind == NodeKind::ChopNetwork)
+        {
+            return Err("CHOP Network node not found".to_string());
+        }
+        self.chop_export_target(target)?;
         let node = self
             .g
             .node_weight_mut(id)
@@ -2974,7 +3193,9 @@ impl Graph {
     /// The keyframes an Animation CHOP names, written `node.parameter`. This is
     /// the app's own animation, so a channel graph and the playbar share one set
     /// of keys.
-    fn keyframes(&self, spec: &str) -> Option<Vec<(f32, f32)>> {
+    /// The keyframe curve an Animation CHOP names, written `node.parameter`.
+    /// The curve keeps each key's interpolation mode and tangents.
+    pub fn keyframe_channel(&self, spec: &str) -> Option<crate::anim::Channel> {
         let (node_name, parameter) = spec.split_once('.').unwrap_or((spec, ""));
         let node = self
             .g
@@ -2989,7 +3210,11 @@ impl Graph {
                 .iter()
                 .position(|param| param.label.eq_ignore_ascii_case(wanted))?,
         };
-        let curve = node.anim.get(&crate::anim::channel(index, 0))?;
+        node.anim.get(&crate::anim::channel(index, 0)).cloned()
+    }
+
+    fn keyframes(&self, spec: &str) -> Option<Vec<(f32, f32)>> {
+        let curve = self.keyframe_channel(spec)?;
         Some(
             curve
                 .keys
@@ -3844,7 +4069,15 @@ impl Graph {
         let node = self.g.node_weight(id)?;
         let kind = node.kind;
         let frame = self.frame;
-        let values = node.resolved(frame);
+        let mut values = node.resolved(frame);
+        // CHOP exports can target object-level parameters such as Translate.
+        crate::chop::apply_parameter_exports_at(
+            &self.object_path,
+            &node.title,
+            node.kind,
+            &mut values,
+            frame,
+        );
 
         // Base geometry in this object's own space.
         let mut base: Geometry = match kind {
@@ -3924,7 +4157,13 @@ impl Graph {
         // A CHOP Export node takes over its target parameter for this frame.
         // The node's own stored value stays untouched, so deleting the export
         // immediately gives the parameter back its own value.
-        crate::chop::apply_parameter_exports(&node.title, node.kind, &mut values, self.frame);
+        crate::chop::apply_parameter_exports_at(
+            &self.object_path,
+            &node.title,
+            node.kind,
+            &mut values,
+            self.frame,
+        );
 
         if node.kind == NodeKind::PythonSop {
             crate::python::set_context(self.python_context(id));
@@ -6993,5 +7232,161 @@ mod flow_tests {
             loaded.node(loaded_expr).unwrap().params.0[3],
             Value::Ramp(_)
         ));
+    }
+
+    #[test]
+    fn chop_export_drives_sop_and_obj_parameters_and_bake_writes_keys() {
+        use crate::nodes::{NodeKind, Value};
+        let mut graph = Graph::new();
+        let shape = graph.add_node(NodeKind::Box, [0.0, 0.0]);
+        let xform = graph.add_node(NodeKind::Transform, [240.0, 0.0]);
+        graph.connect(shape, xform, 0);
+        let object = graph.add_node(NodeKind::ObjXform, [240.0, 200.0]);
+        graph.connect(shape, object, 0);
+        graph.display = Some(xform);
+        let xform_title = graph.node(xform).unwrap().title.clone();
+        let object_title = graph.node(object).unwrap().title.clone();
+
+        // A CHOP network with one constant channel, 24 samples at 24 Hz from
+        // frame 1, so the channel covers frames 1 to 24.
+        let net = graph.add_node(NodeKind::ChopNetwork, [0.0, 200.0]);
+        let chop_graph = crate::chop::Graph {
+            nodes: vec![crate::chop::ChopNode {
+                id: 1,
+                kind: "Constant".to_string(),
+                name: "k".to_string(),
+                inputs: vec![],
+                values: vec![2.0],
+                text: String::new(),
+                vex: String::new(),
+                channels: String::new(),
+            }],
+            output: Some(1),
+        };
+        {
+            let node = graph.node_mut(net).unwrap();
+            node.params.0[crate::chop::P_NAME] = Value::Text("motion".to_string());
+            node.params.0[crate::chop::P_RATE] = Value::Float(24.0);
+            node.params.0[crate::chop::P_COUNT] = Value::Int(24);
+            node.params.0[crate::chop::P_FPS] = Value::Float(24.0);
+            node.params.0[crate::chop::P_START] = Value::Int(1);
+            node.params.0[crate::chop::P_GRAPH] = Value::Text(chop_graph.to_text());
+        }
+
+        // Validation errors name the missing node or parameter and leave the
+        // graph untouched.
+        let before = graph
+            .node(net)
+            .unwrap()
+            .params
+            .string(crate::chop::P_GRAPH)
+            .to_string();
+        let error = graph
+            .set_chop_export(net, "missing.Translate.x", Some("k"))
+            .unwrap_err();
+        assert!(error.contains("no node named missing"), "{error}");
+        let error = graph
+            .set_chop_export(net, &format!("{xform_title}.Bogus"), Some("k"))
+            .unwrap_err();
+        assert!(error.contains("has no parameter named Bogus"), "{error}");
+        let error = graph
+            .set_chop_export(net, &format!("{xform_title}.Uniform scale.x"), Some("k"))
+            .unwrap_err();
+        assert!(error.contains("not a vector parameter"), "{error}");
+        let error = graph
+            .set_chop_export(net, "/obj/missing/child.Translate.x", Some("k"))
+            .unwrap_err();
+        assert!(
+            error.contains("no node named child under /obj/missing"),
+            "{error}"
+        );
+        assert_eq!(
+            graph.node(net).unwrap().params.string(crate::chop::P_GRAPH),
+            before,
+            "a refused export changes nothing"
+        );
+
+        // Export the channel to a SOP Transform parameter and to an OBJ
+        // (Xform object) parameter.
+        graph
+            .set_chop_export(net, &format!("{xform_title}.Translate.x"), Some("k"))
+            .expect("SOP export");
+        graph
+            .set_chop_export(net, &format!("/obj/{object_title}.Translate.y"), Some("k"))
+            .expect("OBJ export");
+        graph.set_frame(1.0);
+        let average = |geometry: &crate::geometry::Geometry| {
+            let sum: glam::Vec3 = geometry.positions.iter().copied().sum();
+            sum / geometry.point_count().max(1) as f32
+        };
+        let sop = average(&graph.evaluate_node(xform).expect("SOP evaluates"));
+        let obj = average(&graph.evaluate_node(object).expect("OBJ evaluates"));
+        assert!(
+            (sop.x - 2.0).abs() < 1e-4,
+            "SOP Translate.x is exported: {sop}"
+        );
+        assert!(
+            (obj.y - 2.0).abs() < 1e-4,
+            "OBJ Translate.y is exported: {obj}"
+        );
+        // The stored parameters are untouched.
+        assert_eq!(graph.node(xform).unwrap().params.v(0), glam::Vec3::ZERO);
+        assert_eq!(graph.node(object).unwrap().params.v(1), glam::Vec3::ZERO);
+
+        // Bake into the Transform's Y (a vector parameter without a component
+        // suffix receives the curve on all three components).
+        let (keys, components) = graph
+            .bake_chop_channel(
+                net,
+                Some("k"),
+                &format!("{xform_title}.Translate"),
+                crate::anim::Interpolation::Linear,
+            )
+            .expect("bake");
+        assert_eq!(keys, 24, "one key per frame in the 24 sample range");
+        assert_eq!(components, 3, "the vector parameter takes all three");
+        let curve = graph
+            .node(xform)
+            .unwrap()
+            .anim
+            .get(&crate::anim::channel(0, 1))
+            .expect("baked keys on Translate Y")
+            .clone();
+        assert_eq!(curve.keys.len(), 24);
+        assert_eq!(curve.keys[0].frame, 1.0);
+        assert_eq!(curve.keys.last().unwrap().frame, 24.0);
+        for key in &curve.keys {
+            assert!((key.value - 2.0).abs() < 1e-6);
+            assert_eq!(key.interp, crate::anim::Interpolation::Linear);
+        }
+        // An unknown channel is refused by name.
+        let error = graph
+            .bake_chop_channel(
+                net,
+                Some("bogus"),
+                &format!("{xform_title}.Translate.y"),
+                crate::anim::Interpolation::Linear,
+            )
+            .unwrap_err();
+        assert!(error.contains("no channel named bogus"), "{error}");
+
+        // Remove the exports: the baked keys alone keep driving the parameter.
+        let removed = graph.remove_chop_exports(net, "").expect("remove exports");
+        assert_eq!(removed, 2);
+        for frame in [1.0f32, 12.0, 30.0] {
+            graph.set_frame(frame);
+            let sop = average(&graph.evaluate_node(xform).expect("SOP evaluates"));
+            let obj = average(&graph.evaluate_node(object).expect("OBJ evaluates"));
+            assert!(
+                (sop.x - 2.0).abs() < 1e-4
+                    && (sop.y - 2.0).abs() < 1e-4
+                    && (sop.z - 2.0).abs() < 1e-4,
+                "baked keys drive Translate at frame {frame}: {sop}"
+            );
+            assert!(
+                obj.y.abs() < 1e-4,
+                "the removed OBJ export stops driving the object: {obj}"
+            );
+        }
     }
 }
