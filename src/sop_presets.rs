@@ -1884,7 +1884,7 @@ pub static EXTRA: [ExtraSpec; 300] = [
         4,
     ),
     s(
-        "Point Deform",
+        "Point Pull",
         Category::Modifier,
         1,
         Icon::Move,

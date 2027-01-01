@@ -529,22 +529,37 @@ pub struct ApexJoint {
     pub local_r: glam::Vec3,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ApexKey {
     pub frame: f32,
     pub rotation: glam::Vec3,
+    /// Local translation delta in metres, added to the joint pivot.
+    #[serde(default)]
+    pub translation: glam::Vec3,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ApexTrack {
     pub joint: usize,
     pub keys: Vec<ApexKey>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+/// One animation clip stored with the scene: a named set of joint tracks with
+/// rotation and translation keys, a frame range and an optional loop. The
+/// keyframe format is the original APEX clip JSON, so older scenes keep
+/// loading; `fps`, `start`, `end` and `looped` default to zero/false.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ApexClip {
     pub name: String,
     pub tracks: Vec<ApexTrack>,
+    #[serde(default)]
+    pub fps: f32,
+    #[serde(default)]
+    pub start: f32,
+    #[serde(default)]
+    pub end: f32,
+    #[serde(default)]
+    pub looped: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -555,6 +570,7 @@ pub struct ApexSkin {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ApexState {
     pub joints: Vec<ApexJoint>,
     pub clips: Vec<ApexClip>,
@@ -631,6 +647,10 @@ fn apex_fingerprint(apex: &ApexState) -> u64 {
     apex.clips.len().hash(&mut hasher);
     for clip in &apex.clips {
         clip.name.hash(&mut hasher);
+        clip.fps.to_bits().hash(&mut hasher);
+        clip.start.to_bits().hash(&mut hasher);
+        clip.end.to_bits().hash(&mut hasher);
+        clip.looped.hash(&mut hasher);
         clip.tracks.len().hash(&mut hasher);
         for track in &clip.tracks {
             track.joint.hash(&mut hasher);
@@ -638,6 +658,9 @@ fn apex_fingerprint(apex: &ApexState) -> u64 {
             for key in &track.keys {
                 key.frame.to_bits().hash(&mut hasher);
                 for value in key.rotation.to_array() {
+                    value.to_bits().hash(&mut hasher);
+                }
+                for value in key.translation.to_array() {
                     value.to_bits().hash(&mut hasher);
                 }
             }
@@ -1655,6 +1678,7 @@ impl Graph {
                 crate::chop::clear_exports();
                 self.publish_chop_channels();
             }
+            crate::rigging::publish_clips(&self.apex.clips);
             return self.memo.as_ref().and_then(|memo| memo.result.clone());
         }
         let mut result = self.evaluate_branch(self.display, None);
@@ -1856,6 +1880,9 @@ impl Graph {
             None
         };
         self.publish_chop_channels();
+        // Scene clips are published like CHOP channels, so a Rig Pose or APEX
+        // Rig node can play a clip stored in the scene at any frame.
+        crate::rigging::publish_clips(&self.apex.clips);
         let order = self.evaluation_order(root);
         self.evaluate_branch_order(root, external, &order)
     }
@@ -5833,6 +5860,68 @@ for index, point in enumerate(geo.points()):
         let geometry = apex_deform(&state, 1.0).expect("posed");
         assert!((geometry.positions[0] - glam::Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
         assert!((geometry.positions[1] - glam::Vec3::new(1.0, 0.0, -0.5)).length() < 1e-4);
+    }
+
+    #[test]
+    fn scene_clips_save_load_and_play_frame_by_frame_through_rig_pose() {
+        use crate::nodes::{NodeKind, Value};
+        let mut graph = Graph::new();
+        let skeleton = graph.add_node(NodeKind::Skeleton, [0.0, 0.0]);
+        {
+            let node = graph.node_mut(skeleton).unwrap();
+            node.params.0[crate::rigging::SK_JOINTS] = Value::Int(4);
+            node.params.0[crate::rigging::SK_SPACING] = Value::Float(0.6);
+        }
+        let pose = graph.add_node(NodeKind::RigPose, [220.0, 0.0]);
+        {
+            let node = graph.node_mut(pose).unwrap();
+            node.params.0[crate::rigging::R_CLIP] = Value::Text("swing".to_string());
+        }
+        assert!(graph.connect(skeleton, pose, 0));
+        graph.set_display(Some(pose));
+        let clip =
+            crate::rigging::make_clip("swing", "1:1:0,0,0; 1:13:0,0,60", 1.0, 13.0, 24.0, false)
+                .expect("clip");
+        graph.apex.clips.push(clip);
+        let tip_at = |graph: &mut Graph, frame: f32| -> glam::Vec3 {
+            graph.set_frame(frame);
+            let geometry = graph.evaluate().expect("pose geometry");
+            let parsed = crate::rigging::pose_from_geometry(&geometry, 4);
+            let skeleton = crate::rigging::Skeleton::chain(4, 0.6, glam::Vec3::ZERO, "joint");
+            skeleton.world_matrices(&parsed)[3].w_axis.truncate()
+        };
+        let frame1 = tip_at(&mut graph, 1.0);
+        let frame13 = tip_at(&mut graph, 13.0);
+        assert!(
+            frame1.distance(frame13) > 0.3,
+            "clip moves the rig between frames"
+        );
+        assert!((frame1 - glam::Vec3::new(0.0, 1.8, 0.0)).length() < 1e-4);
+
+        // The clip is stored in the scene and plays the same after a reload.
+        let playback = graph.playback;
+        let json = graph.to_scene_json(&playback).expect("scene json");
+        assert!(
+            json.contains("\"swing\""),
+            "clip name is in the saved scene"
+        );
+        let (mut loaded, _) = Graph::from_scene_json(&json).expect("load scene");
+        assert_eq!(loaded.apex.clips.len(), 1);
+        assert_eq!(loaded.apex.clips[0], graph.apex.clips[0]);
+        let loaded_frame13 = tip_at(&mut loaded, 13.0);
+        assert!((loaded_frame13 - frame13).length() < 1e-4);
+
+        // Old scenes without clips still load: the apex field defaults to empty.
+        let mut old_scene: serde_json::Value = serde_json::from_str(&json).unwrap();
+        if let Some(apex) = old_scene
+            .get_mut("apex")
+            .and_then(|apex| apex.as_object_mut())
+        {
+            apex.remove("clips");
+        }
+        let old_json = serde_json::to_string(&old_scene).unwrap();
+        let (old, _) = Graph::from_scene_json(&old_json).expect("old scene loads");
+        assert!(old.apex.clips.is_empty());
     }
 
     #[test]

@@ -484,7 +484,12 @@ const TEXTURE: [ShelfTool; 3] = [
     tool("Normal", Icon::Line, NodeKind::Normal),
 ];
 
-const RIGGING: [ShelfTool; 5] = [
+const RIGGING: [ShelfTool; 10] = [
+    tool("Skeleton", Icon::Tree, NodeKind::Skeleton),
+    tool("Capture", Icon::Magnet, NodeKind::Capture),
+    tool("Rig Pose", Icon::Rotate, NodeKind::RigPose),
+    tool("Point Deform", Icon::Shaded, NodeKind::PointDeform),
+    tool("APEX Rig", Icon::Magnet, NodeKind::ApexRig),
     tool("Rig", Icon::Magnet, NodeKind::Rig),
     tool("Null", Icon::Null, NodeKind::Null),
     tool("Transform", Icon::Move, NodeKind::Transform),
@@ -598,7 +603,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 294] = [
+const NEW: [ShelfTool; 297] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -1005,6 +1010,11 @@ const NEW: [ShelfTool; 294] = [
         Icon::Group,
         NodeKind::FractureConfigure,
     ),
+    tool("Skeleton", Icon::Tree, NodeKind::Skeleton),
+    tool("Capture", Icon::Magnet, NodeKind::Capture),
+    tool("Rig Pose", Icon::Rotate, NodeKind::RigPose),
+    tool("Point Deform", Icon::Shaded, NodeKind::PointDeform),
+    tool("APEX Rig", Icon::Magnet, NodeKind::ApexRig),
 ];
 
 pub fn tools(tab: ShelfTab) -> &'static [ShelfTool] {
@@ -1338,6 +1348,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Fem => Icon::Shaded,
         NodeKind::Crowd => Icon::Group,
         NodeKind::Rig => Icon::Magnet,
+        NodeKind::Skeleton => Icon::Tree,
+        NodeKind::Capture => Icon::Magnet,
+        NodeKind::RigPose => Icon::Rotate,
+        NodeKind::PointDeform => Icon::Shaded,
+        NodeKind::ApexRig => Icon::Magnet,
         NodeKind::ObjGeo
         | NodeKind::ObjXform
         | NodeKind::ObjMerge

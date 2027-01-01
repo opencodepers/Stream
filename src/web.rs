@@ -149,6 +149,13 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=ocean-waves` opens the Ocean docs scene: a storm
                         // spectrum driving a FLIP water surface with fold foam.
                         app = crate::app::App::docs("ocean-waves").unwrap_or(app);
+                    } else if search.contains("pane=rigging-pose") {
+                        // `?pane=rigging-pose` opens the KineFX pose scene: a
+                        // captured box bent by FK and IK with rig handles.
+                        app = crate::app::App::docs("rigging-pose").unwrap_or(app);
+                    } else if search.contains("pane=rigging-apex") {
+                        // `?pane=rigging-apex` opens the APEX canvas scene.
+                        app = crate::app::App::docs("rigging-apex").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

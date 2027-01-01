@@ -997,6 +997,7 @@ impl PaneViewer<'_> {
             Pane::FemNetwork => self.fem_network(ui),
             Pane::VopNetwork => self.vop_network(ui),
             Pane::ChopNetwork => self.chop_network(ui),
+            Pane::ApexRig => self.apex_pane(ui),
             Pane::LopNetwork => self.lop_network(ui),
             Pane::CopNetwork => self.cop_network(ui),
             Pane::MatNetwork => self.mat_network(ui),
@@ -15348,6 +15349,1004 @@ pub(crate) fn preview_draft_size(full: [u32; 2]) -> [u32; 2] {
         .round()
         .max(1.0) as u32;
     [width, height]
+}
+/// Drag state for the APEX canvas: mode 0 pans the view, mode 1 moves a node.
+#[derive(Clone, Copy)]
+struct ApexDrag {
+    mode: u8,
+    id: u32,
+    start: [f32; 2],
+    origin: [f32; 2],
+}
+
+/// The clip key fields the APEX pane edits before adding or removing a key.
+#[derive(Clone, Copy)]
+struct ApexClipEdit {
+    joint: u32,
+    frame: f32,
+    rotation: [f32; 3],
+    translation: [f32; 3],
+}
+
+impl Default for ApexClipEdit {
+    fn default() -> Self {
+        Self {
+            joint: 0,
+            frame: 1.0,
+            rotation: [0.0; 3],
+            translation: [0.0; 3],
+        }
+    }
+}
+
+fn apex_data_key(tag: &'static str, node: NodeId) -> egui::Id {
+    egui::Id::new(("stream-apex", tag, node.index()))
+}
+
+/// A short one-line description of an APEX node's values.
+fn apex_node_summary(node: &crate::apex::Node) -> String {
+    let v = |index: usize| node.values.get(index).copied().unwrap_or(0.0);
+    match node.kind.trim().to_ascii_lowercase().as_str() {
+        "joint" => format!("joint {}", v(0).round() as i32),
+        "wave" => format!(
+            "{:.0} amp · {:.2} Hz · {}",
+            v(0),
+            v(1),
+            ["X", "Y", "Z"][v(3).round().clamp(0.0, 2.0) as usize]
+        ),
+        "constant" => format!("{:.2}, {:.2}, {:.2}", v(0), v(1), v(2)),
+        "add" => "a + b".to_string(),
+        "multiply" => "a × b".to_string(),
+        "scale" => format!("× {:.2}, {:.2}, {:.2}", v(0), v(1), v(2)),
+        "rotate" => format!("rot {:.0}, {:.0}, {:.0}°", v(0), v(1), v(2)),
+        "ik" => format!("aim {} → {}", v(0).round() as i32, v(1).round() as i32),
+        "output" => format!("joint {}", v(0).round() as i32),
+        _ => String::new(),
+    }
+}
+
+impl PaneViewer<'_> {
+    /// The APEX pane: a wire canvas for the selected APEX Rig node's graph, a
+    /// side column with the selected node's values, Save and Load, and the
+    /// scene clips with their keys. Edits write straight back into the node's
+    /// Graph parameter or the scene's clip list.
+    fn apex_pane(&mut self, ui: &mut egui::Ui) {
+        use crate::apex;
+        use crate::rigging::A_GRAPH;
+        let node_id = self
+            .selected
+            .filter(|id| {
+                self.graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::ApexRig)
+            })
+            .or_else(|| {
+                self.graph.nodes().into_iter().find(|id| {
+                    self.graph
+                        .node(*id)
+                        .is_some_and(|node| node.kind == NodeKind::ApexRig)
+                })
+            });
+        let Some(node_id) = node_id else {
+            empty_state(
+                ui,
+                "No APEX Rig Node",
+                "Add an APEX Rig node to draw its graph and edit the scene clips",
+            );
+            return;
+        };
+        let title = self
+            .graph
+            .node(node_id)
+            .map(|node| node.title.clone())
+            .unwrap_or_default();
+        let text = self
+            .graph
+            .node(node_id)
+            .map(|node| node.params.string(A_GRAPH).to_string())
+            .unwrap_or_default();
+        let mut graph = match apex::Graph::parse(&text) {
+            Ok(graph) => graph,
+            Err(error) => {
+                pane_toolbar(ui, |ui| {
+                    ui.label(
+                        RichText::new("APEX graph")
+                            .font(theme::medium(12.0))
+                            .color(theme::text_primary()),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("{title} · graph parameter is not valid JSON"))
+                            .font(theme::label_small())
+                            .color(theme::down()),
+                    );
+                });
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(error)
+                                .font(theme::code())
+                                .color(theme::down()),
+                        );
+                        ui.add_space(6.0);
+                        if ui.add(Button::new("Reset to demo graph")).clicked() {
+                            if let Some(node) = self.graph.node_mut(node_id) {
+                                node.params.0[A_GRAPH] = Value::Text(apex::demo_graph().to_text());
+                            }
+                            self.mutated = true;
+                        }
+                    });
+                return;
+            }
+        };
+        let mut clips = self.graph.apex.clips.clone();
+        let mut changed = false;
+        let mut clips_changed = false;
+        let report = apex::last_report();
+
+        pane_toolbar(ui, |ui| {
+            ui.label(
+                RichText::new("APEX graph")
+                    .font(theme::medium(12.0))
+                    .color(theme::text_primary()),
+            );
+            ui.add_space(6.0);
+            let wires: usize = graph
+                .nodes
+                .iter()
+                .map(|node| node.inputs.iter().filter(|input| input.is_some()).count())
+                .sum();
+            ui.label(
+                RichText::new(format!(
+                    "{title} · {} nodes · {wires} wires",
+                    graph.nodes.len()
+                ))
+                .font(theme::label_small())
+                .color(theme::text_muted()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let status = match &report {
+                    Some(report) => match &report.error {
+                        Some(error) => format!("error: {error}"),
+                        None => format!(
+                            "evaluated · {} nodes · {} steps · {} outputs",
+                            report.nodes, report.steps, report.outputs
+                        ),
+                    },
+                    None => "not evaluated yet".to_string(),
+                };
+                ui.label(
+                    RichText::new(status)
+                        .font(theme::mono(theme::FONT_MONO))
+                        .color(
+                            if report.as_ref().is_some_and(|report| report.error.is_some()) {
+                                theme::down()
+                            } else {
+                                theme::text_muted()
+                            },
+                        ),
+                );
+            });
+        });
+
+        // Right side: the selected node's values, Save/Load and scene clips.
+        egui::Panel::right(egui::Id::new(("stream-apex-side", node_id.index())))
+            .resizable(false)
+            .exact_size(340.0)
+            .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("apex-side-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                theme::overline(ui, "Node");
+                                let mut selected = ui
+                                    .data(|data| data.get_temp::<u32>(apex_data_key("sel", node_id)))
+                                    .unwrap_or(0);
+                                if graph.node(selected).is_none() {
+                                    selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                                }
+                                let entries: Vec<(u32, String)> = graph
+                                    .nodes
+                                    .iter()
+                                    .map(|node| (node.id, node.kind.clone()))
+                                    .collect();
+                                if entries.is_empty() {
+                                    ui.label(
+                                        RichText::new("The graph has no nodes. Add one below.")
+                                            .font(theme::body_small())
+                                            .color(theme::text_muted()),
+                                    );
+                                } else {
+                                    let labels: Vec<String> = entries
+                                        .iter()
+                                        .map(|(id, kind)| format!("{id} {kind}"))
+                                        .collect();
+                                    let options: Vec<&str> =
+                                        labels.iter().map(String::as_str).collect();
+                                    let mut chosen = entries
+                                        .iter()
+                                        .position(|(id, _)| *id == selected)
+                                        .unwrap_or(0);
+                                    if ui::select(
+                                        ui,
+                                        &format!("apex-pick-{}", node_id.index()),
+                                        &mut chosen,
+                                        &options,
+                                        180.0,
+                                    ) {
+                                        selected = entries[chosen].0;
+                                    }
+                                }
+                                ui.data_mut(|data| {
+                                    data.insert_temp(apex_data_key("sel", node_id), selected)
+                                });
+                                if let Some(index) = graph.nodes.iter().position(|node| node.id == selected) {
+                                    let kind_now = graph.nodes[index].kind.clone();
+                                    let options: Vec<&str> = apex::KINDS.to_vec();
+                                    let mut chosen = apex::KINDS
+                                        .iter()
+                                        .position(|kind| kind.eq_ignore_ascii_case(kind_now.trim()))
+                                        .unwrap_or(0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Kind")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        );
+                                        if ui::select(
+                                            ui,
+                                            &format!("apex-kind-{}", node_id.index()),
+                                            &mut chosen,
+                                            &options,
+                                            116.0,
+                                        ) {
+                                            let new_kind = apex::KINDS[chosen];
+                                            if !new_kind.eq_ignore_ascii_case(&kind_now) {
+                                                let pos = graph.nodes[index].pos;
+                                                let id = graph.nodes[index].id;
+                                                let name = graph.nodes[index].name.clone();
+                                                let mut fresh = apex::default_node(id, new_kind, pos);
+                                                fresh.name = name;
+                                                graph.nodes[index] = fresh;
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                    let mut name = graph.nodes[index].name.clone();
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Name")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        );
+                                        if ui::text_input_sized(ui, &mut name, "optional", 160.0, false)
+                                            .changed()
+                                        {
+                                            graph.nodes[index].name = name;
+                                            changed = true;
+                                        }
+                                    });
+                                    let (labels, _) = apex::kind_fields(&graph.nodes[index].kind.clone());
+                                    for (slot, label) in labels.iter().enumerate() {
+                                        let current =
+                                            graph.nodes[index].values.get(slot).copied().unwrap_or(0.0);
+                                        let mut value = current;
+                                        let integer = *label == "Joint" || *label == "End joint";
+                                        let mut edited = false;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(*label)
+                                                    .font(theme::label_small())
+                                                    .color(theme::text_muted()),
+                                            );
+                                            if *label == "Axis" {
+                                                let mut axis =
+                                                    current.round().clamp(0.0, 2.0) as usize;
+                                                if ui::select(
+                                                    ui,
+                                                    &format!("apex-axis-{}-{slot}", node_id.index()),
+                                                    &mut axis,
+                                                    &["X", "Y", "Z"],
+                                                    64.0,
+                                                ) {
+                                                    value = axis as f32;
+                                                    edited = true;
+                                                }
+                                            } else {
+                                                let mut drag = egui::DragValue::new(&mut value)
+                                                    .speed(if integer { 1.0 } else { 0.05 });
+                                                drag = if integer {
+                                                    drag.range(0.0..=63.0)
+                                                } else {
+                                                    drag.range(-100000.0..=100000.0)
+                                                };
+                                                if ui.add(drag).changed() {
+                                                    if integer {
+                                                        value = value.round();
+                                                    }
+                                                    edited = true;
+                                                }
+                                            }
+                                        });
+                                        if edited {
+                                            while graph.nodes[index].values.len() <= slot {
+                                                graph.nodes[index].values.push(0.0);
+                                            }
+                                            graph.nodes[index].values[slot] = value;
+                                            changed = true;
+                                        }
+                                    }
+                                    let copy = apex_node_summary(&graph.nodes[index]);
+                                    ui.label(
+                                        RichText::new(copy)
+                                            .font(theme::mono(theme::FONT_MONO))
+                                            .color(theme::text_secondary()),
+                                    );
+                                    if ui.add(Button::new("Delete node")).clicked() {
+                                        graph.remove_node(selected);
+                                        selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                                        ui.data_mut(|data| {
+                                            data.insert_temp(apex_data_key("sel", node_id), selected)
+                                        });
+                                        changed = true;
+                                    }
+                                }
+
+                                ui.add_space(8.0);
+                                theme::overline(ui, "Add node");
+                                let mut add_choice = ui
+                                    .data(|data| data.get_temp::<usize>(apex_data_key("add", node_id)))
+                                    .unwrap_or(0)
+                                    .min(apex::KINDS.len() - 1);
+                                let options: Vec<&str> = apex::KINDS.to_vec();
+                                ui.horizontal(|ui| {
+                                    ui::select(
+                                        ui,
+                                        &format!("apex-add-{}", node_id.index()),
+                                        &mut add_choice,
+                                        &options,
+                                        116.0,
+                                    );
+                                    if ui.add(Button::new("Add")).clicked() {
+                                        let max_x = graph
+                                            .nodes
+                                            .iter()
+                                            .map(|node| node.pos[0])
+                                            .fold(0.0f32, f32::max);
+                                        match graph.add_node(apex::KINDS[add_choice], [max_x + 150.0, 24.0]) {
+                                            Ok(id) => {
+                                                selected = id;
+                                                ui.data_mut(|data| {
+                                                    data.insert_temp(
+                                                        apex_data_key("sel", node_id),
+                                                        selected,
+                                                    )
+                                                });
+                                                changed = true;
+                                            }
+                                            Err(error) => {
+                                                ui.data_mut(|data| {
+                                                    data.insert_temp(
+                                                        apex_data_key("msg", node_id),
+                                                        error,
+                                                    )
+                                                });
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.data_mut(|data| {
+                                    data.insert_temp(apex_data_key("add", node_id), add_choice)
+                                });
+                                if ui.add(Button::new("Demo graph")).clicked() {
+                                    graph = apex::demo_graph();
+                                    selected = graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                                    ui.data_mut(|data| {
+                                        data.insert_temp(apex_data_key("sel", node_id), selected)
+                                    });
+                                    changed = true;
+                                }
+
+                                ui.add_space(8.0);
+                                theme::overline(ui, "File");
+                                let mut path = ui
+                                    .data(|data| data.get_temp::<String>(apex_data_key("path", node_id)))
+                                    .unwrap_or_else(|| "stream_rig.apex.json".to_string());
+                                if ui::text_input_sized(ui, &mut path, "graph file", 200.0, false)
+                                    .changed()
+                                {
+                                    ui.data_mut(|data| {
+                                        data.insert_temp(apex_data_key("path", node_id), path.clone())
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.add(Button::new("Save")).clicked() {
+                                        let message = match apex::save(&path, &graph) {
+                                            Ok(()) => format!("Saved {} nodes to {path}", graph.nodes.len()),
+                                            Err(error) => error,
+                                        };
+                                        ui.data_mut(|data| {
+                                            data.insert_temp(apex_data_key("msg", node_id), message)
+                                        });
+                                    }
+                                    if ui.add(Button::new("Load")).clicked() {
+                                        match apex::load(&path) {
+                                            Ok(loaded) => {
+                                                graph = loaded;
+                                                selected =
+                                                    graph.nodes.first().map(|node| node.id).unwrap_or(0);
+                                                ui.data_mut(|data| {
+                                                    data.insert_temp(
+                                                        apex_data_key("sel", node_id),
+                                                        selected,
+                                                    )
+                                                });
+                                                changed = true;
+                                                let message = format!("Loaded {path}");
+                                                ui.data_mut(|data| {
+                                                    data.insert_temp(
+                                                        apex_data_key("msg", node_id),
+                                                        message,
+                                                    )
+                                                });
+                                            }
+                                            Err(error) => {
+                                                ui.data_mut(|data| {
+                                                    data.insert_temp(
+                                                        apex_data_key("msg", node_id),
+                                                        error,
+                                                    )
+                                                });
+                                            }
+                                        }
+                                    }
+                                });
+                                if let Some(message) = ui
+                                    .data(|data| data.get_temp::<String>(apex_data_key("msg", node_id)))
+                                    && !message.is_empty()
+                                {
+                                    ui.label(
+                                        RichText::new(message)
+                                            .font(theme::label_small())
+                                            .color(theme::text_secondary()),
+                                    );
+                                }
+
+                                ui.add_space(10.0);
+                                theme::overline(ui, "Scene clips");
+                                let mut selected_clip = ui
+                                    .data(|data| data.get_temp::<usize>(apex_data_key("clip", node_id)))
+                                    .unwrap_or(0);
+                                if selected_clip >= clips.len() {
+                                    selected_clip = 0;
+                                }
+                                if !clips.is_empty() {
+                                    let labels: Vec<String> = clips
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, clip)| format!("{} {}", index + 1, clip.name))
+                                        .collect();
+                                    let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+                                    let mut chosen = selected_clip.min(clips.len() - 1);
+                                    if ui::select(
+                                        ui,
+                                        &format!("apex-clip-{}", node_id.index()),
+                                        &mut chosen,
+                                        &options,
+                                        180.0,
+                                    ) {
+                                        selected_clip = chosen;
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.add(Button::new("New clip")).clicked() {
+                                        clips.push(crate::graph::ApexClip {
+                                            name: format!("clip{}", clips.len() + 1),
+                                            tracks: Vec::new(),
+                                            fps: 24.0,
+                                            start: 1.0,
+                                            end: 24.0,
+                                            looped: false,
+                                        });
+                                        selected_clip = clips.len() - 1;
+                                        clips_changed = true;
+                                    }
+                                    if !clips.is_empty() && ui.add(Button::new("Delete clip")).clicked() {
+                                        let remove = selected_clip.min(clips.len() - 1);
+                                        clips.remove(remove);
+                                        selected_clip = 0;
+                                        clips_changed = true;
+                                    }
+                                });
+                                ui.data_mut(|data| {
+                                    data.insert_temp(apex_data_key("clip", node_id), selected_clip)
+                                });
+                                if let Some(clip) = clips.get_mut(selected_clip) {
+                                    let mut name = clip.name.clone();
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Name")
+                                                .font(theme::label_small())
+                                                .color(theme::text_muted()),
+                                        );
+                                        if ui::text_input_sized(ui, &mut name, "clip name", 150.0, false)
+                                            .changed()
+                                        {
+                                            clip.name = name;
+                                            clips_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("FPS").font(theme::label_small()).color(theme::text_muted()));
+                                        clips_changed |= ui
+                                            .add(egui::DragValue::new(&mut clip.fps).speed(1.0).range(1.0..=240.0))
+                                            .changed();
+                                        ui.label(RichText::new("Start").font(theme::label_small()).color(theme::text_muted()));
+                                        clips_changed |= ui
+                                            .add(egui::DragValue::new(&mut clip.start).speed(0.5))
+                                            .changed();
+                                        ui.label(RichText::new("End").font(theme::label_small()).color(theme::text_muted()));
+                                        clips_changed |= ui
+                                            .add(egui::DragValue::new(&mut clip.end).speed(0.5))
+                                            .changed();
+                                    });
+                                    clips_changed |= ui::check(ui, &mut clip.looped, "Loop");
+                                    let (start, end) = clip.range();
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "frames {start:.0}–{end:.0} · {} joints keyed · keys at {:?}",
+                                            clip.animated_joints().len(),
+                                            clip.key_frames()
+                                        ))
+                                        .font(theme::label_small())
+                                        .color(theme::text_muted()),
+                                    );
+                                    let mut edit = ui
+                                        .data(|data| data.get_temp::<ApexClipEdit>(apex_data_key("cledit", node_id)))
+                                        .unwrap_or_default();
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Joint").font(theme::label_small()).color(theme::text_muted()));
+                                        let mut joint = edit.joint;
+                                        if ui
+                                            .add(egui::DragValue::new(&mut joint).speed(1.0).range(0..=63))
+                                            .changed()
+                                        {
+                                            edit.joint = joint;
+                                        }
+                                        ui.label(RichText::new("Frame").font(theme::label_small()).color(theme::text_muted()));
+                                        ui.add(egui::DragValue::new(&mut edit.frame).speed(0.5));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Rotate").font(theme::label_small()).color(theme::text_muted()));
+                                        for axis in 0..3 {
+                                            ui.add(
+                                                egui::DragValue::new(&mut edit.rotation[axis])
+                                                    .speed(0.5)
+                                                    .prefix(["X ", "Y ", "Z "][axis]),
+                                            );
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Move").font(theme::label_small()).color(theme::text_muted()));
+                                        for axis in 0..3 {
+                                            ui.add(
+                                                egui::DragValue::new(&mut edit.translation[axis])
+                                                    .speed(0.01)
+                                                    .prefix(["X ", "Y ", "Z "][axis]),
+                                            );
+                                        }
+                                    });
+                                    ui.data_mut(|data| {
+                                        data.insert_temp(apex_data_key("cledit", node_id), edit)
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui.add(Button::new("Set key")).clicked() {
+                                            clip.set_key(
+                                                edit.joint as usize,
+                                                edit.frame,
+                                                glam::Vec3::from_array(edit.rotation),
+                                                glam::Vec3::from_array(edit.translation),
+                                            );
+                                            clips_changed = true;
+                                        }
+                                        if ui.add(Button::new("Delete key")).clicked() {
+                                            clips_changed |= clip.remove_key(edit.joint as usize, edit.frame);
+                                        }
+                                    });
+                                }
+                            });
+                    });
+            });
+
+        // Canvas fills the rest of the pane.
+        const NODE_W: f32 = 124.0;
+        const NODE_H: f32 = 46.0;
+        let info: Vec<(u32, String, String, [f32; 2], Vec<Option<u32>>)> = graph
+            .nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.id,
+                    node.kind.clone(),
+                    apex_node_summary(node),
+                    node.pos,
+                    node.inputs.clone(),
+                )
+            })
+            .collect();
+        let mut max_x = 1.0f32;
+        let mut max_y = 1.0f32;
+        for entry in &info {
+            max_x = max_x.max(entry.3[0] + NODE_W + 24.0);
+            max_y = max_y.max(entry.3[1] + NODE_H + 24.0);
+        }
+        let canvas_size = Vec2::new(
+            ui.available_width().max(200.0),
+            ui.available_height().max(160.0),
+        );
+        let (_, rect) = ui.allocate_space(canvas_size);
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("apex-canvas-surface", node_id.index())),
+            Sense::click_and_drag(),
+        );
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(4), theme::bg_canvas());
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        let fit_key = apex_data_key("fit", node_id);
+        let pan_key = apex_data_key("pan", node_id);
+        let zoom_key = apex_data_key("zoom", node_id);
+        let drag_key = apex_data_key("drag", node_id);
+        let link_key = apex_data_key("link", node_id);
+        let mut fit = ui
+            .data(|data| data.get_temp::<bool>(fit_key))
+            .unwrap_or(true);
+        let mut pan = ui
+            .data(|data| data.get_temp::<[f32; 2]>(pan_key))
+            .unwrap_or([14.0, 14.0]);
+        let mut zoom = ui
+            .data(|data| data.get_temp::<f32>(zoom_key))
+            .unwrap_or(1.0);
+        let margin = 16.0f32;
+        if fit {
+            let fit_zoom = (((rect.width() - margin * 2.0) / max_x)
+                .min((rect.height() - margin * 2.0) / max_y)
+                .min(1.05))
+            .clamp(0.3, 1.05);
+            zoom = fit_zoom;
+            pan = [
+                ((rect.width() - max_x * fit_zoom) * 0.5).max(margin),
+                margin,
+            ];
+        }
+        let origin = rect.min;
+        let view = [pan[0], pan[1], zoom];
+        let to_screen = move |p: [f32; 2]| -> egui::Pos2 {
+            origin + Vec2::new(view[0] + p[0] * view[2], view[1] + p[1] * view[2])
+        };
+        let output_pos = move |p: [f32; 2]| -> egui::Pos2 {
+            to_screen(p) + Vec2::new(NODE_W * view[2], NODE_H * 0.5 * view[2])
+        };
+        let input_pos = move |p: [f32; 2], slot: usize, count: usize| -> egui::Pos2 {
+            let rows = count.max(1) as f32;
+            to_screen(p)
+                + Vec2::new(
+                    0.0,
+                    (NODE_H * 0.5 + (slot as f32 - (rows - 1.0) * 0.5) * 15.0) * view[2],
+                )
+        };
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let mut link = ui
+            .data(|data| data.get_temp::<u32>(link_key))
+            .filter(|source| graph.node(*source).is_some())
+            .unwrap_or(0);
+        let hit_node = |p: egui::Pos2| -> Option<u32> {
+            for entry in info.iter().rev() {
+                let min = to_screen(entry.3);
+                let size = Vec2::new(NODE_W * zoom, NODE_H * zoom);
+                if egui::Rect::from_min_size(min, size).contains(p) {
+                    return Some(entry.0);
+                }
+            }
+            None
+        };
+        let hit_out = |p: egui::Pos2| -> Option<u32> {
+            info.iter()
+                .find(|entry| p.distance(output_pos(entry.3)) <= 10.0)
+                .map(|entry| entry.0)
+        };
+        let hit_in = |p: egui::Pos2| -> Option<(u32, usize)> {
+            for entry in &info {
+                for slot in 0..entry.4.len() {
+                    if p.distance(input_pos(entry.3, slot, entry.4.len())) <= 10.0 {
+                        return Some((entry.0, slot));
+                    }
+                }
+            }
+            None
+        };
+        let mut selected = ui
+            .data(|data| data.get_temp::<u32>(apex_data_key("sel", node_id)))
+            .unwrap_or(0);
+        if link == 0 && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.data_mut(|data| data.insert_temp(link_key, 0u32));
+        }
+
+        if response.drag_started()
+            && let Some(p) = pointer
+        {
+            let start = ui.input(|input| input.pointer.press_origin()).unwrap_or(p);
+            if let Some(source) = hit_out(start) {
+                link = source;
+            } else if let Some(id) = hit_node(start) {
+                selected = id;
+                let origin_pos = graph.node(id).map(|node| node.pos).unwrap_or([0.0, 0.0]);
+                ui.data_mut(|data| {
+                    data.insert_temp(
+                        drag_key,
+                        ApexDrag {
+                            mode: 1,
+                            id,
+                            start: [p.x, p.y],
+                            origin: origin_pos,
+                        },
+                    )
+                });
+            } else {
+                ui.data_mut(|data| {
+                    data.insert_temp(
+                        drag_key,
+                        ApexDrag {
+                            mode: 0,
+                            id: 0,
+                            start: [p.x, p.y],
+                            origin: pan,
+                        },
+                    )
+                });
+            }
+        }
+        if response.dragged()
+            && let Some(p) = pointer
+            && let Some(drag) = ui.data(|data| data.get_temp::<ApexDrag>(drag_key))
+        {
+            let delta = [p.x - drag.start[0], p.y - drag.start[1]];
+            if drag.mode == 0 {
+                pan = [drag.origin[0] + delta[0], drag.origin[1] + delta[1]];
+                fit = false;
+            } else if let Some(node) = graph.node_mut(drag.id) {
+                node.pos = [
+                    drag.origin[0] + delta[0] / zoom,
+                    drag.origin[1] + delta[1] / zoom,
+                ];
+                changed = true;
+            }
+        }
+        if response.drag_stopped() {
+            let drag = ui.data(|data| data.get_temp::<ApexDrag>(drag_key));
+            if let Some(drag) = drag
+                && drag.mode == 1
+            {
+                // The node drag already wrote its final position.
+                let _ = drag;
+            }
+            ui.data_mut(|data| data.remove::<ApexDrag>(drag_key));
+            if link != 0
+                && let Some(p) = pointer
+            {
+                let message = if let Some(target) = hit_node(p) {
+                    connect_apex(&mut graph, link, target)
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    ui.data_mut(|data| data.insert_temp(apex_data_key("msg", node_id), message));
+                }
+                link = 0;
+            }
+        }
+        if response.clicked()
+            && let Some(p) = pointer
+        {
+            if let Some(source) = hit_out(p) {
+                link = if link == source { 0 } else { source };
+                selected = source;
+            } else if let Some((target, slot)) = hit_in(p) {
+                selected = target;
+                if link != 0 && link != target {
+                    let message = connect_apex(&mut graph, link, target);
+                    if let Some(message) = message {
+                        ui.data_mut(|data| {
+                            data.insert_temp(apex_data_key("msg", node_id), message)
+                        });
+                    }
+                    link = 0;
+                } else if link == 0 && graph.disconnect(target, slot) {
+                    changed = true;
+                }
+            } else if let Some(target) = hit_node(p) {
+                selected = target;
+                if link != 0 && link != target {
+                    let message = connect_apex(&mut graph, link, target);
+                    if let Some(message) = message {
+                        ui.data_mut(|data| {
+                            data.insert_temp(apex_data_key("msg", node_id), message)
+                        });
+                    }
+                    link = 0;
+                }
+            }
+        }
+        ui.data_mut(|data| {
+            data.insert_temp(link_key, link);
+            data.insert_temp(pan_key, pan);
+            data.insert_temp(zoom_key, zoom);
+            data.insert_temp(fit_key, fit);
+            data.insert_temp(apex_data_key("sel", node_id), selected);
+        });
+
+        // Wires behind the cards.
+        for entry in &info {
+            for (slot, source) in entry.4.iter().enumerate() {
+                let Some(source) = *source else {
+                    continue;
+                };
+                let Some(src) = info.iter().find(|other| other.0 == source) else {
+                    continue;
+                };
+                let start = output_pos(src.3);
+                let end = input_pos(entry.3, slot, entry.4.len());
+                let span = (end.x - start.x).abs().max(24.0) * 0.5;
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [
+                        start,
+                        start + Vec2::new(span, 0.0),
+                        end - Vec2::new(span, 0.0),
+                        end,
+                    ],
+                    false,
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.6, theme::alpha(theme::accent(), 200)),
+                ));
+            }
+        }
+        if link != 0
+            && let Some(src) = info.iter().find(|entry| entry.0 == link)
+            && let Some(end) = pointer
+        {
+            let start = output_pos(src.3);
+            painter.line_segment([start, end], Stroke::new(1.8, theme::accent()));
+        }
+
+        // Cards, ports and labels.
+        for entry in &info {
+            let (id, kind, subtitle, pos, inputs) = entry;
+            let min = to_screen(*pos);
+            let size = Vec2::new(NODE_W * zoom, NODE_H * zoom);
+            let card = egui::Rect::from_min_size(min, size);
+            let selected_here = selected == *id;
+            painter.rect_filled(card, CornerRadius::same(6), theme::bg_raised());
+            if selected_here {
+                painter.rect_filled(
+                    card,
+                    CornerRadius::same(6),
+                    theme::alpha(theme::accent(), 26),
+                );
+            }
+            let kind_index = apex::KINDS
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(kind.trim()))
+                .unwrap_or(0);
+            let accent_colour = theme::spectrum(kind_index + 1).ink;
+            painter.rect_filled(
+                egui::Rect::from_min_size(min, Vec2::new(4.0 * zoom, size.y)),
+                CornerRadius::same(2),
+                accent_colour,
+            );
+            painter.rect_stroke(
+                card,
+                CornerRadius::same(6),
+                if selected_here {
+                    Stroke::new(1.8, theme::accent())
+                } else {
+                    Stroke::new(1.0, theme::border_strong())
+                },
+                egui::StrokeKind::Inside,
+            );
+            let font_size = (11.0 * zoom).clamp(8.0, 12.0);
+            painter.text(
+                min + Vec2::new(10.0 * zoom.max(0.6), 6.0 * zoom),
+                Align2::LEFT_TOP,
+                kind,
+                theme::medium(font_size),
+                theme::text_primary(),
+            );
+            painter.text(
+                min + Vec2::new(10.0 * zoom.max(0.6), 22.0 * zoom),
+                Align2::LEFT_TOP,
+                if subtitle.is_empty() {
+                    format!("#{id}")
+                } else {
+                    format!("#{id} · {subtitle}")
+                },
+                theme::medium((8.5 * zoom).clamp(7.0, 9.0)),
+                theme::text_muted(),
+            );
+            let out = output_pos(*pos);
+            let hovered_out = pointer.is_some_and(|p| p.distance(out) <= 9.0);
+            painter.circle_filled(
+                out,
+                if hovered_out || link == *id { 6.0 } else { 4.5 },
+                accent_colour,
+            );
+            painter.circle_stroke(out, 6.5, Stroke::new(1.0, theme::bg_canvas()));
+            for slot in 0..inputs.len() {
+                let port = input_pos(*pos, slot, inputs.len());
+                let hovered = pointer.is_some_and(|p| p.distance(port) <= 9.0);
+                painter.circle_filled(
+                    port,
+                    if hovered { 6.0 } else { 4.5 },
+                    if inputs[slot].is_some() {
+                        accent_colour
+                    } else {
+                        theme::bg_sunken()
+                    },
+                );
+                painter.circle_stroke(
+                    port,
+                    if hovered { 6.0 } else { 4.5 },
+                    Stroke::new(1.0, theme::border_strong()),
+                );
+            }
+        }
+        if info.is_empty() {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "No nodes yet. Add one from the side column.",
+                theme::body_small(),
+                theme::text_muted(),
+            );
+        }
+
+        if changed {
+            if let Some(node) = self.graph.node_mut(node_id) {
+                node.params.0[A_GRAPH] = Value::Text(graph.to_text());
+            }
+            self.mutated = true;
+        }
+        if clips_changed {
+            self.graph.apex.clips = clips;
+            self.mutated = true;
+        }
+    }
+}
+
+/// Connect `source` to the first free input of `target` (or input 1 when full)
+/// and return a message to show in the pane when the wire was refused.
+fn connect_apex(graph: &mut crate::apex::Graph, source: u32, target: u32) -> Option<String> {
+    let slot = graph
+        .node(target)
+        .map(|node| {
+            node.inputs
+                .iter()
+                .position(|input| input.is_none())
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    match graph.connect(source, target, slot) {
+        Ok(()) => None,
+        Err(error) => Some(error),
+    }
 }
 
 #[cfg(test)]

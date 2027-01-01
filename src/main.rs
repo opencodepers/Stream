@@ -14,6 +14,7 @@
 
 mod addons;
 mod anim;
+mod apex;
 mod app;
 mod attr_ops;
 mod attributes;
@@ -81,6 +82,7 @@ mod python;
 mod python;
 mod recipes;
 mod render;
+mod rigging;
 mod rigid;
 mod sculpt;
 mod settings;
@@ -222,6 +224,8 @@ fn main() -> eframe::Result<()> {
             "flip" => cli_flip(&args),
             "pyro" => cli_pyro(&args),
             "ocean" => cli_ocean(&args),
+            "rig" => cli_rig(&args),
+            "apex" => cli_apex(&args),
             "top" => cli_top(&args),
             "cop" => cli_cop(&args),
             "info" => cli_info(&args),
@@ -243,6 +247,8 @@ fn main() -> eframe::Result<()> {
                 | "flip"
                 | "pyro"
                 | "ocean"
+                | "rig"
+                | "apex"
                 | "top"
                 | "cop"
                 | "info"
@@ -4781,6 +4787,257 @@ fn cli_pyro(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Format a Vec3 as three comma separated numbers for readbacks.
+fn rig_vec_text(value: glam::Vec3) -> String {
+    format!("{:.3},{:.3},{:.3}", value.x, value.y, value.z)
+}
+
+/// One-line readback of a Rig Pose outcome, shared by `stream rig` and the
+/// `stream_rig_pose` MCP tool.
+fn rig_pose_readback(
+    skeleton: &crate::rigging::Skeleton,
+    outcome: &crate::rigging::PoseOutcome,
+    frame: f32,
+) -> String {
+    let worlds = skeleton.world_matrices(&outcome.pose);
+    let tip = worlds
+        .last()
+        .map(|world| world.w_axis.truncate())
+        .unwrap_or(glam::Vec3::ZERO);
+    format!(
+        "rig joints {} frame {:.0} clip {} fk_joint {} ik_iterations {} ik_rotations {} ik_error {:.5} ik_reached {} tip {}",
+        skeleton.joints.len(),
+        frame,
+        if outcome.clip.is_empty() {
+            "-"
+        } else {
+            outcome.clip.as_str()
+        },
+        outcome.fk_joint,
+        outcome.ik_iterations,
+        outcome.ik_rotations,
+        outcome.ik_error,
+        if outcome.ik_reached { "on" } else { "off" },
+        rig_vec_text(tip)
+    )
+}
+
+/// The Rig Pose parameter values for a request, shared by CLI and MCP.
+#[allow(clippy::too_many_arguments)]
+fn rig_pose_values(
+    frame: f32,
+    clip: &str,
+    fk_joint: i32,
+    rotate: glam::Vec3,
+    translate: glam::Vec3,
+    ik: bool,
+    ik_joint: i32,
+    target: glam::Vec3,
+    chain: i32,
+    iterations: i32,
+    tolerance: f32,
+    weight: f32,
+) -> crate::nodes::Values {
+    use crate::nodes::{Value, Values};
+    Values(vec![
+        Value::Float(frame),
+        Value::Text(clip.to_string()),
+        Value::Int(fk_joint),
+        Value::Vec3(rotate),
+        Value::Vec3(translate),
+        Value::Bool(ik),
+        Value::Int(ik_joint),
+        Value::Vec3(target),
+        Value::Int(chain),
+        Value::Int(iterations),
+        Value::Float(tolerance),
+        Value::Float(weight),
+        Value::Bool(true),
+        Value::Bool(true),
+    ])
+}
+
+/// Parse `X,Y,Z` for the rig and APEX commands.
+fn cli_rig_vec(value: &str, command: &str, flag: &str) -> Result<glam::Vec3, String> {
+    let parts: Vec<f32> = value
+        .split(',')
+        .map(|part| part.trim().parse::<f32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("{command}: {flag} needs X,Y,Z, got {value:?}"))?;
+    if parts.len() != 3 || parts.iter().any(|part| !part.is_finite()) {
+        return Err(format!("{command}: {flag} needs X,Y,Z, got {value:?}"));
+    }
+    Ok(glam::Vec3::new(parts[0], parts[1], parts[2]))
+}
+
+/// `stream rig`: pose a joint chain with FK and IK, optionally playing a clip
+/// built from key text, and print the IK result and the posed tip position.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_rig(args: &[String]) -> Result<(), String> {
+    let mut joints = 4i32;
+    let mut spacing = 0.8f32;
+    let mut root = glam::Vec3::ZERO;
+    let mut frame = 1.0f32;
+    let mut fk_joint = 1i32;
+    let mut rotate = glam::Vec3::ZERO;
+    let mut translate = glam::Vec3::ZERO;
+    let mut ik = false;
+    let mut ik_joint = 3i32;
+    let mut target = glam::Vec3::new(1.0, 1.5, 0.0);
+    let mut chain = 3i32;
+    let mut iterations = 24i32;
+    let mut tolerance = 0.001f32;
+    let mut weight = 1.0f32;
+    let mut clip_name = String::new();
+    let mut clip_keys = String::new();
+    let mut clip_start = 0.0f32;
+    let mut clip_end = 0.0f32;
+    let mut clip_fps = 24.0f32;
+    let mut clip_loop = false;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("rig: {flag} needs a number, got {value:?}"))
+    };
+    let parse_int = |value: &str, flag: &str| -> Result<i32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("rig: {flag} needs an integer, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("rig: {flag} needs a value"))?;
+        match flag {
+            "--joints" => joints = parse_int(value, flag)?,
+            "--spacing" => spacing = parse(value, flag)?,
+            "--root" => root = cli_rig_vec(value, "rig", flag)?,
+            "--frame" => frame = parse(value, flag)?,
+            "--fk-joint" => fk_joint = parse_int(value, flag)?,
+            "--rotate" => rotate = cli_rig_vec(value, "rig", flag)?,
+            "--translate" => translate = cli_rig_vec(value, "rig", flag)?,
+            "--ik" => ik = cli_toggle(value, "rig", flag)?,
+            "--ik-joint" => ik_joint = parse_int(value, flag)?,
+            "--target" => target = cli_rig_vec(value, "rig", flag)?,
+            "--chain" => chain = parse_int(value, flag)?,
+            "--iterations" => iterations = parse_int(value, flag)?,
+            "--tolerance" => tolerance = parse(value, flag)?,
+            "--weight" => weight = parse(value, flag)?,
+            "--clip-name" => clip_name = value.clone(),
+            "--clip-keys" => clip_keys = value.clone(),
+            "--clip-start" => clip_start = parse(value, flag)?,
+            "--clip-end" => clip_end = parse(value, flag)?,
+            "--clip-fps" => clip_fps = parse(value, flag)?,
+            "--clip-loop" => clip_loop = cli_toggle(value, "rig", flag)?,
+            other => return Err(format!("rig: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    if !clip_name.trim().is_empty() {
+        let clip = crate::rigging::make_clip(
+            &clip_name, &clip_keys, clip_start, clip_end, clip_fps, clip_loop,
+        )
+        .map_err(|error| format!("rig: {error}"))?;
+        crate::rigging::publish_clips(&[clip]);
+    } else if !clip_keys.trim().is_empty() {
+        return Err("rig: --clip-keys needs --clip-name".to_string());
+    }
+    let skeleton = crate::rigging::Skeleton::chain(
+        joints.clamp(1, crate::rigging::MAX_JOINTS as i32) as usize,
+        spacing,
+        root,
+        "joint",
+    );
+    let values = rig_pose_values(
+        frame,
+        clip_name.trim(),
+        fk_joint,
+        rotate,
+        translate,
+        ik,
+        ik_joint,
+        target,
+        chain,
+        iterations,
+        tolerance,
+        weight,
+    );
+    let outcome = crate::rigging::pose_skeleton(&skeleton, &values, frame)
+        .map_err(|error| format!("rig: {error}"))?;
+    println!("{}", rig_pose_readback(&skeleton, &outcome, frame));
+    Ok(())
+}
+
+/// `stream apex`: evaluate an APEX graph file on a joint chain and print the
+/// written joint rotations.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_apex(args: &[String]) -> Result<(), String> {
+    let mut joints = 4i32;
+    let mut spacing = 0.8f32;
+    let mut frame = 1.0f32;
+    let mut graph_path: Option<String> = None;
+    let mut graph_text: Option<String> = None;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("apex: {flag} needs a number, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("apex: {flag} needs a value"))?;
+        match flag {
+            "--joints" => {
+                joints = value
+                    .parse()
+                    .map_err(|_| format!("apex: --joints needs an integer, got {value:?}"))?
+            }
+            "--spacing" => spacing = parse(value, flag)?,
+            "--frame" => frame = parse(value, flag)?,
+            "--graph" => graph_path = Some(value.clone()),
+            "--graph-text" => graph_text = Some(value.clone()),
+            other => return Err(format!("apex: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let text = match (graph_text, graph_path) {
+        (Some(text), _) => text,
+        (None, Some(path)) => std::fs::read_to_string(&path)
+            .map_err(|error| format!("apex: cannot read {path}: {error}"))?,
+        (None, None) => return Err("apex: give --graph FILE or --graph-text JSON".to_string()),
+    };
+    let graph = crate::apex::Graph::parse(&text).map_err(|error| format!("apex: {error}"))?;
+    let skeleton = crate::rigging::Skeleton::chain(
+        joints.clamp(1, crate::rigging::MAX_JOINTS as i32) as usize,
+        spacing,
+        glam::Vec3::ZERO,
+        "joint",
+    );
+    let result = crate::apex::evaluate(&graph, &skeleton, frame, 24.0)
+        .map_err(|error| format!("apex: {error}"))?;
+    let rotations = result
+        .rotations
+        .iter()
+        .enumerate()
+        .filter(|(_, rotation)| rotation.length_squared() > 1e-10)
+        .map(|(joint, rotation)| format!("{joint}:{}", rig_vec_text(*rotation)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!(
+        "apex nodes {} steps {} outputs {} frame {:.0} rotations [{}]",
+        graph.nodes.len(),
+        result.steps,
+        result.outputs,
+        frame,
+        rotations
+    );
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -6044,6 +6301,9 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_apex_rig","description":"Create an APEX rig.","inputSchema":{"type":"object","properties":{"joints":{"type":"integer"},"title":{"type":"string"}}}},
         {"name":"stream_apex_pose","description":"Pose a joint.","inputSchema":{"type":"object","properties":{"joint":{"type":"integer"},"rx":{"type":"number"},"ry":{"type":"number"},"rz":{"type":"number"}}}},
         {"name":"stream_apex_cook","description":"Cook the APEX skin.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"clip":{"type":"string"}}}},
+        {"name":"stream_rig_pose","description":"Pose a joint chain with FK and IK: joints, spacing, frame, fk_joint, rotate (x,y,z degrees), translate, ik, ik_joint, target (x,y,z), chain, iterations, tolerance, weight, and an optional clip built from clip_name, clip_keys (joint:frame:rx,ry,rz;...), clip_start, clip_end, clip_fps, clip_looped. Returns the IK iterations, error, reached flag and posed tip position.","inputSchema":{"type":"object","properties":{"joints":{"type":"integer"},"spacing":{"type":"number"},"frame":{"type":"number"},"fk_joint":{"type":"integer"},"rotate":{"type":"string"},"translate":{"type":"string"},"ik":{"type":"boolean"},"ik_joint":{"type":"integer"},"target":{"type":"string"},"chain":{"type":"integer"},"iterations":{"type":"integer"},"tolerance":{"type":"number"},"weight":{"type":"number"},"clip_name":{"type":"string"},"clip_keys":{"type":"string"},"clip_start":{"type":"number"},"clip_end":{"type":"number"},"clip_fps":{"type":"number"},"clip_looped":{"type":"boolean"}}}},
+        {"name":"stream_rig_clip","description":"Build an animation clip from key text and sample it at frames: name, keys (joint:frame:rx,ry,rz[:tx,ty,tz];...), start, end, fps, looped, frames (comma separated frames, default 1,13,25) and joint (which track to report, default the first keyed joint). Returns the clip summary and each frame's rotation and translation.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"keys":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},"fps":{"type":"number"},"looped":{"type":"boolean"},"frames":{"type":"string"},"joint":{"type":"integer"}},"required":["name","keys"]}},
+        {"name":"stream_apex_eval","description":"Evaluate an APEX rig graph on a joint chain and return the written joint rotations: graph (JSON text or a path to a .apex.json file), joints, spacing, frame.","inputSchema":{"type":"object","properties":{"graph":{"type":"string"},"joints":{"type":"integer"},"spacing":{"type":"number"},"frame":{"type":"number"}},"required":["graph"]}},
         {"name":"stream_addons_install","description":"Install a Houdini add-on (.hda or .otl) into the add-on store and return the operators and parameters read from it.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"stream_addons_list","description":"List installed Houdini add-on assets with their operators, parameters and promoted parameters.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_addons_remove","description":"Remove an installed Houdini add-on by id, file name or operator type.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
@@ -7763,6 +8023,221 @@ fn run_mcp() -> Result<(), String> {
                                 false,
                             ),
                             Err(error) => (format!("remove failed: {error}"), true),
+                        }
+                    }
+                    "stream_rig_pose" => {
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let integer = |name: &str, fallback: i32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value.round() as i32)
+                                .unwrap_or(fallback)
+                        };
+                        let flag = |name: &str, fallback: bool| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let vector = |name: &str, fallback: glam::Vec3| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .and_then(|value| cli_rig_vec(value, "rig", name).ok())
+                                .unwrap_or(fallback)
+                        };
+                        let frame = number("frame", 1.0);
+                        let clip_name = text("clip_name", "");
+                        if !clip_name.trim().is_empty() {
+                            let clip_keys = text("clip_keys", "");
+                            match crate::rigging::make_clip(
+                                &clip_name,
+                                &clip_keys,
+                                number("clip_start", 0.0),
+                                number("clip_end", 0.0),
+                                number("clip_fps", 24.0),
+                                flag("clip_looped", false),
+                            ) {
+                                Ok(clip) => crate::rigging::publish_clips(&[clip]),
+                                Err(error) => {
+                                    return Err(format!("rig: {error}"));
+                                }
+                            }
+                        }
+                        let skeleton = crate::rigging::Skeleton::chain(
+                            integer("joints", 4).clamp(1, 64) as usize,
+                            number("spacing", 0.8),
+                            glam::Vec3::ZERO,
+                            "joint",
+                        );
+                        let values = rig_pose_values(
+                            frame,
+                            clip_name.trim(),
+                            integer("fk_joint", 1),
+                            vector("rotate", glam::Vec3::ZERO),
+                            vector("translate", glam::Vec3::ZERO),
+                            flag("ik", false),
+                            integer("ik_joint", 3),
+                            vector("target", glam::Vec3::new(1.0, 1.5, 0.0)),
+                            integer("chain", 3),
+                            integer("iterations", 24),
+                            number("tolerance", 0.001),
+                            number("weight", 1.0),
+                        );
+                        match crate::rigging::pose_skeleton(&skeleton, &values, frame) {
+                            Ok(outcome) => (rig_pose_readback(&skeleton, &outcome, frame), false),
+                            Err(error) => (format!("rig: {error}"), true),
+                        }
+                    }
+                    "stream_rig_clip" => {
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let flag = |name: &str, fallback: bool| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let name = text("name", "");
+                        let keys = text("keys", "");
+                        match crate::rigging::make_clip(
+                            &name,
+                            &keys,
+                            number("start", 0.0),
+                            number("end", 0.0),
+                            number("fps", 24.0),
+                            flag("looped", false),
+                        ) {
+                            Ok(clip) => {
+                                let frames_text = text("frames", "1,13,25");
+                                let frames: Vec<f32> = frames_text
+                                    .split(',')
+                                    .filter_map(|part| part.trim().parse::<f32>().ok())
+                                    .collect();
+                                let joint = arguments
+                                    .get("joint")
+                                    .and_then(|value| value.as_i64())
+                                    .map(|joint| joint.max(0) as usize)
+                                    .or_else(|| clip.animated_joints().first().copied())
+                                    .unwrap_or(0);
+                                let mut out = vec![crate::rigging::clip_summary(&clip)];
+                                for frame in frames {
+                                    let sampled = clip
+                                        .sample(frame)
+                                        .into_iter()
+                                        .find(|sampled| sampled.joint == joint);
+                                    match sampled {
+                                        Some(sampled) => out.push(format!(
+                                            "frame {frame:.0} joint {joint} rotation {} translation {}",
+                                            rig_vec_text(sampled.rotation),
+                                            rig_vec_text(sampled.translation)
+                                        )),
+                                        None => out.push(format!(
+                                            "frame {frame:.0} joint {joint} has no keys"
+                                        )),
+                                    }
+                                }
+                                (out.join("\n"), false)
+                            }
+                            Err(error) => (format!("rig: {error}"), true),
+                        }
+                    }
+                    "stream_apex_eval" => {
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let source = text("graph", "");
+                        let source = source.trim();
+                        let graph_text = if source.starts_with('{') {
+                            source.to_string()
+                        } else {
+                            match std::fs::read_to_string(source) {
+                                Ok(text) => text,
+                                Err(error) => {
+                                    return Err(format!("apex: cannot read {source}: {error}"));
+                                }
+                            }
+                        };
+                        match crate::apex::Graph::parse(&graph_text) {
+                            Ok(graph) => {
+                                let skeleton = crate::rigging::Skeleton::chain(
+                                    arguments
+                                        .get("joints")
+                                        .and_then(|value| value.as_i64())
+                                        .unwrap_or(4)
+                                        .clamp(1, 64) as usize,
+                                    number("spacing", 0.8),
+                                    glam::Vec3::ZERO,
+                                    "joint",
+                                );
+                                let frame = number("frame", 1.0);
+                                match crate::apex::evaluate(&graph, &skeleton, frame, 24.0) {
+                                    Ok(result) => {
+                                        let rotations = result
+                                            .rotations
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, rotation)| {
+                                                rotation.length_squared() > 1e-10
+                                            })
+                                            .map(|(joint, rotation)| {
+                                                format!("{joint}:{}", rig_vec_text(*rotation))
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        (
+                                            format!(
+                                                "apex nodes {} steps {} outputs {} frame {:.0} rotations [{}]",
+                                                graph.nodes.len(),
+                                                result.steps,
+                                                result.outputs,
+                                                frame,
+                                                rotations
+                                            ),
+                                            false,
+                                        )
+                                    }
+                                    Err(error) => (format!("apex: {error}"), true),
+                                }
+                            }
+                            Err(error) => (format!("apex: {error}"), true),
                         }
                     }
                     _ => ("unknown tool".to_string(), true),
