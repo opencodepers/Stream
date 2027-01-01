@@ -124,6 +124,8 @@ mod type_scale;
 mod ui;
 mod uishot;
 mod uv_bake;
+mod vdb;
+mod vdb_io;
 mod vex;
 mod viewport;
 mod vop;

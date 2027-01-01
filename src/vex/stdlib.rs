@@ -55,6 +55,21 @@ fn noise3(point: Vec3) -> f64 {
     })
 }
 
+/// Pick the VDB grid `name` from a geometry, or the first grid when the name
+/// is empty.
+fn vdb_grid_for<'a>(
+    grids: &'a [crate::vdb::VdbGrid],
+    name: &str,
+) -> Option<&'a crate::vdb::VdbGrid> {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return grids.first();
+    }
+    grids
+        .iter()
+        .find(|grid| grid.name.eq_ignore_ascii_case(wanted))
+}
+
 impl<'a> Interp<'a> {
     pub(super) fn builtin(&mut self, name: &str, args: Vec<Value>) -> Result<Value, VexError> {
         match name {
@@ -479,10 +494,53 @@ impl<'a> Interp<'a> {
                             None
                         }
                     });
+                if let Some(volume) = volume {
+                    return Ok(Value::Float(volume.sample(position) as f64));
+                }
+                // Sparse VDB grids carry their own trilinear sampler.
+                if let Some(grid) = vdb_grid_for(&self.input.vdbs, &name) {
+                    return Ok(Value::Float(grid.sample_world(position) as f64));
+                }
+                Ok(Value::Float(0.0))
+            }
+            "volumegradient" => {
+                let name = self.str(&args, 0)?.to_string();
+                let position =
+                    self.vec3(self.arg(&args, 1, "volumegradient needs a position")?)?;
+                if let Some(grid) = vdb_grid_for(&self.input.vdbs, &name) {
+                    return Ok(Value::Vec3(grid.gradient_world(position)));
+                }
+                let volume = self
+                    .input
+                    .volumes
+                    .iter()
+                    .find(|volume| {
+                        volume.name == name || (name.trim().is_empty() && volume.name.is_empty())
+                    })
+                    .or_else(|| {
+                        if name.trim().is_empty() {
+                            self.input.volumes.first()
+                        } else {
+                            None
+                        }
+                    });
                 let Some(volume) = volume else {
-                    return Ok(Value::Float(0.0));
+                    return Ok(Value::Vec3(Vec3::ZERO));
                 };
-                Ok(Value::Float(volume.sample(position) as f64))
+                let h = volume.voxel_size * 0.5;
+                if h.min_element() <= 1e-9 {
+                    return Ok(Value::Vec3(Vec3::ZERO));
+                }
+                let dx = (volume.sample(position + Vec3::X * h.x)
+                    - volume.sample(position - Vec3::X * h.x))
+                    / (2.0 * h.x);
+                let dy = (volume.sample(position + Vec3::Y * h.y)
+                    - volume.sample(position - Vec3::Y * h.y))
+                    / (2.0 * h.y);
+                let dz = (volume.sample(position + Vec3::Z * h.z)
+                    - volume.sample(position - Vec3::Z * h.z))
+                    / (2.0 * h.z);
+                Ok(Value::Vec3(Vec3::new(dx, dy, dz)))
             }
             "texture" => {
                 let path = self.str(&args, 0)?.to_string();

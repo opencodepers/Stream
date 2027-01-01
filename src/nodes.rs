@@ -132,6 +132,18 @@ pub enum NodeKind {
     OceanSpectrum,
     /// A FLIP-simulated ocean surface driven by an ocean spectrum, with fold foam.
     OceanSurface,
+    /// Sparse VDB float volume built from polygons or points.
+    VdbFromPolygons,
+    /// CSG and arithmetic on two VDB grids.
+    VdbCombine,
+    /// Filter a VDB grid in its narrow band or active region.
+    VdbSmooth,
+    /// Resample a VDB grid onto a new voxel size.
+    VdbResample,
+    /// Activate the interior of a level set or a box of voxels.
+    VdbActivate,
+    /// Convert between VDB grids and polygon meshes.
+    ConvertVdb,
     Ripple,
     Clean,
     AttributeBlur,
@@ -486,7 +498,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 299] = [
+    pub const PRIMARY: [NodeKind; 305] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -555,6 +567,12 @@ impl NodeKind {
         NodeKind::VolumeVisualize,
         NodeKind::OceanSpectrum,
         NodeKind::OceanSurface,
+        NodeKind::VdbFromPolygons,
+        NodeKind::VdbCombine,
+        NodeKind::VdbSmooth,
+        NodeKind::VdbResample,
+        NodeKind::VdbActivate,
+        NodeKind::ConvertVdb,
         NodeKind::Clean,
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
@@ -893,6 +911,12 @@ impl NodeKind {
             NodeKind::VolumeVisualize => "Volume Visualize",
             NodeKind::OceanSpectrum => "Ocean Spectrum",
             NodeKind::OceanSurface => "Ocean Surface",
+            NodeKind::VdbFromPolygons => "VDB from Polygons",
+            NodeKind::VdbCombine => "VDB Combine",
+            NodeKind::VdbSmooth => "VDB Smooth",
+            NodeKind::VdbResample => "VDB Resample",
+            NodeKind::VdbActivate => "VDB Activate",
+            NodeKind::ConvertVdb => "Convert VDB",
             NodeKind::Clean => "Clean",
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
@@ -1291,6 +1315,7 @@ impl NodeKind {
             | NodeKind::Flip
             | NodeKind::Pyro
             | NodeKind::OceanSpectrum
+            | NodeKind::VdbFromPolygons
             | NodeKind::Ripple => Category::Generator,
             NodeKind::Camera | NodeKind::Light => Category::Generator,
             NodeKind::Transform
@@ -1341,7 +1366,12 @@ impl NodeKind {
             | NodeKind::Enumerate
             | NodeKind::FlipSurface
             | NodeKind::VolumeVisualize
-            | NodeKind::OceanSurface => Category::Modifier,
+            | NodeKind::OceanSurface
+            | NodeKind::VdbCombine
+            | NodeKind::VdbSmooth
+            | NodeKind::VdbResample
+            | NodeKind::VdbActivate
+            | NodeKind::ConvertVdb => Category::Modifier,
             NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
@@ -2070,6 +2100,9 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Flip | NodeKind::Pyro | NodeKind::FlipSurface | NodeKind::VolumeVisualize => 1,
         NodeKind::FlipSource | NodeKind::OceanSpectrum => 0,
         NodeKind::OceanSurface => 1,
+        NodeKind::VdbFromPolygons | NodeKind::ConvertVdb => 1,
+        NodeKind::VdbCombine => 2,
+        NodeKind::VdbSmooth | NodeKind::VdbResample | NodeKind::VdbActivate => 1,
         NodeKind::Mpm | NodeKind::Fem => 2,
         NodeKind::Crowd => 1,
         NodeKind::Capture => 2,
@@ -2423,6 +2456,30 @@ fn eval_ocean_spectrum(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 
 fn eval_ocean_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::ocean::surface_geometry(primary(inputs), p)
+}
+
+fn eval_vdb_from_polygons(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::from_polygons_geometry(inputs, p)
+}
+
+fn eval_vdb_combine(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::combine_geometry(inputs, p)
+}
+
+fn eval_vdb_smooth(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::smooth_geometry(inputs, p)
+}
+
+fn eval_vdb_resample(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::resample_geometry(inputs, p)
+}
+
+fn eval_vdb_activate(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::activate_geometry(inputs, p)
+}
+
+fn eval_convert_vdb(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::vdb::convert_geometry(inputs, p)
 }
 
 fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5244,6 +5301,69 @@ for point in geo.points():
                 boolean("Manual Time", false),
             ],
             eval: eval_ocean_surface,
+        },
+        NodeDef {
+            kind: NodeKind::VdbFromPolygons,
+            label: "VDB from Polygons",
+            category: Category::Generator,
+            params: vec![
+                choice("Class", 0, &crate::vdb::CLASS_OPTIONS),
+                text("Grid name", "surface"),
+                float("Voxel size", 0.1, 0.02, 1.0),
+                int("Band voxels", 3, 1, 16),
+                float("Falloff", 2.0, 0.25, 16.0),
+                float("Point radius", 0.0, 0.0, 5.0),
+            ],
+            eval: eval_vdb_from_polygons,
+        },
+        NodeDef {
+            kind: NodeKind::VdbCombine,
+            label: "VDB Combine",
+            category: Category::Modifier,
+            params: vec![choice("Operation", 0, &crate::vdb::COMBINE_OPTIONS)],
+            eval: eval_vdb_combine,
+        },
+        NodeDef {
+            kind: NodeKind::VdbSmooth,
+            label: "VDB Smooth",
+            category: Category::Modifier,
+            params: vec![
+                int("Iterations", 2, 1, 16),
+                float("Strength", 0.5, 0.05, 1.0),
+            ],
+            eval: eval_vdb_smooth,
+        },
+        NodeDef {
+            kind: NodeKind::VdbResample,
+            label: "VDB Resample",
+            category: Category::Modifier,
+            params: vec![float("Voxel size", 0.12, 0.02, 1.0)],
+            eval: eval_vdb_resample,
+        },
+        NodeDef {
+            kind: NodeKind::VdbActivate,
+            label: "VDB Activate",
+            category: Category::Modifier,
+            params: vec![
+                choice("Mode", 0, &crate::vdb::ACTIVATE_OPTIONS),
+                float("Iso value", 0.0, -10.0, 10.0),
+                vector("Box center", Vec3::ZERO),
+                vector("Box size", Vec3::new(2.0, 2.0, 2.0)),
+            ],
+            eval: eval_vdb_activate,
+        },
+        NodeDef {
+            kind: NodeKind::ConvertVdb,
+            label: "Convert VDB",
+            category: Category::Modifier,
+            params: vec![
+                choice("Mode", 0, &crate::vdb::CONVERT_OPTIONS),
+                text("Grid name", "surface"),
+                float("Iso value", 0.0, -10.0, 10.0),
+                float("Voxel size", 0.1, 0.02, 1.0),
+                choice("Class", 0, &crate::vdb::CLASS_OPTIONS),
+            ],
+            eval: eval_convert_vdb,
         },
         NodeDef {
             kind: NodeKind::Ripple,
@@ -9789,17 +9909,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_599_kinds_and_595_geometry_sops() {
+    fn the_library_has_605_kinds_and_601_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 599);
-        assert_eq!(NodeKind::PRIMARY.len(), 299);
+        assert_eq!(all.len(), 605);
+        assert_eq!(NodeKind::PRIMARY.len(), 305);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            595
+            601
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 599, "node labels must be unique");
+        assert_eq!(labels.len(), 605, "node labels must be unique");
     }
 
     #[test]

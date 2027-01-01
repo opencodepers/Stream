@@ -33,6 +33,23 @@ mod rigid {
     #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct GroundPlane;
 }
+mod vdb {
+    use glam::Vec3;
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct VdbTransform {
+        pub origin: Vec3,
+        pub voxel_size: Vec3,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct VdbGrid {
+        pub transform: VdbTransform,
+    }
+    pub fn preview_geometry(
+        _geometry: &crate::geometry::Geometry,
+    ) -> Option<crate::geometry::Geometry> {
+        None
+    }
+}
 
 #[path = "../src/geometry.rs"]
 mod geometry;

@@ -603,7 +603,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 299] = [
+const NEW: [ShelfTool; 305] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -680,6 +680,16 @@ const NEW: [ShelfTool; 299] = [
     tool("Volume Visualize", Icon::Shaded, NodeKind::VolumeVisualize),
     tool("Ocean Spectrum", Icon::Scale, NodeKind::OceanSpectrum),
     tool("Ocean Surface", Icon::Shaded, NodeKind::OceanSurface),
+    tool(
+        "VDB from Polygons",
+        Icon::Polyhedron,
+        NodeKind::VdbFromPolygons,
+    ),
+    tool("VDB Combine", Icon::Box, NodeKind::VdbCombine),
+    tool("VDB Smooth", Icon::Spray, NodeKind::VdbSmooth),
+    tool("VDB Resample", Icon::Grid, NodeKind::VdbResample),
+    tool("VDB Activate", Icon::Box, NodeKind::VdbActivate),
+    tool("Convert VDB", Icon::Polyhedron, NodeKind::ConvertVdb),
     tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
@@ -1136,6 +1146,12 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::VolumeVisualize => Icon::Shaded,
         NodeKind::OceanSpectrum => Icon::Scale,
         NodeKind::OceanSurface => Icon::Shaded,
+        NodeKind::VdbFromPolygons => Icon::Polyhedron,
+        NodeKind::VdbCombine => Icon::Box,
+        NodeKind::VdbSmooth => Icon::Spray,
+        NodeKind::VdbResample => Icon::Grid,
+        NodeKind::VdbActivate => Icon::Box,
+        NodeKind::ConvertVdb => Icon::Polyhedron,
         NodeKind::Clean => Icon::Spray,
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,

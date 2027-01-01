@@ -489,6 +489,7 @@ enum Action {
     Export,
     ExportUsd,
     ExportBgeo,
+    ExportVdb,
     SaveAsset,
     LoadAsset,
     Render,
@@ -530,6 +531,7 @@ enum PromptMode {
     Export,
     ExportUsd,
     ExportBgeo,
+    ExportVdb,
     SaveAsset,
     LoadAsset,
     EnvMap,
@@ -545,6 +547,7 @@ impl PromptMode {
             PromptMode::Export => "Export OBJ",
             PromptMode::ExportUsd => "Export USD stage",
             PromptMode::ExportBgeo => "Export BGEO",
+            PromptMode::ExportVdb => "Export VDB",
             PromptMode::SaveAsset => "Save HDA asset",
             PromptMode::LoadAsset => "Load HDA asset",
             PromptMode::EnvMap => "Load environment map",
@@ -557,6 +560,7 @@ impl PromptMode {
             PromptMode::Export => "export.obj",
             PromptMode::ExportUsd => "export.usda",
             PromptMode::ExportBgeo => "export.bgeo",
+            PromptMode::ExportVdb => "export.vdb",
             PromptMode::Import => "model.glb",
             PromptMode::SaveAsset | PromptMode::LoadAsset => "asset.streamhda",
             PromptMode::EnvMap => "environment.hdr",
@@ -574,6 +578,9 @@ impl PromptMode {
             }
             PromptMode::ExportBgeo => {
                 "export.bgeo or export.bgeo.sc · Houdini binary JSON polygon geometry (gzip .sc)"
+            }
+            PromptMode::ExportVdb => {
+                "export.vdb · OpenVDB float grids (level set or fog volume) that Houdini and Blender open"
             }
             PromptMode::SaveAsset | PromptMode::LoadAsset => {
                 "asset.streamhda · Subnet plus promoted parameter interface"
@@ -594,6 +601,7 @@ impl PromptMode {
             PromptMode::Export => "Export",
             PromptMode::ExportUsd => "Export",
             PromptMode::ExportBgeo => "Export",
+            PromptMode::ExportVdb => "Export",
             PromptMode::SaveAsset => "Save asset",
             PromptMode::LoadAsset => "Load asset",
             PromptMode::EnvMap => "Load map",
@@ -1721,6 +1729,7 @@ impl App {
             Action::Export => self.prompt.open_as(PromptMode::Export),
             Action::ExportUsd => self.prompt.open_as(PromptMode::ExportUsd),
             Action::ExportBgeo => self.prompt.open_as(PromptMode::ExportBgeo),
+            Action::ExportVdb => self.prompt.open_as(PromptMode::ExportVdb),
             Action::SaveAsset => self.prompt.open_as(PromptMode::SaveAsset),
             Action::LoadAsset => {
                 #[cfg(target_arch = "wasm32")]
@@ -2558,6 +2567,10 @@ impl App {
                     action = Some(Action::ExportBgeo);
                     ui.close();
                 }
+                if theme::menu_item_shortcut(ui, "Export VDB…", "") {
+                    action = Some(Action::ExportVdb);
+                    ui.close();
+                }
                 if theme::menu_item_shortcut(ui, "Render Still…", "") {
                     action = Some(Action::Render);
                     ui.close();
@@ -2664,6 +2677,10 @@ impl App {
                 }
                 if theme::menu_item_shortcut(ui, "Export USD Stage…", "") {
                     action = Some(Action::ExportUsd);
+                    ui.close();
+                }
+                if theme::menu_item_shortcut(ui, "Export VDB…", "") {
+                    action = Some(Action::ExportVdb);
                     ui.close();
                 }
             });
@@ -3825,6 +3842,59 @@ impl App {
                                 format!(
                                     "Exported {} points to {path} · {} bytes BGEO",
                                     geometry.point_count(),
+                                    bytes.len()
+                                ),
+                            );
+                        }
+                        Err(error) => self.prompt.error = Some(error.to_string()),
+                    }
+                }
+            }
+            PromptMode::ExportVdb => {
+                let Some(geometry) = self.graph.evaluate() else {
+                    self.prompt.error =
+                        Some("The display operator produced no geometry".to_string());
+                    return;
+                };
+                let bytes = match crate::vdb_io::write_geometry(&geometry) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.prompt.error = Some(error);
+                        return;
+                    }
+                };
+                let grids = geometry.vdbs.len();
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export.vdb")
+                        .to_string();
+                    crate::web::download(&name, "application/octet-stream", &bytes);
+                    self.prompt.open = false;
+                    self.notify(
+                        ctx,
+                        format!(
+                            "Exported {grids} VDB grids as download {name} · {} bytes VDB",
+                            bytes.len()
+                        ),
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Some(parent) = std::path::Path::new(&path).parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&path, &bytes) {
+                        Ok(()) => {
+                            self.prompt.open = false;
+                            self.notify(
+                                ctx,
+                                format!(
+                                    "Exported {grids} VDB grids to {path} · {} bytes VDB",
                                     bytes.len()
                                 ),
                             );
@@ -5513,6 +5583,7 @@ impl App {
                 | "mpm-softbody"
                 | "fem-softbody"
                 | "ocean-waves"
+                | "vdb-volume"
                 | "rigging-pose"
                 | "rigging-apex"
                 | "help-recipes"
@@ -7369,6 +7440,66 @@ impl App {
                 docs_connect(&mut app.graph, spectrum, surface);
                 app.graph.set_display(Some(surface));
                 app.selected = Some(surface);
+                None
+            }
+            "vdb-volume" => {
+                // A torus becomes a narrow-band OpenVDB level set and VDB
+                // Smooth filters the band. The Scene View preview draws the
+                // zero iso-surface plus three orthogonal slice planes coloured
+                // by the field, and VDB from Polygons is selected so its
+                // class, grid name, voxel size and band controls are in view.
+                let torus = docs_add(&mut app.graph, "torus", NodeKind::Torus, [-380.0, -80.0]);
+                docs_set(&mut app.graph, torus, 0, Value::Float(1.1));
+                docs_set(&mut app.graph, torus, 1, Value::Float(0.38));
+                let vdb = docs_add(
+                    &mut app.graph,
+                    "vdb_from_polygons",
+                    NodeKind::VdbFromPolygons,
+                    [-100.0, -80.0],
+                );
+                docs_set(&mut app.graph, vdb, crate::vdb::P_CLASS, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    vdb,
+                    crate::vdb::P_NAME,
+                    Value::Text("surface".into()),
+                );
+                docs_set(&mut app.graph, vdb, crate::vdb::P_VOXEL, Value::Float(0.1));
+                docs_set(&mut app.graph, vdb, crate::vdb::P_BAND, Value::Int(3));
+                docs_set(
+                    &mut app.graph,
+                    vdb,
+                    crate::vdb::P_FALLOFF,
+                    Value::Float(2.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    vdb,
+                    crate::vdb::P_POINT_RADIUS,
+                    Value::Float(0.0),
+                );
+                let smooth = docs_add(
+                    &mut app.graph,
+                    "vdb_smooth",
+                    NodeKind::VdbSmooth,
+                    [180.0, -80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    smooth,
+                    crate::vdb::S_ITERATIONS,
+                    Value::Int(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    smooth,
+                    crate::vdb::S_STRENGTH,
+                    Value::Float(0.5),
+                );
+                docs_connect(&mut app.graph, torus, vdb);
+                docs_connect(&mut app.graph, vdb, smooth);
+                app.graph.set_display(Some(smooth));
+                app.selected = Some(vdb);
                 None
             }
             "mpm-softbody" => {
@@ -10915,6 +11046,14 @@ impl App {
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 4.7;
         }
+        // The VDB scene frames the torus level set, its slice planes and the
+        // three node graph below.
+        if what == "vdb-volume" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.0, 0.0);
+            app.viewport.camera.pitch = 0.42;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.distance = 5.0;
+        }
         // The rigging shot frames the bent, skinned body and the skeleton with
         // its FK and IK handles.
         if what == "rigging-pose" {
@@ -11284,6 +11423,7 @@ impl App {
             || name == "mpm-softbody"
             || name == "fem-softbody"
             || name == "ocean-waves"
+            || name == "vdb-volume"
             || name == "rigging-pose"
             || name == "rigging-apex"
             || name == "camera-effects"
@@ -11894,6 +12034,74 @@ mod tests {
             waves.detail_attributes.floats["ocean_significant_height"][0] > 0.3,
             "the storm spectrum is a high sea"
         );
+    }
+
+    #[test]
+    fn vdb_volume_docs_scene_builds_a_smoothed_level_set_with_slice_preview() {
+        let mut app = App::docs("vdb-volume").expect("vdb-volume docs scene");
+        let geometry = app.graph.evaluate().expect("vdb-volume scene evaluates");
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::VdbSmooth);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::VdbFromPolygons);
+        assert_eq!(selected.params.f(crate::vdb::P_VOXEL), 0.1);
+        assert_eq!(selected.params.iv(crate::vdb::P_BAND), 3);
+        assert_eq!(geometry.vdbs.len(), 1);
+        let grid = &geometry.vdbs[0];
+        assert_eq!(grid.class, crate::vdb::VdbClass::LevelSet);
+        assert_eq!(grid.name, "surface");
+        assert!(grid.active_count() > 1000, "active {}", grid.active_count());
+        assert!(!grid.leaves.is_empty());
+        // The preview is real geometry: the zero iso-surface plus three slices.
+        let proxy = geometry.display_proxy().expect("VDB display preview");
+        assert!(
+            proxy.tri_count() > 200,
+            "preview tris {}",
+            proxy.tri_count()
+        );
+        let pb = proxy.bounds();
+        assert!(
+            pb.min.x > -2.5 && pb.max.x < 2.5 && pb.min.y > -1.2 && pb.max.y < 1.2,
+            "proxy bounds stay on the grid: {:?} {:?}",
+            pb.min,
+            pb.max
+        );
+        assert_eq!(proxy.detail_attributes.strings["vdb_preview"][0], "slices");
+        assert!(proxy.colors.iter().any(|c| c.z > c.x + 0.2), "inside blue");
+        assert!(
+            proxy.colors.iter().any(|c| c.x > c.z + 0.2),
+            "outside amber"
+        );
+        // VEX reads the VDB grid: volume sample and gradient at the surface.
+        let mut points = crate::geometry::Geometry::new();
+        for position in [
+            glam::Vec3::new(1.48, 0.0, 0.0),
+            glam::Vec3::new(1.1, 0.0, 0.0),
+            glam::Vec3::new(3.0, 0.0, 0.0),
+        ] {
+            points.add_point(position, glam::Vec3::Y, glam::Vec3::ONE, 1.0);
+        }
+        points.vdbs = geometry.vdbs.clone();
+        let vexed = crate::vex::run_mode(
+            "@val = volumesample(\"surface\", @P); @grad = volumegradient(\"surface\", @P);",
+            &points,
+            crate::vex::RunMode::Points,
+        )
+        .expect("VEX reads the VDB grid");
+        let vals = &vexed.attributes.floats["val"];
+        let grads = &vexed.attributes.vectors["grad"];
+        assert!(vals[0].abs() < 0.2, "surface sample near zero: {}", vals[0]);
+        assert!(vals[1] < -0.2, "tube centre is inside: {}", vals[1]);
+        assert!(vals[2] > 0.2, "far outside is positive: {}", vals[2]);
+        assert!(grads[0].x > 0.2, "gradient points outward: {:?}", grads[0]);
+        // Exporting the display grid produces a .vdb that reads back.
+        let bytes = crate::vdb_io::write_geometry(&geometry).expect("write VDB");
+        assert_eq!(&bytes[0..4], &[0x20, 0x42, 0x44, 0x56]);
+        let back = crate::vdb_io::read_bytes(&bytes).expect("read VDB");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].name, "surface");
+        assert_eq!(back[0].active_count(), grid.active_count());
+        assert_eq!(back[0].leaves.len(), grid.leaves.len());
     }
 
     #[test]

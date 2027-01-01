@@ -71,6 +71,7 @@ impl TopologyPrim {
         if self.is_polyline()
             || self.kind == "point"
             || self.kind == "volume"
+            || self.kind == "vdb"
             || self.points.len() < 3
         {
             return 0;
@@ -86,6 +87,7 @@ impl TopologyPrim {
         if self.is_polyline()
             || self.kind == "point"
             || self.kind == "volume"
+            || self.kind == "vdb"
             || self.points.len() < 3
         {
             return Vec::new();
@@ -223,6 +225,10 @@ pub struct Geometry {
     /// Dense scalar volume payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<crate::geometry_types::VolumeData>,
+    /// Sparse VDB float grids: fog volumes and level sets with their
+    /// transforms and active masks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vdbs: Vec<crate::vdb::VdbGrid>,
     /// Packed primitive payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packed: Vec<crate::geometry_types::PackedPrim>,
@@ -262,6 +268,7 @@ impl Geometry {
             topology: None,
             curves: Vec::new(),
             volumes: Vec::new(),
+            vdbs: Vec::new(),
             packed: Vec::new(),
             baked: None,
         }
@@ -642,7 +649,7 @@ impl Geometry {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.positions.is_empty()
+        self.positions.is_empty() && self.vdbs.is_empty() && self.volumes.is_empty()
     }
 
     pub fn add_point(&mut self, position: Vec3, normal: Vec3, color: Vec3, scale: f32) -> u32 {
@@ -759,6 +766,9 @@ impl Geometry {
 
     /// A renderable display proxy for volume primitives (slice or box).
     pub fn display_proxy(&self) -> Option<Geometry> {
+        if !self.vdbs.is_empty() {
+            return crate::vdb::preview_geometry(self);
+        }
         if self.volumes.is_empty() {
             return None;
         }

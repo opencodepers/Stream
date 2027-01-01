@@ -624,6 +624,30 @@ const OP_HELP: &[(&str, &str)] = &[
         "Fills a FLIP tank from an Ocean Spectrum, drives the water with the spectrum's wave pressure and wind, and meshes the simulated surface with foam where the surface folds.",
     ),
     (
+        "VDB from Polygons",
+        "Builds a sparse OpenVDB float grid from an input mesh or point cloud: a signed-distance level set or a fog density volume stored as 8x8x8 leaves and constant tiles.",
+    ),
+    (
+        "VDB Combine",
+        "Combines two VDB grids with union, intersection, difference, sum or max; level sets use signed-distance CSG and fog volumes use density arithmetic.",
+    ),
+    (
+        "VDB Smooth",
+        "Smooths a VDB grid by averaging neighbouring voxels for several iterations, keeping the level set sign and the grid class.",
+    ),
+    (
+        "VDB Resample",
+        "Resamples a VDB grid onto a new voxel size by trilinear world-space sampling, keeping the class and the world bounds.",
+    ),
+    (
+        "VDB Activate",
+        "Activates voxels of a VDB grid: the interior of a level set found by a flood fill, or every voxel inside a world-space box.",
+    ),
+    (
+        "Convert VDB",
+        "Converts between VDB grids and polygons: a level set to a polygon mesh at an iso value (or a fog volume to its iso surface), or a polygon mesh or point cloud to a VDB grid.",
+    ),
+    (
         "Clean",
         "Removes degenerate and duplicate primitives to the given tolerance.",
     ),
@@ -2773,6 +2797,81 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "FEM",
         "Manual Time",
         "Hold Frame at its parameter value instead of following the playbar.",
+    ),
+    (
+        "VDB from Polygons",
+        "Class",
+        "Grid class: Level Set stores a signed distance in a narrow band with negative values inside; Fog Volume stores a density that is solid inside the surface and falls off outside.",
+    ),
+    (
+        "VDB from Polygons",
+        "Grid name",
+        "Name of the output grid, stored in the VDB metadata and used by VDB Combine, Convert VDB and the VEX volume functions.",
+    ),
+    (
+        "VDB from Polygons",
+        "Voxel size",
+        "World size of one voxel in metres; smaller values resolve finer surface detail and cost more memory and time.",
+    ),
+    (
+        "VDB from Polygons",
+        "Band voxels",
+        "Half width of the active narrow band in voxels; voxels further inside than this become an inactive interior tile.",
+    ),
+    (
+        "VDB from Polygons",
+        "Falloff",
+        "Width of the fog density falloff outside the surface, in voxels.",
+    ),
+    (
+        "VDB from Polygons",
+        "Point radius",
+        "Radius of the sphere placed at each input point when the input has no polygons; zero uses two voxels.",
+    ),
+    (
+        "VDB Combine",
+        "Operation",
+        "Union takes the minimum of level sets (or the larger density), Intersection the maximum, Difference subtracts input 2 from input 1, Sum adds values and Max takes the largest value.",
+    ),
+    (
+        "VDB Smooth",
+        "Iterations",
+        "Number of averaging passes over the neighbourhood of every active voxel.",
+    ),
+    (
+        "VDB Smooth",
+        "Strength",
+        "How much of each filtered value replaces the original, from 0.05 to 1.",
+    ),
+    (
+        "VDB Resample",
+        "Voxel size",
+        "New voxel size in world units; the grid is rebuilt by trilinear sampling at the new resolution.",
+    ),
+    (
+        "VDB Activate",
+        "Mode",
+        "Level Set Interior fills the inside of a level set with active -background voxels; Bounding Box activates every voxel inside the box.",
+    ),
+    (
+        "VDB Activate",
+        "Box center",
+        "World-space centre of the activation box in Bounding Box mode.",
+    ),
+    (
+        "VDB Activate",
+        "Box size",
+        "World-space extents of the activation box in Bounding Box mode.",
+    ),
+    (
+        "Convert VDB",
+        "Mode",
+        "VDB to Polygons meshes a grid at the iso value; Polygons to VDB builds a level set or fog grid from the input mesh or points.",
+    ),
+    (
+        "Convert VDB",
+        "Grid name",
+        "Which grid to mesh in VDB to Polygons mode, or the name of the new grid in Polygons to VDB mode.",
     ),
 ];
 
