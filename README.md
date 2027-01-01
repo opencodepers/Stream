@@ -144,6 +144,14 @@ Every node has operator and parameter help: hover any parameter, read the **Oper
 
 ![Catmull-Clark limit surface in Smooth display](docs/shots/subdivision-smooth/subdivision-smooth-dark-1440x900.png)
 
+### Point clouds and spatial queries (batch 16)
+
+**Point cloud data.** Point clouds are first-class geometry: points with a position, colour (`Cd`), normal (`N`), size (`pscale` or a `psize` column) and any number of float, vector, int and string attribute columns, with no polygons. Six SOPs work on them: **Point Cloud** (seeded Sphere, Box or Grid points, or converts an input's points to a cloud), **Point Cloud Scatter** (area-weighted scatter over the polygons of the input), **Point Cloud Filter** (Density and neighbour count inside a Radius), **Point Cloud Merge** (2 to 8 clouds with the union of their columns), **Point Cloud to Points** (drops the cloud payload and adds an `id` column) and **Attribute from Point Cloud** (transfers attributes from another cloud by nearest point or by a falloff-weighted average within a Radius and Max points). A `.ply` reader and writer (ascii and binary little-endian write; ascii, little-endian and big-endian read) and a documented `.pcf` Stream point cloud format round-trip the data; `stream export scene.json --ply` / `--pcf` and the MCP `stream_export` tool write them. See [docs/POINTCLOUD.md](docs/POINTCLOUD.md).
+
+![Point clouds: a 700-point scatter over a sphere coloured by attribute transfer from a bright core cloud, with the Attribute from Point Cloud parameters](docs/shots/point-cloud/point-cloud-dark-1440x900.png)
+
+**Spatial queries and point drawing.** A k-d tree over the positions answers nearest point, K nearest, radius search, neighbour count and average position in a radius, tested on 1,000,000 points. VEX adds `pcfind`, `nearpoints`, `pcfind_radius` and the `pcopen` / `pcnumfound` / `pcimport` / `pcclose` handle family; Python/HOM adds `Geometry.nearestPoint`, `nearestPoints`, `pointsInRadius`, `neighbourCount` and `averagePosition`; the Attribute from Point Cloud SOP transfers attributes by nearest point or a falloff-weighted average of the points within Radius. The Scene View (desktop and browser) and the CPU still renderer draw point clouds as small lit coloured octahedra sized by each point's size; clouds above 60,000 points are stride-sampled.
+
 ### DOP (Dynamic Operators)
 
 A rigid-body and particle simulation network. Objects fall under gravity, collide with colliders, and settle. Microsolvers run in order, including a VEX Microsolver that runs over points, primitives or volume voxels: a volume run binds each dense field as `@density` (and other field names), reads `@P` as the voxel centre and writes edited or new fields back to the volume; objects without volumes still report the original error. State can be resumed from a cached frame.

@@ -135,6 +135,8 @@ mod panels;
 mod panes;
 #[path = "../src/png.rs"]
 mod png;
+#[path = "../src/pointcloud.rs"]
+mod pointcloud;
 #[path = "../src/pop.rs"]
 mod pop;
 #[cfg(test)]

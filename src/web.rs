@@ -274,6 +274,11 @@ pub fn start() -> Result<(), JsValue> {
                         // scene: exported CHOP channels driving SOP and OBJ
                         // parameters with the Animation Editor open.
                         app = crate::app::App::docs("chop-animation").unwrap_or(app);
+                    } else if search.contains("pane=point-cloud") {
+                        // `?pane=point-cloud` opens the point cloud docs scene:
+                        // a scattered sphere cloud coloured by attribute
+                        // transfer from a bright core.
+                        app = crate::app::App::docs("point-cloud").unwrap_or(app);
                     }
                     Ok(Box::new(app))
                 }),

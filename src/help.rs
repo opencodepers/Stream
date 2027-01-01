@@ -1544,6 +1544,30 @@ const OP_HELP: &[(&str, &str)] = &[
         "Blend",
         "Blends between two inputs by a mix factor or a per-point weight attribute, interpolating positions, normals, colours and matching attributes.",
     ),
+    (
+        "Point Cloud",
+        "Creates a first-class point cloud: with no input it generates Count points in a Sphere, Box or Grid, sized by Point size and coloured Uniform, Height or Random; with an input it converts the input geometry's points, colours, sizes and attributes into a point cloud and keeps at most Count points.",
+    ),
+    (
+        "Point Cloud Scatter",
+        "Scatters Count seeded, area-weighted points over the polygons of the input surface. Each point carries the interpolated surface normal, Point size and a colour from the surface, by height or random.",
+    ),
+    (
+        "Point Cloud Filter",
+        "Thins a point cloud: Density keeps a seeded uniform fraction of the points and the Radius bounds keep only points whose neighbour count inside Radius lies between Min neighbours and Max neighbours (0 turns a bound off).",
+    ),
+    (
+        "Point Cloud Merge",
+        "Combines Inputs point clouds into one. Positions and points stay in input order; float, int, vector and string columns become the union of every input's columns with zero or empty defaults.",
+    ),
+    (
+        "Point Cloud to Points",
+        "Converts a point cloud into ordinary point geometry without the cloud payload. Add ID writes a 0-based id integer column; small clouds also get one point primitive per point.",
+    ),
+    (
+        "Attribute from Point Cloud",
+        "For every point of input 1, samples attributes from the point cloud on input 2 by nearest point or by a falloff-weighted average of the points within Radius. Attributes is a comma or space separated list; an empty list or * transfers every column.",
+    ),
 ];
 
 const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
@@ -2773,6 +2797,71 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "FEM",
         "Manual Time",
         "Hold Frame at its parameter value instead of following the playbar.",
+    ),
+    (
+        "Point Cloud",
+        "Count",
+        "Number of points to generate, or the maximum number of points kept when an input geometry is connected.",
+    ),
+    (
+        "Point Cloud",
+        "Shape",
+        "Generated cloud shape: Sphere fills a ball of Radius, Box fills a cube of side 2 * Radius, Grid lays out a cubic lattice and rounds Count to the nearest cube.",
+    ),
+    (
+        "Point Cloud",
+        "Point size",
+        "Point radius written as pscale on every generated point; ignored when an input geometry is connected.",
+    ),
+    (
+        "Point Cloud",
+        "Colour",
+        "Point colour: Uniform uses the default light blue, Height maps the point height through the blue-to-orange ramp, Random picks a seeded ramp colour.",
+    ),
+    (
+        "Point Cloud Filter",
+        "Density",
+        "Fraction of points kept by a seeded uniform random test: 1 keeps every point, 0 keeps none.",
+    ),
+    (
+        "Point Cloud Filter",
+        "Min neighbours",
+        "Minimum number of other points within Radius for a point to be kept; 0 turns the lower bound off.",
+    ),
+    (
+        "Point Cloud Filter",
+        "Max neighbours",
+        "Maximum number of other points within Radius for a point to be kept; 0 turns the upper bound off, so isolated outliers can be removed with Min neighbours instead.",
+    ),
+    (
+        "Point Cloud Merge",
+        "Inputs",
+        "Number of input connectors to merge, from 2 to 8.",
+    ),
+    (
+        "Point Cloud to Points",
+        "Add ID",
+        "Write a 0-based id integer attribute on the output points.",
+    ),
+    (
+        "Attribute from Point Cloud",
+        "Attributes",
+        "Comma or space separated attribute names to sample from input 2. An empty list or * transfers every column: Cd, N, pscale, float, vector, int and string attributes.",
+    ),
+    (
+        "Attribute from Point Cloud",
+        "Transfer",
+        "Nearest copies the closest source point's value. Weighted Average blends every source point within Radius, weighted by (1 - distance / Radius) raised to Falloff, using at most Max points.",
+    ),
+    (
+        "Attribute from Point Cloud",
+        "Falloff",
+        "Exponent applied to the radial weight (1 - distance / Radius) for Weighted Average: 1 is linear, 2 is smooth, larger values favour the nearest points.",
+    ),
+    (
+        "Attribute from Point Cloud",
+        "Max points",
+        "Largest number of source points blended for one target point in Weighted Average mode.",
     ),
 ];
 

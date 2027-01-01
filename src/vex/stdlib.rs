@@ -57,6 +57,9 @@ fn noise3(point: Vec3) -> f64 {
 
 impl<'a> Interp<'a> {
     pub(super) fn builtin(&mut self, name: &str, args: Vec<Value>) -> Result<Value, VexError> {
+        if let Some(result) = self.pointcloud_builtin(name, &args) {
+            return result;
+        }
         match name {
             "float" => {
                 let value = args.first().cloned().unwrap_or(Value::Float(0.0));

@@ -882,6 +882,60 @@ fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<T
     }
     if geometry.indices.is_empty() && !geometry.positions.is_empty() {
         let normal = -forward;
+        // A point cloud payload draws as one small lit octahedron per point
+        // (the same size and colour as the Scene View glyphs) so the CPU
+        // renderer and the wgpu viewport show the same cloud. Above 60,000
+        // points the cloud is stride-sampled, as in the viewport.
+        if let Some(cloud) = geometry.pointcloud.as_ref() {
+            let mut out: Vec<Triangle> = Vec::with_capacity(cloud.len().min(60_000) * 8);
+            let axes = [
+                Vec3::X,
+                Vec3::NEG_X,
+                Vec3::Y,
+                Vec3::NEG_Y,
+                Vec3::Z,
+                Vec3::NEG_Z,
+            ];
+            let faces: [[usize; 3]; 8] = [
+                [0, 2, 4],
+                [2, 1, 4],
+                [1, 3, 4],
+                [3, 0, 4],
+                [2, 0, 5],
+                [1, 2, 5],
+                [3, 1, 5],
+                [0, 3, 5],
+            ];
+            let stride = cloud.len().div_ceil(60_000).max(1);
+            for index in (0..cloud.len()).step_by(stride) {
+                let center = cloud.positions[index];
+                let radius = cloud.size_at(index);
+                if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+                    continue;
+                }
+                let color = cloud.color_at(index);
+                let corners: [Vec3; 6] = axes.map(|axis| center + axis * radius);
+                for face in faces {
+                    out.push(Triangle {
+                        a: corners[face[0]],
+                        b: corners[face[1]],
+                        c: corners[face[2]],
+                        na: axes[face[0]],
+                        nb: axes[face[1]],
+                        nc: axes[face[2]],
+                        color,
+                        uv_a: Vec2::ZERO,
+                        uv_b: Vec2::ZERO,
+                        uv_c: Vec2::ZERO,
+                        has_uv: false,
+                        object_id: 0.0,
+                        light_link_mask: 0b1111,
+                    });
+                }
+            }
+            push_display_curves(&mut out, geometry, forward, right);
+            return out;
+        }
         let mut out = Vec::with_capacity(geometry.point_count() * 2);
         // Spline networks are point-only geometry whose points are control
         // vertices, so draw them at a small fixed size relative to the

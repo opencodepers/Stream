@@ -454,6 +454,19 @@ pub enum NodeKind {
     /// Catmull-Clark and Loop subdivision with creases, limit surface, cage
     /// display and interactive refinement.
     Subdivision,
+    /// A first-class point cloud: generated points or points converted from
+    /// the input geometry.
+    PointCloud,
+    /// Scatter a point cloud over the polygons of the input surface.
+    PointCloudSurface,
+    /// Thin a point cloud by density and by neighbour count inside a radius.
+    PointCloudFilter,
+    /// Combine two to eight point clouds into one.
+    PointCloudMerge,
+    /// Convert a point cloud into ordinary point geometry.
+    PointCloudToPoints,
+    /// Transfer attributes from a point cloud onto another geometry by proximity.
+    AttributeFromPointCloud,
     /// An operator created from an installed Houdini add-on. Its definition
     /// snapshot lives on the node (`Node.addon`), not in the static table.
     Addon,
@@ -486,7 +499,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 299] = [
+    pub const PRIMARY: [NodeKind; 305] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -786,6 +799,12 @@ impl NodeKind {
         NodeKind::RigPose,
         NodeKind::PointDeform,
         NodeKind::ApexRig,
+        NodeKind::PointCloud,
+        NodeKind::PointCloudSurface,
+        NodeKind::PointCloudFilter,
+        NodeKind::PointCloudMerge,
+        NodeKind::PointCloudToPoints,
+        NodeKind::AttributeFromPointCloud,
     ];
 
     /// Every node kind: the primary kinds and the breadth batch.
@@ -1118,6 +1137,12 @@ impl NodeKind {
             NodeKind::RigPose => "Rig Pose",
             NodeKind::PointDeform => "Point Deform",
             NodeKind::ApexRig => "APEX Rig",
+            NodeKind::PointCloud => "Point Cloud",
+            NodeKind::PointCloudSurface => "Point Cloud Scatter",
+            NodeKind::PointCloudFilter => "Point Cloud Filter",
+            NodeKind::PointCloudMerge => "Point Cloud Merge",
+            NodeKind::PointCloudToPoints => "Point Cloud to Points",
+            NodeKind::AttributeFromPointCloud => "Attribute from Point Cloud",
             NodeKind::ObjGeo => "Geo",
             NodeKind::ObjXform => "Xform",
             NodeKind::ObjMerge => "Merge Object",
@@ -1253,6 +1278,20 @@ impl NodeKind {
             "blend_sop" | "blend_inputs" => Some(NodeKind::Blend),
             "subnet_input" | "subnetinput" => Some(NodeKind::SubnetInput),
             "objectnull" | "nullobject" => Some(NodeKind::ObjNull),
+            "pointcloud" | "point_cloud" => Some(NodeKind::PointCloud),
+            "pointcloudscatter"
+            | "point_cloud_scatter"
+            | "scatterpoints"
+            | "pointcloudfromsurface" => Some(NodeKind::PointCloudSurface),
+            "pointcloudfilter" | "point_cloud_filter" => Some(NodeKind::PointCloudFilter),
+            "pointcloudmerge" | "point_cloud_merge" => Some(NodeKind::PointCloudMerge),
+            "pointcloudtopoints" | "point_cloud_to_points" | "pointcloudpoints" => {
+                Some(NodeKind::PointCloudToPoints)
+            }
+            "attribfrompointcloud"
+            | "attribute_from_point_cloud"
+            | "attribfrompoints"
+            | "pointcloudattribute" => Some(NodeKind::AttributeFromPointCloud),
             "addon" | "add_on" | "add-on" => Some(NodeKind::Addon),
             _ => None,
         };
@@ -1271,6 +1310,11 @@ impl NodeKind {
             NodeKind::Extra(id) => sop_presets::EXTRA
                 .get(id as usize)
                 .map_or(Category::Modifier, |spec| spec.category),
+            NodeKind::PointCloud | NodeKind::PointCloudSurface => Category::Generator,
+            NodeKind::PointCloudMerge => Category::Combiner,
+            NodeKind::PointCloudFilter
+            | NodeKind::PointCloudToPoints
+            | NodeKind::AttributeFromPointCloud => Category::Modifier,
             NodeKind::File
             | NodeKind::Box
             | NodeKind::Sphere
@@ -1965,7 +2009,12 @@ pub fn file_status(path: &str) -> Option<String> {
             return status.clone();
         }
         let status = match crate::import::load_path(path) {
-            Ok(geometry) if !geometry.is_empty() && geometry.tri_count() > 0 => None,
+            Ok(geometry)
+                if !geometry.is_empty()
+                    && (geometry.tri_count() > 0 || geometry.pointcloud.is_some()) =>
+            {
+                None
+            }
             Ok(_) => Some("no drawable triangles in the file".to_string()),
             Err(error) => Some(error),
         };
@@ -1987,7 +2036,12 @@ pub fn file_status(path: &str) -> Option<String> {
         }
     }
     let status = match crate::import::load_path(path) {
-        Ok(geometry) if !geometry.is_empty() && geometry.tri_count() > 0 => None,
+        Ok(geometry)
+            if !geometry.is_empty()
+                && (geometry.tri_count() > 0 || geometry.pointcloud.is_some()) =>
+        {
+            None
+        }
         Ok(_) => Some("no drawable triangles in the file".to_string()),
         Err(error) => Some(error),
     };
@@ -2071,6 +2125,12 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::FlipSource | NodeKind::OceanSpectrum => 0,
         NodeKind::OceanSurface => 1,
         NodeKind::Mpm | NodeKind::Fem => 2,
+        NodeKind::PointCloud
+        | NodeKind::PointCloudSurface
+        | NodeKind::PointCloudFilter
+        | NodeKind::PointCloudToPoints => 1,
+        NodeKind::PointCloudMerge => values.iv(crate::pointcloud::PCM_INPUTS).clamp(2, 8) as usize,
+        NodeKind::AttributeFromPointCloud => 2,
         NodeKind::Crowd => 1,
         NodeKind::Capture => 2,
         NodeKind::PointDeform => 3,
@@ -4467,6 +4527,30 @@ fn eval_point_deform(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 
 fn eval_apex_rig(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::apex::eval_apex_rig(inputs, p)
+}
+
+fn eval_point_cloud(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_point_cloud(inputs, p)
+}
+
+fn eval_point_cloud_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_point_cloud_surface(inputs, p)
+}
+
+fn eval_point_cloud_filter(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_point_cloud_filter(inputs, p)
+}
+
+fn eval_point_cloud_merge(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_point_cloud_merge(inputs, p)
+}
+
+fn eval_point_cloud_to_points(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_point_cloud_to_points(inputs, p)
+}
+
+fn eval_attribute_from_point_cloud(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pointcloud::eval_attribute_from_point_cloud(inputs, p)
 }
 
 macro_rules! extra_def {
@@ -8102,6 +8186,73 @@ for point in geo.points():
             ],
             eval: eval_attribute_visualise,
         },
+        // ---- batch 16: point clouds ---------------------------------------------
+        NodeDef {
+            kind: NodeKind::PointCloud,
+            label: "Point Cloud",
+            category: Category::Generator,
+            params: vec![
+                int("Count", 1024, 1, 1_000_000),
+                choice("Shape", 0, crate::pointcloud::SHAPES),
+                float("Radius", 1.0, 0.01, 100.0),
+                int("Seed", 1, 0, 100_000),
+                float("Point size", 0.03, 0.001, 5.0),
+                choice("Colour", 1, crate::pointcloud::COLOURS),
+            ],
+            eval: eval_point_cloud,
+        },
+        NodeDef {
+            kind: NodeKind::PointCloudSurface,
+            label: "Point Cloud Scatter",
+            category: Category::Generator,
+            params: vec![
+                int("Count", 2048, 1, 500_000),
+                int("Seed", 1, 0, 100_000),
+                float("Point size", 0.025, 0.001, 5.0),
+                choice("Colour", 1, crate::pointcloud::COLOURS),
+            ],
+            eval: eval_point_cloud_surface,
+        },
+        NodeDef {
+            kind: NodeKind::PointCloudFilter,
+            label: "Point Cloud Filter",
+            category: Category::Modifier,
+            params: vec![
+                float("Density", 1.0, 0.0, 1.0),
+                float("Radius", 0.2, 0.0, 100.0),
+                int("Min neighbours", 0, 0, 10_000),
+                int("Max neighbours", 0, 0, 100_000),
+                int("Seed", 1, 0, 100_000),
+            ],
+            eval: eval_point_cloud_filter,
+        },
+        NodeDef {
+            kind: NodeKind::PointCloudMerge,
+            label: "Point Cloud Merge",
+            category: Category::Combiner,
+            params: vec![int("Inputs", 2, 2, 8)],
+            eval: eval_point_cloud_merge,
+        },
+        NodeDef {
+            kind: NodeKind::PointCloudToPoints,
+            label: "Point Cloud to Points",
+            category: Category::Modifier,
+            params: vec![boolean("Add ID", true)],
+            eval: eval_point_cloud_to_points,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeFromPointCloud,
+            label: "Attribute from Point Cloud",
+            category: Category::Modifier,
+            params: vec![
+                text("Attributes", "*"),
+                choice("Transfer", 0, crate::pointcloud::TRANSFERS),
+                float("Radius", 0.35, 0.001, 100.0),
+                float("Falloff", 2.0, 0.05, 16.0),
+                int("Max points", 16, 1, 256),
+            ],
+            eval: eval_attribute_from_point_cloud,
+        },
     ]
 }
 
@@ -9789,17 +9940,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_599_kinds_and_595_geometry_sops() {
+    fn the_library_has_605_kinds_and_601_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 599);
-        assert_eq!(NodeKind::PRIMARY.len(), 299);
+        assert_eq!(all.len(), 605);
+        assert_eq!(NodeKind::PRIMARY.len(), 305);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            595
+            601
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 599, "node labels must be unique");
+        assert_eq!(labels.len(), 605, "node labels must be unique");
     }
 
     #[test]

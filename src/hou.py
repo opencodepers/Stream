@@ -1432,6 +1432,51 @@ class Geometry:
             "volumes": [_copy_value(record) for record in self._volumes],
         }
 
+    # ---- point cloud queries ------------------------------------------------
+
+    def _pc_query(self, kind, position, *args):
+        bridge = globals().get("_hom_pc_query")
+        if bridge is None:
+            raise OperationError("point cloud queries need the Stream host")
+        try:
+            target = [float(position[0]), float(position[1]), float(position[2])]
+        except (TypeError, IndexError, ValueError):
+            raise OperationError("a query position needs three numbers")
+        return bridge(self._positions, kind, target[0], target[1], target[2], *args)
+
+    def nearestPoint(self, position):
+        """Number of the point closest to position, or -1 for an empty geometry."""
+        result = self._pc_query("nearest", position)
+        return int(result[0]) if result else -1
+
+    def nearestPoints(self, position, max_points=1, radius=None):
+        """Up to max_points point numbers nearest to position, nearest first.
+
+        With radius the search stops at that distance; without it the nearest
+        points are returned whatever their distance.
+        """
+        count = int(max_points)
+        if count < 1:
+            return []
+        limit = -1.0 if radius is None else float(radius)
+        return [int(index) for index in self._pc_query("knearest", position, count, limit)]
+
+    def pointsInRadius(self, position, radius):
+        """Point numbers within radius of position, nearest first."""
+        return [int(index) for index in self._pc_query("radius", position, float(radius))]
+
+    def neighbourCount(self, position, radius):
+        """Number of points within radius of position."""
+        result = self._pc_query("count", position, float(radius))
+        return int(result[0]) if result else 0
+
+    neighborCount = neighbourCount
+
+    def averagePosition(self, position, radius):
+        """Mean position of the points within radius, or None when there are none."""
+        result = self._pc_query("average", position, float(radius))
+        return None if result is None else Vector3(result)
+
     def vex(self, snippet, run_over="points"):
         """Run a VEX snippet over this geometry and return a new Geometry."""
         return vex(snippet, self, run_over)

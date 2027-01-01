@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::geometry::{self, Geometry};
 
-pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA · BGEO";
+pub const FORMAT_HINT: &str = "OBJ · STL · GLB · glTF · FBX · USDA · BGEO · PLY · PCF";
 
 /// Refuse gigantic assets before `std::fs::read` can exhaust memory.
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -39,6 +39,10 @@ pub enum Format {
     Bgeo,
     /// Gzip-wrapped Houdini binary JSON geometry (`.bgeo.sc`).
     BgeoSc,
+    /// Stanford polygon/point file (`.ply`); point clouds and meshes.
+    Ply,
+    /// Stream point cloud file (`.pcf`).
+    Pcf,
 }
 
 impl Format {
@@ -58,6 +62,8 @@ impl Format {
             "fbx" => Some(Format::Fbx),
             "usda" | "usd" => Some(Format::Usd),
             "bgeo" => Some(Format::Bgeo),
+            "ply" => Some(Format::Ply),
+            "pcf" => Some(Format::Pcf),
             _ => None,
         }
     }
@@ -70,6 +76,8 @@ impl Format {
             Format::Fbx => "FBX",
             Format::Usd => "USD",
             Format::Bgeo | Format::BgeoSc => "BGEO",
+            Format::Ply => "PLY",
+            Format::Pcf => "PCF",
         }
     }
 }
@@ -112,9 +120,16 @@ pub fn load(bytes: &[u8], format: Format, base: Option<&Path>) -> Result<Geometr
         Format::Usd => parse_usda(bytes)?,
         Format::Bgeo => crate::bgeo::decode(bytes, false)?,
         Format::BgeoSc => crate::bgeo::decode(bytes, true)?,
+        Format::Ply => crate::pointcloud::read_ply(bytes)?.to_geometry(),
+        Format::Pcf => crate::pointcloud::read_pcf(bytes)?.to_geometry(),
     };
-    if geometry.point_count() == 0 || geometry.tri_count() == 0 {
-        return Err("the file contains no drawable triangles".to_string());
+    let point_cloud = matches!(format, Format::Ply | Format::Pcf);
+    if geometry.point_count() == 0 || (!point_cloud && geometry.tri_count() == 0) {
+        return Err(if point_cloud {
+            "the file contains no points".to_string()
+        } else {
+            "the file contains no drawable triangles".to_string()
+        });
     }
     Ok(geometry)
 }
@@ -1820,6 +1835,10 @@ fn decode_inline_model(reference: &str) -> Result<(Format, Vec<u8>), String> {
             Some(Format::BgeoSc)
         } else if bytes.starts_with(&crate::bgeo::MAGIC) {
             Some(Format::Bgeo)
+        } else if bytes.starts_with(crate::pointcloud::PCF_MAGIC) {
+            Some(Format::Pcf)
+        } else if bytes.starts_with(b"ply\n") || bytes.starts_with(b"ply\r\n") {
+            Some(Format::Ply)
         } else {
             None
         }

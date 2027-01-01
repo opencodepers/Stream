@@ -34,6 +34,11 @@ mod rigid {
     pub struct GroundPlane;
 }
 
+mod pointcloud {
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct PointCloud;
+}
+
 #[path = "../src/geometry.rs"]
 mod geometry;
 #[path = "../src/geometry_types.rs"]

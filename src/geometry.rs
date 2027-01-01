@@ -226,6 +226,10 @@ pub struct Geometry {
     /// Packed primitive payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packed: Vec<crate::geometry_types::PackedPrim>,
+    /// First-class point cloud payload: positions with named attribute
+    /// columns and no polygon topology, from the point-cloud SOPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointcloud: Option<crate::pointcloud::PointCloud>,
     /// Baked UV texture from a UV Bake node. Transient: recomputed by the
     /// node, so it is not stored in scene files.
     #[serde(skip)]
@@ -263,6 +267,7 @@ impl Geometry {
             curves: Vec::new(),
             volumes: Vec::new(),
             packed: Vec::new(),
+            pointcloud: None,
             baked: None,
         }
     }
