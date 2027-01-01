@@ -17,6 +17,41 @@ use crate::nodes::{CameraPose, LightData};
 use crate::theme;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The 3D scene always renders into a non-sRGB byte target: the shaders tone
+/// map and gamma encode themselves (like the CPU still renderer), and
+/// egui-wgpu expects user textures to hold display-encoded bytes. Using the
+/// window surface format here made the browser (non-sRGB canvas) skip the
+/// hardware sRGB encode that native sRGB surfaces apply, so the browser looked
+/// much darker and flatter than desktop.
+const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Studio lights used when a scene has no Light nodes: the same three lights
+/// the still renderer uses for docs shots, so viewport and render agree.
+pub(crate) fn studio_lights() -> Vec<LightData> {
+    vec![
+        LightData {
+            kind: 2,
+            direction: Vec3::new(0.45, -1.0, 0.55).normalize(),
+            color: Vec3::new(1.0, 0.93, 0.82),
+            intensity: 3.0,
+            ..LightData::default()
+        },
+        LightData {
+            kind: 0,
+            position: Vec3::new(-4.0, 3.2, 2.5),
+            color: Vec3::new(0.55, 0.72, 1.0),
+            intensity: 14.0,
+            ..LightData::default()
+        },
+        LightData {
+            kind: 2,
+            direction: Vec3::new(-0.35, -0.55, -1.0).normalize(),
+            color: Vec3::new(0.72, 0.86, 1.0),
+            intensity: 1.6,
+            ..LightData::default()
+        },
+    ]
+}
 const VERTEX_STRIDE: u64 = 40;
 /// Each slot owns a render target and camera uniform, so the four panes of
 /// the quad view can share one paint callback type.
@@ -468,7 +503,14 @@ impl Viewport {
     ) -> ViewportCallback {
         let mut lights: [LightData; 4] = std::array::from_fn(|_| LightData::default());
         let mut light_count = 0;
-        for light in self.lights.iter().take(4) {
+        let studio;
+        let source: &[LightData] = if self.lights.is_empty() {
+            studio = studio_lights();
+            &studio
+        } else {
+            &self.lights
+        };
+        for light in source.iter().take(4) {
             lights[light_count] = light.clone();
             light_count += 1;
         }
@@ -1184,7 +1226,13 @@ impl MeshPrep {
             self.hits += 1;
             return false;
         }
-        let proxy = geometry.display_proxy();
+        // A Volume display gets a voxel proxy so the wgpu viewport shows the
+        // three dimensional field; Box and Slice keep their thin previews.
+        let proxy = if crate::geometry_types::volume_is_volume_display(geometry) {
+            crate::geometry_types::volume_voxel_proxy(geometry)
+        } else {
+            geometry.display_proxy()
+        };
         let shown = proxy.as_ref().unwrap_or(geometry);
         let count = shown.point_count();
         let masks = shown.attributes.floats.get("light_link_mask");
@@ -1272,6 +1320,7 @@ pub struct ViewportResources {
     mesh_pipeline: wgpu::RenderPipeline,
     wire_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     camera_buffers: [wgpu::Buffer; VIEW_SLOTS],
     camera_bind_groups: [wgpu::BindGroup; VIEW_SLOTS],
@@ -1306,6 +1355,10 @@ impl ViewportResources {
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+        });
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/sky.wgsl").into()),
         });
 
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1423,7 +1476,7 @@ impl ViewportResources {
                 entry_point: Some("fs_mesh"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: SCENE_FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1467,7 +1520,7 @@ impl ViewportResources {
                 entry_point: Some("fs_wire"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: SCENE_FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1511,8 +1564,50 @@ impl ViewportResources {
                 entry_point: Some("fs_grid"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: SCENE_FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky pipeline"),
+            layout: Some(&camera_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: sample_count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1583,6 +1678,7 @@ impl ViewportResources {
             mesh_pipeline,
             wire_pipeline,
             grid_pipeline,
+            sky_pipeline,
             blit_pipeline,
             camera_buffers,
             camera_bind_groups,
@@ -1615,7 +1711,7 @@ impl ViewportResources {
                 mip_level_count: 1,
                 sample_count: self.sample_count,
                 dimension: wgpu::TextureDimension::D2,
-                format: self.target_format,
+                format: SCENE_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
@@ -1627,7 +1723,7 @@ impl ViewportResources {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
+            format: SCENE_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -1861,8 +1957,15 @@ impl ViewportResources {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             eye: [eye.x, eye.y, eye.z, 1.0],
-            light: [-0.35, 0.82, 0.44, 0.0],
-            viewport: [width as f32, height as f32, 0.0, 0.0],
+            // Key light direction shared with the CPU renderer: points toward
+            // the light, wrapped diffuse below.
+            light: [0.4, 0.8, 0.5, 0.0],
+            viewport: [
+                width as f32,
+                height as f32,
+                if crate::theme::dark() { 1.0 } else { 0.0 },
+                0.0,
+            ],
             lights,
             light_count: [callback.light_count as f32, 0.0, 0.0, 0.0],
         };
@@ -1878,21 +1981,9 @@ impl ViewportResources {
                 depth_slice: None,
                 resolve_target: target.msaa_view.as_ref().map(|_| &target.resolve_view),
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(if crate::theme::dark() {
-                        wgpu::Color {
-                            r: 0.022,
-                            g: 0.023,
-                            b: 0.026,
-                            a: 1.0,
-                        }
-                    } else {
-                        wgpu::Color {
-                            r: 0.58,
-                            g: 0.63,
-                            b: 0.70,
-                            a: 1.0,
-                        }
-                    }),
+                    // The sky pass paints every pixel; this clear only keeps
+                    // the colour attachment defined before it runs.
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1912,6 +2003,10 @@ impl ViewportResources {
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, width, height);
         pass.set_bind_group(0, &self.camera_bind_groups[slot], &[]);
+
+        // Sky first, then the grid and geometry over it.
+        pass.set_pipeline(&self.sky_pipeline);
+        pass.draw(0..3, 0..1);
 
         if callback.grid {
             pass.set_pipeline(&self.grid_pipeline);
@@ -2211,6 +2306,7 @@ mod tests {
         validate(include_str!("shaders/mesh.wgsl"));
         validate(include_str!("shaders/grid.wgsl"));
         validate(include_str!("shaders/blit.wgsl"));
+        validate(include_str!("shaders/sky.wgsl"));
     }
 
     #[test]

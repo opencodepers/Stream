@@ -118,10 +118,16 @@ pub enum NodeKind {
     Vellum,
     /// A rigid body solver with floor and body-body collisions.
     Rbd,
-    /// A particle fluid with density relaxation and a grid pressure projection.
+    /// A FLIP/PIC hybrid particle fluid with a sparse pressure grid.
     Flip,
-    /// A Eulerian grid smoke solver.
+    /// A sparse Eulerian smoke and fire solver.
     Pyro,
+    /// A FLIP emitter lattice with velocity attributes.
+    FlipSource,
+    /// A narrow-band particle surface with whitewater for FLIP fluids.
+    FlipSurface,
+    /// Shades smoke, fire and temperature volumes for the viewport and renders.
+    VolumeVisualize,
     Ripple,
     Clean,
     AttributeBlur,
@@ -466,7 +472,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 289] = [
+    pub const PRIMARY: [NodeKind; 292] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -530,6 +536,9 @@ impl NodeKind {
         NodeKind::Rbd,
         NodeKind::Flip,
         NodeKind::Pyro,
+        NodeKind::FlipSource,
+        NodeKind::FlipSurface,
+        NodeKind::VolumeVisualize,
         NodeKind::Clean,
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
@@ -858,6 +867,9 @@ impl NodeKind {
             NodeKind::TopNetwork => "TOP Network",
             NodeKind::Flip => "FLIP",
             NodeKind::Pyro => "Pyro",
+            NodeKind::FlipSource => "FLIP Source",
+            NodeKind::FlipSurface => "FLIP Surface",
+            NodeKind::VolumeVisualize => "Volume Visualize",
             NodeKind::Clean => "Clean",
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
@@ -1297,7 +1309,9 @@ impl NodeKind {
             | NodeKind::GroupRename
             | NodeKind::GroupDelete
             | NodeKind::GroupCopy
-            | NodeKind::Enumerate => Category::Modifier,
+            | NodeKind::Enumerate
+            | NodeKind::FlipSurface
+            | NodeKind::VolumeVisualize => Category::Modifier,
             NodeKind::Clip | NodeKind::AttributeTransfer => Category::Modifier,
             NodeKind::Merge
             | NodeKind::CopyToPoints
@@ -1331,6 +1345,7 @@ impl NodeKind {
             | NodeKind::FluidSource
             | NodeKind::ClothGrid
             | NodeKind::Wind
+            | NodeKind::FlipSource
             | NodeKind::CollisionGround => Category::Generator,
             NodeKind::Curve => Category::Generator,
             NodeKind::Topology
@@ -1798,6 +1813,18 @@ pub fn follows_frame(kind: NodeKind) -> bool {
     )
 }
 
+/// True when a frame-following node holds its simulation at one time.
+///
+/// Most simulation nodes keep Manual Time at parameter 7. FLIP and Pyro have
+/// their solver parameters in slots 0 to 18, so their Manual Time switch is
+/// parameter 19, the last one.
+pub fn manual_time(kind: NodeKind, params: &Values) -> bool {
+    match kind {
+        NodeKind::Flip | NodeKind::Pyro => params.bv(19),
+        _ => params.bv(7),
+    }
+}
+
 /// The default parameter values for a node type.
 /// Parse a CLI or MCP parameter string according to the parameter default.
 pub fn parse_param_value(default: &Value, value: &str) -> Value {
@@ -1997,7 +2024,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::Cvex
         | NodeKind::AttributeDelete => 2,
         NodeKind::ParticleSim | NodeKind::Vellum | NodeKind::Rbd => 1,
-        NodeKind::Flip | NodeKind::Pyro => 0,
+        NodeKind::Flip | NodeKind::Pyro | NodeKind::FlipSurface | NodeKind::VolumeVisualize => 1,
+        NodeKind::FlipSource => 0,
         NodeKind::Crowd => 1,
         NodeKind::ClothSolve | NodeKind::RbdSolve => 3,
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
@@ -2322,12 +2350,24 @@ fn eval_rbd(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::sim::rbd(primary(inputs), p)
 }
 
-fn eval_flip(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::sim::flip(p)
+fn eval_flip(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::flip::solve_geometry(primary(inputs), p)
 }
 
-fn eval_pyro(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    crate::sim::pyro(p)
+fn eval_pyro(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pyro::solve_geometry(primary(inputs), p)
+}
+
+fn eval_flip_source(_inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::flip::source_geometry(p)
+}
+
+fn eval_flip_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::flip::surface_geometry(primary(inputs), p)
+}
+
+fn eval_volume_visualize(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    crate::pyro::visualize_geometry(primary(inputs), p)
 }
 
 fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5004,32 +5044,104 @@ for point in geo.points():
             label: "FLIP",
             category: Category::Generator,
             params: vec![
-                float("Time", 0.5, 0.0, 20.0),
-                int("Count", 384, 64, 1024),
+                float("Frame", 24.0, 1.0, 10000.0),
+                float("Particle separation", 0.11, 0.03, 0.6),
+                int("Grid resolution", 24, 8, 96),
                 float("Gravity", -9.8, -100.0, 100.0),
-                int("Iterations", 3, 1, 8),
                 float("Viscosity", 0.08, 0.0, 1.0),
-                float("Container", 2.4, 0.5, 8.0),
-                int("Seed", 3, 0, 1000),
+                float("Surface tension", 0.12, 0.0, 5.0),
+                int("Substeps", 2, 1, 8),
+                boolean("Reseeding", true),
+                float("Vorticity confinement", 0.3, 0.0, 10.0),
+                float("FLIP ratio", 0.95, 0.0, 1.0),
+                vector("Container", Vec3::new(2.4, 2.4, 2.4)),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 48, 1, 10000),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Seed", 1, 0, 100000),
+                text("Cache path", "stream_flip_cache"),
+                boolean("Write cache", false),
+                boolean("Read cache", true),
+                boolean("Open top", true),
                 boolean("Manual Time", false),
             ],
             eval: eval_flip,
+        },
+        NodeDef {
+            kind: NodeKind::FlipSource,
+            label: "FLIP Source",
+            category: Category::Generator,
+            params: vec![
+                vector("Box size", Vec3::new(0.9, 0.5, 0.7)),
+                vector("Center", Vec3::new(0.0, 1.0, 0.0)),
+                vector("Velocity", Vec3::new(0.0, -0.4, 0.0)),
+                float("Separation", 0.11, 0.03, 0.6),
+                int("Seed", 1, 0, 100000),
+            ],
+            eval: eval_flip_source,
+        },
+        NodeDef {
+            kind: NodeKind::FlipSurface,
+            label: "FLIP Surface",
+            category: Category::Modifier,
+            params: vec![
+                float("Radius scale", 1.6, 0.5, 4.0),
+                float("Threshold", 0.45, 0.01, 2.0),
+                int("Smooth iterations", 1, 0, 8),
+                float("Voxel size", 0.07, 0.02, 0.4),
+                float("Narrow band", 2.0, 1.0, 6.0),
+                boolean("Whitewater", true),
+                float("Foam threshold", 0.25, 0.0, 1.0),
+                float("Spray threshold", 0.3, 0.0, 1.0),
+                float("Bubble threshold", 0.3, 0.0, 1.0),
+            ],
+            eval: eval_flip_surface,
         },
         NodeDef {
             kind: NodeKind::Pyro,
             label: "Pyro",
             category: Category::Generator,
             params: vec![
-                float("Time", 1.2, 0.0, 20.0),
-                int("Resolution", 16, 8, 32),
+                float("Frame", 24.0, 1.0, 10000.0),
+                float("Voxel size", 0.14, 0.05, 0.6),
+                vector("Container", Vec3::new(2.0, 3.0, 2.0)),
                 float("Buoyancy", 4.0, 0.0, 30.0),
                 float("Dissipation", 0.4, 0.0, 5.0),
-                vector("Wind", Vec3::new(0.15, 0.0, 0.0)),
-                float("Source radius", 0.4, 0.05, 1.5),
-                int("Steps", 48, 1, 120),
+                float("Cooling", 1.2, 0.0, 20.0),
+                float("Turbulence", 1.0, 0.0, 10.0),
+                float("Turbulence frequency", 1.6, 0.1, 10.0),
+                float("Fuel", 1.0, 0.0, 10.0),
+                float("Burn temperature", 1.2, 0.1, 10.0),
+                float("Burn rate", 2.0, 0.0, 20.0),
+                int("Divergence iterations", 12, 1, 64),
+                vector("Wind", Vec3::new(0.0, 0.0, 0.0)),
+                float("Source radius", 0.35, 0.05, 2.0),
+                int("Start frame", 1, 1, 10000),
+                int("End frame", 48, 1, 10000),
+                float("FPS", 24.0, 1.0, 240.0),
+                int("Substeps", 2, 1, 4),
+                int("Seed", 1, 0, 100000),
                 boolean("Manual Time", false),
             ],
             eval: eval_pyro,
+        },
+        NodeDef {
+            kind: NodeKind::VolumeVisualize,
+            label: "Volume Visualize",
+            category: Category::Modifier,
+            params: vec![
+                choice(
+                    "Field",
+                    0,
+                    &["Fire", "Smoke", "Density", "Temperature", "Fuel"],
+                ),
+                float("Opacity", 0.6, 0.0, 10.0),
+                float("Density scale", 1.0, 0.0, 10.0),
+                float("Temperature scale", 1.0, 0.0, 10.0),
+                float("Fire intensity", 2.0, 0.0, 20.0),
+                choice("Display", 0, &["Volume", "Box", "Slice"]),
+            ],
+            eval: eval_volume_visualize,
         },
         NodeDef {
             kind: NodeKind::Ripple,
@@ -7583,6 +7695,8 @@ for point in geo.points():
                 text("Cache path", "stream_rbd"),
                 boolean("Resume", false),
                 boolean("Write", false),
+                choice("Piece collision", 0, &["Convex hull", "Mesh"]),
+                boolean("Show glue", true),
             ],
             eval: eval_rbd_solve,
         },
@@ -7867,6 +7981,49 @@ fn params_ui_inner(
         } else {
             None
         };
+
+        // The Heightfield "Sculpt layers" parameter stores the encoded layer
+        // stack, a long data blob. Never show that blob as a text field: show
+        // a readable summary of the real layer stack instead (the Sculpt
+        // Layers window and the Scene View HUD edit and show the layers).
+        if kind == NodeKind::Heightfield && index == crate::sculpt::P_SCULPT {
+            let summary = match crate::sculpt::SculptDoc::decode(values.string(index)) {
+                Some(doc) => {
+                    let names: Vec<String> = doc
+                        .layers
+                        .iter()
+                        .rev()
+                        .map(|layer| {
+                            if layer.mask {
+                                format!("[mask] {}", layer.name)
+                            } else {
+                                layer.name.clone()
+                            }
+                        })
+                        .collect();
+                    format!(
+                        "{} layers, {}x{} grid, top to bottom: {}",
+                        doc.layers.len(),
+                        doc.samples(),
+                        doc.samples(),
+                        names.join(" / ")
+                    )
+                }
+                None => "No sculpt layers yet. Paint in the Scene View with the Sculpt tool."
+                    .to_string(),
+            };
+            param_row(ui, schema.label, help_text.as_deref(), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(summary)
+                            .font(theme::micro())
+                            .color(theme::text_muted()),
+                    )
+                    .wrap(),
+                );
+            });
+            continue;
+        }
 
         // A parameter with an expression edits that expression in place of its
         // ordinary control: the field accepts the expression and the cook
@@ -9431,17 +9588,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_589_kinds_and_585_geometry_sops() {
+    fn the_library_has_592_kinds_and_588_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 589);
-        assert_eq!(NodeKind::PRIMARY.len(), 289);
+        assert_eq!(all.len(), 592);
+        assert_eq!(NodeKind::PRIMARY.len(), 292);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            585
+            588
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 589, "node labels must be unique");
+        assert_eq!(labels.len(), 592, "node labels must be unique");
     }
 
     #[test]

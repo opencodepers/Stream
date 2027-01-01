@@ -5499,6 +5499,8 @@ impl App {
                 | "fracture"
                 | "vellum-cloth"
                 | "heightfield-sculpt"
+                | "flip-fluid"
+                | "pyro-fire"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -6734,6 +6736,17 @@ impl App {
                     0,
                     Value::Vec3(glam::Vec3::new(2.2, 1.4, 0.5)),
                 );
+                // A real source colour: terracotta paint on the wall, kept by
+                // every fractured piece (cut faces take a darker tone).
+                let wall_colour =
+                    docs_add(&mut app.graph, "wall_colour", NodeKind::Color, [100.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    wall_colour,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.80, 0.37, 0.24)),
+                );
+                docs_set(&mut app.graph, wall_colour, 2, Value::Enum(1));
                 let lift = docs_add(&mut app.graph, "lift", NodeKind::Transform, [200.0, 0.0]);
                 docs_set(
                     &mut app.graph,
@@ -6783,7 +6796,7 @@ impl App {
                     &mut app.graph,
                     glue,
                     crate::sop_fracture::C_BREAK_FORCE,
-                    Value::Float(0.8),
+                    Value::Float(4.4),
                 );
                 docs_set(
                     &mut app.graph,
@@ -6805,14 +6818,352 @@ impl App {
                 );
                 docs_set(&mut app.graph, solve, 0, Value::Float(36.0));
                 docs_set(&mut app.graph, solve, 12, Value::Int(60));
-                docs_connect(&mut app.graph, wall, lift);
+                // Real convex hull collision per piece and the glue markers on.
+                docs_set(&mut app.graph, solve, 17, Value::Enum(0));
+                docs_set(&mut app.graph, solve, 18, Value::Bool(true));
+                docs_connect(&mut app.graph, wall, wall_colour);
+                docs_connect(&mut app.graph, wall_colour, lift);
                 docs_connect(&mut app.graph, lift, fracture);
                 docs_connect(&mut app.graph, fracture, glue);
                 docs_connect(&mut app.graph, fracture, solve);
                 app.graph.connect(ground, solve, 1);
                 app.graph.connect(glue, solve, 2);
                 app.graph.set_display(Some(solve));
-                app.selected = Some(glue);
+                app.selected = Some(solve);
+                None
+            }
+            "flip-fluid" => {
+                // A block of FLIP particles falls into the container and
+                // splashes; FLIP Surface turns the particles into a water mesh
+                // with whitewater foam, spray and bubbles. FLIP is selected so
+                // its solver controls and cache playback are in view.
+                let source = docs_add(
+                    &mut app.graph,
+                    "flip_source",
+                    NodeKind::FlipSource,
+                    [0.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    source,
+                    crate::flip::FS_BOX_SIZE,
+                    Value::Vec3(glam::Vec3::new(1.05, 0.5, 0.8)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    source,
+                    crate::flip::FS_CENTER,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.45, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    source,
+                    crate::flip::FS_VELOCITY,
+                    Value::Vec3(glam::Vec3::new(0.0, -0.6, 0.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    source,
+                    crate::flip::FS_SEPARATION,
+                    Value::Float(0.11),
+                );
+                docs_set(&mut app.graph, source, crate::flip::FS_SEED, Value::Int(1));
+                let solve = docs_add(&mut app.graph, "flip_solve", NodeKind::Flip, [230.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_SEPARATION,
+                    Value::Float(0.11),
+                );
+                docs_set(&mut app.graph, solve, crate::flip::F_GRID, Value::Int(24));
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_GRAVITY,
+                    Value::Float(-9.8),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_VISCOSITY,
+                    Value::Float(0.08),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_SURFACE_TENSION,
+                    Value::Float(0.12),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_SUBSTEPS,
+                    Value::Int(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_RESEED,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_VORTICITY,
+                    Value::Float(0.3),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_FLIP,
+                    Value::Float(0.95),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_CONTAINER,
+                    Value::Vec3(glam::Vec3::new(2.4, 2.4, 2.4)),
+                );
+                docs_set(&mut app.graph, solve, crate::flip::F_START, Value::Int(1));
+                docs_set(&mut app.graph, solve, crate::flip::F_END, Value::Int(48));
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_FPS,
+                    Value::Float(24.0),
+                );
+                docs_set(&mut app.graph, solve, crate::flip::F_SEED, Value::Int(1));
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_CACHE,
+                    Value::Text("stream_flip_cache".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_WRITE,
+                    Value::Bool(false),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_READ,
+                    Value::Bool(false),
+                );
+                docs_set(
+                    &mut app.graph,
+                    solve,
+                    crate::flip::F_OPEN_TOP,
+                    Value::Bool(true),
+                );
+                let surface = docs_add(
+                    &mut app.graph,
+                    "flip_surface",
+                    NodeKind::FlipSurface,
+                    [460.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_RADIUS,
+                    Value::Float(1.6),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_THRESHOLD,
+                    Value::Float(0.45),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_SMOOTH,
+                    Value::Int(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_VOXEL,
+                    Value::Float(0.07),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_BAND,
+                    Value::Float(2.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_WHITEWATER,
+                    Value::Bool(true),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_FOAM,
+                    Value::Float(0.25),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_SPRAY,
+                    Value::Float(0.3),
+                );
+                docs_set(
+                    &mut app.graph,
+                    surface,
+                    crate::flip::SF_BUBBLE,
+                    Value::Float(0.3),
+                );
+                docs_connect(&mut app.graph, source, solve);
+                docs_connect(&mut app.graph, solve, surface);
+                app.graph.set_display(Some(surface));
+                app.selected = Some(solve);
+                None
+            }
+            "pyro-fire" => {
+                // Pyro lights a fire from a sphere source; smoke, heat and
+                // fuel rise and cool over 24 frames. Volume Visualize turns
+                // the fields into a ray-marched fire volume. Pyro is selected
+                // so its solver controls are in view.
+                let pyro = docs_add(&mut app.graph, "pyro_solve", NodeKind::Pyro, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_VOXEL,
+                    Value::Float(0.11),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_CONTAINER,
+                    Value::Vec3(glam::Vec3::new(2.2, 3.0, 2.0)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_BUOYANCY,
+                    Value::Float(4.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_DISSIPATION,
+                    Value::Float(0.1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_COOLING,
+                    Value::Float(0.6),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_TURBULENCE,
+                    Value::Float(1.4),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_TURB_FREQ,
+                    Value::Float(1.6),
+                );
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_FUEL, Value::Float(1.0));
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_BURN_TEMP,
+                    Value::Float(1.2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_BURN_RATE,
+                    Value::Float(2.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_DIVERGENCE,
+                    Value::Int(12),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_WIND,
+                    Value::Vec3(glam::Vec3::ZERO),
+                );
+                docs_set(
+                    &mut app.graph,
+                    pyro,
+                    crate::pyro::Y_SOURCE_RADIUS,
+                    Value::Float(0.55),
+                );
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_START, Value::Int(1));
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_END, Value::Int(48));
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_FPS, Value::Float(24.0));
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_SUBSTEPS, Value::Int(2));
+                docs_set(&mut app.graph, pyro, crate::pyro::Y_SEED, Value::Int(1));
+                let visualize = docs_add(
+                    &mut app.graph,
+                    "volume_visualize",
+                    NodeKind::VolumeVisualize,
+                    [230.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_FIELD,
+                    Value::Enum(0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_OPACITY,
+                    Value::Float(0.6),
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_DENSITY_SCALE,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_TEMPERATURE_SCALE,
+                    Value::Float(1.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_FIRE_INTENSITY,
+                    Value::Float(2.6),
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualize,
+                    crate::pyro::V_DISPLAY,
+                    Value::Enum(0),
+                );
+                docs_connect(&mut app.graph, pyro, visualize);
+                app.graph.set_display(Some(visualize));
+                app.selected = Some(pyro);
                 None
             }
             "vellum-cloth" => {
@@ -9442,6 +9793,21 @@ impl App {
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.zoom(430.0);
         }
+        // The FLIP scene looks down into the container so the pool and the
+        // whitewater splash read together.
+        if what == "flip-fluid" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, -0.35, 0.0);
+            app.viewport.camera.pitch = 0.46;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.zoom(340.0);
+        }
+        // The Pyro scene frames the fire column in the middle of the domain.
+        if what == "pyro-fire" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.55, 0.0);
+            app.viewport.camera.pitch = 0.14;
+            app.viewport.camera.yaw = 0.45;
+            app.viewport.camera.distance = 4.4;
+        }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
                 if let Some(node) = app.graph.node(id) {
@@ -9648,27 +10014,7 @@ impl App {
             .take(4)
             .collect();
         if lights.is_empty() {
-            lights.push(nodes::LightData {
-                kind: 2,
-                direction: glam::Vec3::new(0.45, -1.0, 0.55).normalize(),
-                color: glam::Vec3::new(1.0, 0.93, 0.82),
-                intensity: 3.0,
-                ..nodes::LightData::default()
-            });
-            lights.push(nodes::LightData {
-                kind: 0,
-                position: glam::Vec3::new(-4.0, 3.2, 2.5),
-                color: glam::Vec3::new(0.55, 0.72, 1.0),
-                intensity: 14.0,
-                ..nodes::LightData::default()
-            });
-            lights.push(nodes::LightData {
-                kind: 2,
-                direction: glam::Vec3::new(-0.35, -0.55, -1.0).normalize(),
-                color: glam::Vec3::new(0.72, 0.86, 1.0),
-                intensity: 1.6,
-                ..nodes::LightData::default()
-            });
+            lights.extend(crate::viewport::studio_lights());
         }
         lights
     }
@@ -9795,6 +10141,8 @@ impl App {
             || name == "fracture"
             || name == "vellum-cloth"
             || name == "heightfield-sculpt"
+            || name == "flip-fluid"
+            || name == "pyro-fire"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -10242,6 +10590,169 @@ mod tests {
     }
 
     #[test]
+    fn flip_fluid_docs_scene_splashes_water_with_whitewater_inside_the_container() {
+        let mut app = App::docs("flip-fluid").expect("flip-fluid docs scene");
+        let geometry = app.graph.evaluate().expect("flip-fluid scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::FlipSurface);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Flip);
+        assert_eq!(selected.params.f(crate::flip::F_SEPARATION), 0.11);
+        assert_eq!(selected.params.iv(crate::flip::F_GRID), 24);
+        assert_eq!(selected.params.f(crate::flip::F_VISCOSITY), 0.08);
+        assert_eq!(selected.params.f(crate::flip::F_SURFACE_TENSION), 0.12);
+        assert_eq!(selected.params.iv(crate::flip::F_SUBSTEPS), 2);
+        assert!(selected.params.bv(crate::flip::F_RESEED));
+        assert_eq!(selected.params.f(crate::flip::F_VORTICITY), 0.3);
+        let detail = |name: &str| {
+            geometry
+                .detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert!(
+            detail("flip_surface") > 50.0,
+            "the water surface has triangles: {}",
+            detail("flip_surface")
+        );
+        assert!(
+            detail("flip_foam") > 0.0 && detail("flip_spray") > 0.0 && detail("flip_bubbles") > 0.0,
+            "whitewater foam {} spray {} bubbles {}",
+            detail("flip_foam"),
+            detail("flip_spray"),
+            detail("flip_bubbles")
+        );
+        let (low, high) = geometry.positions.iter().fold(
+            (
+                glam::Vec3::splat(f32::INFINITY),
+                glam::Vec3::splat(f32::NEG_INFINITY),
+            ),
+            |(low, high), point| (low.min(*point), high.max(*point)),
+        );
+        assert!(
+            low.x >= -1.45
+                && high.x <= 1.45
+                && low.y >= -1.45
+                && high.y <= 1.45
+                && low.z >= -1.45
+                && high.z <= 1.45,
+            "the water surface stays in the container: {low:?} to {high:?}"
+        );
+        // With the FLIP node displayed instead, the solver output is the
+        // particle cloud: positions inside the container and velocity attributes.
+        let solve = app.selected.unwrap();
+        app.graph.set_display(Some(solve));
+        let particles = app.graph.evaluate().expect("flip particle output");
+        assert!(
+            particles.point_count() > 800,
+            "the emitter fills the container: {}",
+            particles.point_count()
+        );
+        assert_eq!(
+            particles.attributes.vectors["v"].len(),
+            particles.point_count(),
+            "every particle carries a velocity"
+        );
+        assert!(
+            particles.positions.iter().all(|point| {
+                point.x >= -1.25
+                    && point.x <= 1.25
+                    && point.y >= -1.25
+                    && point.y <= 1.3
+                    && point.z >= -1.25
+                    && point.z <= 1.25
+            }),
+            "every particle stays inside the container"
+        );
+        assert!(
+            particles.attributes.floats["whitewater"]
+                .iter()
+                .any(|value| *value > 0.0),
+            "whitewater flags reach the particle output"
+        );
+    }
+
+    #[test]
+    fn pyro_fire_docs_scene_builds_density_over_frames_and_outputs_a_fire_volume() {
+        let mut app = App::docs("pyro-fire").expect("pyro-fire docs scene");
+        let geometry = app.graph.evaluate().expect("pyro-fire scene evaluates");
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::VolumeVisualize);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Pyro);
+        assert_eq!(selected.params.f(crate::pyro::Y_VOXEL), 0.11);
+        assert_eq!(selected.params.f(crate::pyro::Y_DISSIPATION), 0.1);
+        assert_eq!(selected.params.iv(crate::pyro::Y_DIVERGENCE), 12);
+        let detail = |g: &Geometry, name: &str| {
+            g.detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert_eq!(geometry.volumes.len(), 3, "density, temperature and fuel");
+        for name in ["density", "temperature", "fuel"] {
+            assert!(
+                geometry.volumes.iter().any(|volume| volume.name == name),
+                "the volume payload includes {name}"
+            );
+        }
+        assert_eq!(detail(&geometry, "volume_render"), 1.0);
+        assert_eq!(detail(&geometry, "volume_display"), 1.0);
+        assert_eq!(
+            geometry.detail_attributes.strings["volume_field"][0],
+            "Fire"
+        );
+        assert_eq!(detail(&geometry, "pyro_frame"), 24.0);
+        assert!(
+            detail(&geometry, "pyro_density") > 1.0,
+            "density at frame 24: {}",
+            detail(&geometry, "pyro_density")
+        );
+        assert!(detail(&geometry, "pyro_temperature") > 0.5);
+        assert!(detail(&geometry, "pyro_burning_cells") >= 1.0);
+        // Density grows from an early frame to frame 24: the smoke builds up.
+        let early = app.graph.evaluate_at(4.0).expect("early pyro frame");
+        assert_eq!(detail(&early, "pyro_frame"), 4.0);
+        assert!(detail(&early, "pyro_density") > 0.0);
+        assert!(
+            detail(&geometry, "pyro_density") > detail(&early, "pyro_density"),
+            "density grows over frames: {} vs {}",
+            detail(&geometry, "pyro_density"),
+            detail(&early, "pyro_density")
+        );
+        let density = geometry
+            .volumes
+            .iter()
+            .find(|volume| volume.name == "density")
+            .expect("density volume");
+        let peak_density = density.values.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            peak_density > 0.02,
+            "the density field carries smoke: peak {peak_density}"
+        );
+        assert!(
+            density
+                .values
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0),
+            "density values are finite and non-negative"
+        );
+        let temperature = geometry
+            .volumes
+            .iter()
+            .find(|volume| volume.name == "temperature")
+            .expect("temperature volume");
+        assert!(
+            temperature.values.iter().any(|value| *value > 0.1),
+            "the temperature field carries heat"
+        );
+    }
+
+    #[test]
     fn vellum_cloth_docs_scene_stitches_then_tears_the_seam() {
         let mut app = App::docs("vellum-cloth").expect("vellum-cloth docs scene");
         let geometry = app.graph.evaluate().expect("vellum-cloth scene evaluates");
@@ -10346,9 +10857,55 @@ mod tests {
         assert!(lowest >= -0.05, "the pieces rest on the ground: {lowest}");
         let display = app.graph.node(app.graph.display.unwrap()).unwrap();
         assert_eq!(display.kind, NodeKind::RbdSolve);
+        // Glue strength and impact separation are readable from the RBD Solve
+        // readback and visible as markers: intact bonds keep a magenta
+        // marker, broken bonds lose it, and the impact impulse is reported.
+        let detail = |name: &str| geometry.detail_attributes.floats[name][0];
+        let bonds = detail("rbd_bonds");
+        let remaining = detail("rbd_glue_remaining");
+        let broken_glue = detail("rbd_glue_broken");
+        assert_eq!(bonds, detail("constraint_count"));
+        assert_eq!(
+            remaining + broken_glue,
+            bonds,
+            "intact and broken glue add up"
+        );
+        assert_eq!(detail("rbd_glue_markers"), remaining);
+        assert!(detail("rbd_impact") > 0.1, "the impact impulse is reported");
+        assert!(detail("rbd_glue_strength") > 0.0 && detail("rbd_glue_strength") <= 1.0);
+        // The fractured pieces keep the terracotta wall colour, never grey.
+        let terracotta = geometry
+            .colors
+            .iter()
+            .filter(|color| color.x > color.y * 1.15 && color.x > color.z * 1.5)
+            .count();
+        assert!(
+            terracotta * 10 > geometry.point_count() * 6,
+            "the wall keeps its source terracotta colour: {terracotta} of {}",
+            geometry.point_count()
+        );
         let selected = app.graph.node(app.selected.unwrap()).unwrap();
-        assert_eq!(selected.kind, NodeKind::FractureConfigure);
-        assert_eq!(selected.params.f(crate::sop_fracture::C_BREAK_FORCE), 0.8);
+        assert_eq!(selected.kind, NodeKind::RbdSolve);
+        assert_eq!(selected.params.ev(17), 0, "convex hull collision per piece");
+        assert!(selected.params.bv(18), "glue markers are on");
+        let glue = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::FractureConfigure)
+            })
+            .expect("Fracture Configure node");
+        assert_eq!(
+            app.graph
+                .node(glue)
+                .unwrap()
+                .params
+                .f(crate::sop_fracture::C_BREAK_FORCE),
+            4.4
+        );
     }
 
     #[test]

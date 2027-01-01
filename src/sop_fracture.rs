@@ -110,6 +110,9 @@ struct CellTri {
     tri: [Vec3; 3],
     interior: bool,
     material: u32,
+    /// Source surface colour carried by this triangle. Interior cut faces use
+    /// a darker tone of the cell's source colour.
+    color: Vec3,
 }
 
 const PLANE_EPS: f32 = 1e-6;
@@ -122,6 +125,41 @@ struct CellMesh {
     tris: Vec<[u32; 3]>,
     interior: Vec<bool>,
     materials: Vec<u32>,
+    /// Source colour of every triangle. `INTERIOR_COLOR` marks a cut face
+    /// that takes the cell's darker interior tone.
+    colors: Vec<Vec3>,
+}
+
+/// Sentinel colour for triangles created by cutting or repair: they belong to
+/// the cell interior and get the dark tone of its source colour.
+const INTERIOR_COLOR: Vec3 = Vec3::new(-1.0, -1.0, -1.0);
+/// Neutral warm stone used when the input has neither colours nor a material.
+const NEUTRAL_SOURCE_COLOR: Vec3 = Vec3::new(0.80, 0.76, 0.72);
+
+/// A readable material colour from a material name, so a fractured mesh with
+/// `shop_materialpath` but no painted colours still keeps a real, distinct
+/// colour per material instead of a muted grey.
+fn material_color(name: &str) -> Option<Vec3> {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("surface") {
+        return None;
+    }
+    const PALETTE: [Vec3; 8] = [
+        Vec3::new(0.80, 0.36, 0.26),
+        Vec3::new(0.84, 0.68, 0.42),
+        Vec3::new(0.42, 0.52, 0.64),
+        Vec3::new(0.76, 0.50, 0.28),
+        Vec3::new(0.32, 0.62, 0.50),
+        Vec3::new(0.66, 0.34, 0.56),
+        Vec3::new(0.90, 0.80, 0.62),
+        Vec3::new(0.50, 0.56, 0.36),
+    ];
+    let mut hash = 0x811c_9dc5u32;
+    for byte in name.bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    Some(PALETTE[(hash as usize) % PALETTE.len()])
 }
 
 /// Counters from one fracture cook, written as detail attributes.
@@ -139,6 +177,8 @@ struct RawCell {
     centroid: Vec3,
     volume: f32,
     radius: f32,
+    /// Area-weighted source surface colour of the cell.
+    color: Vec3,
 }
 
 fn triangle_area(tri: &[Vec3; 3]) -> f32 {
@@ -348,9 +388,22 @@ impl CellMesh {
                     (materials.len() - 1) as u32
                 }
             };
+            // Keep the source surface colour: painted point colours first, then
+            // the material name, then a neutral warm stone.
+            let painted = |index: usize| geometry.colors.get(index).copied().unwrap_or(Vec3::ONE);
+            let corner = (painted(a) + painted(b) + painted(c)) / 3.0;
+            let has_painted = (painted(a) - Vec3::ONE).length_squared() > 1e-6
+                || (painted(b) - Vec3::ONE).length_squared() > 1e-6
+                || (painted(c) - Vec3::ONE).length_squared() > 1e-6;
+            let color = if has_painted {
+                corner
+            } else {
+                material_color(name).unwrap_or(NEUTRAL_SOURCE_COLOR)
+            };
             mesh.tris.push(ids);
             mesh.interior.push(false);
             mesh.materials.push(material);
+            mesh.colors.push(color);
         }
         (mesh, degenerate)
     }
@@ -369,17 +422,50 @@ impl CellMesh {
     }
 
     fn to_cell_tris(&self) -> Vec<CellTri> {
+        // The dark interior tone comes from the area-weighted source colour of
+        // the cell's outer surface.
+        let mut total = Vec3::ZERO;
+        let mut weight = 0.0f32;
+        for (index, tri) in self.tris.iter().enumerate() {
+            let color = self.colors.get(index).copied().unwrap_or(INTERIOR_COLOR);
+            if color.x < 0.0 {
+                continue;
+            }
+            let corners = [
+                self.verts[tri[0] as usize],
+                self.verts[tri[1] as usize],
+                self.verts[tri[2] as usize],
+            ];
+            let area = triangle_area(&corners).max(1e-9);
+            total += color * area;
+            weight += area;
+        }
+        let base = if weight > 0.0 {
+            total / weight
+        } else {
+            NEUTRAL_SOURCE_COLOR
+        };
+        let interior_color = Vec3::new(base.x * 0.62, base.y * 0.55, base.z * 0.50);
         self.tris
             .iter()
             .enumerate()
-            .map(|(index, tri)| CellTri {
-                tri: [
-                    self.verts[tri[0] as usize],
-                    self.verts[tri[1] as usize],
-                    self.verts[tri[2] as usize],
-                ],
-                interior: self.interior[index],
-                material: self.materials[index],
+            .map(|(index, tri)| {
+                let stored = self.colors.get(index).copied().unwrap_or(INTERIOR_COLOR);
+                let interior = self.interior[index];
+                CellTri {
+                    tri: [
+                        self.verts[tri[0] as usize],
+                        self.verts[tri[1] as usize],
+                        self.verts[tri[2] as usize],
+                    ],
+                    interior,
+                    material: self.materials[index],
+                    color: if interior || stored.x < 0.0 {
+                        interior_color
+                    } else {
+                        stored
+                    },
+                }
             })
             .collect()
     }
@@ -409,6 +495,7 @@ impl CellMesh {
             tris: Vec::new(),
             interior: Vec::new(),
             materials: Vec::new(),
+            colors: Vec::new(),
         };
         // Symbolic perturbation: a vertex on (or within eps of) the plane is
         // treated as slightly outside, so no triangle is pinched by the plane
@@ -434,6 +521,7 @@ impl CellMesh {
                 out.tris.push(*tri);
                 out.interior.push(self.interior[index]);
                 out.materials.push(self.materials[index]);
+                out.colors.push(self.colors[index]);
                 continue;
             }
             if !inside[0] && !inside[1] && !inside[2] {
@@ -472,6 +560,7 @@ impl CellMesh {
                     out.tris.push(next);
                     out.interior.push(self.interior[index]);
                     out.materials.push(self.materials[index]);
+                    out.colors.push(self.colors[index]);
                 }
             }
             if crossings.len() == 2 && crossings[0] != crossings[1] {
@@ -524,6 +613,7 @@ impl CellMesh {
                     out.tris.push(tri);
                     out.interior.push(true);
                     out.materials.push(material);
+                    out.colors.push(INTERIOR_COLOR);
                 }
             }
         }
@@ -632,6 +722,7 @@ impl CellMesh {
         let mut tris = Vec::with_capacity(self.tris.len());
         let mut interior = Vec::with_capacity(self.tris.len());
         let mut materials = Vec::with_capacity(self.tris.len());
+        let mut colors = Vec::with_capacity(self.tris.len());
         for index in 0..self.tris.len() {
             let tri = self.tris[index];
             let corners = [
@@ -656,10 +747,12 @@ impl CellMesh {
             tris.push(tri);
             interior.push(self.interior[index]);
             materials.push(self.materials[index]);
+            colors.push(self.colors[index]);
         }
         self.tris = tris;
         self.interior = interior;
         self.materials = materials;
+        self.colors = colors;
         let mut holes = 0usize;
         if fill_holes && !self.tris.is_empty() {
             // First pass: ear-clip each loop so the cap fills the hole shape.
@@ -676,6 +769,7 @@ impl CellMesh {
                     self.tris.push(tri);
                     self.interior.push(true);
                     self.materials.push(0);
+                    self.colors.push(INTERIOR_COLOR);
                 }
                 holes += 1;
             }
@@ -701,6 +795,7 @@ impl CellMesh {
                         self.tris.push([center_id, b, a]);
                         self.interior.push(true);
                         self.materials.push(0);
+                        self.colors.push(INTERIOR_COLOR);
                     }
                     holes += 1;
                     progress = true;
@@ -818,23 +913,48 @@ fn build_cell(
     if !radius.is_finite() || radius < 1e-5 {
         return (None, (degenerate, holes, open));
     }
+    let tris = cell.to_cell_tris();
+    let mut color_sum = Vec3::ZERO;
+    let mut color_weight = 0.0f32;
+    for cell_tri in &tris {
+        if cell_tri.interior {
+            continue;
+        }
+        let area = triangle_area(&cell_tri.tri).max(1e-9);
+        color_sum += cell_tri.color * area;
+        color_weight += area;
+    }
+    let color = if color_weight > 0.0 {
+        color_sum / color_weight
+    } else {
+        NEUTRAL_SOURCE_COLOR
+    };
     (
         Some(RawCell {
-            tris: cell.to_cell_tris(),
+            tris,
             centroid,
             volume,
             radius,
+            color,
         }),
         (degenerate, holes, open),
     )
 }
 
-fn piece_tone(config: &FractureSopConfig, id: u32) -> Vec3 {
+/// Per-piece tone: the source colour stays, with a small deterministic shade
+/// shift per piece. `Color pieces` adds a light tint from the piece palette on
+/// top; it never replaces the source material colour with grey.
+fn piece_tone(config: &FractureSopConfig, id: u32, source: Vec3) -> Vec3 {
+    let hash = (id as u32)
+        .wrapping_mul(0x9e37_79b9)
+        .wrapping_add(config.seed.wrapping_mul(0x85eb_ca6b));
+    let hash = (hash ^ (hash >> 15)).wrapping_mul(0x2c1b_3c6d);
+    let t = ((hash & 0xffff) as f32) / 65535.0;
+    let mut color = source * (0.86 + 0.20 * t);
     if config.color_pieces {
-        crate::fracture::piece_color(id, config.seed)
-    } else {
-        Vec3::new(0.62, 0.58, 0.52)
+        color = color.lerp(crate::fracture::piece_color(id, config.seed), 0.18);
     }
+    color.clamp(Vec3::ZERO, Vec3::ONE)
 }
 
 /// Fracture SOP: split the input into Voronoi cells and build the chosen output.
@@ -1005,11 +1125,11 @@ fn build_merged(
     let mut interior_flags: Vec<f32> = Vec::new();
     for (index, cell) in cells.iter().enumerate() {
         let id = index as u32;
-        let color = piece_tone(config, id);
         let start = out.positions.len() as u32;
         let tri_start = out.tri_count() as u32;
         for cell_tri in &cell.tris {
             let tri = cell_tri.tri;
+            let color = piece_tone(config, id, cell_tri.color);
             let normal = (tri[1] - tri[0])
                 .cross(tri[2] - tri[0])
                 .normalize_or(Vec3::Y);
@@ -1086,10 +1206,10 @@ fn build_packed(
     let mut tri_start = 0u32;
     for (index, cell) in cells.iter().enumerate() {
         let id = index as u32;
-        let color = piece_tone(config, id);
         let mut source = Geometry::new();
         for cell_tri in &cell.tris {
             let tri = cell_tri.tri;
+            let color = piece_tone(config, id, cell_tri.color);
             let normal = (tri[1] - tri[0])
                 .cross(tri[2] - tri[0])
                 .normalize_or(Vec3::Y);
@@ -1466,6 +1586,7 @@ pub fn configure_geometry(input: Option<&Geometry>, p: &Values) -> Geometry {
                 a: bond.a,
                 b: bond.b,
                 threshold: bond.break_force,
+                contact: bond.contact,
                 rest_distance: bond.rest,
                 break_distance: bond.break_distance,
             })
@@ -2046,6 +2167,127 @@ mod tests {
         assert_eq!(
             nodes::def(NodeKind::FractureConfigure).label,
             "Fracture Configure"
+        );
+    }
+
+    #[test]
+    fn fracture_keeps_the_source_colour_and_material_on_every_piece() {
+        let teal = Vec3::new(0.16, 0.62, 0.58);
+        let mut source = box_scene(Vec3::new(1.6, 1.6, 0.8));
+        source.colors.iter_mut().for_each(|color| *color = teal);
+        source.prim_attributes.strings.insert(
+            "shop_materialpath".to_string(),
+            vec!["stone".to_string(); source.tri_count()],
+        );
+        // Color pieces off: every surface triangle keeps the painted teal
+        // (with only a small per-piece shade), never the old muted grey.
+        let mut values = fracture_values(8, false);
+        values.0[P_COLOR_PIECES] = Value::Bool(false);
+        let merged = fracture(&source, &values);
+        let mut surface = 0usize;
+        let mut interior = 0usize;
+        for (index, color) in merged.colors.chunks_exact(3).enumerate() {
+            let _ = index;
+            let color = color[0];
+            let distance = color.distance(teal);
+            assert!(
+                color.y > color.x * 1.8 && color.y > color.z * 0.8,
+                "the source teal stays teal: {color:?}"
+            );
+            if color.y < teal.y * 0.72 {
+                // Interior cut face: the dark tone of the same source colour.
+                interior += 1;
+                assert!(
+                    color.x < teal.x * 0.8,
+                    "interior faces are darker than the source: {color:?}"
+                );
+            } else {
+                surface += 1;
+                assert!(
+                    distance < 0.16,
+                    "a fractured surface face drifted from the source colour: {color:?} (distance {distance})"
+                );
+            }
+        }
+        assert!(surface > 0, "surface faces keep the source colour");
+        assert!(
+            interior > 0,
+            "interior cut faces are a darker tone of the source"
+        );
+        let material = &merged.prim_attributes.strings["shop_materialpath"];
+        assert_eq!(material.len(), merged.tri_count());
+        assert!(
+            material.iter().any(|name| name == "stone"),
+            "the source material survives on the outer faces"
+        );
+        assert!(
+            material.iter().any(|name| name == "interior"),
+            "cut faces keep the interior material"
+        );
+        // Packed output keeps the same source colour in every piece.
+        let mut packed_values = fracture_values(8, true);
+        packed_values.0[P_COLOR_PIECES] = Value::Bool(false);
+        let packed = fracture(&source, &packed_values);
+        let info = packed.fracture.as_ref().expect("packed pieces");
+        let mut far = 0.0f32;
+        let mut packed_surface = 0usize;
+        for piece in &info.pieces {
+            for index in piece.start..piece.start + piece.count {
+                let color = packed.colors[index as usize];
+                if color.y > teal.y * 0.72 {
+                    packed_surface += 1;
+                    far = far.max(color.distance(teal));
+                }
+            }
+        }
+        assert!(packed_surface > 0, "packed pieces keep surface colours");
+        assert!(
+            far < 0.16,
+            "packed piece colours stay near the source: {far}"
+        );
+        // With Color pieces on, the palette tint is light: every face is still
+        // much closer to the source teal than to the old muted grey.
+        let tinted = fracture(&source, &fracture_values(8, false));
+        let old_grey = Vec3::new(0.62, 0.58, 0.52);
+        for color in tinted.colors.chunks_exact(3) {
+            assert!(
+                color[0].distance(teal) < color[0].distance(old_grey),
+                "Color pieces tints the source instead of replacing it: {:?}",
+                color[0]
+            );
+        }
+        // A source with a material name but no painted colour takes a readable
+        // material colour instead of grey.
+        let mut named = box_scene(Vec3::new(1.2, 1.2, 1.2));
+        named.prim_attributes.strings.insert(
+            "shop_materialpath".to_string(),
+            vec!["terracotta".to_string(); named.tri_count()],
+        );
+        let out = fracture(&named, &fracture_values(4, false));
+        let base = material_color("terracotta").expect("a material colour from the name");
+        let grey = Vec3::new(0.62, 0.58, 0.52);
+        let mut matched = 0usize;
+        for color in out.colors.chunks_exact(3) {
+            let color = color[0];
+            // Surface faces are the material colour with only the per-piece
+            // shade (and maybe the light palette tint); interior faces are a
+            // darker tone of it.
+            let surface = (0..3).all(|k| {
+                let ratio = color[k] / base[k];
+                (0.78..=1.25).contains(&ratio)
+            });
+            if surface {
+                matched += 1;
+                assert!(color.distance(grey) > 0.04 || base.distance(grey) > 0.04);
+            }
+        }
+        assert!(
+            matched > 0,
+            "surface faces take the material colour: {base:?}"
+        );
+        assert!(
+            base.distance(grey) > 0.08,
+            "material_color picks a readable colour, not the muted grey: {base:?}"
         );
     }
 }

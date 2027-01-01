@@ -95,6 +95,7 @@ fn fs_grid(input: GridOut) -> GridFrag {
 
     let clip = camera.view_proj * vec4<f32>(hit, 1.0);
     out.depth = clip.z / clip.w;
-    out.color = vec4<f32>(color, alpha);
+    // The target holds display-encoded bytes (see mesh.wgsl), so encode here.
+    out.color = vec4<f32>(pow(color, vec3<f32>(1.0 / 2.2)), alpha);
     return out;
 }

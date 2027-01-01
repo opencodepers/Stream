@@ -12,7 +12,29 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Try it in your browser:** <https://opencodepers.github.io/Stream/>. The same node graphs, viewport and Python panels run in the web build. Project page: <https://opencodepers.github.io/projects/stream.html>.
 
-**Version 0.11.0** adds Voronoi fracture with packed fragments and Fracture Configure glue, Vellum cloth with stitch, tearing, plasticity and self-collision, and heightfield sculpting with brushes, layers, masks and a Scene View sculpt tool, plus the spline patch modelling, Curve Edit, Subdivision and sharp viewport preview from batch 12 ([CHANGELOG.md](CHANGELOG.md)).
+**Version 0.12.0** adds a FLIP/PIC fluid solver with whitewater and bgeo cache playback, a sparse Pyro smoke and fire solver with volume rendering, convex hull and mesh collision with visible glue for fractured rigid bodies, and a browser Scene View that matches the desktop renderer. It also carries the batch 13 fixes to fracture, Vellum and heightfield sculpting ([CHANGELOG.md](CHANGELOG.md)).
+
+## What is in 0.12.0
+
+**FLIP fluids.** A FLIP/PIC hybrid liquid on the SOP graph: the FLIP node (with FLIP Source as an optional emitter) carries velocity attributes on its particles, projects a staggered MAC grid to divergence free with Particle separation, Grid resolution, Viscosity, Surface tension, Substeps, Reseeding, Vorticity confinement and FLIP ratio controls, and caches every frame to `.bgeo.sc` for playback or resume. FLIP Surface meshes a narrow band with marching tetrahedra and adds whitewater foam, spray and bubbles. In the `flip-fluid` docs scene a block of water drops into the container and splashes; the FLIP node is selected so its solver controls and cache playback are in view. See [docs/FLUIDS.md](docs/FLUIDS.md).
+
+![FLIP fluid: a splashing water surface with whitewater foam and spray in the container, the FLIP solver parameters on the right](docs/shots/flip-fluid/flip-fluid-dark-1440x900.png)
+
+**Sparse Pyro.** A sparse block-grid smoke and fire solver: Pyro solves density, temperature and fuel with Buoyancy, Dissipation, Cooling, Turbulence, Turbulence frequency, Fuel, Burn temperature, Burn rate, Divergence iterations, Wind and a sphere or geometry SDF source. Volume Visualize turns the fields into a Fire, Smoke, Density, Temperature or Fuel view with Opacity, Density scale, Temperature scale and Fire intensity, shown as Volume, Box or Slice. The headless renderer ray-marches the volume and the viewport draws a coloured voxel field with a Volume badge. In the `pyro-fire` docs scene a sphere source lights a fire that rises and burns for 24 frames. See [docs/PYRO.md](docs/PYRO.md).
+
+![Pyro: a rising orange fire volume in the Scene View with the Volume badge and Pyro parameters](docs/shots/pyro-fire/pyro-fire-dark-1440x900.png)
+
+**Fracture collision, colour and glue.** Fractured pieces keep their source material and colour instead of a muted grey. RBD Solve has Piece collision (Convex hull or Mesh): convex hulls resolve contacts with GJK and EPA, and Mesh mode tests piece vertices, edge midpoints and triangle centroids against triangles. Show glue draws octahedron beads sized and coloured by the remaining bond strength, so the `fracture` docs scene shows the wall cracking apart on the ground with the strongest glued bonds still holding. Tested by `rigid::tests` hull and mesh contact cases, an RBD Save/glue marker test and the docs scene test.
+
+![Fracture: terracotta wall pieces on the ground with magenta glue beads between the strong bonds and the RBD Solve parameters showing Convex hull and Show glue](docs/shots/fracture/fracture-dark-1440x900.png)
+
+**Vellum rest pose.** The Vellum solver no longer adds a hidden wind, so cloth starts in its rest pose at the seams, vertex normals are correct after the solve and stitches hold the hanging panel under gravity until the tear threshold snaps the seam.
+
+**Heightfield sculpt layers in view.** Layer masks write a `mask` attribute and a violet tint on the cooked surface, the raw layer text blob is replaced in the Parameters pane by a layer summary, and the Sculpt layers window plus a Scene View stack HUD show layer order, on/off state and mask coverage.
+
+![Heightfield sculpting: the terrain with the Sculpt layers window, brush cursor rings and the layer order and mask readout in the Scene View](docs/shots/heightfield-sculpt/heightfield-sculpt-dark-1440x900.png)
+
+**Browser Scene View parity.** The dark, flat browser viewport came from drawing linear wgpu shaders into a non-sRGB target with a flat clear colour, a vignette and no sky or lights, while the docs shots are CPU renders that tone map and gamma-encode their bytes. The browser target is now always `Rgba8Unorm`, the shaders tone map and gamma-encode to display bytes, a sky pass draws the same gradient, the vignette is removed and the studio lights and key light are shared, so the browser Scene View matches the desktop shots.
 
 ## Networks
 
@@ -82,15 +104,15 @@ Every node has operator and parameter help: hover any parameter, read the **Oper
 
 ### Voronoi fracture, Vellum cloth and heightfield sculpting (v0.11.0)
 
-**Voronoi fracture.** The Fracture SOP clips Voronoi cells from a closed mesh with jitter, clustering, impact bias, cut-plane restriction, an interior `shop_materialpath` and cell repair, and outputs one merged mesh or packed fragments (`name`, `piece`, `centroid`, `volume`, `pivot`). Fracture Configure generates Glue constraints with a breaking force for the Constraint Network and RBD Solve. In the `fracture` docs scene a 12-cell wall is glued and dropped onto the ground, where the glue breaks on impact and the pieces pile up.
+**Voronoi fracture.** The Fracture SOP clips Voronoi cells from a closed mesh with jitter, clustering, impact bias, cut-plane restriction, an interior `shop_materialpath` and cell repair, and outputs one merged mesh or packed fragments (`name`, `piece`, `centroid`, `volume`, `pivot`). Fracture Configure generates Glue constraints with a breaking force for the Constraint Network and RBD Solve. In the `fracture` docs scene a 12-cell terracotta wall is coloured through a Color node, glued, fractured and dropped onto the ground; weak glue bonds break on impact while the stronger ones still hold and show their magenta beads, with RBD Solve set to Convex hull collision.
 
-![Voronoi fracture: a fractured wall of beige and grey cells resting on the ground with the Fracture Configure parameters open](docs/shots/fracture/fracture-dark-1440x900.png)
+![Voronoi fracture: terracotta pieces of a fractured wall resting on the ground with magenta glue beads between the remaining strong bonds and the RBD Solve parameters open](docs/shots/fracture/fracture-dark-1440x900.png)
 
 **Vellum cloth.** Stitch, tearing, plasticity and self-collision on the Vellum SOP, with the same controls in the CLI and MCP. In the `vellum-cloth` docs scene two 9 x 9 panels hang from a pinned top row; the facing columns are stitched, the low tear threshold snaps the seam and the right panel drops away while the left panel stays hanging.
 
 ![Vellum cloth: the left panel hangs intact while the right panel tears off the stitched seam and falls](docs/shots/vellum-cloth/vellum-cloth-dark-1440x900.png)
 
-**Heightfield sculpting.** The Heightfield SOP layer stack with Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask brushes, painted in the Scene View with the Sculpt tool. In the `heightfield-sculpt` docs scene a base terrain carries a raised Ridge layer, a terraced Terraces layer and a painted mask, then cooks through thermal erosion and an Attribute Remap of its `height` attribute; the brush cursor rings and the Sculpt layers window are in view.
+**Heightfield sculpting.** The Heightfield SOP layer stack with Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask brushes, painted in the Scene View with the Sculpt tool. In the `heightfield-sculpt` docs scene a base terrain carries a raised Ridge layer, a terraced Terraces layer and a painted mask, then cooks through thermal erosion and an Attribute Remap of its `height` attribute; the brush cursor rings, the Sculpt layers window and the Scene View stack HUD with layer order and mask coverage are in view.
 
 ![Heightfield sculpting: a layered terrain with a ridge and terraces, brush cursor rings on the surface and the Sculpt layers window](docs/shots/heightfield-sculpt/heightfield-sculpt-dark-1440x900.png)
 

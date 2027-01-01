@@ -764,6 +764,115 @@ fn scene_udim_badge(
     );
 }
 
+/// Volume readout in the Scene View: the chosen field and display mode, the
+/// grid resolution, solver cell counts and the render settings, so a pyro
+/// cook is readable while scrubbing.
+fn scene_volume_badge(
+    ui: &mut egui::Ui,
+    viewport_rect: egui::Rect,
+    geometry: &crate::geometry::Geometry,
+) {
+    let Some(volume) = geometry.volumes.first() else {
+        return;
+    };
+    let Some(settings) = crate::geometry_types::volume_settings(geometry) else {
+        return;
+    };
+    let detail = |name: &str| {
+        geometry
+            .detail_attributes
+            .floats
+            .get(name)
+            .and_then(|v| v.first())
+            .copied()
+    };
+    let mut rows: Vec<(String, Color32)> = Vec::new();
+    let warm = matches!(settings.field.as_str(), "Fire" | "Temperature");
+    let heading_colour = if warm {
+        theme::warning()
+    } else {
+        theme::info()
+    };
+    rows.push((
+        format!("Volume  {}  |  {}", settings.field, settings.display),
+        heading_colour,
+    ));
+    rows.push((
+        format!(
+            "Grid {} x {} x {}  cells",
+            volume.resolution[0], volume.resolution[1], volume.resolution[2]
+        ),
+        theme::text_secondary(),
+    ));
+    let active = detail("pyro_active_cells");
+    let dense = detail("pyro_dense_cells");
+    if active.is_some() || dense.is_some() {
+        rows.push((
+            format!(
+                "Sparse cells  {} active  {} dense",
+                active.map(|v| v.round() as i64).unwrap_or(0),
+                dense.map(|v| v.round() as i64).unwrap_or(0)
+            ),
+            theme::text_secondary(),
+        ));
+    }
+    let density = detail("pyro_density");
+    let temperature = detail("pyro_temperature");
+    let fuel = detail("pyro_fuel");
+    if density.is_some() || temperature.is_some() || fuel.is_some() {
+        rows.push((
+            format!(
+                "Mass {:.2}  Temp {:.2}  Fuel {:.2}",
+                density.unwrap_or(0.0),
+                temperature.unwrap_or(0.0),
+                fuel.unwrap_or(0.0)
+            ),
+            theme::text_secondary(),
+        ));
+    }
+    rows.push((
+        format!(
+            "Opacity {:.2}  Density x{:.2}  Temp x{:.2}  Fire x{:.2}",
+            settings.opacity,
+            settings.density_scale,
+            settings.temperature_scale,
+            settings.fire_intensity
+        ),
+        theme::text_muted(),
+    ));
+    let line_height = 14.0;
+    let width = 252.0;
+    let height = rows.len() as f32 * line_height + 14.0;
+    let origin = egui::pos2(
+        (viewport_rect.left() + 12.0).max(viewport_rect.left() + 8.0),
+        (viewport_rect.bottom() - height - 12.0).max(viewport_rect.top() + 8.0),
+    );
+    let panel = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+    let painter = ui.painter_at(viewport_rect);
+    painter.rect_filled(
+        panel,
+        CornerRadius::same(theme::SHAPE_S),
+        theme::alpha(theme::bg_overlay(), 220),
+    );
+    painter.rect_stroke(
+        panel,
+        CornerRadius::same(theme::SHAPE_S),
+        Stroke::new(1.0, theme::border_subtle()),
+        egui::StrokeKind::Inside,
+    );
+    let mut y = origin.y + 7.0;
+    for (text, colour) in rows {
+        painter.text(
+            egui::pos2(origin.x + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(10.5),
+            colour,
+        );
+        y += line_height;
+    }
+}
+
 fn uv_island_colour(index: usize) -> Color32 {
     let primary = theme::spectrum(index).ink;
     let secondary = theme::spectrum(index / 8 + 3).ink;
@@ -2133,6 +2242,7 @@ impl PaneViewer<'_> {
         self.viewport_overlay(ui, viewport_rect);
         if let Some(geometry) = &preview_geometry {
             scene_udim_badge(ui, viewport_rect, geometry);
+            scene_volume_badge(ui, viewport_rect, geometry);
         }
         // Picking works on the pane the live camera draws into; with the
         // quad layout open that is the top-left perspective pane.
@@ -3434,7 +3544,106 @@ impl PaneViewer<'_> {
             }
         }
         self.sculpt_paint_cursor(ui, viewport_rect);
+        self.sculpt_layers_hud(ui, viewport_rect);
         self.sculpt_layers_window(ui.ctx(), viewport_rect);
+    }
+
+    /// A small read-only stack in the Scene View: the layer order from top to
+    /// bottom, the active layer, hidden layers and the mask coverage, so the
+    /// layer stack and its mask are visible while sculpting.
+    fn sculpt_layers_hud(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(session) = self.sculpt_session.as_ref() else {
+            return;
+        };
+        let doc = &session.doc;
+        let painter = ui.painter_at(rect);
+        let line_height = 14.0;
+        let width = 208.0;
+        let rows = doc.layers.len() + 2;
+        let height = rows as f32 * line_height + 14.0;
+        let origin = egui::pos2(
+            (rect.right() - width - 12.0).max(rect.left() + 8.0),
+            (rect.bottom() - height - 12.0).max(rect.top() + 8.0),
+        );
+        let panel = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+        painter.rect_filled(
+            panel,
+            CornerRadius::same(theme::SHAPE_S),
+            theme::alpha(theme::bg_overlay(), 220),
+        );
+        painter.rect_stroke(
+            panel,
+            CornerRadius::same(theme::SHAPE_S),
+            Stroke::new(1.0, theme::border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+        let mut y = origin.y + 7.0;
+        let heading = format!(
+            "Layers (top to bottom)  {}x{}",
+            doc.samples(),
+            doc.samples()
+        );
+        painter.text(
+            egui::pos2(origin.x + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            heading,
+            egui::FontId::proportional(10.5),
+            theme::text_secondary(),
+        );
+        y += line_height;
+        for index in (0..doc.layers.len()).rev() {
+            let layer = &doc.layers[index];
+            let active = index == doc.active;
+            let mut label = if layer.mask {
+                format!("[mask] {}", layer.name)
+            } else {
+                format!("{}  {}", layer.name, layer.blend.label())
+            };
+            if layer.mask {
+                let coverage: f32 = layer.heights.iter().cloned().fold(0.0, f32::max);
+                label.push_str(&format!("  {:.0}%", coverage * 100.0));
+            } else if index > 0 {
+                label.push_str(&format!("  {:.2}", layer.opacity));
+            }
+            if layer.visible {
+                label.push_str("  on");
+            } else {
+                label.push_str("  off");
+            }
+            if active {
+                label.push_str("  *");
+            }
+            let color = if !layer.visible {
+                theme::text_disabled()
+            } else if active {
+                theme::warning()
+            } else if layer.mask {
+                theme::accent_text()
+            } else {
+                theme::text_primary()
+            };
+            painter.text(
+                egui::pos2(origin.x + 8.0, y),
+                egui::Align2::LEFT_TOP,
+                label,
+                egui::FontId::monospace(10.5),
+                color,
+            );
+            y += line_height;
+        }
+        let masked = doc.mask_index().is_some();
+        let note = if masked {
+            "Mask: violet tint on the surface"
+        } else {
+            "Mask: none painted"
+        };
+        painter.text(
+            egui::pos2(origin.x + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            note,
+            egui::FontId::proportional(10.0),
+            theme::text_secondary(),
+        );
     }
 
     /// Brush cursor feedback: rings on the terrain under the pointer (or at
@@ -3516,10 +3725,10 @@ impl PaneViewer<'_> {
         egui::Window::new("Sculpt Layers")
             .id(egui::Id::new("stream-sculpt-layers"))
             .fixed_pos(egui::pos2(
-                (viewport.right() - 252.0).max(viewport.left() + 8.0),
+                (viewport.right() - 322.0).max(viewport.left() + 8.0),
                 viewport.top() + 44.0,
             ))
-            .default_width(236.0)
+            .default_width(300.0)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -3545,11 +3754,26 @@ impl PaneViewer<'_> {
                 });
                 ui.separator();
                 let active = doc.active;
-                for index in 0..doc.layers.len() {
+                // Top of the stack first, so the layer order reads top to
+                // bottom. Base stays at the bottom; every other layer can be
+                // moved up or down, hidden or shown.
+                for index in (0..doc.layers.len()).rev() {
                     let is_active = index == active;
                     let mask = doc.layers[index].mask;
                     let name = doc.layers[index].name.clone();
+                    let visible = doc.layers[index].visible;
                     ui.horizontal(|ui| {
+                        if index > 0 {
+                            let toggle = if visible { "on" } else { "off" };
+                            if ui
+                                .small_button(toggle)
+                                .on_hover_text("Show or hide this layer")
+                                .clicked()
+                            {
+                                doc.layers[index].visible = !visible;
+                                changed = true;
+                            }
+                        }
                         let label = if mask {
                             format!("[mask] {name}")
                         } else {
@@ -3584,6 +3808,24 @@ impl PaneViewer<'_> {
                                     changed = true;
                                 }
                             }
+                        }
+                        if index > 0
+                            && ui
+                                .small_button("up")
+                                .on_hover_text("Move this layer up the stack")
+                                .clicked()
+                            && doc.move_layer(index, 1)
+                        {
+                            changed = true;
+                        }
+                        if index > 1
+                            && ui
+                                .small_button("dn")
+                                .on_hover_text("Move this layer down the stack")
+                                .clicked()
+                            && doc.move_layer(index, -1)
+                        {
+                            changed = true;
                         }
                     });
                 }

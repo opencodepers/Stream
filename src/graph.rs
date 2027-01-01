@@ -128,7 +128,8 @@ impl Node {
         // A simulation follows the timeline by default. Manual Time, or a keyed
         // Time channel, takes over from the frame.
         let keyed = self.anim.get(&0).is_some_and(|curve| !curve.is_empty());
-        if nodes::follows_frame(self.kind) && !self.params.bv(7) && !keyed {
+        if nodes::follows_frame(self.kind) && !nodes::manual_time(self.kind, &self.params) && !keyed
+        {
             values.0[0] = Value::Float(frame);
         }
         self.apply_expressions(&mut values, frame);
@@ -1577,7 +1578,8 @@ impl Graph {
             // the playhead directly. Their changed signature already propagates
             // to every downstream node, so static branches stay cached while
             // scrubbing the timeline.
-            let follows_frame = nodes::follows_frame(node.kind) && !node.params.bv(7);
+            let follows_frame =
+                nodes::follows_frame(node.kind) && !nodes::manual_time(node.kind, &node.params);
             // VEX snippets in Attribute Expression and Group Expression can
             // read @Frame, and a Switch in Expression mode follows the frame.
             let frame_sensitive = matches!(

@@ -2,7 +2,9 @@
 //!
 //! Every piece gets a mass from its volume, a small isotropic inertia, and
 //! contact impulses at its vertices against a ground plane and a sphere.
-//! Different pieces collide through bounding spheres. Glue bonds keep
+//! Different pieces collide through their real shape: a convex hull per piece
+//! (GJK/EPA) or the piece triangle mesh (vertex against triangle), chosen by
+//! the Piece collision menu. Glue bonds keep
 //! neighbouring pieces in one rigid cluster until a contact impulse passes the
 //! bond threshold. The solver is deterministic per seed, follows the frame
 //! range, and saves and resumes per-frame state files like the cloth and fluid
@@ -41,6 +43,9 @@ pub struct GlueBond {
     pub a: u32,
     pub b: u32,
     pub threshold: f32,
+    /// Rest-pose world position of the bond contact, used to draw the glue.
+    #[serde(default)]
+    pub contact: Vec3,
     /// Rest distance for a distance-breaking glue constraint; 0 disables it.
     #[serde(default)]
     pub rest_distance: f32,
@@ -80,8 +85,21 @@ pub struct RbdConfig {
     pub start_frame: i32,
     pub end_frame: i32,
     pub seed: u32,
+    /// Piece-to-piece collision shape: convex hull or triangle mesh.
+    pub collision_mode: CollisionMode,
+    /// Draw intact glue bonds as markers in the output geometry.
+    pub show_glue: bool,
     /// Constraint geometry passed to the solver next to the glue payload.
     pub constraints: Vec<crate::constraints::Constraint>,
+}
+
+/// Piece-to-piece collision shape selected on the RBD Solve node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionMode {
+    /// Each piece collides as its convex hull (GJK/EPA).
+    Hull,
+    /// Each piece collides as its triangle mesh (vertex against triangle).
+    Mesh,
 }
 
 impl RbdConfig {
@@ -100,6 +118,12 @@ impl RbdConfig {
             start_frame,
             end_frame: p.iv(12).max(start_frame),
             seed: p.iv(13).max(0) as u32,
+            collision_mode: if p.ev(17) == 1 {
+                CollisionMode::Mesh
+            } else {
+                CollisionMode::Hull
+            },
+            show_glue: p.bv(18),
             constraints: Vec::new(),
         }
     }
@@ -121,6 +145,9 @@ pub struct RbdState {
     pub frame: i32,
     pub bodies: Vec<RbdBody>,
     pub broken: Vec<bool>,
+    /// Largest contact impulse of the last stepped frame, an impact readout.
+    #[serde(default)]
+    pub impact: f32,
 }
 
 /// Result of one cook up to the requested frame.
@@ -138,7 +165,18 @@ pub struct RigidPiece {
     pub indices: Vec<u32>,
     pub center: Vec3,
     pub local: Vec<Vec3>,
+    /// Unique piece vertices in piece-local space, used for ground and sphere
+    /// contacts and for mesh-mode collision.
     pub collision: Vec<Vec3>,
+    /// Convex hull of the piece in piece-local space.
+    pub hull: ConvexHull,
+    /// Triangulated surface in piece-local space (mesh collision mode).
+    pub triangles: Vec<[Vec3; 3]>,
+    /// Mesh-mode probe points: vertices, edge midpoints and triangle
+    /// centroids, so face-to-face overlaps without a vertex inside the other
+    /// mesh are still found.
+    pub probes: Vec<Vec3>,
+    /// Bounding radius for the broad phase.
     pub contact_radius: f32,
     pub mass: f32,
     pub inv_inertia: f32,
@@ -248,22 +286,831 @@ fn extract_pieces(geometry: &Geometry) -> Vec<RigidPiece> {
                 collision.push(*vertex);
             }
         }
+        // Piece triangles in local space: every triangle whose three points
+        // belong to this piece.
+        let members: std::collections::HashSet<u32> = indices.iter().copied().collect();
+        let mut triangles: Vec<[Vec3; 3]> = Vec::new();
+        for tri in geometry.indices.chunks_exact(3) {
+            if members.contains(&tri[0]) && members.contains(&tri[1]) && members.contains(&tri[2]) {
+                let (Some(&a), Some(&b), Some(&c)) = (
+                    geometry.positions.get(tri[0] as usize),
+                    geometry.positions.get(tri[1] as usize),
+                    geometry.positions.get(tri[2] as usize),
+                ) else {
+                    continue;
+                };
+                let tri = [a - center, b - center, c - center];
+                let area = (tri[1] - tri[0]).cross(tri[2] - tri[0]).length_squared();
+                if area > 1e-14 {
+                    triangles.push(tri);
+                }
+            }
+        }
+        let mut probes = collision.clone();
+        for tri in &triangles {
+            probes.push((tri[0] + tri[1] + tri[2]) / 3.0);
+            probes.push((tri[0] + tri[1]) * 0.5);
+            probes.push((tri[1] + tri[2]) * 0.5);
+            probes.push((tri[2] + tri[0]) * 0.5);
+        }
+        let hull = ConvexHull::from_points(&collision);
         let mass = volume.abs().max(1e-4);
         let inertia = (0.24 * mass * radius * radius).max(1e-5);
-        let equivalent = (3.0 * mass / (4.0 * std::f32::consts::PI)).cbrt();
-        let contact_radius = (equivalent * 1.2).max(radius * 0.32).max(0.02);
+        // Broad-phase radius: the bounding sphere is only a cheap rejection
+        // test; the real contact test uses the hull or the mesh.
+        let contact_radius = (radius * 1.02).max(0.02);
         pieces.push(RigidPiece {
             id,
             indices,
             center,
             local,
             collision,
+            hull,
+            triangles,
+            probes,
             contact_radius,
             mass,
             inv_inertia: 1.0 / inertia,
         });
     }
     pieces
+}
+
+// ---- piece collision shapes ---------------------------------------------------
+
+/// Convex hull of one piece in piece-local space.
+#[derive(Clone, Debug, Default)]
+pub struct ConvexHull {
+    pub vertices: Vec<Vec3>,
+    pub faces: Vec<[u32; 3]>,
+    pub normals: Vec<Vec3>,
+    pub edges: Vec<(u32, u32)>,
+}
+
+fn face_normal(points: &[Vec3], face: &[u32; 3]) -> Vec3 {
+    let a = points[face[0] as usize];
+    let b = points[face[1] as usize];
+    let c = points[face[2] as usize];
+    (b - a).cross(c - a).normalize_or_zero()
+}
+
+fn orient_face(points: &[Vec3], face: &mut [u32; 3], inside: Vec3) {
+    let a = points[face[0] as usize];
+    let normal = face_normal(points, face);
+    if normal.length_squared() < 1e-14 {
+        face.swap(1, 2);
+        return;
+    }
+    if normal.dot(inside - a) > 0.0 {
+        face.swap(1, 2);
+    }
+}
+
+fn support(points: &[Vec3], direction: Vec3) -> Vec3 {
+    let mut best = points[0];
+    let mut best_dot = best.dot(direction);
+    for &point in &points[1..] {
+        let dot = point.dot(direction);
+        if dot > best_dot {
+            best_dot = dot;
+            best = point;
+        }
+    }
+    best
+}
+
+fn support_difference(a: &[Vec3], b: &[Vec3], direction: Vec3) -> Vec3 {
+    support(a, direction) - support(b, -direction)
+}
+
+impl ConvexHull {
+    /// Incremental 3D hull. Degenerate (flat or tiny) point sets fall back to
+    /// the axis-aligned box around them.
+    pub fn from_points(points: &[Vec3]) -> Self {
+        let mut pts: Vec<Vec3> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for point in points {
+            if point.is_finite() && seen.insert(point_key(*point)) {
+                pts.push(*point);
+            }
+        }
+        if pts.len() < 4 {
+            return Self::box_hull(&pts);
+        }
+        let mut i0 = 0usize;
+        for (index, point) in pts.iter().enumerate() {
+            if point.x < pts[i0].x {
+                i0 = index;
+            }
+        }
+        let p0 = pts[i0];
+        let mut i1 = usize::MAX;
+        let mut best = 0.0f32;
+        for (index, point) in pts.iter().enumerate() {
+            let d = point.distance_squared(p0);
+            if d > best {
+                best = d;
+                i1 = index;
+            }
+        }
+        if i1 == usize::MAX || best < 1e-12 {
+            return Self::box_hull(&pts);
+        }
+        let line = (pts[i1] - p0).normalize();
+        let mut i2 = usize::MAX;
+        let mut best = 0.0f32;
+        for (index, point) in pts.iter().enumerate() {
+            let d = (*point - p0).cross(line).length_squared();
+            if d > best {
+                best = d;
+                i2 = index;
+            }
+        }
+        if i2 == usize::MAX || best < 1e-12 {
+            return Self::box_hull(&pts);
+        }
+        let plane = (pts[i1] - p0).cross(pts[i2] - p0).normalize();
+        let mut i3 = usize::MAX;
+        let mut best = 0.0f32;
+        for (index, point) in pts.iter().enumerate() {
+            let d = (*point - p0).dot(plane).abs();
+            if d > best {
+                best = d;
+                i3 = index;
+            }
+        }
+        if i3 == usize::MAX || best < 1e-9 {
+            return Self::box_hull(&pts);
+        }
+        let tet = [i0, i1, i2, i3];
+        let inside = (pts[i0] + pts[i1] + pts[i2] + pts[i3]) * 0.25;
+        let mut faces: Vec<[u32; 3]> = vec![
+            [tet[0] as u32, tet[1] as u32, tet[2] as u32],
+            [tet[0] as u32, tet[3] as u32, tet[1] as u32],
+            [tet[0] as u32, tet[2] as u32, tet[3] as u32],
+            [tet[1] as u32, tet[3] as u32, tet[2] as u32],
+        ];
+        for face in &mut faces {
+            orient_face(&pts, face, inside);
+        }
+        for index in 0..pts.len() {
+            if tet.contains(&index) {
+                continue;
+            }
+            let point = pts[index];
+            let visible: Vec<usize> = faces
+                .iter()
+                .enumerate()
+                .filter(|(_, face)| {
+                    face_normal(&pts, face).dot(point - pts[face[0] as usize]) > 1e-6
+                })
+                .map(|(face_index, _)| face_index)
+                .collect();
+            if visible.is_empty() {
+                continue;
+            }
+            let mut directed: Vec<(u32, u32)> = Vec::new();
+            for &face_index in &visible {
+                let face = faces[face_index];
+                for k in 0..3 {
+                    directed.push((face[k], face[(k + 1) % 3]));
+                }
+            }
+            let horizon: Vec<(u32, u32)> = directed
+                .iter()
+                .filter(|(a, b)| !directed.iter().any(|(c, d)| c == b && d == a))
+                .copied()
+                .collect();
+            let mut next: Vec<[u32; 3]> = faces
+                .iter()
+                .enumerate()
+                .filter(|(face_index, _)| !visible.contains(face_index))
+                .map(|(_, face)| *face)
+                .collect();
+            for (a, b) in horizon {
+                let mut face = [a, b, index as u32];
+                orient_face(&pts, &mut face, inside);
+                if face_normal(&pts, &face).length_squared() > 1e-14 {
+                    next.push(face);
+                }
+            }
+            faces = next;
+            if faces.len() > 2048 {
+                break;
+            }
+        }
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut vertices: Vec<Vec3> = Vec::new();
+        let mut out_faces: Vec<[u32; 3]> = Vec::with_capacity(faces.len());
+        for face in &faces {
+            let mut tri = [0u32; 3];
+            for k in 0..3 {
+                let old = face[k];
+                let id = *remap.entry(old).or_insert_with(|| {
+                    let id = vertices.len() as u32;
+                    vertices.push(pts[old as usize]);
+                    id
+                });
+                tri[k] = id;
+            }
+            if tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2] {
+                out_faces.push(tri);
+            }
+        }
+        if out_faces.len() < 4 || vertices.len() < 4 {
+            return Self::box_hull(&pts);
+        }
+        let normals: Vec<Vec3> = out_faces
+            .iter()
+            .map(|face| face_normal(&vertices, face))
+            .collect();
+        let mut edge_set: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        let mut edges = Vec::new();
+        for face in &out_faces {
+            for k in 0..3 {
+                let a = face[k];
+                let b = face[(k + 1) % 3];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if edge_set.insert(key) {
+                    edges.push(key);
+                }
+            }
+        }
+        Self {
+            vertices,
+            faces: out_faces,
+            normals,
+            edges,
+        }
+    }
+
+    /// Conservative box hull for flat or tiny point sets.
+    fn box_hull(points: &[Vec3]) -> Self {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for point in points {
+            min = min.min(*point);
+            max = max.max(*point);
+        }
+        if !min.is_finite() || !max.is_finite() {
+            min = Vec3::splat(-0.05);
+            max = Vec3::splat(0.05);
+        }
+        let pad = Vec3::splat(((max - min).max_element() * 0.02).max(0.002));
+        let min = min - pad;
+        let max = max + pad;
+        let vertices = vec![
+            Vec3::new(min.x, min.y, min.z),
+            Vec3::new(max.x, min.y, min.z),
+            Vec3::new(max.x, max.y, min.z),
+            Vec3::new(min.x, max.y, min.z),
+            Vec3::new(min.x, min.y, max.z),
+            Vec3::new(max.x, min.y, max.z),
+            Vec3::new(max.x, max.y, max.z),
+            Vec3::new(min.x, max.y, max.z),
+        ];
+        let faces: Vec<[u32; 3]> = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        let normals = faces
+            .iter()
+            .map(|face| face_normal(&vertices, face))
+            .collect();
+        let mut edges = Vec::new();
+        for face in &faces {
+            for k in 0..3 {
+                let a = face[k];
+                let b = face[(k + 1) % 3];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if !edges.contains(&key) {
+                    edges.push(key);
+                }
+            }
+        }
+        Self {
+            vertices,
+            faces,
+            normals,
+            edges,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    /// Unit normal pushing piece A away from piece B.
+    normal: Vec3,
+    penetration: f32,
+    point: Vec3,
+}
+
+/// Closest point on the triangle `abc` to `p`, with barycentric weights
+/// (Ericson, Real-Time Collision Detection).
+fn closest_on_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Vec3, f32, f32, f32) {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, 1.0, 0.0, 0.0);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, 0.0, 1.0, 0.0);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, 1.0 - v, v, 0.0);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, 0.0, 0.0, 1.0);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, 1.0 - w, 0.0, w);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, 0.0, 1.0 - w, w);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (a + ab * v + ac * w, 1.0 - v - w, v, w)
+}
+
+fn origin_in_tetra(t: &[Vec3; 4]) -> bool {
+    for skip in 0..4 {
+        let face: Vec<Vec3> = (0..4).filter(|i| *i != skip).map(|i| t[i]).collect();
+        let mut normal = (face[1] - face[0]).cross(face[2] - face[0]);
+        if normal.length_squared() < 1e-20 {
+            continue;
+        }
+        let opposite = t[skip];
+        if normal.dot(opposite - face[0]) > 0.0 {
+            normal = -normal;
+        }
+        if normal.dot(-face[0]) > 1e-7 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reduce the simplex to the feature closest to the origin. Returns the new
+/// search direction, or `None` when the origin is inside the four-point
+/// simplex (or the simplex is degenerate).
+fn reduce_simplex(simplex: &mut Vec<Vec3>) -> Option<Vec3> {
+    match simplex.len() {
+        1 => {
+            if simplex[0].length_squared() < 1e-14 {
+                return None;
+            }
+            Some(-simplex[0])
+        }
+        2 => {
+            let (a, b) = (simplex[0], simplex[1]);
+            let ab = b - a;
+            let denom = ab.length_squared();
+            let t = if denom > 1e-16 {
+                (-a).dot(ab) / denom
+            } else {
+                0.0
+            };
+            let t = t.clamp(0.0, 1.0);
+            let q = a + ab * t;
+            if q.length_squared() < 1e-14 {
+                // The origin lies on the segment: continue perpendicular to
+                // it so the simplex can grow into a tetrahedron.
+                let mut d = ab.cross(Vec3::X);
+                if d.length_squared() < 1e-10 {
+                    d = ab.cross(Vec3::Y);
+                }
+                return Some(d);
+            }
+            if t <= 1e-6 {
+                simplex.clear();
+                simplex.push(a);
+            } else if t >= 1.0 - 1e-6 {
+                simplex.clear();
+                simplex.push(b);
+            }
+            Some(-q)
+        }
+        3 => {
+            let (q, wa, wb, wc) =
+                closest_on_triangle(simplex[0], simplex[1], simplex[2], Vec3::ZERO);
+            if q.length_squared() < 1e-14 {
+                // The origin lies on the triangle: search perpendicular to
+                // its plane for the fourth point.
+                let normal = (simplex[1] - simplex[0]).cross(simplex[2] - simplex[0]);
+                if normal.length_squared() < 1e-20 {
+                    return None;
+                }
+                return Some(normal.normalize());
+            }
+            let old = [simplex[0], simplex[1], simplex[2]];
+            let weights = [wa, wb, wc];
+            simplex.clear();
+            for (index, weight) in weights.iter().enumerate() {
+                if *weight > 1e-6 {
+                    simplex.push(old[index]);
+                }
+            }
+            if simplex.is_empty() {
+                simplex.push(old[0]);
+            }
+            Some(-q)
+        }
+        _ => {
+            let tetra = [simplex[0], simplex[1], simplex[2], simplex[3]];
+            if origin_in_tetra(&tetra) {
+                return None;
+            }
+            // Closest point on one of the four faces.
+            let mut best: Option<(f32, [usize; 3])> = None;
+            const FACES: [[usize; 3]; 4] = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
+            for face in FACES {
+                let (q, _, _, _) =
+                    closest_on_triangle(tetra[face[0]], tetra[face[1]], tetra[face[2]], Vec3::ZERO);
+                let distance = q.length_squared();
+                if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                    best = Some((distance, face));
+                }
+            }
+            let Some((_, face)) = best else {
+                return None;
+            };
+            let old = tetra;
+            simplex.clear();
+            for index in face {
+                simplex.push(old[index]);
+            }
+            reduce_simplex(simplex)
+        }
+    }
+}
+
+/// GJK boolean intersection: returns a tetrahedron of the Minkowski difference
+/// that contains the origin, or `None` when the hulls do not overlap.
+fn gjk_intersect(wa: &[Vec3], wb: &[Vec3], ca: Vec3, cb: Vec3) -> Option<[Vec3; 4]> {
+    if wa.is_empty() || wb.is_empty() {
+        return None;
+    }
+    let mut direction = cb - ca;
+    if direction.length_squared() < 1e-12 {
+        direction = Vec3::X;
+    }
+    let first = support_difference(wa, wb, direction);
+    if first.dot(direction) < 0.0 {
+        return None;
+    }
+    let mut simplex: Vec<Vec3> = vec![first];
+    direction = -first;
+    for _ in 0..64 {
+        if direction.length_squared() < 1e-16 {
+            return None;
+        }
+        let point = support_difference(wa, wb, direction);
+        if point.dot(direction) <= 1e-8 {
+            return None;
+        }
+        if simplex.iter().any(|q| q.distance_squared(point) < 1e-14) {
+            return None;
+        }
+        simplex.push(point);
+        match reduce_simplex(&mut simplex) {
+            Some(next) => direction = next,
+            None => {
+                if simplex.len() == 4 {
+                    return Some([simplex[0], simplex[1], simplex[2], simplex[3]]);
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Expanding polytope: minimum translation vector from a tetrahedron that
+/// contains the origin. Returns the unit normal (pushing A away from B) and
+/// the penetration depth.
+fn epa(wa: &[Vec3], wb: &[Vec3], tetra: [Vec3; 4]) -> Option<(Vec3, f32)> {
+    let mut vertices: Vec<Vec3> = tetra.to_vec();
+    // Faces are (i, j, k, outward normal, distance from origin).
+    let mut faces: Vec<(usize, usize, usize, Vec3, f32)> = Vec::new();
+    // Build a face with outward CCW winding (seen from outside), so shared
+    // horizon edges appear in opposite directions and cancel correctly.
+    let make_face = |vertices: &[Vec3],
+                     i: usize,
+                     j: usize,
+                     k: usize|
+     -> Option<(usize, usize, usize, Vec3, f32)> {
+        let a = vertices[i];
+        let b = vertices[j];
+        let c = vertices[k];
+        let mut normal = (b - a).cross(c - a);
+        if normal.length_squared() < 1e-20 {
+            return None;
+        }
+        normal = normal.normalize();
+        if normal.dot(a) < 0.0 {
+            normal = -normal;
+            Some((i, k, j, normal, a.dot(normal)))
+        } else {
+            Some((i, j, k, normal, a.dot(normal)))
+        }
+    };
+    for (i, j, k) in [(0, 1, 2), (0, 2, 3), (0, 3, 1), (1, 3, 2)] {
+        if let Some(face) = make_face(&vertices, i, j, k) {
+            faces.push(face);
+        }
+    }
+    let mut best = (Vec3::Y, 0.0f32);
+    for _ in 0..64 {
+        if faces.is_empty() {
+            break;
+        }
+        let mut closest = 0usize;
+        for index in 1..faces.len() {
+            if faces[index].4 < faces[closest].4 {
+                closest = index;
+            }
+        }
+        let (_, _, _, normal, distance) = faces[closest];
+        let point = support_difference(wa, wb, normal);
+        let reach = point.dot(normal);
+        best = (normal, distance);
+        if reach - distance < 1e-4 {
+            break;
+        }
+        let mut visible = vec![false; faces.len()];
+        let mut removed: Vec<usize> = Vec::new();
+        for (index, face) in faces.iter().enumerate() {
+            if face.3.dot(point - vertices[face.0]) > 1e-6 {
+                visible[index] = true;
+                removed.push(index);
+            }
+        }
+        if removed.is_empty() {
+            break;
+        }
+        let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
+        for &index in &removed {
+            let face = faces[index];
+            for edge in [(face.0, face.1), (face.1, face.2), (face.2, face.0)] {
+                *edge_count.entry(edge).or_default() += 1;
+            }
+        }
+        let mut horizon: Vec<(usize, usize)> = Vec::new();
+        for &index in &removed {
+            let face = faces[index];
+            for (a, b) in [(face.0, face.1), (face.1, face.2), (face.2, face.0)] {
+                if !edge_count.contains_key(&(b, a)) {
+                    horizon.push((a, b));
+                }
+            }
+        }
+        let new_index = vertices.len();
+        vertices.push(point);
+        let mut next: Vec<(usize, usize, usize, Vec3, f32)> = faces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !visible[*index])
+            .map(|(_, face)| *face)
+            .collect();
+        for (a, b) in horizon {
+            if let Some(face) = make_face(&vertices, a, b, new_index) {
+                next.push(face);
+            }
+        }
+        if next.len() > 512 {
+            break;
+        }
+        faces = next;
+    }
+    if best.1 > 1e-6 && best.1.is_finite() && best.0.is_finite() {
+        Some(best)
+    } else {
+        None
+    }
+}
+
+/// Convex hull contact between two world-space hulls (GJK for the overlap,
+/// EPA for the penetration depth and normal).
+fn hull_contact(wa: &[Vec3], wb: &[Vec3], ca: Vec3, cb: Vec3) -> Option<Contact> {
+    let tetra = gjk_intersect(wa, wb, ca, cb)?;
+    let (outward, depth) = epa(wa, wb, tetra)?;
+    if depth <= 1e-5 || !outward.is_finite() {
+        return None;
+    }
+    // EPA's vector points from the origin to the nearest face of A - B;
+    // moving A by the opposite vector separates the hulls.
+    let normal = -outward;
+    let point = (support(wa, normal) + support(wb, -normal)) * 0.5;
+    Some(Contact {
+        normal,
+        penetration: depth,
+        point,
+    })
+}
+
+/// Mesh-mode contact: every vertex of one piece tested against the triangles
+/// of the other (a point inside the mesh behind its outward face), in both
+/// directions.
+fn mesh_contact(va: &[Vec3], ta: &[[Vec3; 3]], vb: &[Vec3], tb: &[[Vec3; 3]]) -> Option<Contact> {
+    let mut best: Option<Contact> = None;
+    let mut probe =
+        |vertices: &[Vec3], triangles: &[[Vec3; 3]], sign: f32, best: &mut Option<Contact>| {
+            for &vertex in vertices {
+                // A vertex inside a closed mesh is behind several face planes;
+                // the nearest face (smallest penetration) is the exit contact.
+                let mut nearest: Option<Contact> = None;
+                for tri in triangles {
+                    let a = tri[0];
+                    let normal = (tri[1] - a).cross(tri[2] - a);
+                    if normal.length_squared() < 1e-14 {
+                        continue;
+                    }
+                    let normal = normal.normalize();
+                    let signed = (vertex - a).dot(normal);
+                    if signed >= -1e-5 || signed < -0.4 {
+                        continue;
+                    }
+                    // The perpendicular projection must land inside the
+                    // triangle: all three barycentric weights positive.
+                    let (_, wa, wb, wc) = closest_on_triangle(tri[0], tri[1], tri[2], vertex);
+                    if wa <= 1e-4 || wb <= 1e-4 || wc <= 1e-4 {
+                        continue;
+                    }
+                    let penetration = -signed;
+                    if nearest
+                        .as_ref()
+                        .is_none_or(|contact| penetration < contact.penetration)
+                    {
+                        nearest = Some(Contact {
+                            normal: normal * sign,
+                            penetration,
+                            point: vertex,
+                        });
+                    }
+                }
+                if let Some(contact) = nearest
+                    && best
+                        .as_ref()
+                        .is_none_or(|current| contact.penetration > current.penetration)
+                {
+                    *best = Some(contact);
+                }
+            }
+        };
+    probe(va, tb, 1.0, &mut best);
+    probe(vb, ta, -1.0, &mut best);
+    best
+}
+
+struct WorldShape {
+    hull: Vec<Vec3>,
+    vertices: Vec<Vec3>,
+    triangles: Vec<[Vec3; 3]>,
+}
+
+impl WorldShape {
+    fn new(piece: &RigidPiece, position: Vec3, rotation: Quat, mode: CollisionMode) -> Self {
+        let hull = piece
+            .hull
+            .vertices
+            .iter()
+            .map(|vertex| position + rotation * *vertex)
+            .collect();
+        let vertices = if mode == CollisionMode::Mesh {
+            piece
+                .probes
+                .iter()
+                .map(|vertex| position + rotation * *vertex)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let triangles = if mode == CollisionMode::Mesh {
+            piece
+                .triangles
+                .iter()
+                .map(|tri| {
+                    [
+                        position + rotation * tri[0],
+                        position + rotation * tri[1],
+                        position + rotation * tri[2],
+                    ]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            hull,
+            vertices,
+            triangles,
+        }
+    }
+}
+
+fn resolve_pair_contact(
+    ca: &mut WorkCluster,
+    cb: &mut WorkCluster,
+    contact: &Contact,
+    restitution: f32,
+    friction: f32,
+) -> f32 {
+    let normal = contact.normal;
+    let ra = contact.point - ca.c;
+    let rb = contact.point - cb.c;
+    let va = ca.v + ca.w.cross(ra);
+    let vb = cb.v + cb.w.cross(rb);
+    let relative = va - vb;
+    let vn = relative.dot(normal);
+    if vn >= 0.0 {
+        return 0.0;
+    }
+    let bounce = if vn < -0.8 { restitution } else { 0.0 };
+    let inv = inverse_effective_mass(ca, ra, normal) + inverse_effective_mass(cb, rb, normal);
+    if inv <= 1e-9 {
+        return 0.0;
+    }
+    let jn = -(1.0 + bounce) * vn / inv;
+    if jn <= 0.0 {
+        return 0.0;
+    }
+    apply_impulse(ca, ra, normal * jn);
+    apply_impulse(cb, rb, -normal * jn);
+    ca.impulse += jn * 0.5;
+    cb.impulse += jn * 0.5;
+    let va = ca.v + ca.w.cross(ra);
+    let vb = cb.v + cb.w.cross(rb);
+    let relative = va - vb;
+    let tangential = relative - normal * relative.dot(normal);
+    let speed = tangential.length();
+    if speed > 1e-5 {
+        let tangent = tangential / speed;
+        let inv_t =
+            inverse_effective_mass(ca, ra, tangent) + inverse_effective_mass(cb, rb, tangent);
+        if inv_t > 1e-9 {
+            let jt = (-speed / inv_t).clamp(-friction * jn, friction * jn);
+            apply_impulse(ca, ra, tangent * jt);
+            apply_impulse(cb, rb, -tangent * jt);
+        }
+    }
+    jn
+}
+
+/// Append one octahedron marker (8 triangles) at `center`.
+fn push_glue_marker(out: &mut Geometry, center: Vec3, size: f32, color: Vec3) {
+    let axes = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    let base = out.positions.len() as u32;
+    for axis in axes {
+        out.add_point(center + axis * size, axis, color, size.max(0.01));
+    }
+    // Corners: +X, -X, +Y, -Y, +Z, -Z.
+    let faces = [
+        [0, 2, 4],
+        [2, 1, 4],
+        [1, 3, 4],
+        [3, 0, 4],
+        [2, 0, 5],
+        [1, 2, 5],
+        [3, 1, 5],
+        [0, 3, 5],
+    ];
+    for face in faces {
+        out.add_polygon(&[base + face[0], base + face[1], base + face[2]]);
+    }
 }
 
 pub fn initial_state(config: &RbdConfig, pieces: &[RigidPiece], bond_count: usize) -> RbdState {
@@ -288,6 +1135,7 @@ pub fn initial_state(config: &RbdConfig, pieces: &[RigidPiece], bond_count: usiz
         frame: config.start_frame.max(1),
         bodies,
         broken: vec![false; bond_count],
+        impact: 0.0,
     }
 }
 
@@ -474,6 +1322,8 @@ fn step_frame(
     let restitution = config.restitution;
     let sphere_radius = config.sphere_radius;
     let sphere_center = config.sphere_center;
+    let mode = config.collision_mode;
+    let mut frame_impact = 0.0f32;
 
     for _ in 0..substeps {
         let (mut clusters, piece_cluster) =
@@ -541,74 +1391,67 @@ fn step_frame(
             }
         }
 
-        // Piece-to-piece sphere contacts between different clusters.
+        // Piece-to-piece contacts between different clusters: each piece uses
+        // its real shape (convex hull or mesh), with the bounding sphere only
+        // as a cheap broad-phase reject.
         let cluster_count = clusters.len();
-        for a in 0..cluster_count {
-            for b in a + 1..cluster_count {
-                let (left, right) = clusters.split_at_mut(b);
-                let ca = &mut left[a];
-                let cb = &mut right[0];
-                for ma in 0..ca.members.len() {
-                    let piece_a = ca.members[ma].0;
-                    let center_a = ca.world[ma].0;
-                    let radius_a = pieces[piece_a].contact_radius;
-                    for mb in 0..cb.members.len() {
-                        let piece_b = cb.members[mb].0;
-                        let center_b = cb.world[mb].0;
-                        let radius_b = pieces[piece_b].contact_radius;
-                        let delta = center_a - center_b;
-                        let distance = delta.length();
-                        let sum = radius_a + radius_b;
-                        if distance >= sum || distance < 1e-6 {
-                            continue;
-                        }
-                        let normal = delta / distance;
-                        let penetration = sum - distance;
-                        let contact = center_a - normal * (radius_a - penetration * 0.5);
-                        let va = ca.v + ca.w.cross(contact - ca.c);
-                        let vb = cb.v + cb.w.cross(contact - cb.c);
-                        let relative = va - vb;
-                        let vn = relative.dot(normal);
-                        if vn < 0.0 {
-                            let bounce = if vn < -0.8 { restitution } else { 0.0 };
-                            let inv_a = inverse_effective_mass(ca, contact - ca.c, normal);
-                            let inv_b = inverse_effective_mass(cb, contact - cb.c, normal);
-                            let inv = inv_a + inv_b;
-                            if inv > 1e-9 {
-                                let jn = -(1.0 + bounce) * vn / inv;
-                                if jn > 0.0 {
-                                    apply_impulse(ca, contact - ca.c, normal * jn);
-                                    apply_impulse(cb, contact - cb.c, -normal * jn);
-                                    ca.impulse += jn * 0.5;
-                                    cb.impulse += jn * 0.5;
-                                    let va = ca.v + ca.w.cross(contact - ca.c);
-                                    let vb = cb.v + cb.w.cross(contact - cb.c);
-                                    let relative = va - vb;
-                                    let tangential = relative - normal * relative.dot(normal);
-                                    let speed = tangential.length();
-                                    if speed > 1e-5 {
-                                        let tangent = tangential / speed;
-                                        let inv_t =
-                                            inverse_effective_mass(ca, contact - ca.c, tangent)
-                                                + inverse_effective_mass(
-                                                    cb,
-                                                    contact - cb.c,
-                                                    tangent,
-                                                );
-                                        if inv_t > 1e-9 {
-                                            let jt = (-speed / inv_t)
-                                                .clamp(-friction * jn, friction * jn);
-                                            apply_impulse(ca, contact - ca.c, tangent * jt);
-                                            apply_impulse(cb, contact - cb.c, -tangent * jt);
-                                        }
-                                    }
-                                }
+        if cluster_count > 1 {
+            let mut world: Vec<Option<WorldShape>> = (0..pieces.len()).map(|_| None).collect();
+            for cluster in &clusters {
+                for (member, &(piece_index, _, _)) in cluster.members.iter().enumerate() {
+                    let (position, rotation) = cluster.world[member];
+                    world[piece_index] = Some(WorldShape::new(
+                        &pieces[piece_index],
+                        position,
+                        rotation,
+                        mode,
+                    ));
+                }
+            }
+            for a in 0..cluster_count {
+                for b in a + 1..cluster_count {
+                    let (left, right) = clusters.split_at_mut(b);
+                    let ca = &mut left[a];
+                    let cb = &mut right[0];
+                    for ma in 0..ca.members.len() {
+                        let piece_a = ca.members[ma].0;
+                        let center_a = ca.world[ma].0;
+                        let radius_a = pieces[piece_a].contact_radius;
+                        for mb in 0..cb.members.len() {
+                            let piece_b = cb.members[mb].0;
+                            let center_b = cb.world[mb].0;
+                            let radius_b = pieces[piece_b].contact_radius;
+                            let delta = center_a - center_b;
+                            let sum = radius_a + radius_b;
+                            if delta.length_squared() >= sum * sum {
+                                continue;
                             }
+                            let (Some(shape_a), Some(shape_b)) =
+                                (world[piece_a].as_ref(), world[piece_b].as_ref())
+                            else {
+                                continue;
+                            };
+                            let contact = match mode {
+                                CollisionMode::Hull => {
+                                    hull_contact(&shape_a.hull, &shape_b.hull, center_a, center_b)
+                                }
+                                CollisionMode::Mesh => mesh_contact(
+                                    &shape_a.vertices,
+                                    &shape_a.triangles,
+                                    &shape_b.vertices,
+                                    &shape_b.triangles,
+                                ),
+                            };
+                            let Some(contact) = contact else {
+                                continue;
+                            };
+                            let penetration = contact.penetration.min(0.25);
+                            resolve_pair_contact(ca, cb, &contact, restitution, friction);
+                            let weight_a = ca.inv_mass / (ca.inv_mass + cb.inv_mass);
+                            let weight_b = 1.0 - weight_a;
+                            ca.correction += contact.normal * penetration * weight_a;
+                            cb.correction -= contact.normal * penetration * weight_b;
                         }
-                        let weight_a = ca.inv_mass / (ca.inv_mass + cb.inv_mass);
-                        let weight_b = 1.0 - weight_a;
-                        ca.correction += normal * penetration * weight_a;
-                        cb.correction -= normal * penetration * weight_b;
                     }
                 }
             }
@@ -616,6 +1459,23 @@ fn step_frame(
         for cluster in &mut clusters {
             if cluster.correction.length_squared() > 1e-12 {
                 cluster.c += cluster.correction;
+                cluster.sync();
+            }
+        }
+        // Pair corrections can push a piece down into the floor; lift each
+        // cluster so its lowest vertex stays on or above the ground plane.
+        for cluster in &mut clusters {
+            let mut deepest = 0.0f32;
+            for member in 0..cluster.members.len() {
+                let piece_index = cluster.members[member].0;
+                let (world_position, world_rotation) = cluster.world[member];
+                for local in &pieces[piece_index].collision {
+                    let point = world_position + world_rotation * *local;
+                    deepest = deepest.max(ground - point.y);
+                }
+            }
+            if deepest > 0.0 {
+                cluster.c.y += deepest;
                 cluster.sync();
             }
         }
@@ -640,7 +1500,12 @@ fn step_frame(
                 else {
                     continue;
                 };
-                if ca == cb && clusters[ca].impulse > bond.threshold {
+                // Real glue is not perfectly uniform: each bond has a small
+                // deterministic strength variation around the node's breaking
+                // force, so an impact breaks the weak bonds first and leaves
+                // the stronger ones holding.
+                let jitter = 0.75 + 0.5 * hash01(config.seed, bond_index as u32 * 7 + 3);
+                if ca == cb && clusters[ca].impulse > bond.threshold * jitter {
                     if let Some(slot) = state.broken.get_mut(bond_index) {
                         *slot = true;
                     }
@@ -662,6 +1527,11 @@ fn step_frame(
                 body.angular = cluster.w;
             }
         }
+        let substep_impact = clusters
+            .iter()
+            .map(|cluster| cluster.impulse)
+            .fold(0.0f32, f32::max);
+        frame_impact = frame_impact.max(substep_impact);
         apply_constraint_locks(pieces, constraints, &mut state.bodies);
         // Distance-breaking glue constraints break when the pair pulls apart.
         if !bonds.is_empty() {
@@ -689,6 +1559,7 @@ fn step_frame(
             }
         }
     }
+    state.impact = frame_impact;
     state.frame += 1;
 }
 
@@ -963,6 +1834,8 @@ pub fn glue_geometry(input: Option<&Geometry>, p: &Values) -> Geometry {
     for i in 0..ranges.len() {
         for j in i + 1..ranges.len() {
             let mut touching = false;
+            let mut nearest = f32::MAX;
+            let mut contact = Vec3::ZERO;
             'search: for &a in &ranges[i].1 {
                 let Some(&pa) = geometry.positions.get(a as usize) else {
                     continue;
@@ -971,9 +1844,13 @@ pub fn glue_geometry(input: Option<&Geometry>, p: &Values) -> Geometry {
                     let Some(&pb) = geometry.positions.get(b as usize) else {
                         continue;
                     };
-                    if pa.distance_squared(pb) <= limit {
+                    let distance = pa.distance_squared(pb);
+                    if distance <= limit {
                         touching = true;
-                        break 'search;
+                        if distance < nearest {
+                            nearest = distance;
+                            contact = (pa + pb) * 0.5;
+                        }
                     }
                 }
             }
@@ -982,6 +1859,7 @@ pub fn glue_geometry(input: Option<&Geometry>, p: &Values) -> Geometry {
                     a: ranges[i].0,
                     b: ranges[j].0,
                     threshold: break_impulse,
+                    contact,
                     rest_distance: 0.0,
                     break_distance: 0.0,
                 });
@@ -1070,6 +1948,7 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
                 a: constraint.a,
                 b: constraint.b as u32,
                 threshold: constraint.break_impulse,
+                contact: constraint.target,
                 rest_distance: constraint.rest_length,
                 break_distance: constraint.break_distance,
             });
@@ -1125,6 +2004,84 @@ pub fn solve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
             out.detail_attributes
                 .floats
                 .insert("rbd_stepped".to_string(), vec![result.stepped as f32]);
+            // Glue display: every intact bond draws a bright magenta marker
+            // sized by its strength; broken bonds lose their marker, so the
+            // viewport and the render show where the glue still holds and
+            // where the impact separated the pieces.
+            let bond_strength = |index: usize, bond: &GlueBond| -> f32 {
+                let jitter = 0.75 + 0.5 * hash01(config.seed, index as u32 * 7 + 3);
+                bond.threshold * jitter
+            };
+            let max_threshold = bonds
+                .iter()
+                .enumerate()
+                .map(|(index, bond)| bond_strength(index, bond))
+                .fold(0.0f32, f32::max);
+            let mut markers = 0usize;
+            let mut strength_sum = 0.0f32;
+            let mut remaining = 0usize;
+            for (index, bond) in bonds.iter().enumerate() {
+                if bond.threshold <= 0.0 {
+                    continue;
+                }
+                let broken = result.state.broken.get(index).copied().unwrap_or(false);
+                if broken {
+                    continue;
+                }
+                remaining += 1;
+                let strength = if max_threshold > 1e-6 {
+                    (bond_strength(index, bond) / max_threshold).clamp(0.05, 1.0)
+                } else {
+                    0.5
+                };
+                strength_sum += strength;
+                if !config.show_glue {
+                    continue;
+                }
+                let Some(piece) = pieces.iter().find(|piece| piece.id == bond.a) else {
+                    continue;
+                };
+                let Some(piece_index) = pieces.iter().position(|piece| piece.id == bond.a) else {
+                    continue;
+                };
+                let Some(body) = result.state.bodies.get(piece_index) else {
+                    continue;
+                };
+                let local = bond.contact - piece.center;
+                let center = body.position + body.rotation * local;
+                let size = 0.022 + 0.055 * strength;
+                // Keep the glue bead sitting on the ground, not under it.
+                let center = Vec3::new(center.x, center.y.max(config.ground + size), center.z);
+                let color = Vec3::new(0.75, 0.20, 0.72).lerp(Vec3::new(1.0, 0.66, 0.94), strength);
+                push_glue_marker(&mut out, center, size, color);
+                markers += 1;
+            }
+            let broken_flag = result.state.broken.iter().filter(|flag| **flag).count();
+            let mut broken_flags = crate::constraints::broken_points(geometry, &broken_links);
+            broken_flags.resize(out.positions.len(), 0.0);
+            out.attributes
+                .floats
+                .insert("broken".to_string(), broken_flags);
+            out.detail_attributes
+                .floats
+                .insert("rbd_glue_remaining".to_string(), vec![remaining as f32]);
+            out.detail_attributes
+                .floats
+                .insert("rbd_glue_broken".to_string(), vec![broken_flag as f32]);
+            out.detail_attributes
+                .floats
+                .insert("rbd_glue_markers".to_string(), vec![markers as f32]);
+            out.detail_attributes.floats.insert(
+                "rbd_glue_strength".to_string(),
+                vec![if remaining > 0 {
+                    strength_sum / remaining as f32
+                } else {
+                    0.0
+                }],
+            );
+            out.detail_attributes
+                .floats
+                .insert("rbd_impact".to_string(), vec![result.state.impact]);
             out
         }
         Err(error) => {
@@ -1630,10 +2587,17 @@ mod tests {
         let source = box_scene(Vec3::new(1.0, 1.0, 1.0), 2.0);
         let fractured =
             crate::nodes::evaluate(NodeKind::Fracture, &[Some(&source)], &fracture_params(4, 2));
-        let pieces = extract_pieces(&fractured);
+        let mut pieces = extract_pieces(&fractured);
         assert!(!pieces.is_empty());
-        let config = RbdConfig::from_values(&rbd_values(1.0, 0.0, Vec3::ZERO, 0.0, false));
+        // One isolated piece: the neighbouring pieces that touch it would
+        // rightly resist the rotation through hull contact.
+        pieces.truncate(1);
+        let mut config = RbdConfig::from_values(&rbd_values(1.0, 0.0, Vec3::ZERO, 0.0, false));
+        // Free spin in the air: the test checks the hinge limit, not floor
+        // friction.
+        config.gravity = 0.0;
         let mut state = initial_state(&config, &pieces, 0);
+        state.bodies[0].position.y += 3.0;
         state.bodies[0].angular = Vec3::new(0.0, 9.0, 0.0);
         let axis = Vec3::Y;
         let max = 12.0f32.to_radians();
@@ -1722,5 +2686,315 @@ mod tests {
             (settled - rest).abs() < 0.12,
             "spring should return to rest {rest}: {settled}"
         );
+    }
+
+    /// Eight corners and twelve outward triangles of a unit cube centred on
+    /// `center`.
+    fn cube_points(center: Vec3) -> Vec<Vec3> {
+        let mut points = Vec::with_capacity(8);
+        for &(x, y, z) in &[
+            (-0.5f32, -0.5f32, -0.5f32),
+            (0.5, -0.5, -0.5),
+            (0.5, 0.5, -0.5),
+            (-0.5, 0.5, -0.5),
+            (-0.5, -0.5, 0.5),
+            (0.5, -0.5, 0.5),
+            (0.5, 0.5, 0.5),
+            (-0.5, 0.5, 0.5),
+        ] {
+            points.push(center + Vec3::new(x, y, z));
+        }
+        points
+    }
+
+    const CUBE_TRIS: [[u32; 3]; 12] = [
+        [0, 3, 2],
+        [0, 2, 1],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [3, 7, 6],
+        [3, 6, 2],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ];
+
+    /// A geometry of two unit-cube pieces centred at (-offset, 0.5, 0) and
+    /// (+offset, 0.5, 0), with the fracture payload extract_pieces reads.
+    fn two_cube_pieces(offset: f32) -> Geometry {
+        let mut geometry = Geometry::new();
+        let mut pieces = Vec::new();
+        for (index, cx) in [-offset, offset].iter().enumerate() {
+            let center = Vec3::new(*cx, 0.5, 0.0);
+            let base = geometry.positions.len() as u32;
+            for point in cube_points(center) {
+                geometry.add_point(point, Vec3::Y, Vec3::new(0.3, 0.55, 0.75), 1.0);
+            }
+            for tri in CUBE_TRIS {
+                geometry.add_tri(base + tri[0], base + tri[1], base + tri[2]);
+            }
+            pieces.push(crate::fracture::PieceInfo {
+                id: index as u32,
+                start: base,
+                count: 8,
+                tri_start: index as u32 * 12,
+                tri_count: 12,
+                centroid: center,
+                volume: 1.0,
+                radius: 0.866_025_4,
+            });
+        }
+        geometry.fracture = Some(crate::fracture::FractureInfo { pieces });
+        geometry
+    }
+
+    #[test]
+    fn hull_collision_rejects_sphere_overlap_and_reports_the_real_hull_contact() {
+        let a = cube_points(Vec3::ZERO);
+        let hull_a = ConvexHull::from_points(&a);
+        assert_eq!(hull_a.vertices.len(), 8, "a cube hull has eight corners");
+        assert_eq!(hull_a.faces.len(), 12, "a cube hull has twelve faces");
+        // Two cubes with a 0.05 gap: the bounding spheres overlap heavily, the
+        // hulls do not touch.
+        let gap = cube_points(Vec3::new(1.05, 0.0, 0.0));
+        let hull_gap = ConvexHull::from_points(&gap);
+        assert!(
+            0.866 * 2.0 > 1.05,
+            "the old bounding spheres would have pushed these pieces apart"
+        );
+        assert!(
+            hull_contact(
+                &hull_a.vertices,
+                &hull_gap.vertices,
+                Vec3::ZERO,
+                Vec3::new(1.05, 0.0, 0.0)
+            )
+            .is_none(),
+            "separated hulls report no contact"
+        );
+        // Sliding B 0.10 into A gives a contact along -X with depth 0.10.
+        let overlap = cube_points(Vec3::new(0.90, 0.0, 0.0));
+        let hull_overlap = ConvexHull::from_points(&overlap);
+        let contact = hull_contact(
+            &hull_a.vertices,
+            &hull_overlap.vertices,
+            Vec3::ZERO,
+            Vec3::new(0.90, 0.0, 0.0),
+        )
+        .expect("overlapping hulls touch");
+        assert!(
+            contact.normal.x < -0.99,
+            "the normal pushes A away from B: {:?}",
+            contact.normal
+        );
+        assert!(
+            (contact.penetration - 0.10).abs() < 0.02,
+            "penetration depth {}",
+            contact.penetration
+        );
+        // A rotated cube still collides through its real hull: turn B 45
+        // degrees about Y, its corners reach farther and the contact depth
+        // changes from the axis-aligned case.
+        let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let turned: Vec<Vec3> = gap
+            .iter()
+            .map(|point| rotation * (*point - Vec3::new(1.05, 0.0, 0.0)))
+            .collect();
+        let hull_turned = ConvexHull::from_points(&turned);
+        let turned_contact = hull_contact(
+            &hull_a.vertices,
+            &hull_turned.vertices,
+            Vec3::ZERO,
+            Vec3::new(1.05, 0.0, 0.0),
+        )
+        .expect("the turned corner touches at 45 degrees");
+        assert!(
+            turned_contact.penetration > 0.1,
+            "the diagonal corner reaches deeper than a flat face: {}",
+            turned_contact.penetration
+        );
+    }
+
+    #[test]
+    fn mesh_collision_finds_a_vertex_piercing_a_triangle_mesh() {
+        let a = cube_points(Vec3::ZERO);
+        let b = cube_points(Vec3::new(0.98, 0.07, 0.11));
+        let triangles = |points: &[Vec3]| -> Vec<[Vec3; 3]> {
+            CUBE_TRIS
+                .iter()
+                .map(|tri| {
+                    [
+                        points[tri[0] as usize],
+                        points[tri[1] as usize],
+                        points[tri[2] as usize],
+                    ]
+                })
+                .collect()
+        };
+        let ta = triangles(&a);
+        let tb = triangles(&b);
+        // B's left face sits 0.02 inside A's right face; the bounding spheres
+        // overlap far more than the mesh does.
+        let contact = mesh_contact(&a, &ta, &b, &tb).expect("a vertex of B pierces A");
+        assert!(
+            contact.normal.x < -0.9,
+            "the normal pushes A away from B: {:?}",
+            contact.normal
+        );
+        assert!(
+            (contact.penetration - 0.02).abs() < 0.005,
+            "mesh penetration depth {}",
+            contact.penetration
+        );
+        // Pull B out until the meshes are disjoint (gap 0.05): no contact
+        // even though the bounding spheres still overlap.
+        let c = cube_points(Vec3::new(1.05, 0.1, 0.1));
+        let tc = triangles(&c);
+        assert!(
+            mesh_contact(&a, &ta, &c, &tc).is_none(),
+            "a 0.05 gap has no mesh contact"
+        );
+    }
+
+    #[test]
+    fn rbd_hull_and_mesh_modes_do_not_repel_touching_free_pieces_or_let_them_overlap() {
+        for mode in [CollisionMode::Hull, CollisionMode::Mesh] {
+            // Gap 0.12: hulls and meshes are apart, bounding spheres overlap.
+            // The pieces must stay where they are, resting on the floor.
+            let source = two_cube_pieces(0.56);
+            let pieces = extract_pieces(&source);
+            assert_eq!(pieces.len(), 2);
+            let mut values = rbd_values(1.0, 0.0, Vec3::ZERO, 0.0, false);
+            values.0[17] = Value::Enum(if mode == CollisionMode::Mesh { 1 } else { 0 });
+            let mut config = RbdConfig::from_values(&values);
+            config.gravity = 0.0;
+            config.damping = 0.0;
+            let mut state = initial_state(&config, &pieces, 0);
+            for body in &mut state.bodies {
+                body.angular = Vec3::ZERO;
+                body.linear = Vec3::ZERO;
+            }
+            let before: Vec<Vec3> = state.bodies.iter().map(|body| body.position).collect();
+            for _ in 0..20 {
+                step_frame(&config, &pieces, &[], &[], &mut state);
+            }
+            let after: Vec<Vec3> = state.bodies.iter().map(|body| body.position).collect();
+            let drift = (after[0] - before[0])
+                .length()
+                .max((after[1] - before[1]).length());
+            assert!(
+                drift < 0.01,
+                "{mode:?}: free pieces 0.12 apart must not be pushed by the broad phase: drifted {drift}"
+            );
+            assert!(
+                (after[0].x - after[1].x).abs() > 1.0,
+                "the real shapes do not touch at a 0.12 gap"
+            );
+
+            // Overlap 0.14: the real shapes push the pieces apart to at least
+            // their touching distance (1.0 for cubes) instead of the old
+            // bounding-sphere distance (1.73).
+            let source = two_cube_pieces(0.43);
+            let pieces = extract_pieces(&source);
+            let mut state = initial_state(&config, &pieces, 0);
+            for body in &mut state.bodies {
+                body.angular = Vec3::ZERO;
+                body.linear = Vec3::ZERO;
+            }
+            let start_gap = (state.bodies[0].position.x - state.bodies[1].position.x).abs();
+            for _ in 0..30 {
+                step_frame(&config, &pieces, &[], &[], &mut state);
+            }
+            let end_gap = (state.bodies[0].position.x - state.bodies[1].position.x).abs();
+            assert!(
+                end_gap > start_gap + 0.05,
+                "{mode:?}: overlapping pieces separate: {start_gap} -> {end_gap}"
+            );
+            assert!(
+                end_gap <= 1.05,
+                "{mode:?}: hull contact resolves at the surface (1.0), not the 1.73 bounding sphere: {end_gap}"
+            );
+            // Vertex-vs-triangle and hull contacts both keep every vertex out
+            // of the other cube: no face of one cube is inside the other.
+            let x_gap = end_gap;
+            assert!(
+                x_gap > 0.94,
+                "{mode:?}: pieces never interpenetrate: {x_gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn rbd_reports_impact_and_draws_glue_markers_that_disappear_when_bonds_break() {
+        let source = box_scene(Vec3::new(1.4, 1.4, 1.4), 2.0);
+        let fractured =
+            crate::nodes::evaluate(NodeKind::Fracture, &[Some(&source)], &fracture_params(6, 2));
+        let kind = NodeKind::Glue;
+        let mut glue_values = crate::nodes::defaults(kind);
+        glue_values.0[0] = Value::Float(0.6);
+        glue_values.0[1] = Value::Float(0.2);
+        let glued = crate::nodes::evaluate(kind, &[Some(&fractured)], &glue_values);
+        let kind = NodeKind::RbdSolve;
+        let early = rbd_values(2.0, 0.0, Vec3::ZERO, 0.0, false);
+        let settled = rbd_values(40.0, 0.0, Vec3::ZERO, 0.0, false);
+        let held = crate::nodes::evaluate(kind, &[Some(&glued), None, Some(&glued)], &early);
+        let scattered = crate::nodes::evaluate(kind, &[Some(&glued), None, Some(&glued)], &settled);
+        let detail = |geometry: &Geometry, name: &str| geometry.detail_attributes.floats[name][0];
+        let bonds = detail(&held, "rbd_bonds");
+        assert!(bonds >= 2.0, "the fractured box has glue bonds: {bonds}");
+        // Every intact bond draws one marker of six points and eight triangles.
+        let base_points = glued.point_count();
+        assert_eq!(detail(&held, "rbd_glue_remaining"), bonds);
+        assert_eq!(detail(&held, "rbd_glue_markers"), bonds);
+        assert_eq!(held.point_count(), base_points + bonds as usize * 6);
+        let marker_colours = &held.colors[base_points..];
+        assert_eq!(marker_colours.len(), bonds as usize * 6);
+        assert!(
+            marker_colours
+                .iter()
+                .all(|color| color.x > 0.7 && color.z > 0.6 && color.y < 0.7),
+            "glue markers are bright magenta points: {:?}",
+            marker_colours[0]
+        );
+        assert!(
+            held.tri_count() > glued.tri_count(),
+            "glue markers add triangles to the render output"
+        );
+        // Before the impact the glue still holds, at rest.
+        assert_eq!(detail(&held, "rbd_glue_broken"), 0.0);
+        // After the impact the impulse readout is live, bonds break, and the
+        // broken bonds lose their markers so the separation shows.
+        let broken = detail(&scattered, "rbd_broken");
+        assert!(broken > 0.0, "the impact breaks glue: {broken}");
+        assert_eq!(detail(&scattered, "rbd_glue_broken"), broken);
+        assert_eq!(
+            detail(&scattered, "rbd_glue_remaining") + broken,
+            bonds,
+            "intact plus broken bonds add up"
+        );
+        assert!(
+            detail(&scattered, "rbd_glue_markers") < bonds,
+            "broken bonds lose their markers"
+        );
+        assert!(
+            detail(&scattered, "rbd_impact") > 0.1,
+            "the impact impulse is reported: {}",
+            detail(&scattered, "rbd_impact")
+        );
+        assert_eq!(
+            scattered.point_count(),
+            base_points + detail(&scattered, "rbd_glue_markers") as usize * 6
+        );
+        // Hiding the glue markers keeps the data attributes but adds no points.
+        let mut hidden_values = rbd_values(2.0, 0.0, Vec3::ZERO, 0.0, false);
+        hidden_values.0[18] = Value::Bool(false);
+        let hidden =
+            crate::nodes::evaluate(kind, &[Some(&glued), None, Some(&glued)], &hidden_values);
+        assert_eq!(hidden.point_count(), base_points);
+        assert_eq!(detail(&hidden, "rbd_glue_markers"), 0.0);
+        assert_eq!(detail(&hidden, "rbd_glue_remaining"), bonds);
     }
 }

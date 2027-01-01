@@ -1,6 +1,9 @@
 //! Shaded mesh pass: a fixed key light plus up to four scene lights from Light
 //! SOPs, hemispheric ambient and a rim term. The wireframe overlay shares the
-//! same vertex stage.
+//! same vertex stage. Lighting is computed in linear HDR and ends with the same
+//! filmic shoulder + gamma 2.2 curve as the CPU still renderer, written to a
+//! non-sRGB target, so the live viewport matches a still render on every
+//! platform (desktop surface and browser canvas alike).
 
 struct Light {
     position: vec4<f32>,   // xyz position, w = area width
@@ -76,6 +79,12 @@ fn attenuation(distance: f32) -> f32 {
 fn two_sided_normal(normal: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
     return select(-n, n, dot(n, camera.eye.xyz - world) >= 0.0);
+}
+
+// Same transfer curve as render.rs::to_byte: filmic shoulder then gamma 2.2.
+fn tonemap_byte(value: vec3<f32>) -> vec3<f32> {
+    let mapped = vec3<f32>(1.0) - exp(-max(value, vec3<f32>(0.0)));
+    return pow(mapped, vec3<f32>(1.0 / 2.2));
 }
 
 @fragment
@@ -196,7 +205,7 @@ fn fs_mesh(input: VertexOut) -> @location(0) vec4<f32> {
     let rim = pow(1.0 - max(dot(normal, to_eye), 0.0), 3.0) * 0.04;
     lit = lit + vec3<f32>(key_spec) * (0.35 + 0.65 * base);
     lit = lit + vec3<f32>(rim) * base;
-    return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(tonemap_byte(lit), 1.0);
 }
 
 @fragment
@@ -205,5 +214,5 @@ fn fs_wire(input: VertexOut) -> @location(0) vec4<f32> {
     let normal = two_sided_normal(input.normal, input.world_position);
     let facing = max(dot(normal, to_eye), 0.0);
     let tint = mix(vec3<f32>(0.16, 0.18, 0.21), vec3<f32>(0.55, 0.58, 0.64), facing);
-    return vec4<f32>(tint, 0.42);
+    return vec4<f32>(pow(tint, vec3<f32>(1.0 / 2.2)), 0.42);
 }

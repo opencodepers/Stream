@@ -39,6 +39,7 @@ mod farm;
 mod fem;
 #[cfg(test)]
 mod fem_scenarios;
+mod flip;
 mod fluid;
 mod fracture;
 mod geometry;
@@ -71,6 +72,7 @@ mod pop;
 #[cfg(test)]
 mod pop_scenarios;
 mod pop_vop;
+mod pyro;
 #[cfg(not(target_arch = "wasm32"))]
 mod python;
 #[cfg(target_arch = "wasm32")]
@@ -216,6 +218,8 @@ fn main() -> eframe::Result<()> {
             "bundle" => cli_bundle(&args),
             "chop" => cli_chop(&args),
             "vellum" => cli_vellum(&args),
+            "flip" => cli_flip(&args),
+            "pyro" => cli_pyro(&args),
             "top" => cli_top(&args),
             "cop" => cli_cop(&args),
             "info" => cli_info(&args),
@@ -234,6 +238,8 @@ fn main() -> eframe::Result<()> {
                 | "bundle"
                 | "chop"
                 | "vellum"
+                | "flip"
+                | "pyro"
                 | "top"
                 | "cop"
                 | "info"
@@ -4126,6 +4132,293 @@ fn cli_vellum(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// One-line FLIP readback shared by `stream flip` and the MCP tool.
+#[cfg(not(target_arch = "wasm32"))]
+fn flip_summary(
+    out: &crate::geometry::Geometry,
+    values: &crate::nodes::Values,
+    cache: &str,
+) -> String {
+    let detail = |name: &str| -> f32 {
+        out.detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    format!(
+        "flip: frame {:.0} particles {} separation {:.3} grid {} viscosity {:.3} surface_tension {:.3} substeps {} reseed {} vorticity {:.3} flip_ratio {:.3} foam {} spray {} bubble {} divergence {:.4} from_cache {} stepped {} cache {cache}",
+        detail("flip_frame"),
+        detail("flip_particles") as i64,
+        values.f(crate::flip::F_SEPARATION),
+        values.iv(crate::flip::F_GRID),
+        values.f(crate::flip::F_VISCOSITY),
+        values.f(crate::flip::F_SURFACE_TENSION),
+        values.iv(crate::flip::F_SUBSTEPS),
+        if values.bv(crate::flip::F_RESEED) {
+            1
+        } else {
+            0
+        },
+        values.f(crate::flip::F_VORTICITY),
+        values.f(crate::flip::F_FLIP),
+        detail("flip_foam_count") as i64,
+        detail("flip_spray_count") as i64,
+        detail("flip_bubble_count") as i64,
+        detail("flip_divergence"),
+        detail("flip_from_cache") as i64,
+        detail("flip_stepped") as i64,
+    )
+}
+
+/// One-line Pyro readback shared by `stream pyro` and the MCP tool.
+#[cfg(not(target_arch = "wasm32"))]
+fn pyro_summary(out: &crate::geometry::Geometry) -> String {
+    let detail = |name: &str| -> f32 {
+        out.detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    let source = out
+        .detail_attributes
+        .strings
+        .get("pyro_source")
+        .and_then(|values| values.first())
+        .cloned()
+        .unwrap_or_else(|| "none".to_string());
+    format!(
+        "pyro: frame {:.0} density {:.4} temperature {:.4} fuel {:.4} burning {} active_blocks {} active_cells {} dense_cells {} peak_y {:.3} source {source}",
+        detail("pyro_frame"),
+        detail("pyro_density"),
+        detail("pyro_temperature"),
+        detail("pyro_fuel"),
+        detail("pyro_burning_cells") as i64,
+        detail("pyro_active_blocks") as i64,
+        detail("pyro_active_cells") as i64,
+        detail("pyro_dense_cells") as i64,
+        detail("pyro_peak_y"),
+    )
+}
+
+/// Parse "X,Y,Z" into a vector for the FLIP and Pyro CLIs.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_vec3(value: &str, command: &str, flag: &str) -> Result<glam::Vec3, String> {
+    let parts: Vec<f32> = value
+        .split(',')
+        .map(|part| part.trim().parse::<f32>())
+        .collect::<Result<Vec<f32>, _>>()
+        .map_err(|_| format!("{command}: {flag} needs X,Y,Z, got {value:?}"))?;
+    if parts.len() != 3 {
+        return Err(format!("{command}: {flag} needs X,Y,Z, got {value:?}"));
+    }
+    Ok(glam::Vec3::new(parts[0], parts[1], parts[2]))
+}
+
+/// Parse an on/off value for the FLIP and Pyro CLIs.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_toggle(value: &str, command: &str, flag: &str) -> Result<bool, String> {
+    match value {
+        "1" | "true" | "on" | "yes" => Ok(true),
+        "0" | "false" | "off" | "no" => Ok(false),
+        other => Err(format!("{command}: {flag} needs on or off, got {other:?}")),
+    }
+}
+
+/// `stream flip`: solve the FLIP/PIC hybrid fluid, optionally writing or
+/// playing back the per-frame cache, and print a one-line readback.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_flip(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use glam::Vec3;
+    let mut frame = 24.0f32;
+    let mut separation = 0.11f32;
+    let mut grid = 24i32;
+    let mut gravity = -9.8f32;
+    let mut viscosity = 0.08f32;
+    let mut surface_tension = 0.12f32;
+    let mut substeps = 2i32;
+    let mut reseed = true;
+    let mut vorticity = 0.3f32;
+    let mut flip_ratio = 0.95f32;
+    let mut container = Vec3::new(2.4, 2.4, 2.4);
+    let mut start = 1i32;
+    let mut end = 48i32;
+    let mut fps = 24.0f32;
+    let mut seed = 1i32;
+    let mut cache = "stream_flip_cache".to_string();
+    let mut write = false;
+    let mut read = true;
+    let mut open_top = true;
+    let mut input_path: Option<String> = None;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("flip: {flag} needs a number, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("flip: {flag} needs a value"))?;
+        match flag {
+            "--frame" => frame = parse(value, flag)?,
+            "--separation" => separation = parse(value, flag)?,
+            "--grid" => grid = parse(value, flag)?.round() as i32,
+            "--gravity" => gravity = parse(value, flag)?,
+            "--viscosity" => viscosity = parse(value, flag)?,
+            "--surface-tension" => surface_tension = parse(value, flag)?,
+            "--substeps" => substeps = parse(value, flag)?.round() as i32,
+            "--reseed" => reseed = cli_toggle(value, "flip", flag)?,
+            "--vorticity" => vorticity = parse(value, flag)?,
+            "--flip" | "--flip-ratio" => flip_ratio = parse(value, flag)?,
+            "--container" => container = cli_vec3(value, "flip", flag)?,
+            "--start" => start = parse(value, flag)?.round() as i32,
+            "--end" => end = parse(value, flag)?.round() as i32,
+            "--fps" => fps = parse(value, flag)?,
+            "--seed" => seed = parse(value, flag)?.round() as i32,
+            "--cache" => cache = value.clone(),
+            "--write" => write = cli_toggle(value, "flip", flag)?,
+            "--read" => read = cli_toggle(value, "flip", flag)?,
+            "--open-top" => open_top = cli_toggle(value, "flip", flag)?,
+            "--input" => input_path = Some(value.clone()),
+            other => return Err(format!("flip: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let input = match &input_path {
+        Some(path) => Some(
+            crate::import::load_path(path)
+                .map_err(|error| format!("flip: cannot read {path}: {error}"))?,
+        ),
+        None => None,
+    };
+    let values = Values(vec![
+        Value::Float(frame),
+        Value::Float(separation),
+        Value::Int(grid),
+        Value::Float(gravity),
+        Value::Float(viscosity),
+        Value::Float(surface_tension),
+        Value::Int(substeps),
+        Value::Bool(reseed),
+        Value::Float(vorticity),
+        Value::Float(flip_ratio),
+        Value::Vec3(container),
+        Value::Int(start),
+        Value::Int(end),
+        Value::Float(fps),
+        Value::Int(seed),
+        Value::Text(cache.clone()),
+        Value::Bool(write),
+        Value::Bool(read),
+        Value::Bool(open_top),
+    ]);
+    let out = crate::flip::solve_geometry(input.as_ref(), &values);
+    if let Some(error) = crate::flip::last_error() {
+        return Err(format!("flip: {error}"));
+    }
+    println!("{}", flip_summary(&out, &values, &cache));
+    Ok(())
+}
+
+/// `stream pyro`: solve the sparse smoke and fire simulation and print a
+/// one-line readback of the density, temperature, fuel and active blocks.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_pyro(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use glam::Vec3;
+    let mut frame = 24.0f32;
+    let mut voxel = 0.14f32;
+    let mut container = Vec3::new(2.0, 3.0, 2.0);
+    let mut buoyancy = 4.0f32;
+    let mut dissipation = 0.4f32;
+    let mut cooling = 1.2f32;
+    let mut turbulence = 1.0f32;
+    let mut turbulence_freq = 1.6f32;
+    let mut fuel = 1.0f32;
+    let mut burn_temp = 1.2f32;
+    let mut burn_rate = 2.0f32;
+    let mut divergence = 12i32;
+    let mut wind = Vec3::ZERO;
+    let mut source_radius = 0.35f32;
+    let mut start = 1i32;
+    let mut end = 48i32;
+    let mut fps = 24.0f32;
+    let mut substeps = 2i32;
+    let mut seed = 1i32;
+    let mut source_path: Option<String> = None;
+    let parse = |value: &str, flag: &str| -> Result<f32, String> {
+        value
+            .parse()
+            .map_err(|_| format!("pyro: {flag} needs a number, got {value:?}"))
+    };
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("pyro: {flag} needs a value"))?;
+        match flag {
+            "--frame" => frame = parse(value, flag)?,
+            "--voxel" => voxel = parse(value, flag)?,
+            "--container" => container = cli_vec3(value, "pyro", flag)?,
+            "--buoyancy" => buoyancy = parse(value, flag)?,
+            "--dissipation" => dissipation = parse(value, flag)?,
+            "--cooling" => cooling = parse(value, flag)?,
+            "--turbulence" => turbulence = parse(value, flag)?,
+            "--turbulence-freq" => turbulence_freq = parse(value, flag)?,
+            "--fuel" => fuel = parse(value, flag)?,
+            "--burn-temp" => burn_temp = parse(value, flag)?,
+            "--burn-rate" => burn_rate = parse(value, flag)?,
+            "--divergence" => divergence = parse(value, flag)?.round() as i32,
+            "--wind" => wind = cli_vec3(value, "pyro", flag)?,
+            "--source-radius" => source_radius = parse(value, flag)?,
+            "--start" => start = parse(value, flag)?.round() as i32,
+            "--end" => end = parse(value, flag)?.round() as i32,
+            "--fps" => fps = parse(value, flag)?,
+            "--substeps" => substeps = parse(value, flag)?.round() as i32,
+            "--seed" => seed = parse(value, flag)?.round() as i32,
+            "--source" => source_path = Some(value.clone()),
+            other => return Err(format!("pyro: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let source = match &source_path {
+        Some(path) => Some(
+            crate::import::load_path(path)
+                .map_err(|error| format!("pyro: cannot read {path}: {error}"))?,
+        ),
+        None => None,
+    };
+    let values = Values(vec![
+        Value::Float(frame),
+        Value::Float(voxel),
+        Value::Vec3(container),
+        Value::Float(buoyancy),
+        Value::Float(dissipation),
+        Value::Float(cooling),
+        Value::Float(turbulence),
+        Value::Float(turbulence_freq),
+        Value::Float(fuel),
+        Value::Float(burn_temp),
+        Value::Float(burn_rate),
+        Value::Int(divergence),
+        Value::Vec3(wind),
+        Value::Float(source_radius),
+        Value::Int(start),
+        Value::Int(end),
+        Value::Float(fps),
+        Value::Int(substeps),
+        Value::Int(seed),
+    ]);
+    let out = crate::pyro::solve_geometry(source.as_ref(), &values);
+    println!("{}", pyro_summary(&out));
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -5392,7 +5685,9 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_addons_install","description":"Install a Houdini add-on (.hda or .otl) into the add-on store and return the operators and parameters read from it.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"stream_addons_list","description":"List installed Houdini add-on assets with their operators, parameters and promoted parameters.","inputSchema":{"type":"object","properties":{}}},
         {"name":"stream_addons_remove","description":"Remove an installed Houdini add-on by id, file name or operator type.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
-        {"name":"stream_vellum_sim","description":"Solve Vellum cloth with stitches (stitch_a, stitch_b, stitch_strength, stitch_distance), tearing (tear, writes the broken attribute and tear group), plasticity (plasticity, plastic_falloff) and self-collision (self_collision, self_thickness, self_skip). Generates a cloth grid, or simulates the cooked geometry of the open scene with input=true. pull is an external X,Y,Z acceleration.","inputSchema":{"type":"object","properties":{"time":{"type":"number"},"gravity":{"type":"number"},"stiffness":{"type":"number"},"iterations":{"type":"integer"},"pin":{"type":"string"},"floor":{"type":"number"},"damping":{"type":"number"},"stitch_a":{"type":"string"},"stitch_b":{"type":"string"},"stitch_strength":{"type":"number"},"stitch_distance":{"type":"number"},"tear":{"type":"number"},"plasticity":{"type":"number"},"plastic_falloff":{"type":"number"},"self_collision":{"type":"boolean"},"self_thickness":{"type":"number"},"self_skip":{"type":"number"},"substeps":{"type":"integer"},"pull":{"type":"string","description":"External acceleration X,Y,Z"},"steps":{"type":"integer"},"input":{"type":"boolean"}}}}
+        {"name":"stream_vellum_sim","description":"Solve Vellum cloth with stitches (stitch_a, stitch_b, stitch_strength, stitch_distance), tearing (tear, writes the broken attribute and tear group), plasticity (plasticity, plastic_falloff) and self-collision (self_collision, self_thickness, self_skip). Generates a cloth grid, or simulates the cooked geometry of the open scene with input=true. pull is an external X,Y,Z acceleration.","inputSchema":{"type":"object","properties":{"time":{"type":"number"},"gravity":{"type":"number"},"stiffness":{"type":"number"},"iterations":{"type":"integer"},"pin":{"type":"string"},"floor":{"type":"number"},"damping":{"type":"number"},"stitch_a":{"type":"string"},"stitch_b":{"type":"string"},"stitch_strength":{"type":"number"},"stitch_distance":{"type":"number"},"tear":{"type":"number"},"plasticity":{"type":"number"},"plastic_falloff":{"type":"number"},"self_collision":{"type":"boolean"},"self_thickness":{"type":"number"},"self_skip":{"type":"number"},"substeps":{"type":"integer"},"pull":{"type":"string","description":"External acceleration X,Y,Z"},"steps":{"type":"integer"},"input":{"type":"boolean"}}}},
+        {"name":"stream_flip_sim","description":"Solve a FLIP and PIC hybrid particle fluid (separation, grid, viscosity, surface_tension, substeps, reseed, vorticity, flip, gravity, container, start, end, fps, seed, open_top). Write and Read cache save and play back per-frame bgeo.sc state files in the cache directory so later frames can resume or be re-read. Optional input is a path to an emitter geometry (points carry a velocity attribute); without it the solver builds its own emitter lattice.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"separation":{"type":"number"},"grid":{"type":"integer"},"gravity":{"type":"number"},"viscosity":{"type":"number"},"surface_tension":{"type":"number"},"substeps":{"type":"integer"},"reseed":{"type":"boolean"},"vorticity":{"type":"number"},"flip":{"type":"number"},"container":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"seed":{"type":"integer"},"cache":{"type":"string"},"write":{"type":"boolean"},"read":{"type":"boolean"},"open_top":{"type":"boolean"},"input":{"type":"string"}}}},
+        {"name":"stream_pyro_sim","description":"Solve a sparse Eulerian smoke and fire simulation with density, temperature and fuel fields (voxel, container, buoyancy, dissipation, cooling, turbulence, turbulence_freq, fuel, burn_temp, burn_rate, divergence, wind, source_radius, start, end, fps, substeps, seed). Optional source is a path to a geometry used as an SDF emitter; without it a default flame source near the bottom of the container is used.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"voxel":{"type":"number"},"container":{"type":"string"},"buoyancy":{"type":"number"},"dissipation":{"type":"number"},"cooling":{"type":"number"},"turbulence":{"type":"number"},"turbulence_freq":{"type":"number"},"fuel":{"type":"number"},"burn_temp":{"type":"number"},"burn_rate":{"type":"number"},"divergence":{"type":"integer"},"wind":{"type":"string"},"source_radius":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"substeps":{"type":"integer"},"seed":{"type":"integer"},"source":{"type":"string"}}}},
     ]);
 
     for line in stdin.lock().lines() {
@@ -6873,6 +7168,156 @@ fn run_mcp() -> Result<(), String> {
                             ),
                             false,
                         )
+                    }
+                    "stream_flip_sim" => {
+                        use crate::nodes::{Value, Values};
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let integer = |name: &str, fallback: i32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value.round() as i32)
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let flag = |name: &str, fallback: bool| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(fallback)
+                        };
+                        let vector = |name: &str, fallback: glam::Vec3| {
+                            text(name, "")
+                                .split(',')
+                                .filter_map(|part| part.trim().parse::<f32>().ok())
+                                .collect::<Vec<f32>>()
+                                .try_into()
+                                .ok()
+                                .map(|parts: [f32; 3]| {
+                                    glam::Vec3::new(parts[0], parts[1], parts[2])
+                                })
+                                .unwrap_or(fallback)
+                        };
+                        let cache = text("cache", "stream_flip_cache");
+                        let values = Values(vec![
+                            Value::Float(number("frame", 24.0)),
+                            Value::Float(number("separation", 0.11)),
+                            Value::Int(integer("grid", 24)),
+                            Value::Float(number("gravity", -9.8)),
+                            Value::Float(number("viscosity", 0.08)),
+                            Value::Float(number("surface_tension", 0.12)),
+                            Value::Int(integer("substeps", 2)),
+                            Value::Bool(flag("reseed", true)),
+                            Value::Float(number("vorticity", 0.3)),
+                            Value::Float(number("flip", 0.95)),
+                            Value::Vec3(vector("container", glam::Vec3::new(2.4, 2.4, 2.4))),
+                            Value::Int(integer("start", 1)),
+                            Value::Int(integer("end", 48)),
+                            Value::Float(number("fps", 24.0)),
+                            Value::Int(integer("seed", 1)),
+                            Value::Text(cache.clone()),
+                            Value::Bool(flag("write", false)),
+                            Value::Bool(flag("read", true)),
+                            Value::Bool(flag("open_top", true)),
+                        ]);
+                        let path = text("input", "");
+                        let loaded = if path.trim().is_empty() {
+                            Ok(None)
+                        } else {
+                            crate::import::load_path(&path).map(Some)
+                        };
+                        match loaded {
+                            Err(error) => (format!("flip: cannot read {path}: {error}"), true),
+                            Ok(input) => {
+                                let out = crate::flip::solve_geometry(input.as_ref(), &values);
+                                match crate::flip::last_error() {
+                                    Some(error) => (format!("flip: {error}"), true),
+                                    None => (flip_summary(&out, &values, &cache), false),
+                                }
+                            }
+                        }
+                    }
+                    "stream_pyro_sim" => {
+                        use crate::nodes::{Value, Values};
+                        let number = |name: &str, fallback: f32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value as f32)
+                                .unwrap_or(fallback)
+                        };
+                        let integer = |name: &str, fallback: i32| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_f64())
+                                .map(|value| value.round() as i32)
+                                .unwrap_or(fallback)
+                        };
+                        let text = |name: &str, fallback: &str| {
+                            arguments
+                                .get(name)
+                                .and_then(|value| value.as_str())
+                                .unwrap_or(fallback)
+                                .to_string()
+                        };
+                        let vector = |name: &str, fallback: glam::Vec3| {
+                            text(name, "")
+                                .split(',')
+                                .filter_map(|part| part.trim().parse::<f32>().ok())
+                                .collect::<Vec<f32>>()
+                                .try_into()
+                                .ok()
+                                .map(|parts: [f32; 3]| {
+                                    glam::Vec3::new(parts[0], parts[1], parts[2])
+                                })
+                                .unwrap_or(fallback)
+                        };
+                        let values = Values(vec![
+                            Value::Float(number("frame", 24.0)),
+                            Value::Float(number("voxel", 0.14)),
+                            Value::Vec3(vector("container", glam::Vec3::new(2.0, 3.0, 2.0))),
+                            Value::Float(number("buoyancy", 4.0)),
+                            Value::Float(number("dissipation", 0.4)),
+                            Value::Float(number("cooling", 1.2)),
+                            Value::Float(number("turbulence", 1.0)),
+                            Value::Float(number("turbulence_freq", 1.6)),
+                            Value::Float(number("fuel", 1.0)),
+                            Value::Float(number("burn_temp", 1.2)),
+                            Value::Float(number("burn_rate", 2.0)),
+                            Value::Int(integer("divergence", 12)),
+                            Value::Vec3(vector("wind", glam::Vec3::ZERO)),
+                            Value::Float(number("source_radius", 0.35)),
+                            Value::Int(integer("start", 1)),
+                            Value::Int(integer("end", 48)),
+                            Value::Float(number("fps", 24.0)),
+                            Value::Int(integer("substeps", 2)),
+                            Value::Int(integer("seed", 1)),
+                        ]);
+                        let path = text("source", "");
+                        let loaded = if path.trim().is_empty() {
+                            Ok(None)
+                        } else {
+                            crate::import::load_path(&path).map(Some)
+                        };
+                        match loaded {
+                            Err(error) => (format!("pyro: cannot read {path}: {error}"), true),
+                            Ok(source) => {
+                                let out = crate::pyro::solve_geometry(source.as_ref(), &values);
+                                (pyro_summary(&out), false)
+                            }
+                        }
                     }
                     "stream_apex_cook" => {
                         if let Some(graph) = &mut state_graph {

@@ -333,6 +333,179 @@ pub fn render_motion_blur(
     base
 }
 
+fn volume_fields(
+    geometry: &Geometry,
+) -> (
+    Option<&crate::geometry_types::VolumeData>,
+    Option<&crate::geometry_types::VolumeData>,
+    Option<&crate::geometry_types::VolumeData>,
+) {
+    let find = |name: &str| {
+        geometry
+            .volumes
+            .iter()
+            .find(|volume| volume.name.eq_ignore_ascii_case(name))
+    };
+    (find("density"), find("temperature"), find("fuel"))
+}
+
+/// Slab test of a ray against an axis aligned box. Returns the entry and exit
+/// distances along `dir` when the ray hits.
+fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<(f32, f32)> {
+    let o = [origin.x, origin.y, origin.z];
+    let d = [dir.x, dir.y, dir.z];
+    let lo = [min.x, min.y, min.z];
+    let hi = [max.x, max.y, max.z];
+    let mut t_min = 0.0f32;
+    let mut t_max = f32::INFINITY;
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-8 {
+            if o[axis] < lo[axis] || o[axis] > hi[axis] {
+                return None;
+            }
+        } else {
+            let mut t0 = (lo[axis] - o[axis]) / d[axis];
+            let mut t1 = (hi[axis] - o[axis]) / d[axis];
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some((t_min, t_max))
+}
+
+/// Front-to-back ray-march of the volume payloads, composited over the shaded
+/// image. Runs only when the first volume asks for the "Volume" display.
+fn composite_volume(
+    color: &mut [Vec3],
+    geometry: &Geometry,
+    camera: &RenderCamera,
+    settings: &RenderSettings,
+    forward: Vec3,
+    right: Vec3,
+    up: Vec3,
+    tan: f32,
+    ortho_half: f32,
+    aspect: f32,
+) {
+    let Some(volume_settings) = crate::geometry_types::volume_settings(geometry) else {
+        return;
+    };
+    if !crate::geometry_types::volume_is_volume_display(geometry) {
+        return;
+    }
+    let width = settings.width as usize;
+    let height = settings.height as usize;
+    if width == 0 || height == 0 || color.len() < width * height {
+        return;
+    }
+    let (density_volume, temperature_volume, fuel_volume) = volume_fields(geometry);
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for volume in &geometry.volumes {
+        min = min.min(volume.world_min());
+        max = max.max(volume.world_max());
+    }
+    let min_step = geometry
+        .volumes
+        .iter()
+        .map(|volume| volume.voxel_size.min_element())
+        .fold(f32::INFINITY, f32::min);
+    if !min_step.is_finite() || min_step <= 1e-5 {
+        return;
+    }
+    let field = volume_settings.field.as_str();
+    let opacity = volume_settings.opacity;
+    let density_scale = volume_settings.density_scale;
+    let temperature_scale = volume_settings.temperature_scale;
+    let fire_intensity = volume_settings.fire_intensity;
+    if opacity <= 0.0 && fire_intensity <= 0.0 {
+        return;
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = y * width + x;
+            let px = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+            let py = 1.0 - (y as f32 + 0.5) / height as f32 * 2.0;
+            let (origin, dir) = if camera.ortho {
+                (
+                    camera.eye + right * px * ortho_half * aspect + up * py * ortho_half,
+                    forward,
+                )
+            } else {
+                (
+                    camera.eye,
+                    (forward + right * px * tan * aspect + up * py * tan).normalize_or(forward),
+                )
+            };
+            let Some((t_enter, t_exit)) = ray_aabb(origin, dir, min, max) else {
+                continue;
+            };
+            let span = t_exit - t_enter;
+            if span <= 1e-5 {
+                continue;
+            }
+            let steps = ((span / (min_step * 0.45)).ceil() as usize).clamp(48, 192);
+            let dt = span / steps as f32;
+            let mut trans = 1.0f32;
+            let mut acc = Vec3::ZERO;
+            for step in 0..steps {
+                let t = t_enter + (step as f32 + 0.5) * dt;
+                let position = origin + dir * t;
+                let density = density_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let temperature = temperature_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let fuel = fuel_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let t_scaled = (temperature * temperature_scale * 0.62).clamp(0.0, 1.6);
+                let density_amount = (density * density_scale).max(0.0);
+                let (emission, sigma) = match field {
+                    "Smoke" | "Density" => (
+                        Vec3::new(0.46, 0.50, 0.56) * (density_amount * 7.0),
+                        opacity * density_amount * 18.0,
+                    ),
+                    "Temperature" => (
+                        crate::geometry_types::fire_ramp(t_scaled)
+                            * (t_scaled * fire_intensity * 1.1 * density_amount * 7.0),
+                        opacity * density_amount * 18.0 + opacity * 0.01,
+                    ),
+                    "Fuel" => (
+                        Vec3::new(0.10, 0.62, 0.55) * (fuel * 6.0),
+                        opacity * density_amount * 18.0 + opacity * 0.02,
+                    ),
+                    // Fire: emission and absorption both follow the smoke
+                    // density so the hot core stays bright behind the cool
+                    // rim instead of being eaten by its own absorption.
+                    _ => {
+                        // Cool smoke at the rim of a flame is nearly
+                        // transparent; the hot core absorbs and glows, so the
+                        // bright centre is not hidden behind a dark shell.
+                        let hot = (t_scaled * 1.3).clamp(0.0, 1.0);
+                        (
+                            crate::geometry_types::fire_ramp(t_scaled)
+                                * (t_scaled.powf(1.1) * fire_intensity * 27.0 * density_amount)
+                                + Vec3::new(0.30, 0.32, 0.36) * (density_amount * 1.5),
+                            opacity * density_amount * 72.0 * (0.15 + 0.85 * hot * hot),
+                        )
+                    }
+                };
+                if sigma > 1e-6 || emission.max_element() > 1e-6 {
+                    acc += trans * emission * dt;
+                    trans *= (-sigma * dt).exp();
+                    if trans < 0.01 {
+                        break;
+                    }
+                }
+            }
+            let acc = acc.clamp(Vec3::ZERO, Vec3::splat(8.0));
+            color[pixel] = acc + trans * color[pixel];
+        }
+    }
+}
+
 pub fn render_outputs(
     geometry: &Geometry,
     camera: &RenderCamera,
@@ -474,6 +647,13 @@ pub fn render_outputs(
     let hit_flags: Vec<bool> = hits.iter().map(|count| *count > 0).collect();
     if settings.denoise {
         color = denoise(&color, &normals, &depth_sum, &hit_flags, width, height);
+    }
+    // Volume payloads in Volume display are ray-marched and composited over
+    // the shaded image before the beauty tone map runs.
+    if !geometry.volumes.is_empty() {
+        composite_volume(
+            &mut color, geometry, camera, settings, forward, right, up, tan, ortho_half, aspect,
+        );
     }
 
     let max_depth = depth_sum
@@ -632,7 +812,9 @@ fn push_display_curves(out: &mut Vec<Triangle>, geometry: &Geometry, forward: Ve
 }
 
 fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
-    if !geometry.volumes.is_empty() {
+    // A Volume display is ray-marched in composite_volume below, so the still
+    // renderer must not draw the slice or box proxy on top of it.
+    if !geometry.volumes.is_empty() && !crate::geometry_types::volume_is_volume_display(geometry) {
         if let Some(proxy) = geometry.display_proxy() {
             return triangles(&proxy, forward, right, up);
         }
@@ -2645,5 +2827,131 @@ mod tests {
         assert!(max > min);
         let ratio = max / min;
         assert!(ratio > 1.5 && ratio < 2.5, "depth ratio {ratio}");
+    }
+
+    /// A small three-field volume: a hot, dense sphere in the middle of a
+    /// 12 x 12 x 12 cell box covering -1..1 on every axis.
+    fn pyro_volume(display: &str) -> Geometry {
+        let cells = 12u32;
+        let nodes = cells as usize + 1;
+        let total = nodes * nodes * nodes;
+        let mut density = vec![0.0f32; total];
+        let mut temperature = vec![0.0f32; total];
+        let mut fuel = vec![0.0f32; total];
+        for z in 0..nodes {
+            for y in 0..nodes {
+                for x in 0..nodes {
+                    let p = Vec3::new(x as f32, y as f32, z as f32) / cells as f32 * 2.0 - 1.0;
+                    let r = p.length();
+                    let index = (z * nodes + y) * nodes + x;
+                    let falloff = (1.0 - r / 0.7).clamp(0.0, 1.0);
+                    density[index] = falloff;
+                    temperature[index] = falloff * 1.4;
+                    fuel[index] = (falloff - 0.4).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let make = |name: &str, values: Vec<f32>| crate::geometry_types::VolumeData {
+            name: name.to_string(),
+            shape: "Box".to_string(),
+            origin: Vec3::splat(-1.0),
+            voxel_size: Vec3::splat(2.0 / cells as f32),
+            resolution: [cells, cells, cells],
+            values,
+            display: display.to_string(),
+        };
+        let mut geometry = Geometry::new();
+        geometry.volumes = vec![
+            make("density", density),
+            make("temperature", temperature),
+            make("fuel", fuel),
+        ];
+        let floats = &mut geometry.detail_attributes.floats;
+        floats.insert("volume_display".to_string(), vec![1.0]);
+        floats.insert(
+            "volume_render".to_string(),
+            vec![if display.eq_ignore_ascii_case("volume") {
+                1.0
+            } else {
+                0.0
+            }],
+        );
+        floats.insert("volume_opacity".to_string(), vec![0.8]);
+        floats.insert("volume_density_scale".to_string(), vec![1.0]);
+        floats.insert("volume_temperature_scale".to_string(), vec![1.0]);
+        floats.insert("volume_fire_intensity".to_string(), vec![3.0]);
+        geometry
+            .detail_attributes
+            .strings
+            .insert("volume_field".to_string(), vec!["Fire".to_string()]);
+        geometry
+    }
+
+    fn centre_pixel(output: &RenderOutput, width: usize) -> [u8; 4] {
+        let height = output.beauty.len() / 4 / width;
+        let index = ((height / 2) * width + width / 2) * 4;
+        [
+            output.beauty[index],
+            output.beauty[index + 1],
+            output.beauty[index + 2],
+            output.beauty[index + 3],
+        ]
+    }
+
+    #[test]
+    fn volume_display_ray_marches_fire_over_the_background() {
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(64, 64);
+        let fire = render_outputs(&pyro_volume("Volume"), &camera, &[], &settings);
+        let empty = render_outputs(&Geometry::new(), &camera, &[], &settings);
+        let warm = centre_pixel(&fire, 64);
+        let sky = centre_pixel(&empty, 64);
+        assert!(
+            warm[0] > 40 && warm[0] > warm[2] + 10,
+            "the hot core renders warm fire pixels, got {warm:?}"
+        );
+        assert!(
+            warm[0] as i32 > sky[0] as i32 + 20,
+            "the volume adds light over the sky: {warm:?} vs {sky:?}"
+        );
+    }
+
+    #[test]
+    fn smoke_and_box_display_stay_distinct() {
+        let camera = RenderCamera {
+            eye: Vec3::new(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45.0f32.to_radians(),
+            ortho: false,
+        };
+        let settings = base_settings(48, 48);
+        let mut smoke = pyro_volume("Volume");
+        smoke
+            .detail_attributes
+            .strings
+            .insert("volume_field".to_string(), vec!["Smoke".to_string()]);
+        let output = render_outputs(&smoke, &camera, &[], &settings);
+        let pixel = centre_pixel(&output, 48);
+        assert!(
+            pixel[2] >= pixel[0] && pixel[2] > 60,
+            "smoke reads as cool grey, got {pixel:?}"
+        );
+        // With the Box display the payload is not ray-marched.
+        let boxed = render_outputs(&pyro_volume("Box"), &camera, &[], &settings);
+        let empty = render_outputs(&Geometry::new(), &camera, &[], &settings);
+        let boxed_pixel = centre_pixel(&boxed, 48);
+        let sky = centre_pixel(&empty, 48);
+        assert!(
+            (boxed_pixel[0] as i32 - sky[0] as i32).abs() < 12
+                && (boxed_pixel[2] as i32 - sky[2] as i32).abs() < 12,
+            "Box display is not ray-marched: {boxed_pixel:?} vs {sky:?}"
+        );
     }
 }

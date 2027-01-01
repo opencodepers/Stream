@@ -75,6 +75,8 @@ mod fem;
 #[cfg(test)]
 #[path = "../src/fem_scenarios.rs"]
 mod fem_scenarios;
+#[path = "../src/flip.rs"]
+mod flip;
 #[path = "../src/fluid.rs"]
 mod fluid;
 #[path = "../src/fracture.rs"]
@@ -136,6 +138,8 @@ mod pop;
 mod pop_scenarios;
 #[path = "../src/pop_vop.rs"]
 mod pop_vop;
+#[path = "../src/pyro.rs"]
+mod pyro;
 #[path = "../src/python.rs"]
 mod python;
 #[cfg(test)]

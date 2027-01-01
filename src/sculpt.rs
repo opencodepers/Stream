@@ -5,7 +5,7 @@
 //! heightfield. The Scene View sculpt tool drives the same code through a
 //! stroke.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use crate::heightfield::Heightfield;
 use crate::nodes::Values;
@@ -300,8 +300,43 @@ impl SculptDoc {
         out
     }
 
+    /// Mask coverage 0..1 at every sample: 0 when no mask layer exists,
+    /// otherwise the strongest visible mask layer. The cooked geometry carries
+    /// it as a `mask` attribute and a violet tint in the Scene View.
+    pub fn mask_coverage(&self) -> Vec<f32> {
+        let count = self.samples() * self.samples();
+        if self.mask_index().is_none() {
+            return vec![0.0; count];
+        }
+        (0..count).map(|index| self.mask_value(index)).collect()
+    }
+
+    /// Move a layer up (+1, toward the top of the stack) or down (-1). The
+    /// base layer stays at index 0; the active layer follows the move.
+    pub fn move_layer(&mut self, index: usize, delta: isize) -> bool {
+        let len = self.layers.len();
+        if index == 0 || index >= len {
+            return false;
+        }
+        let target = index as isize + delta;
+        if target < 1 || target >= len as isize {
+            return false;
+        }
+        let target = target as usize;
+        self.layers.swap(index, target);
+        if self.active == index {
+            self.active = target;
+        } else if self.active == target {
+            self.active = index;
+        }
+        true
+    }
+
     /// The cooked geometry: a real grid on the XZ plane with a `height`
-    /// attribute, UVs and the heightfield attached for the terrain nodes.
+    /// attribute, UVs and the heightfield attached for the terrain nodes. The
+    /// sculpted layers displace the grid itself; the mask layer adds a `mask`
+    /// attribute and tints the masked region violet so both are visible in the
+    /// Scene View and in the Heightfield output.
     pub fn to_geometry(&self) -> crate::geometry::Geometry {
         let samples = self.samples() as u32;
         let field = Heightfield::from_heights(
@@ -312,7 +347,20 @@ impl SculptDoc {
             self.scale,
             self.baked(),
         );
-        field.to_geometry(0)
+        let mut geometry = field.to_geometry(0);
+        let coverage = self.mask_coverage();
+        let mask_colour = Vec3::new(0.86, 0.32, 0.72);
+        for (color, cover) in geometry.colors.iter_mut().zip(&coverage) {
+            if *cover > 0.01 {
+                let amount = (cover * 0.62).clamp(0.0, 0.62);
+                *color = color.lerp(mask_colour, amount);
+            }
+        }
+        geometry
+            .attributes
+            .floats
+            .insert("mask".to_string(), coverage);
+        geometry
     }
 
     /// Add a named height layer on top of the stack and make it active.
@@ -1288,5 +1336,86 @@ mod tests {
             flat.is_some(),
             "the heightfield rides along the remap chain"
         );
+    }
+
+    #[test]
+    fn layer_order_visibility_and_mask_reach_the_cooked_surface() {
+        let mut doc = doc(24, Vec::new());
+        let flat = doc.clone();
+        let upper = doc.add_layer("Upper", BlendMode::Add, 1.0);
+        doc.brush.kind = BrushKind::Draw;
+        doc.brush.radius = 3.0;
+        doc.brush.strength = 1.0;
+        doc.brush.falloff = 0.0;
+        stroke(&mut doc, &[(0.0, 0.0)]);
+        assert_eq!(flat.baked(), vec![0.0; flat.samples() * flat.samples()]);
+        let raised = doc.baked();
+        assert!(raised.iter().cloned().fold(f32::NEG_INFINITY, f32::max) > 0.05);
+        // The cooked surface is a real displaced grid, not a flat sheet.
+        let geometry = doc.to_geometry();
+        let height = &geometry.attributes.floats["height"];
+        assert_eq!(height.len(), geometry.point_count());
+        let high = height.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let low = height.iter().cloned().fold(f32::INFINITY, f32::min);
+        assert!(
+            high - low > 0.05,
+            "the sculpted relief displaces the grid: {low}..{high}"
+        );
+        // Layer order changes the bake: with Mix an upper layer replaces the
+        // lower one, so moving the lower Add layer above it changes the result.
+        let mut ordered = doc.clone();
+        let mix = ordered.add_layer("Mix", BlendMode::Mix, 1.0);
+        ordered.layers[mix]
+            .heights
+            .iter_mut()
+            .for_each(|h| *h = 0.25);
+        let before = ordered.baked();
+        assert!(ordered.move_layer(mix, -1), "the mix layer moves down");
+        let after = ordered.baked();
+        let samples = ordered.samples();
+        let centre = ordered.nearest(0.0, 0.0);
+        let slot = centre.1 * samples + centre.0;
+        assert!(
+            (before[slot] - 0.25).abs() < 1e-5 && after[slot] > before[slot] + 0.02,
+            "layer order changes the baked height: {} -> {}",
+            before[slot],
+            after[slot]
+        );
+        // Hiding the top layer removes its contribution.
+        let top = ordered.layers.len() - 1;
+        ordered.layers[top].visible = false;
+        let hidden = ordered.baked();
+        assert!(
+            hidden[slot] < after[slot] - 0.02,
+            "an invisible layer is skipped"
+        );
+        // Mask coverage: no mask layer means zero coverage and no tint; a
+        // painted mask adds the attribute and tints the masked samples.
+        let plain = doc.to_geometry();
+        assert!(plain.attributes.floats["mask"].iter().all(|v| *v == 0.0));
+        let mut masked = doc.clone();
+        masked.ensure_mask();
+        masked.brush.kind = BrushKind::Mask;
+        masked.brush.radius = 2.0;
+        masked.brush.strength = 1.0;
+        masked.brush.falloff = 0.0;
+        stroke(&mut masked, &[(2.0, 2.0)]);
+        let cooked = masked.to_geometry();
+        let mask = &cooked.attributes.floats["mask"];
+        assert_eq!(mask.len(), cooked.point_count());
+        assert!(
+            mask.iter().cloned().fold(0.0f32, f32::max) > 0.5,
+            "the mask layer has coverage"
+        );
+        let (ix, iz) = masked.nearest(2.0, 2.0);
+        let slot = iz * masked.samples() + ix;
+        let color = cooked.colors[slot];
+        assert!(
+            color.x > color.y && color.z > color.y,
+            "the masked sample is tinted violet: {color:?}"
+        );
+        // Out-of-order moves are refused and the base never leaves index 0.
+        assert!(!masked.move_layer(0, 1));
+        assert!(!masked.move_layer(1, -1));
     }
 }

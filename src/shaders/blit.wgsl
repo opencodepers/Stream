@@ -1,5 +1,6 @@
-//! Blits the offscreen 3D target into egui's render pass, adding a soft
-//! vignette so the viewport reads as a framed render rather than a raw texture.
+//! Blits the offscreen 3D target into egui's render pass, one to one. The
+//! target already holds display-encoded bytes (the shaders tone map and gamma
+//! encode), which is the format egui-wgpu expects from a user texture.
 
 @group(0) @binding(0) var scene_texture: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
@@ -26,7 +27,5 @@ fn vs_blit(@builtin(vertex_index) vertex_index: u32) -> BlitOut {
 @fragment
 fn fs_blit(input: BlitOut) -> @location(0) vec4<f32> {
     let scene = textureSample(scene_texture, scene_sampler, input.uv);
-    let offset = input.uv - vec2<f32>(0.5, 0.5);
-    let vignette = 1.0 - smoothstep(0.42, 0.86, length(offset) * 1.28) * 0.42;
-    return vec4<f32>(scene.rgb * vignette, 1.0);
+    return vec4<f32>(scene.rgb, 1.0);
 }

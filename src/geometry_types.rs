@@ -825,6 +825,231 @@ pub fn volume_preview(input: &Geometry) -> Option<Geometry> {
     Some(out)
 }
 
+/// Render settings carried by a Volume Visualize SOP in the detail attributes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeRenderSettings {
+    pub field: String,
+    pub display: String,
+    pub opacity: f32,
+    pub density_scale: f32,
+    pub temperature_scale: f32,
+    pub fire_intensity: f32,
+}
+
+fn detail_float(geometry: &Geometry, name: &str, default: f32) -> f32 {
+    geometry
+        .detail_attributes
+        .floats
+        .get(name)
+        .and_then(|values| values.first())
+        .copied()
+        .filter(|value| value.is_finite())
+        .unwrap_or(default)
+}
+
+fn detail_string(geometry: &Geometry, name: &str) -> Option<String> {
+    geometry
+        .detail_attributes
+        .strings
+        .get(name)
+        .and_then(|values| values.first())
+        .cloned()
+}
+
+fn volume_named<'a>(geometry: &'a Geometry, name: &str) -> Option<&'a VolumeData> {
+    geometry
+        .volumes
+        .iter()
+        .find(|volume| volume.name.eq_ignore_ascii_case(name))
+}
+
+/// The render contract that the viewport proxy, the volume readout and the
+/// still renderer share. `None` when the geometry carries no volumes.
+pub fn volume_settings(geometry: &Geometry) -> Option<VolumeRenderSettings> {
+    let first = geometry.volumes.first()?;
+    let field =
+        detail_string(geometry, "volume_field").unwrap_or_else(|| match first.name.as_str() {
+            "density" => "Smoke".to_string(),
+            "temperature" => "Temperature".to_string(),
+            "fuel" => "Fuel".to_string(),
+            _ => "Fire".to_string(),
+        });
+    let display = if first.display.trim().is_empty() {
+        "Volume".to_string()
+    } else {
+        first.display.clone()
+    };
+    Some(VolumeRenderSettings {
+        field,
+        display,
+        opacity: detail_float(geometry, "volume_opacity", 0.6).clamp(0.0, 10.0),
+        density_scale: detail_float(geometry, "volume_density_scale", 1.0).clamp(0.0, 10.0),
+        temperature_scale: detail_float(geometry, "volume_temperature_scale", 1.0).clamp(0.0, 10.0),
+        fire_intensity: detail_float(geometry, "volume_fire_intensity", 2.0).clamp(0.0, 20.0),
+    })
+}
+
+/// True when the first volume asks for the full 3D volume view: the still
+/// renderer ray-marches it and the viewport draws a voxel proxy.
+pub fn volume_is_volume_display(geometry: &Geometry) -> bool {
+    geometry
+        .volumes
+        .first()
+        .is_some_and(|volume| volume.display.eq_ignore_ascii_case("volume"))
+}
+
+/// Blackbody-like fire ramp. Zero is black, one is pale yellow.
+pub fn fire_ramp(t: f32) -> Vec3 {
+    let t = t.clamp(0.0, 1.6);
+    if t <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let deep = Vec3::new(0.42, 0.02, 0.0);
+    let red = Vec3::new(1.0, 0.24, 0.03);
+    let yellow = Vec3::new(1.0, 0.62, 0.10);
+    let white = Vec3::new(1.0, 0.92, 0.55);
+    if t < 0.3 {
+        deep * (t / 0.3)
+    } else if t < 0.6 {
+        deep.lerp(red, (t - 0.3) / 0.3)
+    } else if t < 1.0 {
+        red.lerp(yellow, (t - 0.6) / 0.4)
+    } else {
+        yellow.lerp(white, ((t - 1.0) / 0.6).clamp(0.0, 1.0))
+    }
+}
+
+fn fire_ramp_vertex(t: f32) -> Vec3 {
+    fire_ramp(t).clamp(Vec3::ZERO, Vec3::ONE)
+}
+
+/// A voxel proxy for the wgpu viewport: one box per cell whose field value is
+/// above a small fraction of the peak, coloured by the same field so the
+/// volume reads as a 3D shape. `None` unless the display mode is "Volume".
+pub fn volume_voxel_proxy(geometry: &Geometry) -> Option<Geometry> {
+    let first = geometry.volumes.first()?;
+    if !first.display.eq_ignore_ascii_case("volume") {
+        return None;
+    }
+    let settings = volume_settings(geometry)?;
+    let density_volume = volume_named(geometry, "density");
+    let temperature_volume = volume_named(geometry, "temperature");
+    let fuel_volume = volume_named(geometry, "fuel");
+    let [nx, ny, nz] = first.resolution;
+    let cell = first.voxel_size;
+    if nx == 0 || ny == 0 || nz == 0 {
+        return None;
+    }
+    let cell_center = |ix: u32, iy: u32, iz: u32| -> Vec3 {
+        first.origin + Vec3::new(ix as f32 + 0.5, iy as f32 + 0.5, iz as f32 + 0.5) * cell
+    };
+    let mut peak_density = 0.0f32;
+    let mut peak_temperature = 0.0f32;
+    let mut peak_fuel = 0.0f32;
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let position = cell_center(ix, iy, iz);
+                peak_density =
+                    peak_density.max(density_volume.map_or(0.0, |v| v.sample(position).max(0.0)));
+                peak_temperature = peak_temperature
+                    .max(temperature_volume.map_or(0.0, |v| v.sample(position).max(0.0)));
+                peak_fuel = peak_fuel.max(fuel_volume.map_or(0.0, |v| v.sample(position).max(0.0)));
+            }
+        }
+    }
+    if peak_density <= 1e-6 && peak_temperature <= 1e-6 && peak_fuel <= 1e-6 {
+        return None;
+    }
+    let ratio = |value: f32, peak: f32| -> f32 {
+        if peak > 1e-6 {
+            (value / peak).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let metric = |density: f32, temperature: f32, fuel: f32| -> f32 {
+        let d = ratio(density, peak_density);
+        let t = ratio(temperature, peak_temperature);
+        let f = ratio(fuel, peak_fuel);
+        match settings.field.as_str() {
+            "Smoke" | "Density" => d,
+            "Temperature" => t,
+            "Fuel" => f,
+            // Fire shows the hot core together with the smoke it sits in, so
+            // the whole plume reads as one shape in the viewport.
+            _ => t.max(d * 0.92),
+        }
+    };
+    let cutoff = 0.035;
+    let mut cells: Vec<(f32, u32, u32, u32, Vec3)> = Vec::new();
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let position = cell_center(ix, iy, iz);
+                let density = density_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let temperature = temperature_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let fuel = fuel_volume.map_or(0.0, |v| v.sample(position).max(0.0));
+                let value = metric(density, temperature, fuel);
+                if value <= cutoff {
+                    continue;
+                }
+                let d = ratio(density, peak_density);
+                let t = ratio(temperature, peak_temperature);
+                let f = ratio(fuel, peak_fuel);
+                let colour = match settings.field.as_str() {
+                    "Smoke" | "Density" => {
+                        let u = d.powf(0.55);
+                        Vec3::new(0.24, 0.27, 0.32).lerp(Vec3::new(0.82, 0.86, 0.92), u)
+                    }
+                    "Fuel" => {
+                        let u = f.powf(0.55);
+                        Vec3::new(0.02, 0.20, 0.22).lerp(Vec3::new(0.38, 0.95, 0.85), u)
+                    }
+                    "Temperature" => {
+                        let scaled = (t * 1.25 * settings.temperature_scale).clamp(0.0, 1.5);
+                        fire_ramp_vertex(scaled)
+                    }
+                    _ => {
+                        let gain = 0.55 + 0.45 * (settings.fire_intensity / 2.0).clamp(0.0, 2.0);
+                        let hot = fire_ramp_vertex((t * 0.95 * gain).clamp(0.0, 1.5));
+                        let smoke = Vec3::new(0.34, 0.31, 0.33) * (d.powf(0.7) * 0.75);
+                        (hot + smoke).clamp(Vec3::ZERO, Vec3::ONE)
+                    }
+                };
+                cells.push((value, ix, iy, iz, colour));
+            }
+        }
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    cells.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    cells.truncate(1400);
+    let template = crate::geometry::box_mesh(Vec3::ONE, 1);
+    let mut out = Geometry::new();
+    for (_, ix, iy, iz, colour) in cells {
+        let center = cell_center(ix, iy, iz);
+        let base = out.positions.len() as u32;
+        for index in 0..template.positions.len() {
+            out.positions
+                .push(center + template.positions[index] * cell);
+            out.normals.push(template.normals[index]);
+            out.colors.push(colour);
+            out.pscale.push(1.0);
+        }
+        for triangle in template.indices.chunks_exact(3) {
+            out.indices.extend_from_slice(&[
+                base + triangle[0],
+                base + triangle[1],
+                base + triangle[2],
+            ]);
+        }
+    }
+    out.ensure_topology();
+    Some(out)
+}
+
 // ---- packed primitives ---------------------------------------------------------
 
 pub fn transform_matrix(translate: Vec3, rotate_degrees: Vec3, scale: Vec3) -> Mat4 {
@@ -1862,5 +2087,85 @@ mod tests {
         let images = document["images"].as_array().unwrap();
         assert_eq!(images.len(), 1);
         assert_eq!(images[0]["uri"], "bark.png");
+    }
+
+    fn test_volume(display: &str) -> Geometry {
+        let cells = 6u32;
+        let nodes = cells as usize + 1;
+        let total = nodes * nodes * nodes;
+        let mut density = vec![0.0f32; total];
+        let mut temperature = vec![0.0f32; total];
+        let mut fuel = vec![0.0f32; total];
+        for z in 0..nodes {
+            for y in 0..nodes {
+                for x in 0..nodes {
+                    let p = Vec3::new(x as f32, y as f32, z as f32) / cells as f32 * 2.0 - 1.0;
+                    let falloff = (1.0 - p.length() / 0.8).clamp(0.0, 1.0);
+                    let index = (z * nodes + y) * nodes + x;
+                    density[index] = falloff;
+                    temperature[index] = falloff * 1.3;
+                    fuel[index] = (falloff - 0.5).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let make = |name: &str, values: Vec<f32>| VolumeData {
+            name: name.to_string(),
+            shape: "Box".to_string(),
+            origin: Vec3::splat(-1.0),
+            voxel_size: Vec3::splat(2.0 / cells as f32),
+            resolution: [cells, cells, cells],
+            values,
+            display: display.to_string(),
+        };
+        let mut geometry = Geometry::new();
+        geometry.volumes = vec![
+            make("density", density),
+            make("temperature", temperature),
+            make("fuel", fuel),
+        ];
+        geometry
+            .detail_attributes
+            .floats
+            .insert("volume_fire_intensity".to_string(), vec![2.5]);
+        geometry
+            .detail_attributes
+            .strings
+            .insert("volume_field".to_string(), vec!["Fire".to_string()]);
+        geometry
+    }
+
+    #[test]
+    fn volume_settings_read_the_render_contract() {
+        let mut geometry = test_volume("Volume");
+        geometry
+            .detail_attributes
+            .floats
+            .insert("volume_opacity".to_string(), vec![0.75]);
+        let settings = volume_settings(&geometry).expect("volume settings");
+        assert_eq!(settings.field, "Fire");
+        assert_eq!(settings.display, "Volume");
+        assert!((settings.opacity - 0.75).abs() < 1e-6);
+        assert!((settings.fire_intensity - 2.5).abs() < 1e-6);
+        assert!(volume_is_volume_display(&geometry));
+        assert!(!volume_is_volume_display(&test_volume("Slice")));
+        assert!(volume_settings(&Geometry::new()).is_none());
+    }
+
+    #[test]
+    fn volume_voxel_proxy_builds_coloured_cubes_only_for_volume_display() {
+        let geometry = test_volume("Volume");
+        let proxy = volume_voxel_proxy(&geometry).expect("voxel proxy");
+        assert!(proxy.point_count() > 24, "several cells are emitted");
+        assert!(proxy.tri_count() > 12);
+        assert_eq!(proxy.colors.len(), proxy.positions.len());
+        assert!(
+            proxy
+                .colors
+                .iter()
+                .any(|colour| colour.x > colour.z && colour.x > 0.2),
+            "fire cells are warm coloured"
+        );
+        assert!(volume_voxel_proxy(&test_volume("Slice")).is_none());
+        assert!(volume_voxel_proxy(&test_volume("Box")).is_none());
     }
 }

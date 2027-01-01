@@ -597,9 +597,24 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "FLIP",
-        "Runs a particle fluid with density relaxation and grid pressure projection.",
+        "Solves a FLIP and PIC hybrid particle fluid: particles carry the resolution, a sparse grid projects pressure, and velocity, speed and whitewater attributes are written with optional disk cache playback.",
     ),
-    ("Pyro", "Runs an Eulerian grid smoke and fire solver."),
+    (
+        "FLIP Source",
+        "Emits a jittered lattice of fluid particles with a velocity attribute, as an optional emitter for FLIP.",
+    ),
+    (
+        "FLIP Surface",
+        "Meshes FLIP particles into a narrow-band density isosurface and adds whitewater blobs for foam, spray and bubbles.",
+    ),
+    (
+        "Pyro",
+        "Solves sparse smoke and fire with density, temperature and fuel fields, buoyancy, cooling, dissipation, turbulence and a pressure projection.",
+    ),
+    (
+        "Volume Visualize",
+        "Selects a field from volume input and writes the render settings the viewport and still renderer use for volume, box or slice display.",
+    ),
     (
         "Clean",
         "Removes degenerate and duplicate primitives to the given tolerance.",
@@ -1973,6 +1988,317 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Attribute Wrangle",
         "Run Over",
         "Which elements the VEX snippet runs over: Points, Primitives, Vertices or Detail.",
+    ),
+    // FLIP, Pyro and volume rendering.
+    (
+        "FLIP",
+        "Frame",
+        "Simulation frame the solver cooks to, counted from the start frame; with Manual Time off the timeline drives it.",
+    ),
+    (
+        "FLIP",
+        "Particle separation",
+        "Rest spacing between fluid particles in world units. Smaller values give a finer and heavier simulation.",
+    ),
+    (
+        "FLIP",
+        "Grid resolution",
+        "Pressure grid cells along the container axes, from 8 to 96.",
+    ),
+    (
+        "FLIP",
+        "Gravity",
+        "Downward acceleration applied to the fluid in world units per second squared.",
+    ),
+    (
+        "FLIP",
+        "Viscosity",
+        "How strongly neighbouring velocities are smoothed, from 0 for water to 1 for thick fluid.",
+    ),
+    (
+        "FLIP",
+        "Surface tension",
+        "Cohesion strength that pulls nearby particles together and rounds droplets.",
+    ),
+    (
+        "FLIP",
+        "Substeps",
+        "Solver substeps per frame; more substeps keep fast splashes stable.",
+    ),
+    (
+        "FLIP",
+        "Reseeding",
+        "Adds new particles into sparse regions each frame so the surface stays filled.",
+    ),
+    (
+        "FLIP",
+        "Vorticity confinement",
+        "Adds rotational energy back into the velocity field to restore small curls and eddies.",
+    ),
+    (
+        "FLIP",
+        "FLIP ratio",
+        "Blend between PIC transfer at 0 for stability and FLIP transfer at 1 for lively motion.",
+    ),
+    (
+        "FLIP",
+        "Container",
+        "Interior size of the simulation box along X, Y and Z in world units.",
+    ),
+    (
+        "FLIP",
+        "Start frame",
+        "First frame in the cache range where the simulation begins.",
+    ),
+    (
+        "FLIP",
+        "End frame",
+        "Last frame in the cache range the solver may cook to.",
+    ),
+    (
+        "FLIP",
+        "FPS",
+        "Frames per second used to turn frame numbers into simulation time.",
+    ),
+    (
+        "FLIP",
+        "Seed",
+        "Random seed for the initial particle lattice and reseeding.",
+    ),
+    (
+        "FLIP",
+        "Cache path",
+        "Directory where the per-frame particle cache files are written and played back.",
+    ),
+    (
+        "FLIP",
+        "Write cache",
+        "Saves the particle state of every stepped frame into the cache directory.",
+    ),
+    (
+        "FLIP",
+        "Read cache",
+        "Plays back a cached frame when present, or resumes from the newest earlier cached frame.",
+    ),
+    (
+        "FLIP",
+        "Open top",
+        "Leaves the top of the container open so fluid can splash out instead of hitting a lid.",
+    ),
+    (
+        "FLIP",
+        "Manual Time",
+        "Holds the fluid at the Frame parameter instead of following the timeline.",
+    ),
+    (
+        "FLIP Source",
+        "Box size",
+        "Width, height and depth of the emitter box filled with fluid particles.",
+    ),
+    (
+        "FLIP Source",
+        "Center",
+        "World position of the centre of the emitter box.",
+    ),
+    (
+        "FLIP Source",
+        "Velocity",
+        "Initial velocity along X, Y and Z given to every emitted particle.",
+    ),
+    (
+        "FLIP Source",
+        "Separation",
+        "Spacing between emitted particles in world units.",
+    ),
+    (
+        "FLIP Source",
+        "Seed",
+        "Random seed for the jittered lattice positions.",
+    ),
+    (
+        "FLIP Surface",
+        "Radius scale",
+        "Splat radius as a multiple of particle separation; larger values thicken and smooth the surface.",
+    ),
+    (
+        "FLIP Surface",
+        "Threshold",
+        "Density isovalue extracted as the surface; lower values give a fuller, puffier mesh.",
+    ),
+    (
+        "FLIP Surface",
+        "Smooth iterations",
+        "Laplacian smoothing passes over the extracted surface vertices.",
+    ),
+    (
+        "FLIP Surface",
+        "Voxel size",
+        "Grid cell size for the narrow-band density field and the whitewater blobs.",
+    ),
+    (
+        "FLIP Surface",
+        "Narrow band",
+        "Band width in voxels around the surface that stays resident while extracting.",
+    ),
+    (
+        "FLIP Surface",
+        "Whitewater",
+        "Adds foam, spray and bubble blobs on top of the surface mesh.",
+    ),
+    (
+        "FLIP Surface",
+        "Foam threshold",
+        "Minimum foam attribute value before a foam blob is emitted.",
+    ),
+    (
+        "FLIP Surface",
+        "Spray threshold",
+        "Minimum spray attribute value before a spray blob is emitted.",
+    ),
+    (
+        "FLIP Surface",
+        "Bubble threshold",
+        "Minimum bubble attribute value before a bubble blob is emitted.",
+    ),
+    (
+        "Pyro",
+        "Frame",
+        "Simulation frame the sparse solver cooks to; with Manual Time off the timeline drives it.",
+    ),
+    (
+        "Pyro",
+        "Voxel size",
+        "Size of one simulation cell in world units; smaller values resolve finer smoke and fire.",
+    ),
+    (
+        "Pyro",
+        "Container",
+        "Domain size along X, Y and Z in world units, with the fire source near the bottom.",
+    ),
+    (
+        "Pyro",
+        "Buoyancy",
+        "Upward acceleration applied to hot gas; higher values lift smoke and fire faster.",
+    ),
+    (
+        "Pyro",
+        "Dissipation",
+        "Rate at which smoke density fades out over time.",
+    ),
+    (
+        "Pyro",
+        "Cooling",
+        "Rate at which temperature falls toward ambient, limiting the burn and lift.",
+    ),
+    (
+        "Pyro",
+        "Turbulence",
+        "Strength of procedural curl noise stirred into the velocity field each step.",
+    ),
+    (
+        "Pyro",
+        "Turbulence frequency",
+        "Spatial frequency of the turbulence noise; higher values make finer eddies.",
+    ),
+    (
+        "Pyro",
+        "Fuel",
+        "Amount of fuel injected at the source each step for combustion.",
+    ),
+    (
+        "Pyro",
+        "Burn temperature",
+        "Temperature above which fuel ignites and drives the fire.",
+    ),
+    (
+        "Pyro",
+        "Burn rate",
+        "How quickly fuel is consumed by combustion into heat and smoke.",
+    ),
+    (
+        "Pyro",
+        "Divergence iterations",
+        "Projection iterations that remove divergence from the velocity field.",
+    ),
+    (
+        "Pyro",
+        "Wind",
+        "Constant wind velocity added to the domain along X, Y and Z.",
+    ),
+    (
+        "Pyro",
+        "Source radius",
+        "Radius of the spherical emitter blob near the base of the container.",
+    ),
+    (
+        "Pyro",
+        "Start frame",
+        "First frame simulated by the sparse smoke and fire solver.",
+    ),
+    (
+        "Pyro",
+        "End frame",
+        "Last frame the sparse solver may cook to.",
+    ),
+    (
+        "Pyro",
+        "FPS",
+        "Frames per second used to convert frame numbers into simulation time.",
+    ),
+    (
+        "Pyro",
+        "Substeps",
+        "Solver substeps per frame for faster motion and sharper combustion.",
+    ),
+    (
+        "Pyro",
+        "Seed",
+        "Random seed for the turbulence noise field.",
+    ),
+    (
+        "Pyro",
+        "Manual Time",
+        "Holds the combustion solve at the Frame parameter instead of following the timeline.",
+    ),
+    (
+        "Volume Visualize",
+        "Field",
+        "Which field to shade: Fire, Smoke, Density, Temperature or Fuel.",
+    ),
+    (
+        "Volume Visualize",
+        "Opacity",
+        "Overall opacity multiplier used when ray-marching the volume.",
+    ),
+    (
+        "Volume Visualize",
+        "Density scale",
+        "Multiplier on the density field for smoke absorption.",
+    ),
+    (
+        "Volume Visualize",
+        "Temperature scale",
+        "Multiplier on the temperature field that drives fire emission.",
+    ),
+    (
+        "Volume Visualize",
+        "Fire intensity",
+        "Brightness of the emissive flame colour in the viewport and in renders.",
+    ),
+    (
+        "Volume Visualize",
+        "Display",
+        "How the volume is drawn: Volume ray-marches it, Box draws its bounds and Slice shows a cross-section.",
+    ),
+    (
+        "RBD Solve",
+        "Piece collision",
+        "Collision shape used between rigid pieces: Convex hull is fast, Mesh follows the exact piece triangles.",
+    ),
+    (
+        "RBD Solve",
+        "Show glue",
+        "Draws magenta glue beads between intact glue bonds and writes them into the render.",
     ),
 ];
 

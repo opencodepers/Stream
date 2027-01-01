@@ -317,7 +317,6 @@ impl VellumState {
         if count == 0 || self.pinned.len() != count || dt <= 0.0 {
             return;
         }
-        let now = self.steps as f32 * dt;
         self.steps += 1;
         for index in 0..count {
             if self.pinned[index] {
@@ -328,13 +327,11 @@ impl VellumState {
             let velocity =
                 (position - self.previous[index]) * (1.0 - config.damping * dt * 6.0).max(0.0);
             self.previous[index] = position;
-            let wind = Vec3::new(
-                (now * 1.35 + position.y * 2.1).sin() * 0.35,
-                0.0,
-                (now * 1.1 + position.x * 1.7).cos() * 0.22,
-            );
+            // No hidden wind: the cloth starts in its rest pose and only
+            // gravity and the node's own external force move it, so a stitched
+            // seam does not swing from the seam.
             self.positions[index] =
-                position + velocity + (Vec3::Y * config.gravity + wind + config.external) * dt * dt;
+                position + velocity + (Vec3::Y * config.gravity + config.external) * dt * dt;
         }
         let iterations = config.iterations.max(1);
         for _ in 0..iterations {
@@ -354,9 +351,16 @@ impl VellumState {
                     continue;
                 }
                 // Tearing: a link past the threshold strain snaps for good.
+                // Cloth links are stronger than the thread sewn through them,
+                // so the stitches give way before the panels themselves do.
+                let threshold = if link.kind == VellumLinkKind::Stitch {
+                    config.tear_threshold
+                } else {
+                    config.tear_threshold * 2.5
+                };
                 if config.tear_threshold > 0.0
                     && link.rest0 > 1e-6
-                    && (length - link.rest0) / link.rest0 > config.tear_threshold
+                    && (length - link.rest0) / link.rest0 > threshold
                 {
                     self.links[link_index].broken = true;
                     continue;
@@ -2347,5 +2351,152 @@ mod tests {
         };
         assert!(energy(&damped) < energy(&live));
         assert!(energy(&damped) > 0.0);
+    }
+
+    #[test]
+    fn vellum_starts_in_its_rest_pose_keeps_correct_normals_and_stitches_hold_under_gravity() {
+        let geometry = curtain_geometry();
+        let rest = geometry.positions.clone();
+        let rest_normals = geometry.normals.clone();
+        // Time 0 is the rest pose: no hidden wind, no drift at the seam.
+        let zero = vellum(Some(&geometry), &curtain_values(0.0, 0.0));
+        for (index, (a, b)) in zero.positions.iter().zip(&rest).enumerate() {
+            assert!(
+                a.distance(*b) < 1e-5,
+                "point {index} moved at time 0: {a:?} vs {b:?}"
+            );
+        }
+        for (normal, expected) in zero.normals.iter().zip(&rest_normals) {
+            assert!(
+                normal.dot(*expected) > 0.999,
+                "normals at rest: {normal:?} vs {expected:?}"
+            );
+        }
+        // Early frames: the unpinned panel hangs from the seam instead of
+        // swinging sideways out of it.
+        let early = vellum(Some(&geometry), &curtain_values(0.1, 0.0));
+        let top_b = geometry.groups.points["seam_b"][0] as usize;
+        let drift = (early.positions[top_b].x - rest[top_b].x).abs()
+            + (early.positions[top_b].z - rest[top_b].z).abs();
+        assert!(
+            drift < 0.01,
+            "the stitched seam must not swing from the seam: drift {drift}"
+        );
+        assert!(
+            (seam_gap(&early) - seam_gap(&geometry)).abs() < 0.01,
+            "the stitched seam stays closed early: {} vs {}",
+            seam_gap(&early),
+            seam_gap(&geometry)
+        );
+        // Stitches hold under gravity with tearing off: over 1.2 s the right
+        // panel stays sewn to the pinned left panel.
+        let held = vellum(Some(&geometry), &curtain_values(1.2, 0.0));
+        assert_eq!(held.detail_attributes.floats["vellum_stitches"][0], 9.0);
+        assert_eq!(held.detail_attributes.floats["vellum_broken"][0], 0.0);
+        assert_eq!(
+            held.detail_attributes.floats["vellum_broken_stitches"][0],
+            0.0
+        );
+        let seam_a_y = |geo: &Geometry| {
+            let seam = &geo.groups.points["seam_a"];
+            seam.iter()
+                .map(|&index| geo.positions[index as usize].y)
+                .sum::<f32>()
+                / seam.len() as f32
+        };
+        let seam_b_y = |geo: &Geometry| {
+            let seam = &geo.groups.points["seam_b"];
+            seam.iter()
+                .map(|&index| geo.positions[index as usize].y)
+                .sum::<f32>()
+                / seam.len() as f32
+        };
+        assert!(
+            (seam_a_y(&held) - seam_b_y(&held)).abs() < 0.25,
+            "the stitched seam holds under gravity: {} vs {}",
+            seam_a_y(&held),
+            seam_b_y(&held)
+        );
+        assert!(
+            seam_gap(&held) < seam_gap(&geometry) + 0.25,
+            "the seam barely opens under gravity: {} vs {}",
+            seam_gap(&held),
+            seam_gap(&geometry)
+        );
+        // Normals after the solve: unit length, finite, agreeing with the
+        // triangle winding, and smooth across the bent sheet (not flat).
+        for normal in &held.normals {
+            assert!(normal.is_finite(), "finite normal: {normal:?}");
+            assert!(
+                (normal.length() - 1.0).abs() < 1e-3,
+                "unit normal after the solve: {normal:?}"
+            );
+        }
+        // Normals on the gently draped early frame: recompute the
+        // area-weighted vertex normals from the solved positions; the stored
+        // normals must be these (recomputed after the solve), and each must
+        // face the same way as the triangles around it.
+        let mut recomputed = vec![glam::Vec3::ZERO; early.point_count()];
+        let mut facing_sum = 0.0f32;
+        let mut corners = 0usize;
+        let mut agreeing = 0usize;
+        for tri in early.indices.chunks_exact(3) {
+            let pa = early.positions[tri[0] as usize];
+            let pb = early.positions[tri[1] as usize];
+            let pc = early.positions[tri[2] as usize];
+            let raw = (pb - pa).cross(pc - pa);
+            let face = raw.normalize_or_zero();
+            for corner in tri {
+                recomputed[*corner as usize] += raw;
+                let facing = early.normals[*corner as usize].dot(face);
+                facing_sum += facing;
+                corners += 1;
+                if facing > 0.0 {
+                    agreeing += 1;
+                }
+            }
+        }
+        for (index, (normal, recomputed)) in early.normals.iter().zip(&recomputed).enumerate() {
+            let recomputed = recomputed.normalize_or_zero();
+            assert!(
+                normal.dot(recomputed) > 0.999,
+                "point {index}: normal {normal:?} is not the solved surface normal {recomputed:?}"
+            );
+        }
+        let mean_facing = facing_sum / corners as f32;
+        assert!(
+            mean_facing > 0.9 && agreeing == corners,
+            "stored vertex normals follow the solved triangle winding: mean {mean_facing}, {agreeing}/{corners}"
+        );
+        // Even on the crumpled late frame every normal still matches the
+        // recomputed surface normal, and the sheet bends away from rest.
+        let mut late = vec![glam::Vec3::ZERO; held.point_count()];
+        for tri in held.indices.chunks_exact(3) {
+            let pa = held.positions[tri[0] as usize];
+            let pb = held.positions[tri[1] as usize];
+            let pc = held.positions[tri[2] as usize];
+            let raw = (pb - pa).cross(pc - pa);
+            for corner in tri {
+                late[*corner as usize] += raw;
+            }
+        }
+        for (index, (normal, recomputed)) in held.normals.iter().zip(&late).enumerate() {
+            let recomputed = recomputed.normalize_or_zero();
+            assert!(
+                normal.dot(recomputed) > 0.999,
+                "point {index} on the hanging cloth: normal {normal:?} is stale, expected {recomputed:?}"
+            );
+        }
+        // The bent panel has varying normals: not one flat shading normal.
+        let bending = held
+            .normals
+            .iter()
+            .zip(&rest_normals)
+            .filter(|(normal, rest_normal)| normal.dot(**rest_normal) < 0.98)
+            .count();
+        assert!(
+            bending > 10,
+            "the solved cloth bends and its normals follow: {bending}"
+        );
     }
 }
