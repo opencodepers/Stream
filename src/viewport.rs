@@ -1231,7 +1231,9 @@ impl MeshPrep {
         let proxy = if crate::geometry_types::volume_is_volume_display(geometry) {
             crate::geometry_types::volume_voxel_proxy(geometry)
         } else {
-            geometry.display_proxy()
+            // Hair curves expand into thin shaded ribbons for display; the
+            // graph keeps the guide curves themselves.
+            crate::groom::ribbon_geometry(geometry).or_else(|| geometry.display_proxy())
         };
         let shown = proxy.as_ref().unwrap_or(geometry);
         let count = shown.point_count();

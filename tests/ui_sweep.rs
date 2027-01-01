@@ -89,6 +89,8 @@ mod geometry;
 mod geometry_types;
 #[path = "../src/graph.rs"]
 mod graph;
+#[path = "../src/groom.rs"]
+mod groom;
 #[path = "../src/hda.rs"]
 mod hda;
 #[path = "../src/headless.rs"]

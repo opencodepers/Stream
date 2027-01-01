@@ -144,6 +144,12 @@ Every node has operator and parameter help: hover any parameter, read the **Oper
 
 ![Catmull-Clark limit surface in Smooth display](docs/shots/subdivision-smooth/subdivision-smooth-dark-1440x900.png)
 
+### Hair and fur grooming (v0.14.0)
+
+**Groom SOPs.** **Hair Grow** grows guide curves from a surface (or one guide per point cloud point) with Density, Length, Length variance, Lift, Droop and taper Width, and writes per-point `width`, `rootuv`, `guide` and `hair` attributes on the `curveid`/`curveu` curve layout. **Hair Comb**, **Hair Brush** (Push, Pull, Smooth), **Hair Clump** (Clumps, Strength, Falloff, Shape), **Hair Frizz** (seeded Perlin noise along each guide), **Hair Width** and **Hair Interpolation** (adds strands up to the hair count from the root UV) act on whole guides with a mask attribute and point group support. **Hair Cache** saves the guides and interpolated strands to a `.groom` file with a checksum and loads them back with the scene on reopen; the browser build keeps the cache in memory for the session. In the Scene View, the browser view and the `--render` headless renderer, `src/groom.rs` expands the curves into thin ribbons shaded through the Fur CVEX path, so the `hair-groom` docs scene draws 4,200 warm golden strands on a combed and clumped fur ball ([docs/GROOM.md](docs/GROOM.md)).
+
+![Hair and fur grooming: a fur ball of golden shaded strands grown, combed, clumped and interpolated with the Hair Clump parameters and the groom node graph](docs/shots/hair-groom/hair-groom-dark-1440x900.png)
+
 ### DOP (Dynamic Operators)
 
 A rigid-body and particle simulation network. Objects fall under gravity, collide with colliders, and settle. Microsolvers run in order, including a VEX Microsolver that runs over points, primitives or volume voxels: a volume run binds each dense field as `@density` (and other field names), reads `@P` as the voxel centre and writes edited or new fields back to the volume; objects without volumes still report the original error. State can be resumed from a cached frame.

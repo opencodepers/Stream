@@ -812,6 +812,11 @@ fn push_display_curves(out: &mut Vec<Triangle>, geometry: &Geometry, forward: Ve
 }
 
 fn triangles(geometry: &Geometry, forward: Vec3, right: Vec3, up: Vec3) -> Vec<Triangle> {
+    // Hair curves render as thin ribbons, the same display proxy the viewport
+    // uses, so the fur shader colours shade as real strands.
+    if let Some(proxy) = crate::groom::ribbon_geometry(geometry) {
+        return triangles(&proxy, forward, right, up);
+    }
     // A Volume display is ray-marched in composite_volume below, so the still
     // renderer must not draw the slice or box proxy on top of it.
     if !geometry.volumes.is_empty() && !crate::geometry_types::volume_is_volume_display(geometry) {

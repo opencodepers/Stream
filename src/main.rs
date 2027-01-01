@@ -46,6 +46,7 @@ mod fracture;
 mod geometry;
 mod geometry_types;
 mod graph;
+mod groom;
 mod hda;
 mod headless;
 mod heightfield;

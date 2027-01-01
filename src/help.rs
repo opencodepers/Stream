@@ -1379,6 +1379,38 @@ const OP_HELP: &[(&str, &str)] = &[
         "Generates hair guide curves on the input surface from guide count, length and clump parameters.",
     ),
     (
+        "Hair Grow",
+        "Grows groomable guide curves from the input surface or points with a density per unit area, strand length, taper width and root UV.",
+    ),
+    (
+        "Hair Comb",
+        "Bends the selected guides toward a direction with a root-to-tip falloff while keeping the roots pinned and the segment lengths.",
+    ),
+    (
+        "Hair Brush",
+        "Pushes points away from, pulls points toward, or smooths points around a brush sphere; points outside the radius and the roots stay put.",
+    ),
+    (
+        "Hair Clump",
+        "Pulls guide tips together toward the nearest of a number of clump guides, with a root-to-tip falloff and a shape blend from a cone to the clump guide curve.",
+    ),
+    (
+        "Hair Frizz",
+        "Adds coherent seeded noise along each selected guide, growing from zero at the root to the amplitude at the tip.",
+    ),
+    (
+        "Hair Width",
+        "Sets the per-point width attribute of the selected guides, tapering from the root width to the tip width.",
+    ),
+    (
+        "Hair Interpolation",
+        "Keeps the input guides and additively interpolates strands up to the hair count by scattering new roots around the guide roots in root UV space and blending each with its nearest guides.",
+    ),
+    (
+        "Hair Cache",
+        "Saves the input guides and interpolated strands to a groom cache file, or loads a saved cache back into the graph with a version and checksum.",
+    ),
+    (
         "Wire",
         "Solves a wire or filament simulation with stiffness, plasticity and collisions.",
     ),
@@ -2773,6 +2805,169 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "FEM",
         "Manual Time",
         "Hold Frame at its parameter value instead of following the playbar.",
+    ),
+    // Hair Grow
+    (
+        "Hair Grow",
+        "Density",
+        "Guides per unit area of the input triangles. The guide count is surface area times density, clamped to 1 to 20,000.",
+    ),
+    (
+        "Hair Grow",
+        "Segments",
+        "Number of segments along each guide: Segments + 1 points per strand, from 2 to 64.",
+    ),
+    (
+        "Hair Grow",
+        "Length",
+        "Average guide length in world units; each guide varies around it by Length variance.",
+    ),
+    (
+        "Hair Grow",
+        "Length variance",
+        "Fraction of the length each guide may vary up or down, 0 for equal lengths and 0.9 for the widest spread.",
+    ),
+    (
+        "Hair Grow",
+        "Width",
+        "Strand width at the root, written to the width attribute and used for ribbon display and clump falloff.",
+    ),
+    (
+        "Hair Grow",
+        "Tip width",
+        "Strand width at the tip; width tapers linearly from Width at the root to this value at the tip.",
+    ),
+    (
+        "Hair Grow",
+        "Lift",
+        "How far the strand rises along the surface normal; 1 is a straight strand at Length, 0 lays it flat.",
+    ),
+    (
+        "Hair Grow",
+        "Droop",
+        "How strongly gravity bends the guide toward -Y along its length; 0 leaves the strands straight.",
+    ),
+    (
+        "Hair Grow",
+        "Seed",
+        "Random seed for root placement, length variation and bow direction; the same seed gives the same groom.",
+    ),
+    // Hair Comb
+    (
+        "Hair Comb",
+        "Direction",
+        "Direction the guides bend toward, normalised before use; a zero vector leaves every guide unchanged.",
+    ),
+    (
+        "Hair Comb",
+        "Strength",
+        "Tip bend angle in degrees. Each station turns the rest of the guide toward Direction so segment lengths are kept.",
+    ),
+    (
+        "Hair Comb",
+        "Falloff",
+        "Root-to-tip ramp exponent: 1 ramps evenly, higher values keep the lower strand straight and bend the tip more.",
+    ),
+    (
+        "Hair Comb",
+        "Mask",
+        "Name of a float point attribute (read at each guide root, 0 to 1) that scales the effect; leave empty for full effect.",
+    ),
+    (
+        "Hair Comb",
+        "Group",
+        "Point group of guides to comb; a guide is affected when any of its points is in the group. Empty means all guides.",
+    ),
+    // Hair Brush
+    (
+        "Hair Brush",
+        "Mode",
+        "Push moves points away from the brush centre, Pull moves them toward it, Smooth averages each point with its two neighbours along the guide.",
+    ),
+    (
+        "Hair Brush",
+        "Radius",
+        "Radius of the brush sphere in world units; points farther from Center than this are not touched.",
+    ),
+    (
+        "Hair Brush",
+        "Center",
+        "Centre of the brush sphere in object space.",
+    ),
+    (
+        "Hair Brush",
+        "Mask",
+        "Name of a float point attribute at each guide root (0 to 1) that scales the brush effect; leave empty for full effect.",
+    ),
+    // Hair Clump
+    (
+        "Hair Clump",
+        "Clumps",
+        "Number of clump centres spread over the guide roots by farthest point sampling; each guide is pulled toward its nearest centre.",
+    ),
+    (
+        "Hair Clump",
+        "Strength",
+        "How far each guide moves toward its clump target at the tip, 0 to 1.",
+    ),
+    (
+        "Hair Clump",
+        "Falloff",
+        "Root-to-tip ramp exponent of the clump pull; roots stay pinned and the tips move the most.",
+    ),
+    (
+        "Hair Clump",
+        "Shape",
+        "0 pulls toward a straight cone from the guide root to the clump tip, 1 follows the clump guide's own curve, values between blend the two.",
+    ),
+    // Hair Frizz
+    (
+        "Hair Frizz",
+        "Amplitude",
+        "Maximum noise displacement at the tip in world units; roots do not move.",
+    ),
+    (
+        "Hair Frizz",
+        "Frequency",
+        "Spatial frequency of the Perlin noise; higher values give tighter curls.",
+    ),
+    (
+        "Hair Frizz",
+        "Seed",
+        "Random seed for the frizz noise; the same seed gives the same curls.",
+    ),
+    // Hair Width
+    (
+        "Hair Width",
+        "Width",
+        "Root strand width written to the width attribute of the selected guides.",
+    ),
+    (
+        "Hair Width",
+        "Tip width",
+        "Tip strand width; the width attribute tapers linearly from Width at the root to this value at the tip.",
+    ),
+    // Hair Interpolation
+    (
+        "Hair Interpolation",
+        "Hair count",
+        "Total strand count after interpolation, including the input guides; extra strands are added until this count is reached.",
+    ),
+    (
+        "Hair Interpolation",
+        "Mask",
+        "Name of a float point attribute at each guide root that scales that guide's influence as an interpolation source; leave empty for equal influence.",
+    ),
+    // Hair Cache
+    (
+        "Hair Cache",
+        "Mode",
+        "Save writes the input guides and strands to the cache file and passes them through; Load replaces the output with the saved cache.",
+    ),
+    (
+        "Hair Cache",
+        "File",
+        "Groom cache file path. The desktop build reads and writes this file; the browser build keeps caches in memory for the session.",
     ),
 ];
 
