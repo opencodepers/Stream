@@ -5501,6 +5501,8 @@ impl App {
                 | "heightfield-sculpt"
                 | "flip-fluid"
                 | "pyro-fire"
+                | "mpm-softbody"
+                | "fem-softbody"
                 | "help-recipes"
                 | "addons"
         ) {
@@ -7164,6 +7166,478 @@ impl App {
                 docs_connect(&mut app.graph, pyro, visualize);
                 app.graph.set_display(Some(visualize));
                 app.selected = Some(pyro);
+                None
+            }
+            "mpm-softbody" => {
+                // Snow, sand and mud drop onto the floor side by side. Each
+                // MPM node simulates its own 1.4 m domain; a Transform moves
+                // its pile into a column and a Merge collects all three. The
+                // sand solver is selected so its material, friction, cohesion
+                // and CFL controls are in view, and a Collision Ground feeds
+                // its collider input.
+                let snow = docs_add(&mut app.graph, "mpm_snow", NodeKind::Mpm, [-380.0, -80.0]);
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_MATERIAL,
+                    Value::Enum(0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_PARTICLES,
+                    Value::Int(512),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_RESOLUTION,
+                    Value::Int(18),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_SIZE,
+                    Value::Float(1.4),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_FRICTION,
+                    Value::Float(0.55),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_COHESION,
+                    Value::Float(0.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_HARDENING,
+                    Value::Float(10.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_YOUNGS,
+                    Value::Float(60000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_POISSON,
+                    Value::Float(0.20),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_PLASTICITY,
+                    Value::Float(0.025),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_VISCOSITY,
+                    Value::Float(0.05),
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow,
+                    crate::softbody::M_DENSITY,
+                    Value::Float(300.0),
+                );
+                docs_set(&mut app.graph, snow, crate::softbody::M_END, Value::Int(40));
+                let snow_move = docs_add(
+                    &mut app.graph,
+                    "snow_move",
+                    NodeKind::Transform,
+                    [-170.0, -80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    snow_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-1.15, 0.0, 0.0)),
+                );
+                let sand = docs_add(&mut app.graph, "mpm_sand", NodeKind::Mpm, [-380.0, 40.0]);
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_MATERIAL,
+                    Value::Enum(1),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_PARTICLES,
+                    Value::Int(512),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_RESOLUTION,
+                    Value::Int(18),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_SIZE,
+                    Value::Float(1.4),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_FRICTION,
+                    Value::Float(0.75),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_COHESION,
+                    Value::Float(0.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_HARDENING,
+                    Value::Float(0.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_YOUNGS,
+                    Value::Float(100000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_POISSON,
+                    Value::Float(0.30),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_PLASTICITY,
+                    Value::Float(0.02),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_VISCOSITY,
+                    Value::Float(0.05),
+                );
+                docs_set(
+                    &mut app.graph,
+                    sand,
+                    crate::softbody::M_DENSITY,
+                    Value::Float(1500.0),
+                );
+                docs_set(&mut app.graph, sand, crate::softbody::M_END, Value::Int(40));
+                let sand_move = docs_add(
+                    &mut app.graph,
+                    "sand_move",
+                    NodeKind::Transform,
+                    [-170.0, 40.0],
+                );
+                let ground = docs_add(
+                    &mut app.graph,
+                    "sand_ground",
+                    NodeKind::CollisionGround,
+                    [-380.0, 160.0],
+                );
+                docs_set(&mut app.graph, ground, 1, Value::Float(0.65));
+                docs_set(&mut app.graph, ground, 3, Value::Bool(false));
+                let mud = docs_add(&mut app.graph, "mpm_mud", NodeKind::Mpm, [-380.0, 280.0]);
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_FRAME,
+                    Value::Float(24.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_MATERIAL,
+                    Value::Enum(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_PARTICLES,
+                    Value::Int(512),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_RESOLUTION,
+                    Value::Int(18),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_SIZE,
+                    Value::Float(1.4),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_FRICTION,
+                    Value::Float(0.15),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_COHESION,
+                    Value::Float(1200.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_HARDENING,
+                    Value::Float(0.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_YOUNGS,
+                    Value::Float(4000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_POISSON,
+                    Value::Float(0.35),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_PLASTICITY,
+                    Value::Float(0.05),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_VISCOSITY,
+                    Value::Float(0.20),
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud,
+                    crate::softbody::M_DENSITY,
+                    Value::Float(1600.0),
+                );
+                docs_set(&mut app.graph, mud, crate::softbody::M_END, Value::Int(40));
+                let mud_move = docs_add(
+                    &mut app.graph,
+                    "mud_move",
+                    NodeKind::Transform,
+                    [-170.0, 280.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    mud_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.15, 0.0, 0.0)),
+                );
+                let merge = docs_add(&mut app.graph, "soft_piles", NodeKind::Merge, [60.0, 40.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(3));
+                docs_connect(&mut app.graph, snow, snow_move);
+                docs_connect(&mut app.graph, sand, sand_move);
+                docs_connect(&mut app.graph, mud, mud_move);
+                app.graph.connect(snow_move, merge, 0);
+                app.graph.connect(sand_move, merge, 1);
+                app.graph.connect(mud_move, merge, 2);
+                app.graph.connect(ground, sand, 1);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(sand);
+                None
+            }
+            "fem-softbody" => {
+                // A rose Jelly block and a pale blue Soft block drop onto the
+                // floor; the Soft solver reads a Collision Ground on input 2.
+                // The Jelly block is selected so its FEM controls are in view.
+                let jelly = docs_add(&mut app.graph, "fem_jelly", NodeKind::Fem, [-360.0, -60.0]);
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_FRAME,
+                    Value::Float(36.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_MATERIAL,
+                    Value::Enum(0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_RESOLUTION,
+                    Value::Int(5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_YOUNGS,
+                    Value::Float(30000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_POISSON,
+                    Value::Float(0.42),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_DENSITY,
+                    Value::Float(1000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_DAMPING,
+                    Value::Float(0.18),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_PLASTICITY,
+                    Value::Float(0.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_FRICTION,
+                    Value::Float(0.35),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_END,
+                    Value::Int(48),
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly,
+                    crate::softbody::F_MANUAL,
+                    Value::Bool(true),
+                );
+                let jelly_move = docs_add(
+                    &mut app.graph,
+                    "jelly_move",
+                    NodeKind::Transform,
+                    [-160.0, -60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    jelly_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-0.8, 0.0, 0.0)),
+                );
+                let soft = docs_add(&mut app.graph, "fem_soft", NodeKind::Fem, [-360.0, 100.0]);
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_FRAME,
+                    Value::Float(36.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_MATERIAL,
+                    Value::Enum(2),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_RESOLUTION,
+                    Value::Int(5),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_YOUNGS,
+                    Value::Float(30000.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_POISSON,
+                    Value::Float(0.30),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_DENSITY,
+                    Value::Float(300.0),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_DAMPING,
+                    Value::Float(0.25),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_PLASTICITY,
+                    Value::Float(0.10),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_FRICTION,
+                    Value::Float(0.50),
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft,
+                    crate::softbody::F_MANUAL,
+                    Value::Bool(true),
+                );
+                let soft_move = docs_add(
+                    &mut app.graph,
+                    "soft_move",
+                    NodeKind::Transform,
+                    [-160.0, 100.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    soft_move,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.8, 0.0, 0.0)),
+                );
+                let ground = docs_add(
+                    &mut app.graph,
+                    "floor",
+                    NodeKind::CollisionGround,
+                    [-360.0, 240.0],
+                );
+                docs_set(&mut app.graph, ground, 3, Value::Bool(false));
+                let merge = docs_add(&mut app.graph, "soft_bodies", NodeKind::Merge, [60.0, 20.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(2));
+                docs_connect(&mut app.graph, jelly, jelly_move);
+                docs_connect(&mut app.graph, soft, soft_move);
+                app.graph.connect(jelly_move, merge, 0);
+                app.graph.connect(soft_move, merge, 1);
+                app.graph.connect(ground, soft, 1);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(jelly);
                 None
             }
             "vellum-cloth" => {
@@ -9808,6 +10282,20 @@ impl App {
             app.viewport.camera.yaw = 0.45;
             app.viewport.camera.distance = 4.4;
         }
+        // The MPM scene frames the three piles side by side on the floor.
+        if what == "mpm-softbody" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.22, 0.0);
+            app.viewport.camera.pitch = 0.32;
+            app.viewport.camera.yaw = 0.45;
+            app.viewport.camera.distance = 3.6;
+        }
+        // The FEM scene frames the two soft blocks on the floor.
+        if what == "fem-softbody" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.42, 0.0);
+            app.viewport.camera.pitch = 0.3;
+            app.viewport.camera.yaw = 0.45;
+            app.viewport.camera.distance = 3.8;
+        }
         if what == "top" {
             if let Some(id) = app.network_node(NodeKind::TopNetwork) {
                 if let Some(node) = app.graph.node(id) {
@@ -10143,6 +10631,8 @@ impl App {
             || name == "heightfield-sculpt"
             || name == "flip-fluid"
             || name == "pyro-fire"
+            || name == "mpm-softbody"
+            || name == "fem-softbody"
             || name == "camera-effects"
             || name == "lights"
             || name == "env-light"
@@ -10587,6 +11077,136 @@ mod tests {
                 assert!(prims.iter().filter(|prim| prim.kind == "spline").count() >= 2);
             }
         }
+    }
+
+    #[test]
+    fn mpm_softbody_docs_scene_settles_snow_sand_and_mud_on_the_floor() {
+        let mut app = App::docs("mpm-softbody").expect("mpm-softbody docs scene");
+        let geometry = app.graph.evaluate().expect("mpm-softbody scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Mpm);
+        assert_eq!(selected.params.ev(crate::softbody::M_MATERIAL), 1);
+        assert_eq!(selected.params.f(crate::softbody::M_FRICTION), 0.75);
+        assert_eq!(selected.params.f(crate::softbody::M_CFL), 0.8);
+        // Three 512 particle solvers, each with 8 triangles per blob.
+        assert_eq!(geometry.tri_count(), 3 * 512 * 8);
+        assert!(geometry.tri_count() > 10000);
+        // Every pile sits above the floor and inside its own column.
+        let bounds = geometry.bounds();
+        assert!(
+            bounds.min.y > -0.02,
+            "piles rest on the floor: {}",
+            bounds.min.y
+        );
+        assert!(bounds.max.y < 1.2, "piles have fallen: {}", bounds.max.y);
+        assert!(bounds.min.x > -2.2 && bounds.max.x < 2.2);
+        // The sand node's detail readbacks are available when it is displayed.
+        let sand = app.selected.unwrap();
+        app.graph.set_display(Some(sand));
+        let sand_out = app.graph.evaluate().expect("sand evaluates");
+        let detail = |g: &crate::geometry::Geometry, name: &str| {
+            g.detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert_eq!(detail(&sand_out, "mpm_particles"), 512.0);
+        assert!(detail(&sand_out, "mpm_substeps") >= 2.0);
+        assert!(detail(&sand_out, "mpm_cfl") <= 0.8 + 1e-3);
+        assert_eq!(detail(&sand_out, "mpm_frame"), 24.0);
+        assert!(detail(&sand_out, "mpm_max_speed") < 2.0);
+        // Orange-tan sand vertices.
+        assert!(sand_out.colors[0].x > sand_out.colors[0].z);
+    }
+
+    #[test]
+    fn fem_softbody_docs_scene_deforms_two_blocks_on_the_floor() {
+        let mut app = App::docs("fem-softbody").expect("fem-softbody docs scene");
+        let geometry = app.graph.evaluate().expect("fem-softbody scene evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Fem);
+        assert_eq!(selected.params.ev(crate::softbody::F_MATERIAL), 0);
+        assert_eq!(selected.params.f(crate::softbody::F_YOUNGS), 30000.0);
+        assert!(geometry.point_count() > 100);
+        let bounds = geometry.bounds();
+        assert!(
+            bounds.min.y >= -0.02,
+            "blocks rest on the floor: {}",
+            bounds.min.y
+        );
+        assert!(bounds.max.y < 0.95, "blocks have fallen: {}", bounds.max.y);
+        // The selected Jelly block deformed on impact.
+        let jelly = app.selected.unwrap();
+        app.graph.set_display(Some(jelly));
+        let jelly_out = app.graph.evaluate().expect("jelly evaluates");
+        let detail = |g: &crate::geometry::Geometry, name: &str| {
+            g.detail_attributes
+                .floats
+                .get(name)
+                .and_then(|values| values.first().copied())
+                .unwrap_or(0.0)
+        };
+        assert!(detail(&jelly_out, "fem_tets") > 100.0);
+        assert!(detail(&jelly_out, "fem_nodes") > 20.0);
+        assert!(
+            detail(&jelly_out, "fem_max_displacement") > 0.05,
+            "the jelly block deformed: {}",
+            detail(&jelly_out, "fem_max_displacement")
+        );
+        assert_eq!(detail(&jelly_out, "fem_frame"), 36.0);
+        assert!(detail(&jelly_out, "fem_substeps") >= 2.0);
+        // The Soft block reads the Collision Ground on its second input.
+        let soft = app
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|id| {
+                app.graph
+                    .node(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Fem && node.title == "fem_soft")
+            })
+            .expect("fem_soft node");
+        app.graph.set_display(Some(soft));
+        let soft_out = app.graph.evaluate().expect("soft evaluates");
+        assert!(
+            soft_out.attributes.floats["fem_plastic"]
+                .iter()
+                .any(|value| *value > 0.0)
+        );
+    }
+
+    #[test]
+    fn softbody_docs_scenes_render_headless() {
+        let directory =
+            std::env::temp_dir().join(format!("stream-softbody-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("temp folder");
+        for scene in ["mpm-softbody", "fem-softbody"] {
+            let app = App::docs(scene).expect("docs scene");
+            let text = app
+                .graph
+                .to_scene_json(&crate::anim::Playback::default())
+                .expect("scene json");
+            let path = directory.join(format!("{scene}.json"));
+            std::fs::write(&path, text).expect("write scene");
+            let output = directory.join(format!("{scene}.png"));
+            let mut request = crate::headless::StillRequest::default();
+            request.path = output.clone();
+            request.width = 320;
+            request.height = 200;
+            request.samples = 1;
+            crate::headless::render_scene(&path, &request).expect("headless render");
+            let bytes = std::fs::metadata(&output).expect("render exists").len();
+            assert!(bytes > 2000, "{scene} render has content: {bytes} bytes");
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

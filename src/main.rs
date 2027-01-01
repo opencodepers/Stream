@@ -89,6 +89,7 @@ mod shelf;
 mod sim;
 #[cfg(test)]
 mod sim_scenarios;
+mod softbody;
 mod sop_attr;
 mod sop_attrs2;
 mod sop_curve_tools;
@@ -220,6 +221,8 @@ fn main() -> eframe::Result<()> {
             "vellum" => cli_vellum(&args),
             "flip" => cli_flip(&args),
             "pyro" => cli_pyro(&args),
+            "mpm" => cli_mpm(&args),
+            "fem" => cli_fem(&args),
             "top" => cli_top(&args),
             "cop" => cli_cop(&args),
             "info" => cli_info(&args),
@@ -240,6 +243,8 @@ fn main() -> eframe::Result<()> {
                 | "vellum"
                 | "flip"
                 | "pyro"
+                | "mpm"
+                | "fem"
                 | "top"
                 | "cop"
                 | "info"
@@ -4419,6 +4424,498 @@ fn cli_pyro(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Parse one numeric CLI value for the soft-body solvers.
+#[cfg(not(target_arch = "wasm32"))]
+fn soft_parse(value: &str, command: &str, flag: &str) -> Result<f32, String> {
+    value
+        .parse::<f32>()
+        .map_err(|_| format!("{command}: {flag} needs a number, got {value:?}"))
+}
+
+/// One-line MPM readback shared by `stream mpm` and the MCP tool.
+#[cfg(not(target_arch = "wasm32"))]
+fn mpm_summary(out: &crate::geometry::Geometry) -> String {
+    if let Some(error) = out
+        .detail_attributes
+        .strings
+        .get("mpm_error")
+        .and_then(|values| values.first())
+    {
+        return format!("mpm: error: {error}");
+    }
+    let detail = |name: &str| -> f32 {
+        out.detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    let material = out
+        .detail_attributes
+        .strings
+        .get("mpm_material_name")
+        .and_then(|values| values.first())
+        .cloned()
+        .unwrap_or_else(|| "?".to_string());
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    if let Some(centres) = out.attributes.vectors.get("mpm_center") {
+        for chunk in centres.chunks_exact(6) {
+            low = low.min(chunk[0].y);
+            high = high.max(chunk[0].y);
+        }
+    }
+    format!(
+        "mpm: frame {:.0} material {material} particles {} active {} substeps {} cfl {:.2} stiffness_scale {:.3} max_speed {:.3} max_plastic {:.3} low_y {:.3} top_y {:.3} blobs {} tris {}",
+        detail("mpm_frame"),
+        detail("mpm_particles") as i64,
+        detail("mpm_active") as i64,
+        detail("mpm_substeps") as i64,
+        detail("mpm_cfl"),
+        detail("mpm_stiffness_scale"),
+        detail("mpm_max_speed"),
+        detail("mpm_max_plastic"),
+        if low.is_finite() { low } else { 0.0 },
+        if high.is_finite() { high } else { 0.0 },
+        detail("mpm_particles") as i64,
+        out.tri_count(),
+    )
+}
+
+/// One-line FEM readback shared by `stream fem` and the MCP tool.
+#[cfg(not(target_arch = "wasm32"))]
+fn fem_summary(out: &crate::geometry::Geometry) -> String {
+    if let Some(error) = out
+        .detail_attributes
+        .strings
+        .get("fem_error")
+        .and_then(|values| values.first())
+    {
+        return format!("fem: error: {error}");
+    }
+    let detail = |name: &str| -> f32 {
+        out.detail_attributes
+            .floats
+            .get(name)
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0.0)
+    };
+    let material = out
+        .detail_attributes
+        .strings
+        .get("fem_material_name")
+        .and_then(|values| values.first())
+        .cloned()
+        .unwrap_or_else(|| "?".to_string());
+    let bounds = out.bounds();
+    format!(
+        "fem: frame {:.0} material {material} nodes {} tets {} surface {} pinned {} substeps {} cfl {:.2} stiffness_scale {:.3} max_displacement {:.3} max_speed {:.3} max_plastic {:.3} low_y {:.3} top_y {:.3}",
+        detail("fem_frame"),
+        detail("fem_nodes") as i64,
+        detail("fem_tets") as i64,
+        detail("fem_surface_points") as i64,
+        detail("fem_pinned") as i64,
+        detail("fem_substeps") as i64,
+        detail("fem_cfl"),
+        detail("fem_stiffness_scale"),
+        detail("fem_max_displacement"),
+        detail("fem_max_speed"),
+        detail("fem_max_plastic"),
+        if out.point_count() > 0 {
+            bounds.min.y
+        } else {
+            0.0
+        },
+        if out.point_count() > 0 {
+            bounds.max.y
+        } else {
+            0.0
+        },
+    )
+}
+
+/// `stream mpm`: solve the material point method soft body and print a
+/// one-line readback. `--preset snow|sand|mud` loads a material preset;
+/// every other flag overrides one parameter.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_mpm(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use crate::softbody::*;
+    let mut values = Values(mpm_preset_values("Snow").expect("snow preset"));
+    let mut input_path: Option<String> = None;
+    let mut collider_path: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("mpm: {flag} needs a value"))?;
+        match flag {
+            "--preset" | "--material" => {
+                values = Values(mpm_preset_values(value).ok_or_else(|| {
+                    format!("mpm: unknown preset {value:?}; use snow, sand or mud")
+                })?);
+            }
+            "--frame" => values.0[M_FRAME] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--particles" => {
+                values.0[M_PARTICLES] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32)
+            }
+            "--grid" | "--resolution" => {
+                values.0[M_RESOLUTION] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32)
+            }
+            "--size" => values.0[M_SIZE] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--gravity" => values.0[M_GRAVITY] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--friction" => values.0[M_FRICTION] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--cohesion" => values.0[M_COHESION] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--hardening" => values.0[M_HARDENING] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--youngs" | "--youngs-modulus" => {
+                values.0[M_YOUNGS] = Value::Float(soft_parse(value, "mpm", flag)?)
+            }
+            "--poisson" => values.0[M_POISSON] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--plasticity" => {
+                values.0[M_PLASTICITY] = Value::Float(soft_parse(value, "mpm", flag)?)
+            }
+            "--viscosity" => values.0[M_VISCOSITY] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--density" => values.0[M_DENSITY] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--group" => values.0[M_GROUP] = Value::Text(value.clone()),
+            "--substeps" => {
+                values.0[M_SUBSTEPS] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32)
+            }
+            "--cfl" => values.0[M_CFL] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--floor" => values.0[M_FLOOR] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--start" => {
+                values.0[M_START] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32)
+            }
+            "--end" => values.0[M_END] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32),
+            "--fps" => values.0[M_FPS] = Value::Float(soft_parse(value, "mpm", flag)?),
+            "--seed" => {
+                values.0[M_SEED] = Value::Int(soft_parse(value, "mpm", flag)?.round() as i32)
+            }
+            "--input" | "--source" => input_path = Some(value.clone()),
+            "--collider" => collider_path = Some(value.clone()),
+            other => return Err(format!("mpm: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let load =
+        |path: &Option<String>, role: &str| -> Result<Option<crate::geometry::Geometry>, String> {
+            match path {
+                Some(path) => crate::import::load_path(path)
+                    .map(Some)
+                    .map_err(|error| format!("mpm: cannot read {role} {path}: {error}")),
+                None => Ok(None),
+            }
+        };
+    let source = load(&input_path, "source")?;
+    let collider = load(&collider_path, "collider")?;
+    let inputs = [source.as_ref(), collider.as_ref()];
+    let out = mpm_geometry(&inputs, &values);
+    if let Some(error) = last_error() {
+        return Err(format!("mpm: {error}"));
+    }
+    println!("{}", mpm_summary(&out));
+    Ok(())
+}
+
+/// `stream fem`: solve the tetrahedral FEM soft body and print a one-line
+/// readback. `--preset jelly|rubber|soft` loads a material preset; every
+/// other flag overrides one parameter.
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_fem(args: &[String]) -> Result<(), String> {
+    use crate::nodes::{Value, Values};
+    use crate::softbody::*;
+    let mut values = Values(fem_preset_values("Jelly").expect("jelly preset"));
+    let mut input_path: Option<String> = None;
+    let mut collider_path: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("fem: {flag} needs a value"))?;
+        match flag {
+            "--preset" => {
+                values = Values(fem_preset_values(value).ok_or_else(|| {
+                    format!("fem: unknown preset {value:?}; use jelly, rubber or soft")
+                })?);
+            }
+            "--material" => {
+                let slot = FEM_MATERIALS
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(value.trim()))
+                    .or_else(|| value.trim().parse::<usize>().ok())
+                    .ok_or_else(|| {
+                        format!("fem: unknown material {value:?}; use jelly, rubber or soft")
+                    })?;
+                values.0[F_MATERIAL] = Value::Enum(slot.min(FEM_MATERIALS.len() - 1));
+            }
+            "--frame" => values.0[F_FRAME] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--resolution" => {
+                values.0[F_RESOLUTION] = Value::Int(soft_parse(value, "fem", flag)?.round() as i32)
+            }
+            "--gravity" => values.0[F_GRAVITY] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--youngs" | "--youngs-modulus" => {
+                values.0[F_YOUNGS] = Value::Float(soft_parse(value, "fem", flag)?)
+            }
+            "--poisson" => values.0[F_POISSON] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--density" => values.0[F_DENSITY] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--damping" => values.0[F_DAMPING] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--plasticity" => {
+                values.0[F_PLASTICITY] = Value::Float(soft_parse(value, "fem", flag)?)
+            }
+            "--friction" => values.0[F_FRICTION] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--floor" => values.0[F_FLOOR] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--pin" | "--pin-group" => values.0[F_PIN] = Value::Text(value.clone()),
+            "--substeps" => {
+                values.0[F_SUBSTEPS] = Value::Int(soft_parse(value, "fem", flag)?.round() as i32)
+            }
+            "--cfl" => values.0[F_CFL] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--start" => {
+                values.0[F_START] = Value::Int(soft_parse(value, "fem", flag)?.round() as i32)
+            }
+            "--end" => values.0[F_END] = Value::Int(soft_parse(value, "fem", flag)?.round() as i32),
+            "--fps" => values.0[F_FPS] = Value::Float(soft_parse(value, "fem", flag)?),
+            "--input" | "--source" => input_path = Some(value.clone()),
+            "--collider" => collider_path = Some(value.clone()),
+            other => return Err(format!("fem: unknown flag {other}")),
+        }
+        index += 2;
+    }
+    let load =
+        |path: &Option<String>, role: &str| -> Result<Option<crate::geometry::Geometry>, String> {
+            match path {
+                Some(path) => crate::import::load_path(path)
+                    .map(Some)
+                    .map_err(|error| format!("fem: cannot read {role} {path}: {error}")),
+                None => Ok(None),
+            }
+        };
+    let source = load(&input_path, "source")?;
+    let collider = load(&collider_path, "collider")?;
+    let inputs = [source.as_ref(), collider.as_ref()];
+    let out = fem_geometry(&inputs, &values);
+    if let Some(error) = last_error() {
+        return Err(format!("fem: {error}"));
+    }
+    println!("{}", fem_summary(&out));
+    Ok(())
+}
+
+/// Numeric MCP property, if it is present.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_number(arguments: &serde_json::Value, name: &str) -> Option<f32> {
+    arguments
+        .get(name)
+        .and_then(|value| value.as_f64())
+        .map(|value| value as f32)
+}
+
+/// Text MCP property, if it is present.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_text(arguments: &serde_json::Value, name: &str) -> Option<String> {
+    arguments
+        .get(name)
+        .and_then(|value| value.as_str())
+        .map(|text| text.to_string())
+}
+
+/// Load the optional `source` and `collider` geometry files of a soft-body
+/// MCP call.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_soft_inputs(
+    arguments: &serde_json::Value,
+) -> Result<
+    (
+        Option<crate::geometry::Geometry>,
+        Option<crate::geometry::Geometry>,
+    ),
+    String,
+> {
+    let load = |name: &str| -> Result<Option<crate::geometry::Geometry>, String> {
+        match mcp_text(arguments, name)
+            .map(|text| text.trim().to_string())
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => crate::import::load_path(&path)
+                .map(Some)
+                .map_err(|error| format!("cannot read {path}: {error}")),
+            None => Ok(None),
+        }
+    };
+    Ok((load("source")?, load("collider")?))
+}
+
+/// MCP `stream_mpm_sim`: solve the MPM soft body and return the readback.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_mpm(arguments: &serde_json::Value) -> Result<String, String> {
+    use crate::nodes::{Value, Values};
+    use crate::softbody::*;
+    let preset = mcp_text(arguments, "preset").unwrap_or_default();
+    let mut values = if preset.trim().is_empty() {
+        mpm_preset_values("Snow").expect("snow preset")
+    } else {
+        mpm_preset_values(&preset)
+            .ok_or_else(|| format!("unknown preset {preset:?}; use snow, sand or mud"))?
+    };
+    if let Some(material) = mcp_text(arguments, "material") {
+        let slot = MATERIALS
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(material.trim()))
+            .or_else(|| material.trim().parse::<usize>().ok())
+            .ok_or_else(|| format!("unknown material {material:?}; use snow, sand or mud"))?;
+        values[M_MATERIAL] = Value::Enum(slot.min(MATERIALS.len() - 1));
+    }
+    if let Some(value) = mcp_number(arguments, "frame") {
+        values[M_FRAME] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "particles") {
+        values[M_PARTICLES] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "grid").or(mcp_number(arguments, "resolution")) {
+        values[M_RESOLUTION] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "size") {
+        values[M_SIZE] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "gravity") {
+        values[M_GRAVITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "friction") {
+        values[M_FRICTION] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "cohesion") {
+        values[M_COHESION] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "hardening") {
+        values[M_HARDENING] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "youngs").or(mcp_number(arguments, "youngs_modulus"))
+    {
+        values[M_YOUNGS] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "poisson") {
+        values[M_POISSON] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "plasticity") {
+        values[M_PLASTICITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "viscosity") {
+        values[M_VISCOSITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "density") {
+        values[M_DENSITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_text(arguments, "group") {
+        values[M_GROUP] = Value::Text(value);
+    }
+    if let Some(value) = mcp_number(arguments, "substeps") {
+        values[M_SUBSTEPS] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "cfl") {
+        values[M_CFL] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "floor") {
+        values[M_FLOOR] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "start") {
+        values[M_START] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "end") {
+        values[M_END] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "fps") {
+        values[M_FPS] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "seed") {
+        values[M_SEED] = Value::Int(value.round() as i32);
+    }
+    let (source, collider) = mcp_soft_inputs(arguments)?;
+    let inputs = [source.as_ref(), collider.as_ref()];
+    let out = mpm_geometry(&inputs, &Values(values));
+    if let Some(error) = last_error() {
+        return Err(error);
+    }
+    Ok(mpm_summary(&out))
+}
+
+/// MCP `stream_fem_sim`: solve the FEM soft body and return the readback.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_fem(arguments: &serde_json::Value) -> Result<String, String> {
+    use crate::nodes::{Value, Values};
+    use crate::softbody::*;
+    let preset = mcp_text(arguments, "preset").unwrap_or_default();
+    let mut values = if preset.trim().is_empty() {
+        fem_preset_values("Jelly").expect("jelly preset")
+    } else {
+        fem_preset_values(&preset)
+            .ok_or_else(|| format!("unknown preset {preset:?}; use jelly, rubber or soft"))?
+    };
+    if let Some(material) = mcp_text(arguments, "material") {
+        let slot = FEM_MATERIALS
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(material.trim()))
+            .or_else(|| material.trim().parse::<usize>().ok())
+            .ok_or_else(|| format!("unknown material {material:?}; use jelly, rubber or soft"))?;
+        values[F_MATERIAL] = Value::Enum(slot.min(FEM_MATERIALS.len() - 1));
+    }
+    if let Some(value) = mcp_number(arguments, "frame") {
+        values[F_FRAME] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "resolution") {
+        values[F_RESOLUTION] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "gravity") {
+        values[F_GRAVITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "youngs").or(mcp_number(arguments, "youngs_modulus"))
+    {
+        values[F_YOUNGS] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "poisson") {
+        values[F_POISSON] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "density") {
+        values[F_DENSITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "damping") {
+        values[F_DAMPING] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "plasticity") {
+        values[F_PLASTICITY] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "friction") {
+        values[F_FRICTION] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "floor") {
+        values[F_FLOOR] = Value::Float(value);
+    }
+    if let Some(value) = mcp_text(arguments, "pin").or(mcp_text(arguments, "pin_group")) {
+        values[F_PIN] = Value::Text(value);
+    }
+    if let Some(value) = mcp_number(arguments, "substeps") {
+        values[F_SUBSTEPS] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "cfl") {
+        values[F_CFL] = Value::Float(value);
+    }
+    if let Some(value) = mcp_number(arguments, "start") {
+        values[F_START] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "end") {
+        values[F_END] = Value::Int(value.round() as i32);
+    }
+    if let Some(value) = mcp_number(arguments, "fps") {
+        values[F_FPS] = Value::Float(value);
+    }
+    let (source, collider) = mcp_soft_inputs(arguments)?;
+    let inputs = [source.as_ref(), collider.as_ref()];
+    let out = fem_geometry(&inputs, &Values(values));
+    if let Some(error) = last_error() {
+        return Err(error);
+    }
+    Ok(fem_summary(&out))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cli_parm(args: &[String]) -> Result<(), String> {
     let mut file = None;
@@ -5688,6 +6185,8 @@ fn run_mcp() -> Result<(), String> {
         {"name":"stream_vellum_sim","description":"Solve Vellum cloth with stitches (stitch_a, stitch_b, stitch_strength, stitch_distance), tearing (tear, writes the broken attribute and tear group), plasticity (plasticity, plastic_falloff) and self-collision (self_collision, self_thickness, self_skip). Generates a cloth grid, or simulates the cooked geometry of the open scene with input=true. pull is an external X,Y,Z acceleration.","inputSchema":{"type":"object","properties":{"time":{"type":"number"},"gravity":{"type":"number"},"stiffness":{"type":"number"},"iterations":{"type":"integer"},"pin":{"type":"string"},"floor":{"type":"number"},"damping":{"type":"number"},"stitch_a":{"type":"string"},"stitch_b":{"type":"string"},"stitch_strength":{"type":"number"},"stitch_distance":{"type":"number"},"tear":{"type":"number"},"plasticity":{"type":"number"},"plastic_falloff":{"type":"number"},"self_collision":{"type":"boolean"},"self_thickness":{"type":"number"},"self_skip":{"type":"number"},"substeps":{"type":"integer"},"pull":{"type":"string","description":"External acceleration X,Y,Z"},"steps":{"type":"integer"},"input":{"type":"boolean"}}}},
         {"name":"stream_flip_sim","description":"Solve a FLIP and PIC hybrid particle fluid (separation, grid, viscosity, surface_tension, substeps, reseed, vorticity, flip, gravity, container, start, end, fps, seed, open_top). Write and Read cache save and play back per-frame bgeo.sc state files in the cache directory so later frames can resume or be re-read. Optional input is a path to an emitter geometry (points carry a velocity attribute); without it the solver builds its own emitter lattice.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"separation":{"type":"number"},"grid":{"type":"integer"},"gravity":{"type":"number"},"viscosity":{"type":"number"},"surface_tension":{"type":"number"},"substeps":{"type":"integer"},"reseed":{"type":"boolean"},"vorticity":{"type":"number"},"flip":{"type":"number"},"container":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"seed":{"type":"integer"},"cache":{"type":"string"},"write":{"type":"boolean"},"read":{"type":"boolean"},"open_top":{"type":"boolean"},"input":{"type":"string"}}}},
         {"name":"stream_pyro_sim","description":"Solve a sparse Eulerian smoke and fire simulation with density, temperature and fuel fields (voxel, container, buoyancy, dissipation, cooling, turbulence, turbulence_freq, fuel, burn_temp, burn_rate, divergence, wind, source_radius, start, end, fps, substeps, seed). Optional source is a path to a geometry used as an SDF emitter; without it a default flame source near the bottom of the container is used.","inputSchema":{"type":"object","properties":{"frame":{"type":"number"},"voxel":{"type":"number"},"container":{"type":"string"},"buoyancy":{"type":"number"},"dissipation":{"type":"number"},"cooling":{"type":"number"},"turbulence":{"type":"number"},"turbulence_freq":{"type":"number"},"fuel":{"type":"number"},"burn_temp":{"type":"number"},"burn_rate":{"type":"number"},"divergence":{"type":"integer"},"wind":{"type":"string"},"source_radius":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"substeps":{"type":"integer"},"seed":{"type":"integer"},"source":{"type":"string"}}}},
+        {"name":"stream_mpm_sim","description":"Solve a material point method soft body for snow, sand or mud with plasticity, friction, cohesion, hardening and Young's modulus material presets. Reads optional source geometry (points or a closed mesh) and static sphere, box or ground colliders (points with radius/pscale/extent, or a Collision Ground geometry). preset is snow, sand or mud.","inputSchema":{"type":"object","properties":{"preset":{"type":"string"},"frame":{"type":"number"},"material":{"type":"string"},"particles":{"type":"integer"},"grid":{"type":"integer"},"size":{"type":"number"},"gravity":{"type":"number"},"friction":{"type":"number"},"cohesion":{"type":"number"},"hardening":{"type":"number"},"youngs":{"type":"number"},"poisson":{"type":"number"},"plasticity":{"type":"number"},"viscosity":{"type":"number"},"density":{"type":"number"},"group":{"type":"string"},"substeps":{"type":"integer"},"cfl":{"type":"number"},"floor":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"seed":{"type":"integer"},"source":{"type":"string"},"collider":{"type":"string"}}}},
+        {"name":"stream_fem_sim","description":"Solve a tetrahedral finite element soft body with corotated elasticity and plastic yield. presets are jelly, rubber and soft; parameters set Young's modulus, Poisson ratio, density, damping, plasticity and friction. Reads an optional closed surface source and static sphere, box or ground colliders.","inputSchema":{"type":"object","properties":{"preset":{"type":"string"},"frame":{"type":"number"},"material":{"type":"string"},"resolution":{"type":"integer"},"gravity":{"type":"number"},"youngs":{"type":"number"},"poisson":{"type":"number"},"density":{"type":"number"},"damping":{"type":"number"},"plasticity":{"type":"number"},"friction":{"type":"number"},"floor":{"type":"number"},"pin":{"type":"string"},"substeps":{"type":"integer"},"cfl":{"type":"number"},"start":{"type":"integer"},"end":{"type":"integer"},"fps":{"type":"number"},"source":{"type":"string"},"collider":{"type":"string"}}}},
     ]);
 
     for line in stdin.lock().lines() {
@@ -7319,6 +7818,14 @@ fn run_mcp() -> Result<(), String> {
                             }
                         }
                     }
+                    "stream_mpm_sim" => match mcp_mpm(&arguments) {
+                        Ok(text) => (text, false),
+                        Err(error) => (format!("mpm: {error}"), true),
+                    },
+                    "stream_fem_sim" => match mcp_fem(&arguments) {
+                        Ok(text) => (text, false),
+                        Err(error) => (format!("fem: {error}"), true),
+                    },
                     "stream_apex_cook" => {
                         if let Some(graph) = &mut state_graph {
                             if let Some(frame) =

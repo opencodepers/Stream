@@ -363,6 +363,34 @@ pub fn builtin_presets(kind: NodeKind) -> Vec<NodePreset> {
                 ],
             ),
         ],
+        NodeKind::Mpm => crate::softbody::MPM_PRESETS
+            .iter()
+            .map(|table| NodePreset {
+                name: table.name.to_string(),
+                kind,
+                params: nodes::sanitize(
+                    kind,
+                    Values(
+                        crate::softbody::mpm_preset_values(table.name)
+                            .expect("every MPM preset builds a parameter list"),
+                    ),
+                ),
+            })
+            .collect(),
+        NodeKind::Fem => crate::softbody::FEM_PRESETS
+            .iter()
+            .map(|table| NodePreset {
+                name: table.name.to_string(),
+                kind,
+                params: nodes::sanitize(
+                    kind,
+                    Values(
+                        crate::softbody::fem_preset_values(table.name)
+                            .expect("every FEM preset builds a parameter list"),
+                    ),
+                ),
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

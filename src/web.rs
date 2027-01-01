@@ -145,6 +145,14 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=pyro-fire` opens the sparse Pyro docs scene:
                         // smoke and fire volumes shaded by Volume Visualize.
                         app = crate::app::App::docs("pyro-fire").unwrap_or(app);
+                    } else if search.contains("pane=mpm-softbody") {
+                        // `?pane=mpm-softbody` opens the MPM soft-body docs
+                        // scene: snow, sand and mud piles settling on the floor.
+                        app = crate::app::App::docs("mpm-softbody").unwrap_or(app);
+                    } else if search.contains("pane=fem-softbody") {
+                        // `?pane=fem-softbody` opens the FEM soft-body docs
+                        // scene: Jelly and Soft blocks deforming on impact.
+                        app = crate::app::App::docs("fem-softbody").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

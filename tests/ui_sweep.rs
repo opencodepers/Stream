@@ -161,6 +161,8 @@ mod shelf;
 mod sim;
 #[path = "../src/sim_scenarios.rs"]
 mod sim_scenarios;
+#[path = "../src/softbody.rs"]
+mod softbody;
 #[path = "../src/sop_attr.rs"]
 mod sop_attr;
 #[path = "../src/sop_attrs2.rs"]
