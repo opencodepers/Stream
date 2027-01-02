@@ -4946,6 +4946,9 @@ impl PaneViewer<'_> {
                 NodeKind::TopNetwork => Some(&[0, 2]),
                 NodeKind::Light => Some(&[0, 1, 2, 18, 19, 20, 21]),
                 NodeKind::ObjLight => Some(&[1, 6, 7, 8, 15, 16, 17, 18, 21, 22, 23, 24, 25]),
+                // Docs shots of the Remesh node show the shared and Quad
+                // controls so the SOP Info card stays in view.
+                NodeKind::Remesh => Some(&[0, 4, 5, 7, 8, 9, 10, 11]),
                 _ => None,
             }
         }

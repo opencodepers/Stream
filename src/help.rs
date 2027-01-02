@@ -1712,7 +1712,7 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
     (
         "Remesh",
         "Mode",
-        "Remesh method: Voxel rebuilds a closed quad shell from a voxel grid, Decimate runs quadric edge collapse toward Target Count, and Isotropic remeshes toward Target Edge Length.",
+        "Remesh method: Voxel rebuilds a quad shell from a voxel grid, Decimate runs quadric edge collapse toward Target Count, Isotropic remeshes toward Target Edge Length, and Quad remeshes toward Target Edge Length and pairs triangles into an all-quad mesh.",
     ),
     (
         "Remesh",
@@ -1722,7 +1722,7 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
     (
         "Remesh",
         "Adaptive",
-        "Voxel mode only: splits grid lines along each axis near vertices whose angle defect exceeds the curvature threshold, so high-curvature regions get half-size voxels.",
+        "Voxel mode: splits grid lines along each axis near vertices whose angle defect exceeds the curvature threshold, so high-curvature regions get half-size voxels.",
     ),
     (
         "Remesh",
@@ -1737,17 +1737,37 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
     (
         "Remesh",
         "Target Edge Length",
-        "Isotropic mode: desired world length of every edge; long edges split, short edges collapse and flips and smoothing even out the rest.",
+        "Isotropic and Quad mode: desired world length of every edge; long edges split, short edges collapse and flips and smoothing even out the rest.",
     ),
     (
         "Remesh",
         "Iterations",
-        "Isotropic mode: number of split, collapse, flip and smooth passes.",
+        "Isotropic and Quad mode: number of split, collapse, flip and smooth passes.",
     ),
     (
         "Remesh",
         "Feature Angle",
-        "Dihedral angle in degrees above which an edge counts as a hard edge; hard edges and open boundaries keep their shape in Decimate and Isotropic mode.",
+        "Dihedral angle in degrees above which an edge counts as a hard edge; hard edges and open boundaries keep their shape in Decimate, Isotropic and Quad mode.",
+    ),
+    (
+        "Remesh",
+        "Hard Edge Preservation",
+        "Quad mode: 1 keeps hard edges at Feature Angle and 0 treats every interior edge as smooth, rounding creases; values between interpolate the sharp-edge threshold.",
+    ),
+    (
+        "Remesh",
+        "Symmetry",
+        "Remesh one side of the plane through the origin on X, Y or Z and mirror it so the output point set is mirrored; Off disables symmetry.",
+    ),
+    (
+        "Remesh",
+        "Adaptive Density",
+        "Quad and Isotropic mode: shorten edges in curved regions and lengthen them on flat areas so curves keep detail and flat areas get fewer polygons.",
+    ),
+    (
+        "Remesh",
+        "Curvature Scale",
+        "Quad and Isotropic mode with Adaptive Density on: how strongly edge length follows surface curvature; 0 keeps the uniform target edge length.",
     ),
     (
         "Skeleton",
