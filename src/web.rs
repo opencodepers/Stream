@@ -162,6 +162,10 @@ pub fn start() -> Result<(), JsValue> {
                         // surfaces scene: a revolved vase, a NURBS dome and a
                         // Bezier patch converted to polygons.
                         app = crate::app::App::docs("nurbs-surfaces").unwrap_or(app);
+                    } else if search.contains("pane=curve-query") {
+                        // `?pane=curve-query` opens the curve and surface query
+                        // scene: curvature colours, intersections and UV eval.
+                        app = crate::app::App::docs("curve-query").unwrap_or(app);
                     } else if search.contains("pane=metaballs") {
                         // `?pane=metaballs` opens the metaball docs scene: five
                         // blended primitive shapes cut by a negative cutter.

@@ -764,6 +764,10 @@ const OP_HELP: &[(&str, &str)] = &[
         "Builds a piecewise Bezier surface patch of degree 1 to 3 from a Rows by Columns control net with closed directions and a tessellation tolerance.",
     ),
     (
+        "Curve/Surface Query",
+        "Answers geometric queries on polygon, NURBS and Bezier curves and surfaces: closest point, curve/curve and curve/surface intersections, real arc length, carving by length, stable curve frames, curvature and parameter or UV evaluation. Mode picks the query; input 1 is the curve or surface target and input 2 is the optional query points, second curve or second surface.",
+    ),
+    (
         "Convert Surface",
         "Converts NURBS and Bezier curves and surfaces to NURBS, Bezier or tessellated polygons at the given tolerance.",
     ),
@@ -3313,6 +3317,52 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Hair Cache",
         "File",
         "Groom cache file path. The desktop build reads and writes this file; the browser build keeps caches in memory for the session.",
+    ),
+    // Curve/Surface Query
+    (
+        "Curve/Surface Query",
+        "Mode",
+        "Which query to run: Closest Point, Curve/Curve Intersect, Curve/Surface Intersect, Arc Length, Carve by Length, Frames, Curvature or Evaluate (point at UV or parameter).",
+    ),
+    (
+        "Curve/Surface Query",
+        "Position",
+        "Query position for Closest Point when input 2 is not connected; a point on the curve, surface or second input takes priority when connected.",
+    ),
+    (
+        "Curve/Surface Query",
+        "Start",
+        "Start distance along each curve for Carve by Length, measured as real arc length in world units from the curve start.",
+    ),
+    (
+        "Curve/Surface Query",
+        "End",
+        "End distance along each curve for Carve by Length, measured as real arc length in world units; values past the curve end clamp to the whole curve.",
+    ),
+    (
+        "Curve/Surface Query",
+        "Up",
+        "Reference up vector that seeds the first frame normal perpendicular to the tangent; later frames turn with the curve without flipping.",
+    ),
+    (
+        "Curve/Surface Query",
+        "Twist",
+        "Total twist in degrees applied around the tangent from the root (0) to the tip of each curve, added to the rotation-minimising frame.",
+    ),
+    (
+        "Curve/Surface Query",
+        "U",
+        "Curve or surface U parameter evaluated by Evaluate, or the U used when input query points carry no u attribute; 0 to 1 along the parametric domain.",
+    ),
+    (
+        "Curve/Surface Query",
+        "V",
+        "Surface V parameter evaluated by Evaluate, or the V used when input query points carry no v attribute; 0 to 1 along the parametric domain.",
+    ),
+    (
+        "Curve/Surface Query",
+        "Samples",
+        "Number of frames placed along each curve by Frames, evenly spaced by real arc length from root to tip.",
     ),
 ];
 

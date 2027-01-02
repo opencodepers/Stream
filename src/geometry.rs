@@ -1203,6 +1203,14 @@ impl Geometry {
                 .entry(name.clone())
                 .or_insert_with(|| column.clone());
         }
+        // Detail string columns (for example the Attribute Visualise legend
+        // name) survive Merge so the viewport legend follows the geometry.
+        for (name, column) in &other.detail_attributes.strings {
+            self.detail_attributes
+                .strings
+                .entry(name.clone())
+                .or_insert_with(|| column.clone());
+        }
     }
 
     /// Combine several streams into one.
