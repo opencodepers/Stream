@@ -1347,6 +1347,32 @@ impl MeshPrep {
                 self.curve_indices.push(base + step + 1);
             }
         }
+        // NURBS and Bezier curve primitives draw as smooth gold lines through
+        // their sampled points, so the curve stays visible while the control
+        // handles draw as markers.
+        for curve in &shown.curves {
+            let chain: Vec<Vec3> = curve
+                .points
+                .iter()
+                .filter_map(|index| shown.positions.get(*index as usize).copied())
+                .collect();
+            if chain.len() < 2 {
+                continue;
+            }
+            let base = self.vertices.len() as u32;
+            for point in &chain {
+                self.vertices.push(MeshVertex {
+                    position: [point.x, point.y, point.z],
+                    normal: [0.0, 1.0, 0.0],
+                    color: [0.96, 0.62, 0.22],
+                    mask: 15.0,
+                });
+            }
+            for step in 0..chain.len() as u32 - 1 {
+                self.curve_indices.push(base + step);
+                self.curve_indices.push(base + step + 1);
+            }
+        }
         // A point cloud payload draws as one small coloured octahedron per
         // point, sized by the point's `psize`/`pscale` and coloured by `Cd`,
         // so the shaded viewport shows the cloud's point size and colour in

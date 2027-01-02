@@ -615,7 +615,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 319] = [
+const NEW: [ShelfTool; 326] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -732,6 +732,21 @@ const NEW: [ShelfTool; 319] = [
     tool("Revolve", Icon::Rotate, NodeKind::Revolve),
     tool("Loft", Icon::Grid, NodeKind::Loft),
     tool("Skin", Icon::Group, NodeKind::Skin),
+    tool("NURBS Curve", Icon::Curve, NodeKind::NurbsCurve),
+    tool("NURBS Surface", Icon::Grid, NodeKind::NurbsSurface),
+    tool("Bezier Curve", Icon::Curve, NodeKind::BezierCurve),
+    tool("Bezier Patch", Icon::Grid, NodeKind::BezierPatch),
+    tool(
+        "Convert Surface",
+        Icon::Polyhedron,
+        NodeKind::ConvertSurface,
+    ),
+    tool(
+        "Surface of Revolution",
+        Icon::Rotate,
+        NodeKind::SurfaceRevolve,
+    ),
+    tool("Skin Loft", Icon::Group, NodeKind::SkinSurface),
     tool("Join", Icon::Line, NodeKind::Join),
     tool("Ends", Icon::Line, NodeKind::Ends),
     tool("Bbox", Icon::Box, NodeKind::Bbox),
@@ -1225,6 +1240,11 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::Revolve => Icon::Rotate,
         NodeKind::Loft => Icon::Grid,
         NodeKind::Skin => Icon::Group,
+        NodeKind::NurbsCurve | NodeKind::BezierCurve => Icon::Curve,
+        NodeKind::NurbsSurface | NodeKind::BezierPatch => Icon::Grid,
+        NodeKind::ConvertSurface => Icon::Polyhedron,
+        NodeKind::SurfaceRevolve => Icon::Rotate,
+        NodeKind::SkinSurface => Icon::Group,
         NodeKind::Join => Icon::Line,
         NodeKind::Ends => Icon::Line,
         NodeKind::Bbox => Icon::Box,

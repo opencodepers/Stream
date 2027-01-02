@@ -222,6 +222,10 @@ pub struct Geometry {
     /// NURBS and Bezier curve payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curves: Vec<crate::geometry_types::CurvePrim>,
+    /// NURBS and Bezier curve and surface primitives: knots, rational
+    /// weights, control nets and tessellation tolerance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<crate::nurbs::SurfacePrim>,
     /// Dense scalar volume payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<crate::geometry_types::VolumeData>,
@@ -271,6 +275,7 @@ impl Geometry {
             ground: None,
             topology: None,
             curves: Vec::new(),
+            surfaces: Vec::new(),
             volumes: Vec::new(),
             vdbs: Vec::new(),
             packed: Vec::new(),

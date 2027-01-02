@@ -153,6 +153,11 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=vdb-volume` opens the VDB docs scene: a torus
                         // level set smoothed and drawn with slice planes.
                         app = crate::app::App::docs("vdb-volume").unwrap_or(app);
+                    } else if search.contains("pane=nurbs-surfaces") {
+                        // `?pane=nurbs-surfaces` opens the NURBS and Bezier
+                        // surfaces scene: a revolved vase, a NURBS dome and a
+                        // Bezier patch converted to polygons.
+                        app = crate::app::App::docs("nurbs-surfaces").unwrap_or(app);
                     } else if search.contains("pane=rigging-pose") {
                         // `?pane=rigging-pose` opens the KineFX pose scene: a
                         // captured box bent by FK and IK with rig handles.
