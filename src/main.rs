@@ -111,6 +111,7 @@ mod sop_ops;
 mod sop_poly;
 mod sop_polyedit;
 mod sop_presets;
+mod sop_remesh;
 mod sop_spline;
 mod sop_subdiv;
 mod sop_uv;

@@ -4977,6 +4977,15 @@ fn migrate_scene_params(kind: NodeKind, version: u32, params: Values) -> Values 
             next.0[3] = Value::Enum(0);
             next
         }
+        NodeKind::Remesh if params.0.len() <= 2 && matches!(old(0), Some(Value::Float(_))) => {
+            // Old layout: Voxel Size only. Move it to the new index and use the
+            // Voxel mode with the new default parameters.
+            let voxel = old_float(0, 0.12);
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Enum(0);
+            next.0[1] = Value::Float(voxel);
+            next
+        }
         NodeKind::GroupExpression if params.0.len() <= 3 => {
             // Old layout: Group, Attribute, Threshold.
             let group = old_text(0, "selected");
