@@ -1437,11 +1437,11 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Hair Grow",
-        "Grows groomable guide curves from the input surface or points with a density per unit area, strand length, taper width and root UV.",
+        "Grows groomable guide curves from the input surface or points with a density per unit area, strand length, droop, clumping, taper width and root UV.",
     ),
     (
         "Hair Comb",
-        "Bends the selected guides toward a direction with a root-to-tip falloff while keeping the roots pinned and the segment lengths.",
+        "Moves, rotates or bends the selected guides with a direction and a root-to-tip falloff while keeping the roots pinned and the segment lengths.",
     ),
     (
         "Hair Brush",
@@ -1456,16 +1456,24 @@ const OP_HELP: &[(&str, &str)] = &[
         "Adds coherent seeded noise along each selected guide, growing from zero at the root to the amplitude at the tip.",
     ),
     (
+        "Hair Noise",
+        "Adds seeded 3D Perlin noise displacement to the selected guides in world space so neighbouring guides move together in waves, scaled by strength, mask and group.",
+    ),
+    (
+        "Hair Skin",
+        "Skins groomed guides to a Capture so the fur follows a posed rig: guide roots take their skin weights from the nearest captured skin points and every strand point is deformed with linear blend skinning.",
+    ),
+    (
         "Hair Width",
         "Sets the per-point width attribute of the selected guides, tapering from the root width to the tip width.",
     ),
     (
         "Hair Interpolation",
-        "Keeps the input guides and additively interpolates strands up to the hair count by scattering new roots around the guide roots in root UV space and blending each with its nearest guides.",
+        "Keeps the input guides and additively interpolates strands up to the hair count scaled by strand density, scattering new roots around the guide roots in root UV space, blending each with its nearest guides and scaling or tapering their width.",
     ),
     (
         "Hair Cache",
-        "Saves the input guides and interpolated strands to a groom cache file, or loads a saved cache back into the graph with a version and checksum.",
+        "Saves the input guides and interpolated strands to a groom cache file or per-frame cache (desktop disk, browser storage), or loads a saved cache back into the graph with a version and checksum and reports a clear miss message.",
     ),
     (
         "Wire",
@@ -1664,6 +1672,126 @@ const OP_HELP: &[(&str, &str)] = &[
 ];
 
 const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
+    (
+        "Hair Grow",
+        "Curve ID offset",
+        "Added to every guide curve id so merged grooms keep their curves apart when they flow into one display geometry.",
+    ),
+    (
+        "Hair Interpolation",
+        "Curve ID offset",
+        "Added to every output curve id, guides and interpolated strands alike, so merged grooms keep their curves apart.",
+    ),
+    (
+        "Hair Grow",
+        "Clump",
+        "How strongly the fresh guides gather into clumps while growing; 0 grows straight individual guides and 1 pulls the tips fully into the clump centres.",
+    ),
+    (
+        "Hair Grow",
+        "Clumps",
+        "Number of clump centres spread over the guide roots by farthest point sampling when Clump is above zero.",
+    ),
+    (
+        "Hair Comb",
+        "Mode",
+        "Bend rotates the tail toward Direction by Strength degrees; Move offsets points along Direction by Distance; Rotate twists each guide about its root around the Direction axis by Angle degrees.",
+    ),
+    (
+        "Hair Comb",
+        "Distance",
+        "Move mode displacement along Direction at the tip, scaled by the root-to-tip Falloff, the mask and the group.",
+    ),
+    (
+        "Hair Comb",
+        "Angle",
+        "Rotate mode twist in degrees around the Direction axis, ramped from zero at the root to the full angle at the tip.",
+    ),
+    (
+        "Hair Noise",
+        "Amplitude",
+        "Largest displacement in world units that the 3D noise can add to a guide tip; the root stays pinned.",
+    ),
+    (
+        "Hair Noise",
+        "Frequency",
+        "Spatial frequency of the world-space noise field: higher values make shorter, tighter waves across neighbouring guides.",
+    ),
+    (
+        "Hair Noise",
+        "Strength",
+        "Scales the noise displacement between no effect at 0 and the full Amplitude at 1, on top of the mask and group weight.",
+    ),
+    (
+        "Hair Noise",
+        "Falloff",
+        "Root-to-tip ramp exponent: 1 ramps linearly along the strand and larger values keep the noise nearer the tip.",
+    ),
+    (
+        "Hair Noise",
+        "Seed",
+        "Random seed of the three noise channels; the same seed gives the same displacement on desktop and in the browser.",
+    ),
+    (
+        "Hair Noise",
+        "Mask",
+        "Float attribute read at each guide root (0 to 1) that scales the noise; an empty name applies full strength to every guide.",
+    ),
+    (
+        "Hair Noise",
+        "Group",
+        "Point group that selects guides; a guide is affected when any of its points is in the group and an empty group selects every guide.",
+    ),
+    (
+        "Hair Interpolation",
+        "Strand density",
+        "Multiplies Hair count before strands are added, so 2 requests twice the strands and the guides are always kept.",
+    ),
+    (
+        "Hair Interpolation",
+        "Width scale",
+        "Multiplies the width of every interpolated strand relative to the guide widths; guides keep their own width.",
+    ),
+    (
+        "Hair Interpolation",
+        "Width",
+        "Optional root width for interpolated strands; above zero it overrides the blended guide width at the root.",
+    ),
+    (
+        "Hair Interpolation",
+        "Tip width",
+        "Optional tip width for interpolated strands; above zero the strand tapers from its root width to this value at the tip.",
+    ),
+    (
+        "Hair Skin",
+        "Group",
+        "Point group that selects guides to skin; a guide is affected when any of its points is in the group and an empty group skins every guide.",
+    ),
+    (
+        "Hair Skin",
+        "Mask",
+        "Float attribute read at each guide root (0 to 1) that scales the skinning blend; an empty name skins every guide at full strength.",
+    ),
+    (
+        "Hair Skin",
+        "Blend",
+        "0 keeps the guides in rest space and 1 applies the full linear blend skinning of the posed rig; values between blend the two.",
+    ),
+    (
+        "Hair Skin",
+        "Skin samples",
+        "Number of nearest captured skin points whose skin weights are inverse-distance blended for each guide root; more samples give a smoother weight change across the skin.",
+    ),
+    (
+        "Hair Cache",
+        "Storage",
+        "Single file writes one cache file per groom; Per frame writes and reads one cache per scene frame named with a four-digit frame number, on desktop disk and in browser storage.",
+    ),
+    (
+        "Hair Cache",
+        "Frame",
+        "Frame used by Per frame storage; -1 follows the current scene frame and 0 or more reads or writes that exact frame.",
+    ),
     (
         "Geometry Data",
         "Operation",

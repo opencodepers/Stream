@@ -181,6 +181,11 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=fem-softbody` opens the FEM soft-body docs
                         // scene: Jelly and Soft blocks deforming on impact.
                         app = crate::app::App::docs("fem-softbody").unwrap_or(app);
+                    } else if search.contains("pane=fur-groom") {
+                        // `?pane=fur-groom` opens the batch 18 grooming scene:
+                        // four fur balls showing the base groom, comb, brush
+                        // and the clumped, skinned final groom side by side.
+                        app = crate::app::App::docs("fur-groom").unwrap_or(app);
                     } else if search.contains("pane=hair-groom") {
                         // `?pane=hair-groom` opens the grooming docs scene: a
                         // fur ball grown, combed and clumped with shaded strands.

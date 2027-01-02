@@ -517,7 +517,7 @@ const CONSTRAINTS: [ShelfTool; 5] = [
     tool("Blast", Icon::Close, NodeKind::Blast),
 ];
 
-const HAIR: [ShelfTool; 13] = [
+const HAIR: [ShelfTool; 15] = [
     tool("Line", Icon::Line, NodeKind::Line),
     tool("Scatter", Icon::Spray, NodeKind::Scatter),
     tool("Copy to Points", Icon::CopyToPoints, NodeKind::CopyToPoints),
@@ -528,12 +528,14 @@ const HAIR: [ShelfTool; 13] = [
     tool("Hair Brush", Icon::Scale, NodeKind::HairBrush),
     tool("Hair Clump", Icon::CopyToPoints, NodeKind::HairClump),
     tool("Hair Frizz", Icon::Spray, NodeKind::HairFrizz),
+    tool("Hair Noise", Icon::Spray, NodeKind::HairNoise),
     tool("Hair Width", Icon::Scale, NodeKind::HairWidth),
     tool(
         "Hair Interpolation",
         Icon::CopyToPoints,
         NodeKind::HairInterp,
     ),
+    tool("Hair Skin", Icon::Shaded, NodeKind::HairSkin),
     tool("Hair Cache", Icon::Frame, NodeKind::HairCache),
 ];
 
@@ -615,7 +617,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 328] = [
+const NEW: [ShelfTool; 330] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -1077,12 +1079,14 @@ const NEW: [ShelfTool; 328] = [
     tool("Hair Brush", Icon::Scale, NodeKind::HairBrush),
     tool("Hair Clump", Icon::CopyToPoints, NodeKind::HairClump),
     tool("Hair Frizz", Icon::Spray, NodeKind::HairFrizz),
+    tool("Hair Noise", Icon::Spray, NodeKind::HairNoise),
     tool("Hair Width", Icon::Scale, NodeKind::HairWidth),
     tool(
         "Hair Interpolation",
         Icon::CopyToPoints,
         NodeKind::HairInterp,
     ),
+    tool("Hair Skin", Icon::Shaded, NodeKind::HairSkin),
     tool("Hair Cache", Icon::Frame, NodeKind::HairCache),
 ];
 
@@ -1421,8 +1425,10 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::HairBrush => Icon::Scale,
         NodeKind::HairClump => Icon::CopyToPoints,
         NodeKind::HairFrizz => Icon::Spray,
+        NodeKind::HairNoise => Icon::Spray,
         NodeKind::HairWidth => Icon::Scale,
         NodeKind::HairInterp => Icon::CopyToPoints,
+        NodeKind::HairSkin => Icon::Shaded,
         NodeKind::HairCache => Icon::Frame,
         NodeKind::Wire => Icon::Line,
         NodeKind::BezierSurface => Icon::Grid,
