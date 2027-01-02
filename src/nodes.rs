@@ -6918,6 +6918,10 @@ for point in geo.points():
                 float("Target Edge Length", 0.12, 0.001, 10.0),
                 int("Iterations", 3, 1, 8),
                 float("Feature Angle", 35.0, 0.0, 180.0),
+                float("Hard Edge Preservation", 1.0, 0.0, 1.0),
+                choice("Symmetry", 0, crate::sop_remesh::SYMMETRY),
+                boolean("Adaptive Density", false),
+                float("Curvature Scale", 0.5, 0.0, 2.0),
             ],
             eval: eval_remesh,
         },
@@ -9579,7 +9583,17 @@ fn params_ui_inner(
                     let hi = f64::from(schema.max);
                     let step = ((hi - lo) / 100.0).clamp(0.001, 1.0);
                     let mut shown64 = f64::from(shown);
-                    let edited = ui::slider_value(ui, "", &mut shown64, lo..=hi, step, 2);
+                    // Reserve room for the key diamond after the value box so
+                    // the number box and diamond are never clipped by the pane.
+                    let key_width = 22.0;
+                    let width = (ui.available_width() - key_width).max(120.0);
+                    let edited = ui
+                        .allocate_ui_with_layout(
+                            egui::Vec2::new(width, ui.spacing().interact_size.y),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| ui::slider_value(ui, "", &mut shown64, lo..=hi, step, 2),
+                        )
+                        .inner;
                     shown = shown64 as f32;
                     let keyed = key_editor(ui, anim, base, frame, shown);
                     (edited, keyed)

@@ -1,20 +1,27 @@
 //! Remesh SOP: voxel (uniform and curvature-adaptive), quadric edge collapse
-//! decimation and isotropic remeshing.
+//! decimation, isotropic remeshing and all-quad remeshing.
 //!
 //! Voxel mode rebuilds the surface from a rectilinear occupancy grid and emits
-//! a closed shell of logical quads. Adaptive mode halves the grid spacing along
-//! each axis near vertices whose angle defect (curvature) is above the
-//! curvature threshold. Decimate mode runs quadric error metric (Garland and
-//! Heckbert) edge collapse to a target primitive count with boundary and
-//! feature-edge constraints. Isotropic mode splits, collapses, flips and
-//! tangentially smooths edges toward a target edge length while projecting
-//! vertices back to the input surface.
+//! a shell of logical quads (closed on closed input, an open sheet following
+//! the surface on open input). Adaptive mode halves the grid spacing along each
+//! axis near vertices whose angle defect (curvature) is above the curvature
+//! threshold. Decimate mode runs quadric error metric (Garland and Heckbert)
+//! edge collapse to a target primitive count with boundary and feature-edge
+//! constraints. Isotropic mode splits, collapses, flips and tangentially
+//! smooths edges toward a target edge length while projecting vertices back to
+//! the input surface. Quad mode runs the isotropic pass with an optional
+//! curvature-adaptive edge length, then pairs triangles across smooth interior
+//! edges into logical quads (unpaired triangles are split into three quads),
+//! keeping hard edges and open boundaries intact.
 //!
-//! Point attributes (float, int, vector, string, dictionary and array columns),
-//! point colours and scale, UV point attributes and point/primitive groups are
-//! transferred from the nearest point on the input surface. Vertex attributes,
-//! vertex groups and edge groups are dropped by all three modes because the
-//! remesh changes the vertex and edge topology.
+//! Symmetry on X, Y or Z remeshes one side of the symmetry plane and mirrors
+//! the result so the output point set is mirrored. Point attributes (float,
+//! int, vector, string, dictionary and array columns), point colours and scale,
+//! UV point attributes, vertex attributes and vertex groups are transferred
+//! from the nearest point (and source triangle corner) on the input surface;
+//! point, primitive and detail data and primitive groups follow. Edge groups
+//! and UV seam cuts cannot survive the topology change and are recorded in
+//! `remesh_dropped`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
@@ -33,8 +40,13 @@ pub const P_TARGET: usize = 4;
 pub const P_EDGE: usize = 5;
 pub const P_ITERATIONS: usize = 6;
 pub const P_FEATURE: usize = 7;
+pub const P_HARD_PRESERVE: usize = 8;
+pub const P_SYMMETRY: usize = 9;
+pub const P_ADAPTIVE_DENSITY: usize = 10;
+pub const P_CURVATURE_SCALE: usize = 11;
 
-pub const MODES: &[&str] = &["Voxel", "Decimate", "Isotropic"];
+pub const MODES: &[&str] = &["Voxel", "Decimate", "Isotropic", "Quad"];
+pub const SYMMETRY: &[&str] = &["Off", "X", "Y", "Z"];
 
 const MAX_VOXELS: usize = 4_000_000;
 const MAX_OUTPUT_POINTS: usize = MAX_POINTS;
@@ -52,6 +64,16 @@ pub struct RemeshOptions {
     pub edge_length: f32,
     pub iterations: usize,
     pub feature_angle: f32,
+    /// Quad mode: 1 keeps hard edges at Feature Angle, 0 ignores them so the
+    /// remesh rounds creases like an organic surface.
+    pub hard_preserve: f32,
+    /// 0 Off, 1 X, 2 Y, 3 Z: mirror across the plane through the origin.
+    pub symmetry: usize,
+    /// Quad and Isotropic: shorten edges in curved regions and lengthen them on
+    /// flat regions.
+    pub adaptive_density: bool,
+    /// How strongly Adaptive Density varies the edge length (0 disables it).
+    pub curvature_scale: f32,
 }
 
 impl Default for RemeshOptions {
@@ -65,22 +87,50 @@ impl Default for RemeshOptions {
             edge_length: 0.12,
             iterations: 3,
             feature_angle: 35.0,
+            hard_preserve: 1.0,
+            symmetry: 0,
+            adaptive_density: false,
+            curvature_scale: 0.5,
         }
     }
 }
 
 impl RemeshOptions {
     pub fn from_values(p: &Values) -> Self {
+        let defaults = Self::default();
+        let float_at = |index: usize, fallback: f32| {
+            if p.len() > index {
+                p.f(index)
+            } else {
+                fallback
+            }
+        };
         Self {
-            mode: p.ev(P_MODE).clamp(0, 2),
+            mode: p.ev(P_MODE).clamp(0, 3),
             voxel: p.f(P_VOXEL),
             adaptive: p.bv(P_ADAPTIVE),
             curvature: p.f(P_CURVATURE),
             target_count: p.iv(P_TARGET).max(0) as usize,
             edge_length: p.f(P_EDGE),
             iterations: p.iv(P_ITERATIONS).clamp(1, 8) as usize,
-            feature_angle: p.f(P_FEATURE),
+            feature_angle: float_at(P_FEATURE, defaults.feature_angle),
+            hard_preserve: float_at(P_HARD_PRESERVE, defaults.hard_preserve),
+            symmetry: if p.len() > P_SYMMETRY {
+                p.ev(P_SYMMETRY).clamp(0, 3)
+            } else {
+                0
+            },
+            adaptive_density: p.bv(P_ADAPTIVE_DENSITY),
+            curvature_scale: float_at(P_CURVATURE_SCALE, defaults.curvature_scale),
         }
+    }
+
+    /// Feature angle actually used for hard-edge tests. Hard Edge Preservation
+    /// 1 keeps Feature Angle; 0 raises the threshold to 180 degrees (no hard
+    /// edges); values between interpolate the angle.
+    pub fn effective_feature_angle(&self) -> f32 {
+        let preserve = self.hard_preserve.clamp(0.0, 1.0);
+        self.feature_angle + (1.0 - preserve) * (180.0 - self.feature_angle)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -103,15 +153,23 @@ impl RemeshOptions {
                     return Err("Remesh: Target Count must be at most 2,000,000.".to_string());
                 }
             }
-            2 => {
+            2 | 3 => {
                 if !self.edge_length.is_finite() || self.edge_length <= 0.0 {
                     return Err("Remesh: Target Edge Length must be greater than zero.".to_string());
                 }
             }
-            _ => return Err("Remesh: Mode must be Voxel, Decimate or Isotropic.".to_string()),
+            _ => {
+                return Err("Remesh: Mode must be Voxel, Decimate, Isotropic or Quad.".to_string());
+            }
         }
         if !self.feature_angle.is_finite() || !(0.0..=180.0).contains(&self.feature_angle) {
             return Err("Remesh: Feature Angle must be between 0 and 180 degrees.".to_string());
+        }
+        if !self.hard_preserve.is_finite() || !(0.0..=1.0).contains(&self.hard_preserve) {
+            return Err("Remesh: Hard Edge Preservation must be between 0 and 1.".to_string());
+        }
+        if !self.curvature_scale.is_finite() || self.curvature_scale < 0.0 {
+            return Err("Remesh: Curvature Scale must not be negative.".to_string());
         }
         Ok(())
     }
@@ -141,11 +199,40 @@ pub fn remesh_geometry(source: &Geometry, opts: &RemeshOptions) -> Result<Geomet
     if source.tri_count() == 0 {
         return Err("Remesh: input has no polygon geometry to remesh.".to_string());
     }
-    let raw = match opts.mode {
-        0 => voxel_remesh(source, opts)?,
-        1 => decimate_remesh(source, opts)?,
-        2 => isotropic_remesh(source, opts)?,
-        _ => return Err("Remesh: Mode must be Voxel, Decimate or Isotropic.".to_string()),
+    let raw = if opts.symmetry != 0 && opts.mode != 0 {
+        // Remesh the positive half of the symmetry plane, then mirror it.
+        let axis = opts.symmetry - 1;
+        let half = clip_half(source, axis)?;
+        let mut half_opts = *opts;
+        half_opts.symmetry = 0;
+        if opts.mode == 1 {
+            half_opts.target_count = (opts.target_count / 2).max(4);
+        }
+        let half_raw = match opts.mode {
+            1 => decimate_remesh(&half, &half_opts)?,
+            2 => isotropic_remesh(&half, &half_opts)?,
+            3 => quad_remesh(&half, &half_opts)?,
+            _ => unreachable!(),
+        };
+        mirror_join(half_raw, axis)
+    } else {
+        match opts.mode {
+            0 => {
+                if opts.symmetry == 0 {
+                    voxel_remesh(source, opts, None)?
+                } else {
+                    let axis = opts.symmetry - 1;
+                    let symmetric = symmetrize_geometry(source, axis)?;
+                    voxel_remesh(&symmetric, opts, Some(axis))?
+                }
+            }
+            1 => decimate_remesh(source, opts)?,
+            2 => isotropic_remesh(source, opts)?,
+            3 => quad_remesh(source, opts)?,
+            _ => {
+                return Err("Remesh: Mode must be Voxel, Decimate, Isotropic or Quad.".to_string());
+            }
+        }
     };
     if raw.tris.is_empty() && raw.quads.is_empty() {
         return Err(
@@ -158,8 +245,12 @@ pub fn remesh_geometry(source: &Geometry, opts: &RemeshOptions) -> Result<Geomet
         ));
     }
     let mode_name = MODES[opts.mode.min(MODES.len() - 1)];
-    let split_sharp = opts.mode != 0;
-    let mut out = finish_geometry(source, &raw, split_sharp, opts.feature_angle);
+    let output_angle = if opts.mode == 3 {
+        opts.effective_feature_angle()
+    } else {
+        opts.feature_angle
+    };
+    let mut out = finish_geometry(source, &raw, true, output_angle);
     out.detail_attributes.ints.insert(
         "remesh_before_points".to_string(),
         vec![source.point_count() as i32],
@@ -176,13 +267,27 @@ pub fn remesh_geometry(source: &Geometry, opts: &RemeshOptions) -> Result<Geomet
         "remesh_after_prims".to_string(),
         vec![out.prim_count() as i32],
     );
-    let info = format!(
+    out.detail_attributes
+        .ints
+        .insert("remesh_quads".to_string(), vec![raw.quads.len() as i32]);
+    let symmetry_name = SYMMETRY[opts.symmetry.min(SYMMETRY.len() - 1)];
+    out.detail_attributes.strings.insert(
+        "remesh_symmetry".to_string(),
+        vec![symmetry_name.to_string()],
+    );
+    let mut info = format!(
         "{mode_name} · Points {} → {} · Prims {} → {}",
         source.point_count(),
         out.point_count(),
         source.prim_count(),
         out.prim_count()
     );
+    if !raw.quads.is_empty() {
+        info.push_str(&format!(" · Quads {}", raw.quads.len()));
+    }
+    if opts.symmetry != 0 {
+        info.push_str(&format!(" · Symmetry {symmetry_name}"));
+    }
     out.detail_attributes
         .strings
         .insert("remesh_mode".to_string(), vec![mode_name.to_string()]);
@@ -191,7 +296,7 @@ pub fn remesh_geometry(source: &Geometry, opts: &RemeshOptions) -> Result<Geomet
         .insert("remesh_info".to_string(), vec![info]);
     out.detail_attributes.strings.insert(
         "remesh_dropped".to_string(),
-        vec!["vertex attributes, vertex groups, edge groups".to_string()],
+        vec!["edge groups, UV seam cuts (UVs resampled across seams)".to_string()],
     );
     Ok(out)
 }
@@ -312,7 +417,42 @@ fn finish_geometry(
     feature_angle: f32,
 ) -> Geometry {
     let (mut out, raw_positions) = if !raw.quads.is_empty() {
-        emit_quads(raw)
+        // Sharpness of a quad edge follows the input surface crease under the
+        // quad, not the coarse output dihedral: a torus stays smooth while a
+        // box keeps its flat faces.
+        let source_normals = if split_sharp {
+            let map = ClosestSurface::new(source);
+            Some(
+                raw.quads
+                    .iter()
+                    .map(|quad| {
+                        let centre = quad
+                            .iter()
+                            .map(|v| raw.positions[*v as usize])
+                            .sum::<Vec3>()
+                            / 4.0;
+                        let hit = map.locate(centre);
+                        let base = hit.tri * 3;
+                        if base + 2 < source.indices.len() {
+                            face_normal(
+                                &source.positions,
+                                [
+                                    source.indices[base],
+                                    source.indices[base + 1],
+                                    source.indices[base + 2],
+                                ],
+                            )
+                            .normalize_or(Vec3::Y)
+                        } else {
+                            Vec3::Y
+                        }
+                    })
+                    .collect::<Vec<Vec3>>(),
+            )
+        } else {
+            None
+        };
+        emit_quads(raw, split_sharp, feature_angle, source_normals.as_deref())
     } else {
         emit_triangles(raw, split_sharp, feature_angle)
     };
@@ -320,17 +460,128 @@ fn finish_geometry(
     out
 }
 
-fn emit_quads(raw: &RawMesh) -> (Geometry, Vec<Vec3>) {
+/// Emit one logical quad per raw quad. With `split_sharp`, quads that meet at
+/// a hard edge (dihedral angle above `feature_angle`) do not share output
+/// points, so each side keeps its own flat normal and hard edges stay sharp.
+fn emit_quads(
+    raw: &RawMesh,
+    split_sharp: bool,
+    feature_angle: f32,
+    source_normals: Option<&[Vec3]>,
+) -> (Geometry, Vec<Vec3>) {
     let mut out = Geometry::new();
-    for p in &raw.positions {
-        out.add_point(*p, Vec3::Y, Vec3::ONE, 1.0);
+    if !split_sharp || raw.quads.is_empty() {
+        for p in &raw.positions {
+            out.add_point(*p, Vec3::Y, Vec3::ONE, 1.0);
+        }
+        for quad in &raw.quads {
+            out.add_polygon(quad);
+        }
+        out.compute_normals();
+        return (out, raw.positions.clone());
     }
-    for quad in &raw.quads {
-        let ring = [quad[0], quad[1], quad[2], quad[3]];
-        out.add_polygon(&ring);
+    let quads = &raw.quads;
+    let face_normals: Vec<Vec3> = quads
+        .iter()
+        .map(|quad| {
+            let a = raw.positions[quad[0] as usize];
+            let b = raw.positions[quad[1] as usize];
+            let c = raw.positions[quad[2] as usize];
+            let d = raw.positions[quad[3] as usize];
+            (b - a).cross(c - a) + (c - a).cross(d - a)
+        })
+        .collect();
+    let cos_f = feature_angle.to_radians().cos();
+    // Edge to incident (quad, corner) pairs. Corner k is the start of the edge
+    // quad[k] -> quad[(k + 1) % 4].
+    let mut edge_quads: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
+    for (qi, quad) in quads.iter().enumerate() {
+        for k in 0..4 {
+            let a = quad[k];
+            let b = quad[(k + 1) % 4];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_quads.entry(key).or_default().push((qi, k));
+        }
     }
-    out.compute_normals();
-    (out, raw.positions.clone())
+    // Union-find over the 4 corners of every quad.
+    let nodes = quads.len() * 4;
+    let mut parent: Vec<usize> = (0..nodes).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let corner_node = |qi: usize, vertex: u32| -> Option<usize> {
+        quads[qi]
+            .iter()
+            .position(|v| *v == vertex)
+            .map(|k| qi * 4 + k)
+    };
+    for (&(a, b), shared) in &edge_quads {
+        if shared.len() != 2 {
+            continue;
+        }
+        let (q0, q1) = (shared[0].0, shared[1].0);
+        let sharp = if let Some(source_normals) = source_normals {
+            let (Some(n0), Some(n1)) = (source_normals.get(q0), source_normals.get(q1)) else {
+                continue;
+            };
+            n0.dot(*n1) < cos_f
+        } else {
+            let n0 = face_normals[q0];
+            let n1 = face_normals[q1];
+            let lengths = n0.length() * n1.length();
+            lengths <= 1e-12 || n0.dot(n1) / lengths < cos_f
+        };
+        if sharp {
+            continue;
+        }
+        for vertex in [a, b] {
+            if let (Some(c0), Some(c1)) = (corner_node(q0, vertex), corner_node(q1, vertex)) {
+                let r0 = find(&mut parent, c0);
+                let r1 = find(&mut parent, c1);
+                if r0 != r1 {
+                    parent[r1] = r0;
+                }
+            }
+        }
+    }
+    let mut cluster_point: HashMap<usize, u32> = HashMap::new();
+    let mut cluster_normal: Vec<Vec3> = Vec::new();
+    let mut out_positions: Vec<Vec3> = Vec::new();
+    let mut corner_point = vec![u32::MAX; nodes];
+    for qi in 0..quads.len() {
+        for k in 0..4 {
+            let node = qi * 4 + k;
+            let root = find(&mut parent, node);
+            let point = *cluster_point.entry(root).or_insert_with(|| {
+                let id = out_positions.len() as u32;
+                out_positions.push(raw.positions[quads[qi][k] as usize]);
+                cluster_normal.push(Vec3::ZERO);
+                id
+            });
+            cluster_normal[point as usize] += face_normals[qi];
+            corner_point[node] = point;
+        }
+    }
+    for (id, position) in out_positions.iter().enumerate() {
+        let normal = cluster_normal[id].normalize_or(Vec3::Y);
+        out.add_point(*position, normal, Vec3::ONE, 1.0);
+    }
+    for qi in 0..quads.len() {
+        let ring = [
+            corner_point[qi * 4],
+            corner_point[qi * 4 + 1],
+            corner_point[qi * 4 + 2],
+            corner_point[qi * 4 + 3],
+        ];
+        if ring.iter().all(|v| *v != u32::MAX) {
+            out.add_polygon(&ring);
+        }
+    }
+    (out, out_positions)
 }
 
 /// Emit one logical triangle per raw triangle. With `split_sharp`, vertices on
@@ -476,6 +727,177 @@ fn face_normal(positions: &[Vec3], tri: [u32; 3]) -> Vec3 {
 }
 
 // ---------------------------------------------------------------------------
+// Symmetry
+// ---------------------------------------------------------------------------
+
+fn set_component(point: Vec3, axis: usize, value: f32) -> Vec3 {
+    match axis {
+        0 => Vec3::new(value, point.y, point.z),
+        1 => Vec3::new(point.x, value, point.z),
+        _ => Vec3::new(point.x, point.y, value),
+    }
+}
+
+/// Clip a convex polygon to the positive side of the symmetry plane
+/// (`component >= 0`) with Sutherland-Hodgman. Points on the plane are snapped
+/// to exactly zero so mirrored halves weld on the plane.
+fn clip_polygon_half(points: &[Vec3], axis: usize) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::new();
+    let mut push = |p: Vec3, out: &mut Vec<Vec3>| {
+        if out
+            .last()
+            .is_none_or(|last| (*last - p).length_squared() > 1e-14)
+        {
+            out.push(p);
+        }
+    };
+    let count = points.len();
+    for k in 0..count {
+        let a = points[k];
+        let b = points[(k + 1) % count];
+        let ca = component(a, axis);
+        let cb = component(b, axis);
+        let a_in = ca >= 0.0;
+        let b_in = cb >= 0.0;
+        if a_in {
+            let mut p = a;
+            if ca.abs() <= 1e-7 {
+                p = set_component(p, axis, 0.0);
+            }
+            push(p, &mut out);
+        }
+        if a_in != b_in {
+            let denom = cb - ca;
+            if denom.abs() > 1e-12 {
+                let t = (-ca / denom).clamp(0.0, 1.0);
+                let p = set_component(a + (b - a) * t, axis, 0.0);
+                push(p, &mut out);
+            }
+        }
+    }
+    if out.len() > 1 && (out[0] - out[out.len() - 1]).length_squared() <= 1e-14 {
+        out.pop();
+    }
+    out
+}
+
+/// The half of `source` on the positive side of `axis`, clipped to the plane
+/// through the origin. If nothing lies on the positive side, the negative side
+/// is mirrored into the positive half instead. The result carries positions
+/// and triangles only; attribute transfer still samples the full input.
+fn clip_half(source: &Geometry, axis: usize) -> Result<Geometry, String> {
+    let (positions, tris) = triangle_list(source)?;
+    let mut out = Geometry::new();
+    for tri in &tris {
+        let points = [
+            positions[tri[0] as usize],
+            positions[tri[1] as usize],
+            positions[tri[2] as usize],
+        ];
+        let polygon = clip_polygon_half(&points, axis);
+        if polygon.len() < 3 {
+            continue;
+        }
+        let mut ids: Vec<u32> = Vec::with_capacity(polygon.len());
+        for point in &polygon {
+            ids.push(out.add_point(*point, Vec3::Y, Vec3::ONE, 1.0));
+        }
+        for k in 1..ids.len() - 1 {
+            let (a, b, c) = (ids[0], ids[k], ids[k + 1]);
+            if a != b && b != c && a != c {
+                out.add_tri(a, b, c);
+            }
+        }
+    }
+    if out.tri_count() == 0 {
+        // The input is entirely on the negative side: mirror it so there is a
+        // positive half to remesh.
+        for tri in &tris {
+            let mut ids = [0u32; 3];
+            for k in 0..3 {
+                let p = positions[tri[k] as usize];
+                let mirrored = set_component(p, axis, -component(p, axis));
+                ids[k] = out.add_point(mirrored, Vec3::Y, Vec3::ONE, 1.0);
+            }
+            out.add_tri(ids[0], ids[2], ids[1]);
+        }
+    }
+    if out.tri_count() == 0 {
+        return Err("Remesh: the input has no polygon geometry to remesh.".to_string());
+    }
+    Ok(out)
+}
+
+/// Mirror a half remesh across the plane and share the points on the plane.
+fn mirror_join(raw: RawMesh, axis: usize) -> RawMesh {
+    let epsilon = 1e-6;
+    let n = raw.positions.len();
+    let mut positions = raw.positions.clone();
+    for p in &mut positions {
+        if component(*p, axis).abs() <= epsilon {
+            *p = set_component(*p, axis, 0.0);
+        }
+    }
+    let mut mirror = vec![u32::MAX; n];
+    for i in 0..n {
+        let p = positions[i];
+        let coord = component(p, axis);
+        if coord.abs() <= epsilon {
+            mirror[i] = i as u32;
+        } else {
+            mirror[i] = positions.len() as u32;
+            positions.push(set_component(p, axis, -coord));
+        }
+    }
+    let mut out = RawMesh {
+        positions,
+        tris: raw.tris.clone(),
+        quads: raw.quads.clone(),
+    };
+    // Reflection reverses orientation, so mirrored rings are reversed.
+    for tri in &raw.tris {
+        out.tris.push([
+            mirror[tri[2] as usize],
+            mirror[tri[1] as usize],
+            mirror[tri[0] as usize],
+        ]);
+    }
+    for quad in &raw.quads {
+        out.quads.push([
+            mirror[quad[3] as usize],
+            mirror[quad[2] as usize],
+            mirror[quad[1] as usize],
+            mirror[quad[0] as usize],
+        ]);
+    }
+    out
+}
+
+/// Full symmetric surface built from the positive half and its mirror. Used by
+/// Voxel mode, which samples the whole surface at once.
+fn symmetrize_geometry(source: &Geometry, axis: usize) -> Result<Geometry, String> {
+    let half = clip_half(source, axis)?;
+    let raw = RawMesh {
+        positions: half.positions.clone(),
+        tris: half
+            .indices
+            .chunks_exact(3)
+            .map(|tri| [tri[0], tri[1], tri[2]])
+            .collect(),
+        quads: Vec::new(),
+    };
+    let joined = mirror_join(raw, axis);
+    let mut out = Geometry::with_capacity(joined.positions.len(), joined.tris.len());
+    for p in &joined.positions {
+        out.add_point(*p, Vec3::Y, Vec3::ONE, 1.0);
+    }
+    for tri in &joined.tris {
+        out.add_tri(tri[0], tri[1], tri[2]);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 // Voxel mode
 // ---------------------------------------------------------------------------
 
@@ -488,8 +910,71 @@ const FACES: [([i32; 3], [[i32; 3]; 4]); 6] = [
     ([0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]]),
 ];
 
-fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, String> {
-    let (positions, tris) = triangle_list(source)?;
+/// True when the triangle soup has an edge with only one adjacent triangle.
+fn has_open_boundary(tris: &[[u32; 3]]) -> bool {
+    let mut counts: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in tris {
+        for k in 0..3 {
+            let a = tri[k];
+            let b = tri[(k + 1) % 3];
+            if a == b {
+                continue;
+            }
+            *counts
+                .entry(if a < b { (a, b) } else { (b, a) })
+                .or_default() += 1;
+        }
+    }
+    counts.values().any(|count| *count == 1)
+}
+
+fn push_voxel_face(
+    raw: &mut RawMesh,
+    corners: &mut HashMap<[usize; 3], u32>,
+    xs: &[f32],
+    ys: &[f32],
+    zs: &[f32],
+    i: usize,
+    j: usize,
+    k: usize,
+    face: usize,
+) {
+    let (direction, offsets) = &FACES[face];
+    let mut quad = [0u32; 4];
+    for (slot, offset) in offsets.iter().enumerate() {
+        let corner = [
+            (i as i32 + offset[0]) as usize,
+            (j as i32 + offset[1]) as usize,
+            (k as i32 + offset[2]) as usize,
+        ];
+        quad[slot] = *corners.entry(corner).or_insert_with(|| {
+            let index = raw.positions.len() as u32;
+            raw.positions
+                .push(Vec3::new(xs[corner[0]], ys[corner[1]], zs[corner[2]]));
+            index
+        });
+    }
+    let p0 = raw.positions[quad[0] as usize];
+    let p1 = raw.positions[quad[1] as usize];
+    let p2 = raw.positions[quad[2] as usize];
+    let normal = (p1 - p0).cross(p2 - p0);
+    let facing = Vec3::new(
+        direction[0] as f32,
+        direction[1] as f32,
+        direction[2] as f32,
+    );
+    if normal.dot(facing) < 0.0 {
+        quad.reverse();
+    }
+    raw.quads.push(quad);
+}
+
+fn voxel_remesh(
+    source: &Geometry,
+    opts: &RemeshOptions,
+    symmetric_axis: Option<usize>,
+) -> Result<RawMesh, String> {
+    let (positions, tris) = welded_mesh(source)?;
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for tri in &tris {
@@ -502,16 +987,27 @@ fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, Stri
     if !min.is_finite() || !max.is_finite() {
         return Err("Remesh: the input has no valid bounds.".to_string());
     }
-    let size = (max - min).max(Vec3::splat(1e-6));
-    let voxel = opts.voxel.max(1e-4);
-    let dims_for = |voxel: f32| -> [usize; 3] {
-        [
-            (size.x / voxel).ceil().max(1.0) as usize,
-            (size.y / voxel).ceil().max(1.0) as usize,
-            (size.z / voxel).ceil().max(1.0) as usize,
-        ]
-    };
-    let dims = dims_for(voxel);
+    let mut vox = [opts.voxel.max(1e-4); 3];
+    let mut dims = [0usize; 3];
+    for axis in 0..3 {
+        if symmetric_axis == Some(axis) {
+            // Symmetric extent around the origin with an even cell count so
+            // the grid and the voxel shell are exact mirrors.
+            let extent_abs = min[axis].abs().max(max[axis].abs()).max(1e-4);
+            let extent = extent_abs * 2.0;
+            let mut cells = (extent / opts.voxel.max(1e-4)).ceil().max(2.0) as usize;
+            if cells % 2 == 1 {
+                cells += 1;
+            }
+            vox[axis] = extent / cells as f32;
+            min[axis] = -extent_abs;
+            max[axis] = extent_abs;
+            dims[axis] = cells;
+        } else {
+            let size = (max[axis] - min[axis]).max(1e-6);
+            dims[axis] = (size / vox[axis]).ceil().max(1.0) as usize;
+        }
+    }
     if dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]) > MAX_VOXELS {
         return Err(format!(
             "Remesh: Voxel Size {:.4} makes a {} x {} x {} grid, more than {MAX_VOXELS} voxels; use a larger value.",
@@ -552,10 +1048,9 @@ fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, Stri
                 continue;
             }
             let p = positions[v];
-            let local = (p - min) / voxel;
-            let ix = (local.x.floor().max(0.0) as usize).min(dims[0] - 1);
-            let iy = (local.y.floor().max(0.0) as usize).min(dims[1] - 1);
-            let iz = (local.z.floor().max(0.0) as usize).min(dims[2] - 1);
+            let ix = (((p.x - min.x) / vox[0]).floor().max(0.0) as usize).min(dims[0] - 1);
+            let iy = (((p.y - min.y) / vox[1]).floor().max(0.0) as usize).min(dims[1] - 1);
+            let iz = (((p.z - min.z) / vox[2]).floor().max(0.0) as usize).min(dims[2] - 1);
             sub_x[ix] = true;
             sub_y[iy] = true;
             sub_z[iz] = true;
@@ -572,9 +1067,9 @@ fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, Stri
             sub_z.fill(false);
         }
     }
-    let xs = grid_coords(min.x, dims[0], voxel, &sub_x);
-    let ys = grid_coords(min.y, dims[1], voxel, &sub_y);
-    let zs = grid_coords(min.z, dims[2], voxel, &sub_z);
+    let xs = grid_coords(min.x, dims[0], vox[0], &sub_x);
+    let ys = grid_coords(min.y, dims[1], vox[1], &sub_y);
+    let zs = grid_coords(min.z, dims[2], vox[2], &sub_z);
     let (gx, gy, gz) = (xs.len() - 1, ys.len() - 1, zs.len() - 1);
     let cell = |i: usize, j: usize, k: usize| (k * gy + j) * gx + i;
     let mut occupied = vec![false; gx * gy * gz];
@@ -607,27 +1102,90 @@ fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, Stri
             }
         }
     }
+    // An open input gets a single-layer sheet that follows the surface (one
+    // face per occupied cell along the dominant surface normal) so the open
+    // boundary survives instead of becoming a closed slab. Closed input keeps
+    // the closed shell of cells around the occupied band.
+    let open = has_open_boundary(&tris);
+    let mut cell_normals = if open {
+        let mut normals = vec![Vec3::ZERO; gx * gy * gz];
+        for tri in &tris {
+            let a = positions[tri[0] as usize];
+            let b = positions[tri[1] as usize];
+            let c = positions[tri[2] as usize];
+            let normal = (b - a).cross(c - a);
+            let tmin = a.min(b).min(c);
+            let tmax = a.max(b).max(c);
+            let (Some((x0, x1)), Some((y0, y1)), Some((z0, z1))) = (
+                cell_span(&xs, tmin.x, tmax.x),
+                cell_span(&ys, tmin.y, tmax.y),
+                cell_span(&zs, tmin.z, tmax.z),
+            ) else {
+                continue;
+            };
+            for k in z0..=z1 {
+                for j in y0..=y1 {
+                    for i in x0..=x1 {
+                        let index = cell(i, j, k);
+                        if !occupied[index] {
+                            continue;
+                        }
+                        let bmin = Vec3::new(xs[i], ys[j], zs[k]);
+                        let bmax = Vec3::new(xs[i + 1], ys[j + 1], zs[k + 1]);
+                        if tri_box_overlap(a, b, c, bmin, bmax) {
+                            normals[index] += normal;
+                        }
+                    }
+                }
+            }
+        }
+        normals
+    } else {
+        Vec::new()
+    };
     let mut raw = RawMesh {
         positions: Vec::new(),
         tris: Vec::new(),
         quads: Vec::new(),
     };
     let mut corners: HashMap<[usize; 3], u32> = HashMap::new();
-    let mut corner_point = |raw: &mut RawMesh, corner: [usize; 3]| -> u32 {
-        *corners.entry(corner).or_insert_with(|| {
-            let index = raw.positions.len() as u32;
-            raw.positions
-                .push(Vec3::new(xs[corner[0]], ys[corner[1]], zs[corner[2]]));
-            index
-        })
-    };
     for k in 0..gz {
         for j in 0..gy {
             for i in 0..gx {
-                if !occupied[cell(i, j, k)] {
+                let index = cell(i, j, k);
+                if !occupied[index] {
                     continue;
                 }
-                for (direction, offsets) in &FACES {
+                if open {
+                    let normal = cell_normals[index];
+                    let abs = normal.abs();
+                    let axis = if abs.x >= abs.y && abs.x >= abs.z {
+                        0
+                    } else if abs.y >= abs.z {
+                        1
+                    } else {
+                        2
+                    };
+                    let positive = component(normal, axis) >= 0.0;
+                    let face = axis * 2 + usize::from(!positive);
+                    let (direction, _) = &FACES[face];
+                    let ni = i as i32 + direction[0];
+                    let nj = j as i32 + direction[1];
+                    let nk = k as i32 + direction[2];
+                    let filled = ni >= 0
+                        && nj >= 0
+                        && nk >= 0
+                        && (ni as usize) < gx
+                        && (nj as usize) < gy
+                        && (nk as usize) < gz
+                        && occupied[cell(ni as usize, nj as usize, nk as usize)];
+                    if !filled {
+                        push_voxel_face(&mut raw, &mut corners, &xs, &ys, &zs, i, j, k, face);
+                    }
+                    continue;
+                }
+                for face in 0..FACES.len() {
+                    let (direction, _) = &FACES[face];
                     let ni = i as i32 + direction[0];
                     let nj = j as i32 + direction[1];
                     let nk = k as i32 + direction[2];
@@ -641,34 +1199,12 @@ fn voxel_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, Stri
                     if filled {
                         continue;
                     }
-                    let mut quad = [0u32; 4];
-                    for (slot, offset) in offsets.iter().enumerate() {
-                        quad[slot] = corner_point(
-                            &mut raw,
-                            [
-                                (i as i32 + offset[0]) as usize,
-                                (j as i32 + offset[1]) as usize,
-                                (k as i32 + offset[2]) as usize,
-                            ],
-                        );
-                    }
-                    let p0 = raw.positions[quad[0] as usize];
-                    let p1 = raw.positions[quad[1] as usize];
-                    let p2 = raw.positions[quad[2] as usize];
-                    let normal = (p1 - p0).cross(p2 - p0);
-                    let facing = Vec3::new(
-                        direction[0] as f32,
-                        direction[1] as f32,
-                        direction[2] as f32,
-                    );
-                    if normal.dot(facing) < 0.0 {
-                        quad.reverse();
-                    }
-                    raw.quads.push(quad);
+                    push_voxel_face(&mut raw, &mut corners, &xs, &ys, &zs, i, j, k, face);
                 }
             }
         }
     }
+    cell_normals.clear();
     Ok(raw)
 }
 
@@ -1328,6 +1864,138 @@ fn transfer_attributes(source: &Geometry, out: &mut Geometry, raw_positions: &[V
                 }
             }
             out.prim_attributes.strings.insert(name.clone(), target);
+        }
+    }
+
+    // Vertex attributes and vertex groups: every output triangle corner takes
+    // its value from the nearest source triangle corner (the corner with the
+    // largest barycentric weight of the point's closest surface hit), so both
+    // survive the topology change.
+    let out_corners = out.indices.len();
+    let source_corners = source.indices.len();
+    if out_corners > 0 && source_corners > 0 {
+        let mut corner_source: Vec<usize> = Vec::with_capacity(out_corners);
+        for &point in &out.indices {
+            let p = (point as usize).min(hits.len().saturating_sub(1));
+            let hit = &hits[p];
+            let weights = hit.weights;
+            let mut dominant = 0;
+            for k in 1..3 {
+                if weights[k] > weights[dominant] {
+                    dominant = k;
+                }
+            }
+            let base = hit.tri * 3;
+            corner_source.push((base + dominant).min(source_corners - 1));
+        }
+        for (name, column) in &source.vertex_attributes.floats {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.floats.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).copied().unwrap_or(0.0))
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.ints {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.ints.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).copied().unwrap_or(0))
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.vectors {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.vectors.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).copied().unwrap_or(Vec3::ZERO))
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.strings {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.strings.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).cloned().unwrap_or_default())
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.dicts {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.dicts.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).cloned().unwrap_or_default())
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.arrays {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.arrays.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).cloned().unwrap_or_default())
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.vector_arrays {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.vector_arrays.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).cloned().unwrap_or_default())
+                    .collect(),
+            );
+        }
+        for (name, column) in &source.vertex_attributes.string_arrays {
+            if column.len() != source_corners {
+                continue;
+            }
+            out.vertex_attributes.string_arrays.insert(
+                name.clone(),
+                corner_source
+                    .iter()
+                    .map(|c| column.get(*c).cloned().unwrap_or_default())
+                    .collect(),
+            );
+        }
+        out.vertex_attributes.meta = source.vertex_attributes.meta.clone();
+        for (name, members) in &source.vertex_groups.corners {
+            let set: HashSet<u32> = members.iter().copied().collect();
+            let kept: Vec<u32> = corner_source
+                .iter()
+                .enumerate()
+                .filter(|(_, corner)| set.contains(&(**corner as u32)))
+                .map(|(index, _)| index as u32)
+                .collect();
+            if !kept.is_empty() {
+                out.vertex_groups.corners.insert(name.clone(), kept);
+            }
         }
     }
 
@@ -2015,6 +2683,106 @@ fn decimate_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, S
 // Isotropic remeshing
 // ---------------------------------------------------------------------------
 
+/// Curvature-adaptive target edge length sampled from the input surface.
+/// Curvature is estimated per source vertex as the largest angle between
+/// neighbouring vertex normals divided by the edge length (zero on flat
+/// regions, about 1/R on a sphere of radius R). Flat regions get longer
+/// edges than curved ones, so curved detail keeps more polygons.
+struct CurvatureDensity<'a> {
+    map: ClosestSurface<'a>,
+    curvature: Vec<f32>,
+    base: f32,
+    strength: f32,
+}
+
+impl<'a> CurvatureDensity<'a> {
+    fn new(source: &'a Geometry, base: f32, strength: f32) -> Self {
+        Self {
+            map: ClosestSurface::new(source),
+            curvature: source_curvature(source),
+            base,
+            strength: strength.max(0.0),
+        }
+    }
+
+    fn target(&self, point: Vec3) -> f32 {
+        if self.strength <= 0.0 {
+            return self.base;
+        }
+        let hit = self.map.locate(point);
+        let base = hit.tri * 3;
+        let source = self.map.source;
+        let Some(tri) = source.indices.get(base..base + 3) else {
+            return self.base;
+        };
+        let tri = [tri[0], tri[1], tri[2]];
+        let k = barycentric_float(&self.curvature, tri, hit.weights).max(0.0);
+        let normalized = (k * self.base * 2.0).clamp(0.0, 1.0);
+        // Flat regions lengthen by (1 + strength); high curvature shortens down
+        // to (1 + strength) / (1 + 3 strength).
+        let scale = (1.0 + self.strength) / (1.0 + 3.0 * self.strength * normalized);
+        (self.base * scale).max(self.base * 0.05)
+    }
+}
+
+fn source_curvature(source: &Geometry) -> Vec<f32> {
+    let count = source.point_count();
+    let mut out = vec![0.0f32; count];
+    let Ok((positions, tris)) = welded_mesh(source) else {
+        return out;
+    };
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for tri in &tris {
+        let n = face_normal(&positions, *tri);
+        for &v in tri {
+            normals[v as usize] += n;
+        }
+    }
+    for n in &mut normals {
+        *n = n.normalize_or_zero();
+    }
+    let mut curvature = vec![0.0f32; positions.len()];
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    for tri in &tris {
+        for k in 0..3 {
+            let a = tri[k];
+            let b = tri[(k + 1) % 3];
+            let key = if a < b { (a, b) } else { (b, a) };
+            if !seen.insert(key) {
+                continue;
+            }
+            let length = (positions[key.1 as usize] - positions[key.0 as usize]).length();
+            if length <= 1e-7 {
+                continue;
+            }
+            let angle = normals[key.0 as usize]
+                .dot(normals[key.1 as usize])
+                .clamp(-1.0, 1.0)
+                .acos();
+            let value = (angle / length).min(1e6);
+            curvature[key.0 as usize] = curvature[key.0 as usize].max(value);
+            curvature[key.1 as usize] = curvature[key.1 as usize].max(value);
+        }
+    }
+    let key = |p: Vec3| -> (i64, i64, i64) {
+        (
+            (p.x * 1e5).round() as i64,
+            (p.y * 1e5).round() as i64,
+            (p.z * 1e5).round() as i64,
+        )
+    };
+    let mut lookup: HashMap<(i64, i64, i64), f32> = HashMap::with_capacity(positions.len());
+    for (index, position) in positions.iter().enumerate() {
+        lookup.insert(key(*position), curvature[index]);
+    }
+    for (index, position) in source.positions.iter().enumerate() {
+        if let Some(value) = lookup.get(&key(*position)) {
+            out[index] = *value;
+        }
+    }
+    out
+}
+
 fn isotropic_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, String> {
     let (positions, tris) = welded_mesh(source)?;
     let mut mesh = TriMesh::from_mesh(positions, tris);
@@ -2024,23 +2792,33 @@ fn isotropic_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, 
     }
     let cos_f = opts.feature_angle.to_radians().cos();
     let map = ClosestSurface::new(source);
+    let density = if opts.adaptive_density && opts.curvature_scale > 0.0 {
+        Some(CurvatureDensity::new(source, length, opts.curvature_scale))
+    } else {
+        None
+    };
     for _ in 0..opts.iterations.max(1) {
-        split_long_edges(&mut mesh, length)?;
-        collapse_short_edges(&mut mesh, length, cos_f);
+        split_long_edges(&mut mesh, length, density.as_ref())?;
+        collapse_short_edges(&mut mesh, length, cos_f, density.as_ref());
         flip_edges(&mut mesh, cos_f);
         smooth_vertices(&mut mesh, &map, cos_f);
     }
     Ok(mesh.to_raw())
 }
 
-fn split_long_edges(mesh: &mut TriMesh, length: f32) -> Result<(), String> {
-    let threshold = length * 4.0 / 3.0;
+fn split_long_edges(
+    mesh: &mut TriMesh,
+    length: f32,
+    density: Option<&CurvatureDensity>,
+) -> Result<(), String> {
     let edges = mesh.unique_edges();
     for (a, b) in edges {
         if !mesh.vert_alive[a as usize] || !mesh.vert_alive[b as usize] {
             continue;
         }
-        if (mesh.pos[a as usize] - mesh.pos[b as usize]).length() <= threshold {
+        let mid = (mesh.pos[a as usize] + mesh.pos[b as usize]) * 0.5;
+        let target = density.map_or(length, |field| field.target(mid));
+        if (mesh.pos[a as usize] - mesh.pos[b as usize]).length() <= target * 4.0 / 3.0 {
             continue;
         }
         let shared = mesh.edge_tris(a, b);
@@ -2052,7 +2830,6 @@ fn split_long_edges(mesh: &mut TriMesh, length: f32) -> Result<(), String> {
                 "Remesh: Target Edge Length {length} would create more than {MAX_REMESH_TRIS} triangles; use a larger value."
             ));
         }
-        let mid = (mesh.pos[a as usize] + mesh.pos[b as usize]) * 0.5;
         let m = mesh.add_vertex(mid);
         for t in shared {
             let Some(tri) = mesh.tris[t] else { continue };
@@ -2074,13 +2851,19 @@ fn split_long_edges(mesh: &mut TriMesh, length: f32) -> Result<(), String> {
     Ok(())
 }
 
-fn collapse_short_edges(mesh: &mut TriMesh, length: f32, cos_f: f32) {
-    let threshold = length * 4.0 / 5.0;
+fn collapse_short_edges(
+    mesh: &mut TriMesh,
+    length: f32,
+    cos_f: f32,
+    density: Option<&CurvatureDensity>,
+) {
+    let max_length = length * (1.0 + density.map_or(0.0, |field| field.strength));
+    let max_threshold = max_length * 4.0 / 5.0;
     let mut edges: Vec<(f32, u32, u32)> = mesh
         .unique_edges()
         .into_iter()
         .map(|(a, b)| ((mesh.pos[a as usize] - mesh.pos[b as usize]).length(), a, b))
-        .filter(|(len, _, _)| *len < threshold)
+        .filter(|(len, _, _)| *len < max_threshold)
         .collect();
     edges.sort_by(|x, y| {
         x.0.total_cmp(&y.0)
@@ -2091,10 +2874,11 @@ fn collapse_short_edges(mesh: &mut TriMesh, length: f32, cos_f: f32) {
         if !mesh.vert_alive[a as usize] || !mesh.vert_alive[b as usize] {
             continue;
         }
-        if (mesh.pos[a as usize] - mesh.pos[b as usize]).length() >= threshold {
+        let mid = (mesh.pos[a as usize] + mesh.pos[b as usize]) * 0.5;
+        let target = density.map_or(length, |field| field.target(mid));
+        if (mesh.pos[a as usize] - mesh.pos[b as usize]).length() >= target * 4.0 / 5.0 {
             continue;
         }
-        let mid = (mesh.pos[a as usize] + mesh.pos[b as usize]) * 0.5;
         let Some((keep, remove, pos)) = mesh.collapse_plan(a, b, cos_f, mid) else {
             continue;
         };
@@ -2212,6 +2996,464 @@ fn smooth_vertices(mesh: &mut TriMesh, map: &ClosestSurface, cos_f: f32) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Quad remeshing
+// ---------------------------------------------------------------------------
+
+/// All-quad remesh: run the isotropic split / collapse / flip / smooth passes
+/// toward the target edge length (optionally curvature-adaptive), then pair
+/// adjacent triangles across smooth interior edges into quads. Hard edges and
+/// open boundaries are never paired across so they stay on quad boundaries;
+/// triangles that cannot be paired are split into three quads so the output is
+/// all quads.
+fn quad_remesh(source: &Geometry, opts: &RemeshOptions) -> Result<RawMesh, String> {
+    let (positions, tris) = welded_mesh(source)?;
+    let mut mesh = TriMesh::from_mesh(positions, tris);
+    let length = opts.edge_length;
+    if length <= 0.0 || !length.is_finite() {
+        return Err("Remesh: Target Edge Length must be greater than zero.".to_string());
+    }
+    let cos_f = opts.effective_feature_angle().to_radians().cos();
+    let map = ClosestSurface::new(source);
+    let density = if opts.adaptive_density && opts.curvature_scale > 0.0 {
+        Some(CurvatureDensity::new(source, length, opts.curvature_scale))
+    } else {
+        None
+    };
+    for _ in 0..opts.iterations.max(1) {
+        split_long_edges(&mut mesh, length, density.as_ref())?;
+        collapse_short_edges(&mut mesh, length, cos_f, density.as_ref());
+        flip_edges(&mut mesh, cos_f);
+        smooth_vertices(&mut mesh, &map, cos_f);
+    }
+    remove_degenerate_triangles(&mut mesh, cos_f);
+    let raw = mesh.to_raw();
+    // Classify every triangle by the input face under it so hard edges of the
+    // input (at Feature Angle) stay quad boundaries while smooth organic
+    // surfaces pair across their curvature.
+    let source_normals: Vec<Vec3> = raw
+        .tris
+        .iter()
+        .map(|tri| {
+            let centre = (raw.positions[tri[0] as usize]
+                + raw.positions[tri[1] as usize]
+                + raw.positions[tri[2] as usize])
+                / 3.0;
+            let hit = map.locate(centre);
+            let base = hit.tri * 3;
+            if base + 2 < source.indices.len() {
+                face_normal(
+                    &source.positions,
+                    [
+                        source.indices[base],
+                        source.indices[base + 1],
+                        source.indices[base + 2],
+                    ],
+                )
+                .normalize_or(Vec3::Y)
+            } else {
+                Vec3::Y
+            }
+        })
+        .collect();
+    Ok(pair_triangles_into_quads(raw, cos_f, &source_normals))
+}
+
+/// Pair triangles into quads. Candidate pairs are smooth interior edges scored
+/// by how square and flat the resulting quad is; a greedy pass is followed by
+/// augmenting paths for unmatched triangles. Leftover triangles are split into
+/// three quads (corner, edge midpoints and centroid) so every output face has
+/// four corners.
+/// Collapse zero-area triangles and coincident edges left by smoothing so the
+/// quad pairing never builds a quad with repeated corners. A collapse that
+/// would open the mesh or flip a face is skipped.
+fn remove_degenerate_triangles(mesh: &mut TriMesh, cos_f: f32) -> usize {
+    let mut removed = 0usize;
+    for _ in 0..64 {
+        let mut collapse: Option<(u32, u32, Vec3)> = None;
+        'scan: for t in 0..mesh.tris.len() {
+            let Some(tri) = mesh.tris[t] else { continue };
+            let [a, b, c] = tri;
+            let pa = mesh.pos[a as usize];
+            let pb = mesh.pos[b as usize];
+            let pc = mesh.pos[c as usize];
+            let coincident = pa.distance_squared(pb) < 1e-12
+                || pb.distance_squared(pc) < 1e-12
+                || pc.distance_squared(pa) < 1e-12;
+            let area = face_normal(&mesh.pos, tri).length_squared();
+            if !coincident && area > 1e-12 {
+                continue;
+            }
+            let edges = [(a, b), (b, c), (c, a)];
+            let mut order: Vec<(f32, u32, u32)> = edges
+                .iter()
+                .map(|&(u, v)| {
+                    (
+                        mesh.pos[u as usize].distance_squared(mesh.pos[v as usize]),
+                        u,
+                        v,
+                    )
+                })
+                .collect();
+            order.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (_, u, v) in order {
+                if !mesh.can_collapse(u, v) {
+                    continue;
+                }
+                // Collapse to the shorter vertex; coincident vertices share it.
+                let (keep, remove) = if mesh.vertex_kind(u, cos_f) == VertexKind::Corner
+                    && mesh.vertex_kind(v, cos_f) != VertexKind::Corner
+                {
+                    (u, v)
+                } else if mesh.vertex_kind(v, cos_f) == VertexKind::Corner
+                    && mesh.vertex_kind(u, cos_f) != VertexKind::Corner
+                {
+                    (v, u)
+                } else {
+                    (u, v)
+                };
+                collapse = Some((keep, remove, mesh.pos[keep as usize]));
+                break 'scan;
+            }
+        }
+        let Some((keep, remove, position)) = collapse else {
+            break;
+        };
+        if mesh.collapse(keep, remove, position) {
+            removed += 1;
+        } else {
+            break;
+        }
+    }
+    removed
+}
+
+fn pair_triangles_into_quads(mut raw: RawMesh, cos_f: f32, source_normals: &[Vec3]) -> RawMesh {
+    let tris = std::mem::take(&mut raw.tris);
+    if tris.is_empty() {
+        return raw;
+    }
+    let mut edge_tris: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
+    for (ti, tri) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let a = tri[k];
+            let b = tri[(k + 1) % 3];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_tris.entry(key).or_default().push((ti, k));
+        }
+    }
+    struct Candidate {
+        score: f32,
+        ti: usize,
+        tj: usize,
+        ring: [u32; 4],
+    }
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for shared in edge_tris.values() {
+        if shared.len() != 2 {
+            continue;
+        }
+        let (ti, ki) = shared[0];
+        let (tj, _) = shared[1];
+        if ti == tj {
+            continue;
+        }
+        let ni = source_normals.get(ti).copied().unwrap_or(Vec3::Y);
+        let nj = source_normals.get(tj).copied().unwrap_or(Vec3::Y);
+        let align = ni.dot(nj).clamp(-1.0, 1.0);
+        // Input hard edges (at Feature Angle) are never crossed: a box face
+        // stays flat. Leftover triangles split into three quads inside the
+        // face instead.
+        let hard = align < cos_f;
+        if hard {
+            continue;
+        }
+        let tri_i = tris[ti];
+        let tri_j = tris[tj];
+        // Orient tri_i as a->b->c and tri_j as b->a->d.
+        let a = tri_i[ki];
+        let b = tri_i[(ki + 1) % 3];
+        let c = tri_i[(ki + 2) % 3];
+        let mut third = None;
+        for &vertex in &tri_j {
+            if vertex != a && vertex != b {
+                third = Some(vertex);
+                break;
+            }
+        }
+        let Some(d) = third else { continue };
+        if d == c {
+            continue;
+        }
+        let pos = &raw.positions;
+        let shared_len = (pos[a as usize] - pos[b as usize]).length();
+        let other_len = (pos[c as usize] - pos[d as usize]).length();
+        let ratio = shared_len.min(other_len) / shared_len.max(other_len).max(1e-9);
+        let sides = [
+            (pos[b as usize] - pos[c as usize]).length(),
+            (pos[c as usize] - pos[a as usize]).length(),
+            (pos[a as usize] - pos[d as usize]).length(),
+            (pos[d as usize] - pos[b as usize]).length(),
+        ];
+        let mean = (sides.iter().sum::<f32>() / 4.0).max(1e-9);
+        let deviation = sides.iter().map(|s| (s - mean).abs()).sum::<f32>() / (4.0 * mean);
+        let shape = (1.0 - deviation.clamp(0.0, 1.0)).max(0.0);
+        let score = (0.5 + 0.5 * align) * ratio.max(0.0) * shape + 1e-4;
+        candidates.push(Candidate {
+            score,
+            ti,
+            tj,
+            ring: [b, c, a, d],
+        });
+    }
+    candidates.sort_by(|x, y| {
+        y.score
+            .total_cmp(&x.score)
+            .then_with(|| x.ti.cmp(&y.ti))
+            .then_with(|| x.tj.cmp(&y.tj))
+    });
+    let count = tris.len();
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for candidate in &candidates {
+        adjacency[candidate.ti].push(candidate.tj);
+        adjacency[candidate.tj].push(candidate.ti);
+    }
+    for neighbours in &mut adjacency {
+        neighbours.sort_unstable();
+        neighbours.dedup();
+    }
+    let mut mate: Vec<Option<usize>> = vec![None; count];
+    // Greedy pass in quality order.
+    for candidate in &candidates {
+        if mate[candidate.ti].is_none() && mate[candidate.tj].is_none() {
+            mate[candidate.ti] = Some(candidate.tj);
+            mate[candidate.tj] = Some(candidate.ti);
+        }
+    }
+    // Augmenting paths with Edmonds blossom contraction enlarge the matching
+    // on unmatched triangles, so closed organic meshes match perfectly even
+    // around odd-valence vertices. The number of roots tried is capped; any
+    // triangle still unmatched falls back to the three-quad split below.
+    let mut match_of: Vec<i32> = mate.iter().map(|m| m.map_or(-1, |v| v as i32)).collect();
+    let mut base: Vec<usize> = (0..count).collect();
+    let mut parent: Vec<i32> = vec![-1; count];
+    let mut used = vec![false; count];
+    let mut blossom = vec![false; count];
+    let mut seen_path = vec![false; count];
+    fn lca(
+        a_in: usize,
+        b_in: usize,
+        base: &[usize],
+        parent: &[i32],
+        match_of: &[i32],
+        seen_path: &mut [bool],
+    ) -> usize {
+        seen_path.fill(false);
+        let mut a = a_in;
+        loop {
+            a = base[a];
+            seen_path[a] = true;
+            if match_of[a] < 0 {
+                break;
+            }
+            let m = match_of[a] as usize;
+            if parent[m] < 0 {
+                break;
+            }
+            a = parent[m] as usize;
+        }
+        let mut b = b_in;
+        loop {
+            b = base[b];
+            if seen_path[b] {
+                return b;
+            }
+            let m = match_of[b];
+            if m < 0 {
+                return b;
+            }
+            let next = parent[m as usize];
+            if next < 0 {
+                return b;
+            }
+            b = next as usize;
+        }
+    }
+    fn mark_path(
+        v_in: usize,
+        blossom_base: usize,
+        children_in: usize,
+        base: &mut [usize],
+        blossom: &mut [bool],
+        parent: &mut [i32],
+        match_of: &[i32],
+    ) {
+        let mut v = v_in;
+        let mut children = children_in;
+        while base[v] != blossom_base {
+            let m = match_of[v];
+            if m < 0 {
+                break;
+            }
+            let m = m as usize;
+            blossom[base[v]] = true;
+            blossom[base[m]] = true;
+            parent[v] = children as i32;
+            children = m;
+            match match_of[m] {
+                _ if parent[m] < 0 => break,
+                _ => v = parent[m] as usize,
+            }
+        }
+    }
+    fn augment(
+        root: usize,
+        adjacency: &[Vec<usize>],
+        match_of: &mut [i32],
+        base: &mut [usize],
+        parent: &mut [i32],
+        used: &mut [bool],
+        blossom: &mut [bool],
+        seen_path: &mut [bool],
+    ) -> bool {
+        used.fill(false);
+        parent.fill(-1);
+        for (i, slot) in base.iter_mut().enumerate() {
+            *slot = i;
+        }
+        used[root] = true;
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(root);
+        while let Some(v) = queue.pop_front() {
+            for &to in &adjacency[v] {
+                if base[v] == base[to] || match_of[v] == to as i32 {
+                    continue;
+                }
+                if to == root || (match_of[to] >= 0 && parent[match_of[to] as usize] >= 0) {
+                    let cur_base = lca(v, to, base, parent, match_of, seen_path);
+                    blossom.fill(false);
+                    mark_path(v, cur_base, to, base, blossom, parent, match_of);
+                    mark_path(to, cur_base, v, base, blossom, parent, match_of);
+                    for i in 0..base.len() {
+                        if blossom[base[i]] {
+                            base[i] = cur_base;
+                            if !used[i] {
+                                used[i] = true;
+                                queue.push_back(i);
+                            }
+                        }
+                    }
+                } else if parent[to] < 0 {
+                    parent[to] = v as i32;
+                    if match_of[to] < 0 {
+                        // Flip the alternating path from `to` back to root.
+                        let mut cur = to;
+                        loop {
+                            let pv = parent[cur];
+                            if pv < 0 {
+                                break;
+                            }
+                            let pv = pv as usize;
+                            let next = match_of[pv];
+                            match_of[cur] = pv as i32;
+                            match_of[pv] = cur as i32;
+                            if next < 0 {
+                                break;
+                            }
+                            cur = next as usize;
+                        }
+                        return true;
+                    } else {
+                        let partner = match_of[to] as usize;
+                        used[partner] = true;
+                        queue.push_back(partner);
+                    }
+                }
+            }
+        }
+        false
+    }
+    let mut roots_tried = 0usize;
+    let cap = if count > 20_000 { 256 } else { count };
+    loop {
+        let mut progress = false;
+        for t in 0..count {
+            if match_of[t] >= 0 || roots_tried >= cap {
+                continue;
+            }
+            roots_tried += 1;
+            if augment(
+                t,
+                &adjacency,
+                &mut match_of,
+                &mut base,
+                &mut parent,
+                &mut used,
+                &mut blossom,
+                &mut seen_path,
+            ) {
+                progress = true;
+            }
+        }
+        if !progress || roots_tried >= cap {
+            break;
+        }
+    }
+    for t in 0..count {
+        mate[t] = (match_of[t] >= 0).then_some(match_of[t] as usize);
+    }
+    let mut ring_of: HashMap<(usize, usize), [u32; 4]> = HashMap::new();
+    for candidate in &candidates {
+        let key = if candidate.ti < candidate.tj {
+            (candidate.ti, candidate.tj)
+        } else {
+            (candidate.tj, candidate.ti)
+        };
+        ring_of.entry(key).or_insert(candidate.ring);
+    }
+    let mut quads: Vec<[u32; 4]> = Vec::with_capacity(count / 2);
+    let mut handled = vec![false; count];
+    for t in 0..count {
+        if handled[t] {
+            continue;
+        }
+        if let Some(m) = mate[t] {
+            handled[t] = true;
+            handled[m] = true;
+            let key = if t < m { (t, m) } else { (m, t) };
+            if let Some(ring) = ring_of.get(&key) {
+                quads.push(*ring);
+            }
+        }
+    }
+    // Unpaired triangles become three quads each (Catmull-Clark split).
+    for (ti, tri) in tris.iter().enumerate() {
+        if handled[ti] {
+            continue;
+        }
+        let a = tri[0];
+        let b = tri[1];
+        let c = tri[2];
+        let pa = raw.positions[a as usize];
+        let pb = raw.positions[b as usize];
+        let pc = raw.positions[c as usize];
+        let mab = raw.positions.len() as u32;
+        raw.positions.push((pa + pb) * 0.5);
+        let mbc = raw.positions.len() as u32;
+        raw.positions.push((pb + pc) * 0.5);
+        let mca = raw.positions.len() as u32;
+        raw.positions.push((pc + pa) * 0.5);
+        let center = raw.positions.len() as u32;
+        raw.positions.push((pa + pb + pc) / 3.0);
+        quads.push([a, mab, center, mca]);
+        quads.push([b, mbc, center, mab]);
+        quads.push([c, mca, center, mbc]);
+    }
+    raw.quads = quads;
+    raw.tris = Vec::new();
+    raw
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2284,6 +3526,47 @@ mod tests {
             }
         }
         lengths
+    }
+
+    /// Edge lengths of the logical polygons (a quad contributes four sides, not
+    /// its render diagonals).
+    fn polygon_edge_lengths(geo: &Geometry) -> Vec<f32> {
+        let mut lengths = Vec::new();
+        for polygon in geo.logical_polygons() {
+            for k in 0..polygon.len() {
+                let a = geo.positions[polygon[k] as usize];
+                let b = geo.positions[polygon[(k + 1) % polygon.len()] as usize];
+                lengths.push((a - b).length());
+            }
+        }
+        lengths
+    }
+
+    /// Mean polygon edge length whose midpoint passes `filter`.
+    fn mean_edge_where(geo: &Geometry, filter: impl Fn(Vec3) -> bool) -> (f32, usize) {
+        let mut sum = 0.0f32;
+        let mut count = 0usize;
+        for polygon in geo.logical_polygons() {
+            for k in 0..polygon.len() {
+                let a = geo.positions[polygon[k] as usize];
+                let b = geo.positions[polygon[(k + 1) % polygon.len()] as usize];
+                if filter((a + b) * 0.5) {
+                    sum += (a - b).length();
+                    count += 1;
+                }
+            }
+        }
+        (sum / count.max(1) as f32, count)
+    }
+
+    fn assert_mirrored(points: &[Vec3], axis: usize) {
+        for p in points {
+            let mirror = set_component(*p, axis, -component(*p, axis));
+            assert!(
+                points.iter().any(|q| (*q - mirror).length() < 1e-4),
+                "point {p:?} has no mirror on axis {axis}"
+            );
+        }
     }
 
     #[test]
@@ -2542,7 +3825,7 @@ mod tests {
     }
 
     #[test]
-    fn remesh_transfers_uvs_and_point_attributes_in_all_modes() {
+    fn remesh_transfers_uvs_point_vertex_attributes_and_groups_in_all_modes() {
         let mut torus = torus_mesh(1.0, 0.35, 24, 12);
         let count = torus.point_count();
         torus.attributes.vectors.insert(
@@ -2571,6 +3854,21 @@ mod tests {
                 .filter(|&i| torus.positions[i as usize].y > 0.1)
                 .collect(),
         );
+        // Vertex attribute and vertex group on the source triangle corners.
+        let corners = torus.indices.len();
+        let corner_tag: Vec<f32> = (0..corners)
+            .map(|c| torus.positions[torus.indices[c] as usize].y)
+            .collect();
+        torus
+            .vertex_attributes
+            .floats
+            .insert("corner_y".to_string(), corner_tag);
+        let tip: Vec<u32> = (0..corners)
+            .filter(|c| torus.positions[torus.indices[*c] as usize].y > 0.2)
+            .map(|c| c as u32)
+            .collect();
+        assert!(!tip.is_empty());
+        torus.vertex_groups.corners.insert("tip".to_string(), tip);
         let cases = [
             RemeshOptions {
                 mode: 0,
@@ -2585,6 +3883,12 @@ mod tests {
             RemeshOptions {
                 mode: 2,
                 edge_length: 0.22,
+                iterations: 2,
+                ..RemeshOptions::default()
+            },
+            RemeshOptions {
+                mode: 3,
+                edge_length: 0.24,
                 iterations: 2,
                 ..RemeshOptions::default()
             },
@@ -2618,10 +3922,390 @@ mod tests {
                     barycentric_float(&torus.attributes.floats["height"], tri, hit.weights);
                 assert!((out.attributes.floats["height"][i] - expected_h).abs() < 1e-4);
             }
-            // Vertex and edge groups are dropped and the fact is recorded.
-            assert!(out.vertex_groups.corners.is_empty());
+            // Vertex attributes and vertex groups follow the nearest source
+            // triangle corner, so they survive every mode.
+            let out_corners = out.indices.len();
+            assert!(out_corners > 0);
+            let corner_y = &out.vertex_attributes.floats["corner_y"];
+            assert_eq!(corner_y.len(), out_corners, "mode {}", options.mode);
+            assert!(
+                out.vertex_groups
+                    .corners
+                    .get("tip")
+                    .is_some_and(|m| !m.is_empty()),
+                "mode {} transferred the vertex group",
+                options.mode
+            );
+            for &corner in &out.vertex_groups.corners["tip"] {
+                let point = out.indices[corner as usize] as usize;
+                assert!(out.positions[point].y > 0.1, "tip members stay on top");
+                assert!(
+                    corner_y[corner as usize] > 0.1,
+                    "corner attribute follows the group"
+                );
+            }
+            // Edge groups cannot survive the new topology; the dropped stamp
+            // says so and keeps UV seam resampling explicit.
             assert!(out.edge_groups.edges.is_empty());
-            assert!(out.detail_attributes.strings["remesh_dropped"][0].contains("vertex groups"));
+            let dropped = &out.detail_attributes.strings["remesh_dropped"][0];
+            assert!(dropped.contains("edge groups"), "dropped: {dropped}");
+            assert!(dropped.contains("UV seam"), "dropped: {dropped}");
+        }
+    }
+
+    #[test]
+    fn quad_mode_builds_an_all_quad_mesh_on_organic_shapes() {
+        for source in [sphere_mesh(1.0, 24), torus_mesh(0.9, 0.4, 28, 14)] {
+            let out = remesh_geometry(
+                &source,
+                &RemeshOptions {
+                    mode: 3,
+                    edge_length: 0.3,
+                    iterations: 3,
+                    ..RemeshOptions::default()
+                },
+            )
+            .expect("quad remesh");
+            let polygons = out.logical_polygons();
+            assert!(polygons.len() > 30, "quad polygons {}", polygons.len());
+            assert!(
+                polygons.iter().all(|polygon| polygon.len() == 4),
+                "every output face is a quad"
+            );
+            let lengths = polygon_edge_lengths(&out);
+            let mean = lengths.iter().sum::<f32>() / lengths.len() as f32;
+            assert!(
+                (mean - 0.3).abs() < 0.09,
+                "mean quad edge {mean} near target 0.3"
+            );
+            let info = out.detail_attributes.strings["remesh_info"][0].clone();
+            assert!(info.starts_with("Quad · Points"), "info: {info}");
+            assert!(info.contains(" · Quads "), "info: {info}");
+            assert_eq!(
+                out.detail_attributes.ints["remesh_quads"][0] as usize,
+                polygons.len()
+            );
+            assert_eq!(
+                out.detail_attributes.ints["remesh_before_prims"][0],
+                source.prim_count() as i32
+            );
+            assert_eq!(
+                out.detail_attributes.ints["remesh_after_prims"][0],
+                out.prim_count() as i32
+            );
+            assert_eq!(
+                out.detail_attributes.ints["remesh_before_points"][0],
+                source.point_count() as i32
+            );
+            assert_eq!(
+                out.detail_attributes.ints["remesh_after_points"][0],
+                out.point_count() as i32
+            );
+            assert!(
+                edges_shared_twice(&out),
+                "smooth organic quad output stays closed"
+            );
+        }
+    }
+
+    #[test]
+    fn quad_box_keeps_sharp_corners_and_hard_preservation_controls_them() {
+        let cube = box_mesh(Vec3::ONE, 1);
+        let kept = remesh_geometry(
+            &cube,
+            &RemeshOptions {
+                mode: 3,
+                edge_length: 0.25,
+                iterations: 3,
+                hard_preserve: 1.0,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("quad box");
+        let polygons = kept.logical_polygons();
+        assert!(polygons.len() >= 12, "box quads {}", polygons.len());
+        assert!(polygons.iter().all(|polygon| polygon.len() == 4));
+        let bounds = kept.bounds();
+        assert!(
+            (bounds.min - Vec3::splat(-0.5)).length() < 1e-3,
+            "min corner {:?}",
+            bounds.min
+        );
+        assert!(
+            (bounds.max - Vec3::splat(0.5)).length() < 1e-3,
+            "max corner {:?}",
+            bounds.max
+        );
+        // All eight corners survive as output points.
+        for sx in [-0.5f32, 0.5] {
+            for sy in [-0.5f32, 0.5] {
+                for sz in [-0.5f32, 0.5] {
+                    let corner = Vec3::new(sx, sy, sz);
+                    assert!(
+                        kept.positions.iter().any(|p| (*p - corner).length() < 1e-3),
+                        "corner {corner:?} survives"
+                    );
+                }
+            }
+        }
+        // Hard edges are flat: every normal lies on a box axis.
+        assert!(kept.normals.iter().all(|normal| {
+            normal.abs().max_element() > 0.99 && normal.abs().min_element() < 0.02
+        }));
+        // Hard Edge Preservation 0 ignores the crease angle and rounds the
+        // corners: the normals blend across the former hard edges.
+        let rounded = remesh_geometry(
+            &cube,
+            &RemeshOptions {
+                mode: 3,
+                edge_length: 0.25,
+                iterations: 3,
+                hard_preserve: 0.0,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("rounded box");
+        assert!(rounded.logical_polygons().iter().all(|p| p.len() == 4));
+        let shrunk = rounded.bounds().size().max_element() < 0.995;
+        let blended = rounded
+            .normals
+            .iter()
+            .any(|normal| normal.abs().max_element() < 0.98);
+        assert!(
+            shrunk || blended,
+            "Hard Edge Preservation 0 must round the corners: bounds {:?}, normals {:?}",
+            rounded.bounds(),
+            rounded.normals.iter().take(4).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn symmetry_mirrors_the_point_set_on_x_y_and_z() {
+        // A sphere shifted off the origin: clipping keeps the positive side
+        // and mirroring produces a point set symmetric about the plane.
+        let mut source = sphere_mesh(0.8, 16);
+        for p in &mut source.positions {
+            p.x += 0.3;
+            p.y += 0.1;
+        }
+        for (symmetry, axis) in [(1usize, 0usize), (2, 1), (3, 2)] {
+            let out = remesh_geometry(
+                &source,
+                &RemeshOptions {
+                    mode: 3,
+                    edge_length: 0.28,
+                    iterations: 2,
+                    symmetry,
+                    ..RemeshOptions::default()
+                },
+            )
+            .expect("symmetric quad remesh");
+            assert!(out.logical_polygons().iter().all(|p| p.len() == 4));
+            assert_mirrored(&out.positions, axis);
+            let name = SYMMETRY[symmetry];
+            assert_eq!(out.detail_attributes.strings["remesh_symmetry"][0], name);
+            let info = &out.detail_attributes.strings["remesh_info"][0];
+            assert!(
+                info.contains(&format!(" · Symmetry {name}")),
+                "info: {info}"
+            );
+            let on_plane = out
+                .positions
+                .iter()
+                .filter(|p| component(**p, axis).abs() < 1e-5)
+                .count();
+            assert!(on_plane > 0, "axis {axis}: plane vertices are shared");
+        }
+        // Box with X symmetry stays sharp and mirrored.
+        let cube = box_mesh(Vec3::ONE, 1);
+        let kept = remesh_geometry(
+            &cube,
+            &RemeshOptions {
+                mode: 3,
+                edge_length: 0.25,
+                iterations: 2,
+                symmetry: 1,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("symmetric box");
+        assert!(kept.logical_polygons().iter().all(|p| p.len() == 4));
+        assert_mirrored(&kept.positions, 0);
+        let bounds = kept.bounds();
+        assert!((bounds.min - Vec3::splat(-0.5)).length() < 1e-3);
+        assert!((bounds.max - Vec3::splat(0.5)).length() < 1e-3);
+        assert!(kept.normals.iter().all(|normal| {
+            normal.abs().max_element() > 0.99 && normal.abs().min_element() < 0.02
+        }));
+        // Isotropic symmetry also produces a mirrored point set.
+        let iso = remesh_geometry(
+            &source,
+            &RemeshOptions {
+                mode: 2,
+                edge_length: 0.3,
+                iterations: 2,
+                symmetry: 1,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("symmetric isotropic");
+        assert_mirrored(&iso.positions, 0);
+    }
+
+    #[test]
+    fn curvature_adaptive_density_keeps_more_polygons_on_curved_areas() {
+        // A flat sheet with a soft bump in the middle: the bump is curved, the
+        // rest of the sheet is flat.
+        let mut sheet = grid_mesh(Vec2::new(2.4, 2.4), 36);
+        for p in &mut sheet.positions {
+            let r2 = p.x * p.x + p.z * p.z;
+            p.y = 0.55 * (-r2 / (2.0 * 0.22 * 0.22)).exp();
+        }
+        let adaptive = remesh_geometry(
+            &sheet,
+            &RemeshOptions {
+                mode: 3,
+                edge_length: 0.15,
+                iterations: 3,
+                adaptive_density: true,
+                curvature_scale: 0.8,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("adaptive density");
+        let uniform = remesh_geometry(
+            &sheet,
+            &RemeshOptions {
+                mode: 3,
+                edge_length: 0.15,
+                iterations: 3,
+                adaptive_density: false,
+                ..RemeshOptions::default()
+            },
+        )
+        .expect("uniform density");
+        assert!(adaptive.logical_polygons().iter().all(|p| p.len() == 4));
+        assert!(uniform.logical_polygons().iter().all(|p| p.len() == 4));
+        let flat = |p: Vec3| (p.x * p.x + p.z * p.z).sqrt() > 0.85;
+        let bump = |p: Vec3| (p.x * p.x + p.z * p.z).sqrt() < 0.35;
+        let (a_flat, a_flat_n) = mean_edge_where(&adaptive, flat);
+        let (a_bump, a_bump_n) = mean_edge_where(&adaptive, bump);
+        let (u_flat, _) = mean_edge_where(&uniform, flat);
+        let (u_bump, _) = mean_edge_where(&uniform, bump);
+        assert!(a_flat_n > 10 && a_bump_n > 10 && u_bump > 0.0);
+        assert!(
+            a_flat > a_bump * 1.25,
+            "flat edges {a_flat} should be longer than curved edges {a_bump}"
+        );
+        assert!(
+            a_flat > u_flat * 1.08,
+            "adaptive flat edges {a_flat} longer than uniform {u_flat}"
+        );
+        assert!(
+            a_bump < u_bump * 0.95,
+            "adaptive curved edges {a_bump} shorter than uniform {u_bump}"
+        );
+    }
+
+    #[test]
+    fn open_boundaries_and_hard_edges_are_preserved_in_every_mode() {
+        let plane = grid_mesh(Vec2::new(2.0, 2.0), 8);
+        let cube = box_mesh(Vec3::ONE, 1);
+        let cases = [
+            (
+                0usize,
+                RemeshOptions {
+                    mode: 0,
+                    voxel: 0.25,
+                    ..RemeshOptions::default()
+                },
+            ),
+            (
+                1,
+                RemeshOptions {
+                    mode: 1,
+                    target_count: 400,
+                    ..RemeshOptions::default()
+                },
+            ),
+            (
+                2,
+                RemeshOptions {
+                    mode: 2,
+                    edge_length: 0.3,
+                    iterations: 2,
+                    ..RemeshOptions::default()
+                },
+            ),
+            (
+                3,
+                RemeshOptions {
+                    mode: 3,
+                    edge_length: 0.3,
+                    iterations: 2,
+                    ..RemeshOptions::default()
+                },
+            ),
+        ];
+        for (mode, options) in cases {
+            let open = remesh_geometry(&plane, &options)
+                .unwrap_or_else(|error| panic!("mode {mode} plane: {error}"));
+            let boundary = boundary_points(&open);
+            assert!(!boundary.is_empty(), "mode {mode} keeps an open boundary");
+            for &point in &boundary {
+                let p = open.positions[point as usize];
+                assert!(
+                    p.x.abs() > 0.98 || p.z.abs() > 0.98,
+                    "mode {mode}: boundary point {p:?} stays on the perimeter"
+                );
+            }
+            if mode == 0 {
+                // An open input gives a single-layer sheet that faces along the
+                // surface, not a closed slab.
+                let (low, high) = open
+                    .positions
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
+                        (low.min(p.y), high.max(p.y))
+                    });
+                assert!(
+                    high - low < 0.3,
+                    "voxel open sheet is one layer, y {low}..{high}"
+                );
+                for tri in open.indices.chunks_exact(3) {
+                    let normal = face_normal(&open.positions, [tri[0], tri[1], tri[2]]);
+                    assert!(
+                        normal.normalize_or_zero().y > 0.99,
+                        "open voxel sheet faces up"
+                    );
+                }
+            }
+            // The cube keeps its bounds, its sharp corners and flat faces.
+            let closed = remesh_geometry(&cube, &options)
+                .unwrap_or_else(|error| panic!("mode {mode} box: {error}"));
+            let bounds = closed.bounds();
+            assert!(
+                (bounds.min - Vec3::splat(-0.5)).length() < 1e-3,
+                "mode {mode} box min {:?}",
+                bounds.min
+            );
+            assert!(
+                (bounds.max - Vec3::splat(0.5)).length() < 1e-3,
+                "mode {mode} box max {:?}",
+                bounds.max
+            );
+            assert!(
+                closed.normals.iter().all(|normal| {
+                    normal.abs().max_element() > 0.99 && normal.abs().min_element() < 0.02
+                }),
+                "mode {mode}: box faces stay flat across hard edges"
+            );
+            if mode == 0 || mode == 3 {
+                assert!(
+                    closed.logical_polygons().iter().all(|p| p.len() == 4),
+                    "mode {mode} box output is quads"
+                );
+            }
         }
     }
 
@@ -2671,6 +4355,30 @@ mod tests {
                 .unwrap_err()
                 .contains("Feature Angle")
         );
+        // Quad mode validates the edge length and hard-edge control.
+        let mut options = opts(3);
+        options.edge_length = 0.0;
+        assert!(
+            remesh_geometry(&cube, &options)
+                .unwrap_err()
+                .contains("Target Edge Length")
+        );
+        options = opts(3);
+        options.edge_length = 0.25;
+        options.hard_preserve = 1.5;
+        assert!(
+            remesh_geometry(&cube, &options)
+                .unwrap_err()
+                .contains("Hard Edge Preservation")
+        );
+        options = opts(3);
+        options.edge_length = 0.25;
+        options.curvature_scale = -1.0;
+        assert!(
+            remesh_geometry(&cube, &options)
+                .unwrap_err()
+                .contains("Curvature Scale")
+        );
         // Empty geometry.
         let empty_geo = Geometry::new();
         assert!(
@@ -2694,7 +4402,7 @@ mod tests {
     }
 
     #[test]
-    fn remesh_cooks_through_the_graph_with_all_three_modes() {
+    fn remesh_cooks_through_the_graph_with_all_four_modes() {
         use crate::graph::Graph;
         use crate::nodes::NodeKind;
 
@@ -2702,6 +4410,7 @@ mod tests {
             (0usize, P_VOXEL, crate::nodes::Value::Float(0.25)),
             (1usize, P_TARGET, crate::nodes::Value::Int(60)),
             (2usize, P_EDGE, crate::nodes::Value::Float(0.28)),
+            (3usize, P_EDGE, crate::nodes::Value::Float(0.28)),
         ] {
             let mut graph = Graph::new();
             let sphere = graph.add_node(NodeKind::Sphere, [0.0, 0.0]);
@@ -2751,6 +4460,14 @@ mod tests {
                 "voxel size moved to index 1"
             );
             assert_eq!(node.params.iv(4), 200, "new parameters get their defaults");
+            assert!(
+                (node.params.f(8) - 1.0).abs() < 1e-6,
+                "Hard Edge Preservation defaults to 1"
+            );
+            assert_eq!(node.params.ev(9), 0, "Symmetry defaults to Off");
+            assert!(!node.params.bv(10), "Adaptive Density defaults to off");
+            assert!((node.params.f(11) - 0.5).abs() < 1e-6);
+            assert_eq!(node.params.len(), 12, "all Remesh parameters are present");
         }
         graph.set_display(Some(remesh_node));
         let geometry = graph.evaluate().expect("migrated scene cooks");

@@ -801,6 +801,9 @@ pub struct App {
     ui_ready_done: bool,
     /// Window width the dock split was last set for.
     dock_width: f32,
+    /// Docs shots only: wider Parameters column when a node has a long
+    /// control or info card (0 keeps `theme::PARAMS_WIDTH`).
+    docs_param_width: f32,
 }
 
 /// Walk from the root into the Subnet child network at `path`.
@@ -1155,6 +1158,7 @@ impl App {
             startup_warnings: Vec::new(),
             ui_ready_done: false,
             dock_width: 0.0,
+            docs_param_width: 0.0,
         };
         // Long For-Each loops run in batches so the UI stays responsive and
         // the status bar can show progress and a Cancel button.
@@ -5077,16 +5081,16 @@ fn build_docs_dock(detail: Option<Pane>) -> DockState<Pane> {
 
 /// Set the Parameters column to `theme::PARAMS_WIDTH` px and, when the dock
 /// has a middle detail column, that column to `theme::DETAIL_WIDTH` px.
-fn set_dock_widths(dock: &mut DockState<Pane>, total: f32) {
+fn set_dock_widths(dock: &mut DockState<Pane>, total: f32, params_width: f32) {
     let total = total.max(1.0);
     let tree = dock.main_surface_mut();
     if let egui_dock::Node::Horizontal(split) = &mut tree[NodeIndex::root()] {
-        split.fraction = (1.0 - theme::PARAMS_WIDTH / total).clamp(0.35, 0.92);
+        split.fraction = (1.0 - params_width / total).clamp(0.35, 0.92);
     }
     if tree.len() > 1 {
         let left = NodeIndex::root().left();
         if let egui_dock::Node::Horizontal(split) = &mut tree[left] {
-            let left_width = (total - theme::PARAMS_WIDTH).max(1.0);
+            let left_width = (total - params_width).max(1.0);
             split.fraction = (1.0 - theme::DETAIL_WIDTH / left_width).clamp(0.4, 0.85);
         }
     }
@@ -5590,6 +5594,7 @@ impl App {
                 | "subdivision-cage"
                 | "subdivision-smooth"
                 | "remesh-modes"
+                | "remesh-quad"
                 | "fracture"
                 | "vellum-cloth"
                 | "heightfield-sculpt"
@@ -11061,6 +11066,122 @@ impl App {
                 app.selected = Some(decimate);
                 None
             }
+            "remesh-quad" => {
+                // All-quad remeshing: an organic torus quad-remeshed with X
+                // symmetry and curvature-adaptive density on the left, and a
+                // hard-edged box quad-remeshed with Hard Edge Preservation 1
+                // on the right. The organic Remesh node is selected so its
+                // Quad parameters and SOP Info counts are in view.
+                use crate::sop_remesh::{
+                    P_ADAPTIVE_DENSITY, P_CURVATURE_SCALE, P_EDGE, P_FEATURE, P_HARD_PRESERVE,
+                    P_ITERATIONS, P_MODE, P_SYMMETRY,
+                };
+                let torus = docs_add(&mut app.graph, "torus", NodeKind::Torus, [0.0, -80.0]);
+                docs_set(&mut app.graph, torus, 0, Value::Float(0.82));
+                docs_set(&mut app.graph, torus, 1, Value::Float(0.34));
+                docs_set(&mut app.graph, torus, 2, Value::Int(36));
+                docs_set(&mut app.graph, torus, 3, Value::Int(16));
+                let quad = docs_add(
+                    &mut app.graph,
+                    "quad_organic",
+                    NodeKind::Remesh,
+                    [230.0, -80.0],
+                );
+                docs_set(&mut app.graph, quad, P_MODE, Value::Enum(3));
+                docs_set(&mut app.graph, quad, P_EDGE, Value::Float(0.26));
+                docs_set(&mut app.graph, quad, P_ITERATIONS, Value::Int(3));
+                docs_set(&mut app.graph, quad, P_FEATURE, Value::Float(35.0));
+                docs_set(&mut app.graph, quad, P_HARD_PRESERVE, Value::Float(1.0));
+                docs_set(&mut app.graph, quad, P_SYMMETRY, Value::Enum(1));
+                docs_set(&mut app.graph, quad, P_ADAPTIVE_DENSITY, Value::Bool(true));
+                docs_set(&mut app.graph, quad, P_CURVATURE_SCALE, Value::Float(0.7));
+                docs_connect(&mut app.graph, torus, quad);
+                let cube = docs_add(&mut app.graph, "box", NodeKind::Box, [0.0, 80.0]);
+                docs_set(
+                    &mut app.graph,
+                    cube,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.3, 1.3, 1.3)),
+                );
+                docs_set(&mut app.graph, cube, 1, Value::Int(1));
+                let box_quad =
+                    docs_add(&mut app.graph, "quad_box", NodeKind::Remesh, [230.0, 80.0]);
+                docs_set(&mut app.graph, box_quad, P_MODE, Value::Enum(3));
+                docs_set(&mut app.graph, box_quad, P_EDGE, Value::Float(0.26));
+                docs_set(&mut app.graph, box_quad, P_ITERATIONS, Value::Int(3));
+                docs_set(&mut app.graph, box_quad, P_FEATURE, Value::Float(35.0));
+                docs_set(&mut app.graph, box_quad, P_HARD_PRESERVE, Value::Float(1.0));
+                docs_set(&mut app.graph, box_quad, P_SYMMETRY, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    box_quad,
+                    P_ADAPTIVE_DENSITY,
+                    Value::Bool(false),
+                );
+                docs_connect(&mut app.graph, cube, box_quad);
+                let tint_torus = docs_add(
+                    &mut app.graph,
+                    "tint_torus",
+                    NodeKind::Color,
+                    [350.0, -80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint_torus,
+                    0,
+                    Value::Color(glam::Vec3::new(0.18, 0.50, 0.72)),
+                );
+                docs_set(&mut app.graph, tint_torus, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, quad, tint_torus);
+                let tint_box = docs_add(&mut app.graph, "tint_box", NodeKind::Color, [350.0, 80.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint_box,
+                    0,
+                    Value::Color(glam::Vec3::new(0.90, 0.58, 0.24)),
+                );
+                docs_set(&mut app.graph, tint_box, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, box_quad, tint_box);
+                let move_torus = docs_add(
+                    &mut app.graph,
+                    "move_torus",
+                    NodeKind::Transform,
+                    [470.0, -80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    move_torus,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-1.5, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, tint_torus, move_torus);
+                let move_box = docs_add(
+                    &mut app.graph,
+                    "move_box",
+                    NodeKind::Transform,
+                    [470.0, 80.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    move_box,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.5, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, tint_box, move_box);
+                let merge = docs_add(
+                    &mut app.graph,
+                    "quad_remeshes",
+                    NodeKind::Merge,
+                    [710.0, 0.0],
+                );
+                docs_set(&mut app.graph, merge, 0, Value::Int(2));
+                app.graph.connect(move_torus, merge, 0);
+                app.graph.connect(move_box, merge, 1);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(quad);
+                app.docs_param_width = 510.0;
+                None
+            }
             "subdivision-cage" => {
                 // Box under Catmull-Clark subdivision with Smooth + Cage
                 // display: the smooth surface with the control cage over it.
@@ -11869,6 +11990,17 @@ impl App {
             app.viewport.camera.pitch = 0.46;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 6.2;
+            // The four-mode Mode bar and the SOP Info card need a wider
+            // Parameters column than the default compact width.
+            app.docs_param_width = 510.0;
+        }
+        // The quad remesh scene frames the organic quad torus and the crisp
+        // quad box side by side, with the Quad Remesh parameters on the right.
+        if what == "remesh-quad" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.0, 0.0);
+            app.viewport.camera.pitch = 0.5;
+            app.viewport.camera.yaw = 0.6;
+            app.viewport.camera.distance = 5.0;
         }
         // The VDB scene frames the torus level set, its slice planes and the
         // three node graph below.
@@ -12264,6 +12396,7 @@ impl App {
             || name == "subdivision-cage"
             || name == "subdivision-smooth"
             || name == "remesh-modes"
+            || name == "remesh-quad"
             || name == "fracture"
             || name == "vellum-cloth"
             || name == "hair-groom"
@@ -12403,8 +12536,13 @@ impl App {
         let dock_width = ui.available_width();
         if (self.dock_width - dock_width).abs() > 0.5 {
             self.dock_width = dock_width;
-            set_dock_widths(&mut self.dock, dock_width);
-            set_dock_widths(&mut self.main_dock, dock_width);
+            let params_width = if self.docs_param_width > 0.0 {
+                self.docs_param_width
+            } else {
+                theme::PARAMS_WIDTH
+            };
+            set_dock_widths(&mut self.dock, dock_width, params_width);
+            set_dock_widths(&mut self.main_dock, dock_width, params_width);
         }
 
         let mut dock = match self.workspace_tab {
@@ -12964,6 +13102,77 @@ mod tests {
             selected_geometry.detail_attributes.strings["remesh_info"][0]
                 .starts_with("Decimate · Points")
         );
+        let shot = app.shot_scene(320, 180).expect("headless shot");
+        assert!(shot.len() > 1000);
+    }
+
+    #[test]
+    fn remesh_quad_docs_scene_builds_all_quads_with_symmetry_and_a_crisp_box() {
+        use crate::sop_remesh::P_MODE;
+        let mut app = App::docs("remesh-quad").expect("remesh-quad docs scene");
+        let geometry = app.graph.evaluate().expect("remesh-quad evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        assert_eq!(display.params.iv(0), 2);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Remesh);
+        assert_eq!(selected.title, "quad_organic");
+        assert_eq!(selected.params.ev(P_MODE), 3);
+        let by_title = |app: &App, title: &str| {
+            app.graph
+                .nodes()
+                .into_iter()
+                .find(|id| app.graph.node(*id).is_some_and(|node| node.title == title))
+                .unwrap_or_else(|| panic!("{title} node"))
+        };
+        let organic = app
+            .graph
+            .evaluate_node(by_title(&app, "quad_organic"))
+            .expect("organic branch cooks");
+        let box_quad = app
+            .graph
+            .evaluate_node(by_title(&app, "quad_box"))
+            .expect("box branch cooks");
+        for geo in [&organic, &box_quad] {
+            let polygons = geo.logical_polygons();
+            assert!(polygons.len() > 20, "quad polygons {}", polygons.len());
+            assert!(
+                polygons.iter().all(|polygon| polygon.len() == 4),
+                "every output face is a quad"
+            );
+            assert_eq!(geo.detail_attributes.strings["remesh_mode"][0], "Quad");
+            assert_eq!(
+                geo.detail_attributes.ints["remesh_quads"][0] as usize,
+                polygons.len()
+            );
+        }
+        let info = organic.detail_attributes.strings["remesh_info"][0].clone();
+        assert!(info.starts_with("Quad · Points"), "info: {info}");
+        assert!(info.contains(" · Quads "), "info lists quads: {info}");
+        assert!(
+            info.contains(" · Symmetry X"),
+            "info lists symmetry: {info}"
+        );
+        assert_eq!(organic.detail_attributes.strings["remesh_symmetry"][0], "X");
+        // The organic branch is mirrored on X: every point has a mirror point.
+        for p in &organic.positions {
+            let mirror = glam::Vec3::new(-p.x, p.y, p.z);
+            assert!(
+                organic
+                    .positions
+                    .iter()
+                    .any(|q| (*q - mirror).length() < 1e-4),
+                "point {p:?} has no X mirror"
+            );
+        }
+        // The box branch keeps sharp, axis-aligned corners on its bounds.
+        let bounds = box_quad.bounds();
+        assert!((bounds.min - glam::Vec3::splat(-0.65)).length() < 1e-3);
+        assert!((bounds.max - glam::Vec3::splat(0.65)).length() < 1e-3);
+        assert!(box_quad.normals.iter().all(|normal| {
+            normal.abs().max_element() > 0.99 && normal.abs().min_element() < 0.02
+        }));
         let shot = app.shot_scene(320, 180).expect("headless shot");
         assert!(shot.len() > 1000);
     }
