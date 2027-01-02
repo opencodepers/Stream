@@ -1,11 +1,14 @@
 # Hair and fur grooming
 
 Stream grooms hair as curve geometry on the SOP graph. On top of the existing
-Hair Guides node and the Fur CVEX shading path, batch 16 adds a guide grower,
+Hair Guides node and the Fur CVEX shading path, batch 16 added a guide grower,
 six grooming SOPs, an interpolation SOP, a groom cache and shaded strand
 rendering in the desktop viewport, the browser view and the still renderer.
-`src/groom.rs` holds the data model, the nodes, the cache codec and the ribbon
-display proxy.
+Batch 18 completes the grooming tools: clumping in Hair Grow, move and rotate
+modes in Hair Comb, a Hair Noise operator, width and strand density in Hair
+Interpolation, Hair Skin to follow a posed Rig capture, and a per-frame groom
+cache on desktop disk and in browser storage. `src/groom.rs` holds the data
+model, the nodes, the cache codec and the ribbon display proxy.
 
 ## The hair object
 
@@ -44,24 +47,33 @@ Grows guide curves from an input polygon surface by area-weighted random
 sampling, or from a point cloud (one guide per point) or an empty input with a
 default grid. Parameters: Density (guides per unit surface area), Segments
 (2 to 64), Length, Length variance, Width, Tip width, Lift (along the surface
-normal), Droop (downward bend toward the tip) and Seed. Each guide is bowed
-along a random lateral direction and gets a root UV interpolated from the
-surface `uv` column, or from the sampled triangle coordinates when the surface
-has no UVs.
+normal), Droop (downward bend toward the tip), Seed, Clump, Clumps and Curve
+ID offset. Each guide is bowed along a random lateral direction and gets a root
+UV interpolated from the surface `uv` column, or from the sampled triangle
+coordinates when the surface has no UVs. Clump (0 to 1) gathers fresh guide
+tips into Clumps tufts by farthest-point clump centres while growing, using the
+same clump operator as Hair Clump; roots stay on the surface. Curve ID offset
+adds to every guide `curveid` so several grooms merged into one display keep
+their curves separate.
 
 ### Hair Comb (`NodeKind::HairComb`, modifier)
 
-Bends every selected guide toward Direction with Strength (tip bend in
-degrees, 0 to 180) and Falloff (root-to-tip ramp exponent). Each station
-rotates the remaining tail about the previous station, so segment lengths are
-kept and the root does not move.
+Combs every selected guide with a Direction, Strength, Falloff, Mask and Group
+and a Mode: **Bend** (default) bends toward Direction with Strength as the tip
+bend in degrees (0 to 180), rotating each station's tail about the previous
+station so segment lengths are kept; **Move** offsets the points along
+Direction by Distance (0 to 10) at the tip; **Rotate** twists each guide about
+its root around the Direction axis by Angle degrees (-360 to 360). Every mode
+ramps the effect from zero at the root to the full value at the tip with
+Falloff, scales it by the guide mask and group, and leaves the root pinned.
 
 ### Hair Brush (`NodeKind::HairBrush`, modifier)
 
 Three brush modes inside a sphere: Push moves points away from Center, Pull
 moves them toward Center, Smooth moves them toward the average of their
-neighbours. Radius, Strength, Falloff and Center control the ball; points
-outside the radius and the roots are untouched.
+neighbours. Radius, Strength, Falloff and Center control the ball; the Mask
+attribute and Group select the guides, and points outside the radius and the
+roots are untouched.
 
 ### Hair Clump (`NodeKind::HairClump`, modifier)
 
@@ -76,6 +88,16 @@ Adds coherent seeded noise along each selected guide, growing from zero at the
 root to Amplitude at the tip, with Frequency and Seed. The noise is smooth
 along the strand so the frizz reads as waves, not jitter.
 
+### Hair Noise (`NodeKind::HairNoise`, modifier)
+
+Adds seeded 3D Perlin noise displacement to the selected guides with
+Amplitude, Frequency, Strength, Falloff, Seed, Mask and Group. Unlike Hair
+Frizz, which gives every guide its own noise island, Hair Noise samples one
+world-space noise field plus a small per-guide offset, so neighbouring guides
+move together in waves. The root is pinned and the displacement ramps to the
+tip with Falloff, scaled by Strength, the mask and the group. It is
+deterministic for a Seed, so desktop and browser agree.
+
 ### Hair Width (`NodeKind::HairWidth`, modifier)
 
 Sets the `width` attribute from Width at the root to Tip width at the tip,
@@ -84,20 +106,44 @@ never degenerate.
 
 ### Hair Interpolation (`NodeKind::HairInterpolation`, modifier)
 
-Keeps the input guides and adds strands until Hair count is reached (up to
-50,000). Each new strand gets a root UV jittered around a randomly chosen
-guide root in UV space, within about one guide spacing, and its points are the
-inverse-distance weighted average of its nearest 4 guides in UV space (masked
-guides are skipped, with a plain inverse-distance fallback when all are
-masked). Guides and interpolated strands share one layout of Segments
-stations. The result is deterministic for a seed.
+Keeps the input guides and adds strands until Hair count scaled by Strand
+density is reached (up to 50,000). Each new strand gets a root UV jittered
+around a randomly chosen guide root in UV space, within about one guide
+spacing, and its points are the inverse-distance weighted average of its
+nearest 4 guides in UV space (masked guides are skipped, with a plain
+inverse-distance fallback when all are masked). Guides and interpolated
+strands share one layout of Segments stations. Width scale multiplies the
+width of every interpolated strand relative to the guide widths; Width and Tip
+width (each above zero) override the root and tip width of interpolated
+strands so they taper explicitly, while guides keep their own width. Curve ID
+offset adds to every output `curveid` so merged grooms stay apart. The result
+is deterministic for a seed.
+
+### Hair Skin (`NodeKind::HairSkin`, modifier, 3 inputs)
+
+Skins groomed guides to a Capture from the Rig tools so the fur follows a
+posed mesh. Input 1 is hair, input 2 is the captured skin mesh (the Capture
+output with `capture_joints`, `capture_weights` and the `capture_skeleton`
+rest skeleton) and input 3 is the posed skeleton (the Rig Pose output). For
+each guide, its root finds the Skin samples nearest captured skin points in
+rest space and blends their skin weights by inverse distance; every point of
+the guide is then deformed with linear blend skinning between the rest and
+posed world transforms, so roots stay on the posed surface and the strand
+shape follows the pose. Group and Mask select the guides, Blend mixes between
+the rest guides (0) and full skinning (1). Detail attributes record
+`hair_skin_guides`, `hair_skin_moved`, `hair_skin_bones` and `hair_skin_blend`.
+Missing hair, capture or pose inputs, a mesh without capture weights and a
+non-skeleton input each report a readable cook error.
 
 ### Hair Cache (`NodeKind::HairCache`, modifier)
 
-Mode Save encodes the input hair (guides and interpolated strands) to File and
-passes the hair through with the path recorded in the `groom_cache` detail
-string. Mode Load reads File with no input required and returns the cached
-curve geometry. See [Groom cache](#groom-cache).
+Mode Save encodes the input hair (guides and interpolated strands) and passes
+it through with the cache path in the `groom_cache` detail string and frame in
+`groom_cache_frame`; Mode Load returns the cached curve geometry. Storage is
+**Single file** (one cache per groom) or **Per frame** (one cache per scene
+frame, named `<base>.<frame>.groom` with a four-digit frame). Frame is -1 to
+follow the current scene frame, or an explicit frame number. See
+[Groom cache](#groom-cache).
 
 ## Rendering
 
@@ -141,10 +187,23 @@ file type, `checksum mismatch` for a flipped byte or a truncated tail,
 Selection, point counts and column lengths are bounds-checked before memory
 is reserved.
 
-On the desktop the cache is a normal file written with `std::fs`. The browser
-build has no writable file system, so Save stores the bytes in an in-memory
-session store keyed by the file name and Load reads them back in the same
-session; a missing name reports that the cache lives in memory.
+On the desktop the cache is a normal file written with `std::fs`. Per-frame
+storage writes one file per frame (`fur.0012.groom`, `fur.0024.groom`) so a
+groom cache can hold animated or re-groomed strands frame by frame.
+
+The browser build has no writable file system. Save compresses the cache bytes
+with zlib (`zg1:` + lowercase hex) and stores them in browser storage
+(`localStorage`, key `stream.groom.v1/<path>`) so the cache survives a page
+reload; the same session also keeps a memory copy as a fallback when storage
+is full or unavailable. Load reads the memory copy first, then browser storage.
+The keys are namespaced away from scene data, so no saved scene or material is
+touched.
+
+A per-frame Load that has no cache for its frame reports a clear message such
+as `Hair Cache: no cached strands for frame 13 at 'fur.0013.groom': cannot read
+'fur.0013.groom': ...` in the Parameters pane and status bar, and returns empty
+geometry. A single-file Load keeps its `cannot read` message. Corrupt caches
+report the checksum or format cause.
 
 ### Scene reload
 
@@ -161,8 +220,8 @@ surface.
 The groom nodes, the cache codec, the ribbon proxy and the docs scene run in
 the desktop build and the wasm build from the same code (`src/groom.rs`). The
 graph keeps curves; only the display proxy adds triangles, so the scene
-evaluates to the same points in both builds. The docs scene `hair-groom` opens
-with `?pane=hair-groom` in the browser.
+evaluates to the same points in both builds. The docs scenes `hair-groom` and
+`fur-groom` open with `?pane=hair-groom` and `?pane=fur-groom` in the browser.
 
 ## Docs scene
 
@@ -173,36 +232,59 @@ The Scene View shows a fur ball of warm golden strands. Shots are in
 `docs/shots/hair-groom/` (desktop dark and light at 1440x900 and 1280x800, plus
 browser dark at both sizes).
 
+`fur-groom` lays out four copies of the same furry ball side by side, each with
+its own curve id offset: the base groom, the result of Hair Comb (bend), the
+result of Hair Brush (push) and the finished groom (comb, Hair Clump with 12
+clumps, Hair Frizz, Hair Noise, Hair Interpolation to 2,800 strands with a
+tapered width, and Hair Skin following a posed two-joint rig capture). A Merge
+joins the four panels and one Fur CVEX shader colours every strand; the Hair
+Brush node is selected so its parameters are in view. Shots are in
+`docs/shots/fur-groom/` (desktop dark and light at 1440x900 and 1280x800, plus
+browser dark at both sizes).
+
 ## Tests
 
-`groom::tests` in `src/groom.rs` (14 tests): guide growth, width, root UV and
+`groom::tests` in `src/groom.rs` (22 tests): guide growth, width, root UV and
 surface roots; point-input growth and cook errors; comb length and direction;
-comb mask and group; brush push, pull and smooth; clump centre pull and shape;
-seeded frizz; width taper, mask, group and clamped values; interpolation count,
-root UV coverage, determinism, mask and non-hair errors; ribbon geometry and
-ribbon append on a merged surface; cache round trip of guide and strand
-attributes; malformed, truncated, corrupt and wrong-version caches; the Hair
-Cache node save, scene reopen and missing/corrupt file errors. The docs scene
-has its own test in `src/app.rs`
-(`hair_groom_docs_scene_grooms_interpolates_and_renders_shaded_strands`),
-which checks strand counts, guide flags, tapered width, root UV range,
-determinism, fur shader colours on the ribbons and a headless render of shaded
-strands.
+comb mask and group; comb Move and Rotate modes with mask; grow clumping; brush
+push, pull and smooth with mask and group; clump centre pull and shape; seeded
+frizz; Hair Noise with seed, strength, mask and group; width taper, mask, group
+and clamped values; interpolation count, root UV coverage, determinism, mask
+and non-hair errors; interpolation strand density, width scale and explicit
+width/tip width; ribbon geometry and ribbon append on a merged surface; cache
+round trip of guide and strand attributes; malformed, truncated, corrupt and
+wrong-version caches; the Hair Cache node save, scene reopen and missing or
+corrupt file errors; per-frame cache write, read, miss message and explicit
+frame; browser storage blob round trip and corruption checks; Hair Skin
+following a posed capture with mask, blend and readable input errors. The docs
+scenes have their own tests in `src/app.rs`:
+`hair_groom_docs_scene_grooms_interpolates_and_renders_shaded_strands` checks
+strand counts, guide flags, tapered width, root UV range, determinism, fur
+shader colours and a headless render; and
+`fur_groom_docs_scene_shows_clumps_brush_changes_and_skinned_fur` checks the
+four panels, comb and brush movement, clump tip gathering, posed skinning,
+shaded ribbons, the headless render, the selected Hair Brush node and a cache
+round trip.
 
 ## Limits
 
-- Grooming is procedural and static: there is no hair dynamics or simulation
-  and no skinning of guides to a deforming surface.
+- Grooming is procedural and static: there is no hair dynamics simulation.
+  Hair Skin follows a posed skeleton capture with linear blend skinning but has
+  no collision, wind, guide-to-guide simulation or per-strand dynamics, and the
+  skin weights come from the nearest captured skin points rather than a
+  groom-specific paint map.
 - Guide count is capped at 20,000 in Hair Grow and the hair count at 50,000 in
   Hair Interpolation; curves keep the Fur CVEX `curveid`/`curveu` layout.
 - The cache stores one hair object per file (points, attributes, point groups
-  and detail attributes). It does not store node graphs or recook grooms, and
-  the browser store lasts only for the session.
+  and detail attributes). It does not store node graphs or recook grooms. In
+  the browser, caches live in `localStorage` under the `stream.groom.v1/`
+  prefix with a per-page storage quota, and a full quota falls back to memory
+  for the session.
 - Ribbons are flat two-vertex strips shaded with the strand normal; there is
   no per-strand cylindrical shading, transparency or level of detail.
 - Clumping uses farthest-point clump centres and interpolation blends the
   nearest 4 guides in root UV space; there is no surface-distance weighting,
   guide collision, parting or frizz curling along the strand beyond Perlin
   noise.
-- Hair skinning, guide deformation with a rig and hair dynamics remain open in
-  `docs/ROADMAP.md`.
+- Hair dynamics simulation, guide-to-guide collision and multi-joint IK-driven
+  secondary motion remain open in `docs/ROADMAP.md`.

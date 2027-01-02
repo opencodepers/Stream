@@ -6,12 +6,25 @@
 //! message under the operator's parameters, so an empty viewport always has a
 //! reason beside it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 thread_local! {
     static ERRORS: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new());
     static CURRENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static FRAME: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// The scene frame of the cook in progress. Operators that follow the timeline
+/// on their own (per-frame caches, clip readers) call this instead of taking a
+/// Frame parameter.
+pub fn frame() -> f32 {
+    FRAME.with(|frame| frame.get())
+}
+
+/// Set the scene frame for the current cook and return the previous value.
+pub fn set_frame(frame: f32) -> f32 {
+    FRAME.with(|slot| slot.replace(frame))
 }
 
 /// Start cooking `title`: forget its previous error and make it the current

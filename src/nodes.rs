@@ -439,6 +439,10 @@ pub enum NodeKind {
     HairInterp,
     /// Saves and loads a groom cache.
     HairCache,
+    /// Adds seeded 3D noise displacement to hair guides.
+    HairNoise,
+    /// Skins groomed guides to a Capture so fur follows a posed rig.
+    HairSkin,
     Wire,
     BezierSurface,
     AttributeConvert,
@@ -550,7 +554,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 329] = [
+    pub const PRIMARY: [NodeKind; 330] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -835,6 +839,8 @@ impl NodeKind {
         NodeKind::HairWidth,
         NodeKind::HairInterp,
         NodeKind::HairCache,
+        NodeKind::HairNoise,
+        NodeKind::HairSkin,
         NodeKind::Wire,
         NodeKind::BezierSurface,
         NodeKind::AttributeConvert,
@@ -1216,6 +1222,8 @@ impl NodeKind {
             NodeKind::HairWidth => "Hair Width",
             NodeKind::HairInterp => "Hair Interpolation",
             NodeKind::HairCache => "Hair Cache",
+            NodeKind::HairNoise => "Hair Noise",
+            NodeKind::HairSkin => "Hair Skin",
             NodeKind::Wire => "Wire",
             NodeKind::BezierSurface => "Bezier Surface",
             NodeKind::AttributeConvert => "Attribute Convert",
@@ -1375,6 +1383,8 @@ impl NodeKind {
                 Some(NodeKind::HairInterp)
             }
             "haircache" | "hair_cache" | "groom_cache" | "groomcache" => Some(NodeKind::HairCache),
+            "hairnoise" | "hair_noise" => Some(NodeKind::HairNoise),
+            "hairskin" | "hair_skin" | "groom_skin" => Some(NodeKind::HairSkin),
             "filecache" | "file_cache" => Some(NodeKind::FileCache),
             "dopnetwork" | "dop_network" => Some(NodeKind::DopNetwork),
             "popnetwork" | "pop_network" => Some(NodeKind::PopNetwork),
@@ -2276,7 +2286,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::PointCloudToPoints => 1,
         NodeKind::PointCloudMerge => values.iv(crate::pointcloud::PCM_INPUTS).clamp(2, 8) as usize,
         NodeKind::AttributeFromPointCloud => 2,
-        NodeKind::HairGrow => 1,
+        NodeKind::HairGrow | NodeKind::HairNoise => 1,
+        NodeKind::HairSkin => 3,
         NodeKind::Crowd => 1,
         NodeKind::Capture => 2,
         NodeKind::PointDeform => 3,
@@ -8810,6 +8821,9 @@ for point in geo.points():
                 float("Lift", 1.0, 0.0, 4.0),
                 float("Droop", 0.35, 0.0, 2.0),
                 int("Seed", 1, 0, 99999),
+                float("Clump", 0.0, 0.0, 1.0),
+                int("Clumps", 12, 1, 256),
+                int("Curve ID offset", 0, 0, 1000000),
             ],
             eval: crate::groom::eval_hair_grow,
         },
@@ -8823,6 +8837,9 @@ for point in geo.points():
                 float("Falloff", 1.2, 0.1, 4.0),
                 text("Mask", "mask"),
                 text("Group", ""),
+                choice("Mode", 0, &["Bend", "Move", "Rotate"]),
+                float("Distance", 0.15, 0.0, 10.0),
+                float("Angle", 45.0, -360.0, 360.0),
             ],
             eval: crate::groom::eval_hair_comb,
         },
@@ -8870,6 +8887,21 @@ for point in geo.points():
             eval: crate::groom::eval_hair_frizz,
         },
         NodeDef {
+            kind: NodeKind::HairNoise,
+            label: "Hair Noise",
+            category: Category::Modifier,
+            params: vec![
+                float("Amplitude", 0.03, 0.0, 2.0),
+                float("Frequency", 5.0, 0.1, 50.0),
+                float("Strength", 1.0, 0.0, 1.0),
+                float("Falloff", 1.5, 0.1, 4.0),
+                int("Seed", 1, 0, 99999),
+                text("Mask", "mask"),
+                text("Group", ""),
+            ],
+            eval: crate::groom::eval_hair_noise,
+        },
+        NodeDef {
             kind: NodeKind::HairWidth,
             label: "Hair Width",
             category: Category::Modifier,
@@ -8891,6 +8923,11 @@ for point in geo.points():
                 int("Seed", 1, 0, 99999),
                 text("Mask", "mask"),
                 text("Group", ""),
+                float("Strand density", 1.0, 0.1, 4.0),
+                float("Width scale", 1.0, 0.05, 4.0),
+                float("Width", 0.0, 0.0, 0.5),
+                float("Tip width", 0.0, 0.0, 0.5),
+                int("Curve ID offset", 0, 0, 1000000),
             ],
             eval: crate::groom::eval_hair_interp,
         },
@@ -8901,8 +8938,22 @@ for point in geo.points():
             params: vec![
                 choice("Mode", 0, &["Save", "Load"]),
                 text("File", "groom.groom"),
+                choice("Storage", 0, &["Single file", "Per frame"]),
+                int("Frame", -1, -1, 100000),
             ],
             eval: crate::groom::eval_hair_cache,
+        },
+        NodeDef {
+            kind: NodeKind::HairSkin,
+            label: "Hair Skin",
+            category: Category::Modifier,
+            params: vec![
+                text("Group", ""),
+                text("Mask", "mask"),
+                float("Blend", 1.0, 0.0, 1.0),
+                int("Skin samples", 3, 1, 8),
+            ],
+            eval: crate::groom::eval_hair_skin,
         },
         NodeDef {
             kind: NodeKind::Wire,
@@ -10972,17 +11023,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_629_kinds_and_625_geometry_sops() {
+    fn the_library_has_630_kinds_and_626_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 629);
-        assert_eq!(NodeKind::PRIMARY.len(), 329);
+        assert_eq!(all.len(), 630);
+        assert_eq!(NodeKind::PRIMARY.len(), 330);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            625
+            626
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 629, "node labels must be unique");
+        assert_eq!(labels.len(), 630, "node labels must be unique");
     }
 
     #[test]

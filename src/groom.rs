@@ -47,6 +47,9 @@ pub const HG_TIP_WIDTH: usize = 5;
 pub const HG_LIFT: usize = 6;
 pub const HG_DROOP: usize = 7;
 pub const HG_SEED: usize = 8;
+pub const HG_CLUMP: usize = 9;
+pub const HG_CLUMPS: usize = 10;
+pub const HG_CURVE_OFFSET: usize = 11;
 
 // Hair Comb
 pub const HC_DIRECTION: usize = 0;
@@ -54,6 +57,9 @@ pub const HC_STRENGTH: usize = 1;
 pub const HC_FALLOFF: usize = 2;
 pub const HC_MASK: usize = 3;
 pub const HC_GROUP: usize = 4;
+pub const HC_MODE: usize = 5;
+pub const HC_DISTANCE: usize = 6;
+pub const HC_ANGLE: usize = 7;
 
 // Hair Brush
 pub const HB_MODE: usize = 0;
@@ -80,6 +86,21 @@ pub const HF_SEED: usize = 3;
 pub const HF_MASK: usize = 4;
 pub const HF_GROUP: usize = 5;
 
+// Hair Noise
+pub const HN_AMPLITUDE: usize = 0;
+pub const HN_FREQUENCY: usize = 1;
+pub const HN_STRENGTH: usize = 2;
+pub const HN_FALLOFF: usize = 3;
+pub const HN_SEED: usize = 4;
+pub const HN_MASK: usize = 5;
+pub const HN_GROUP: usize = 6;
+
+// Hair Skin
+pub const HS_GROUP: usize = 0;
+pub const HS_MASK: usize = 1;
+pub const HS_BLEND: usize = 2;
+pub const HS_SAMPLES: usize = 3;
+
 // Hair Width
 pub const HW_WIDTH: usize = 0;
 pub const HW_TIP_WIDTH: usize = 1;
@@ -92,16 +113,24 @@ pub const HI_SEGMENTS: usize = 1;
 pub const HI_SEED: usize = 2;
 pub const HI_MASK: usize = 3;
 pub const HI_GROUP: usize = 4;
+pub const HI_STRAND_DENSITY: usize = 5;
+pub const HI_WIDTH_SCALE: usize = 6;
+pub const HI_WIDTH: usize = 7;
+pub const HI_TIP_WIDTH: usize = 8;
+pub const HI_CURVE_OFFSET: usize = 9;
 
 // Hair Cache
 pub const HCACHE_MODE: usize = 0;
 pub const HCACHE_FILE: usize = 1;
+pub const HCACHE_STORAGE: usize = 2;
+pub const HCACHE_FRAME: usize = 3;
 
 // ---- errors and the in-browser cache store ------------------------------------
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Groom caches saved in the browser build, where there is no file system.
+    /// This session store backs browser storage when it is unavailable.
     static WEB_CACHES: RefCell<BTreeMap<String, Vec<u8>>> = RefCell::new(BTreeMap::new());
 }
 
@@ -270,6 +299,19 @@ fn guide_points(geometry: &Geometry, guide: &[usize]) -> Vec<Vec3> {
 fn write_points(geometry: &mut Geometry, guide: &[usize], points: &[Vec3]) {
     for (&point, value) in guide.iter().zip(points) {
         geometry.positions[point] = *value;
+    }
+}
+
+/// Add `offset` to every `curveid` so two merged grooms keep their curves
+/// apart when they flow through Merge into one display geometry.
+pub fn offset_curve_ids(geometry: &mut Geometry, offset: i32) {
+    if offset == 0 {
+        return;
+    }
+    if let Some(column) = geometry.attributes.floats.get_mut(A_CURVE_ID) {
+        for value in column.iter_mut() {
+            *value += offset as f32;
+        }
     }
 }
 
@@ -465,6 +507,43 @@ pub fn grow(
     out
 }
 
+/// Grow guides and optionally gather their tips into clumps while growing.
+/// `clump_amount` (0..1) and `clumps` use the same clumping operator as Hair
+/// Clump, so grown guides already fall into tufts before later groom passes.
+#[allow(clippy::too_many_arguments)]
+pub fn grow_with_clump(
+    surface: &Geometry,
+    density: f32,
+    segments: usize,
+    length: f32,
+    length_variance: f32,
+    width: f32,
+    tip_width: f32,
+    lift: f32,
+    droop: f32,
+    clump_amount: f32,
+    clumps: usize,
+    seed: u32,
+) -> Geometry {
+    let out = grow(
+        surface,
+        density,
+        segments,
+        length,
+        length_variance,
+        width,
+        tip_width,
+        lift,
+        droop,
+        seed,
+    );
+    let amount = clump_amount.clamp(0.0, 1.0);
+    if amount <= 0.0 || out.positions.is_empty() {
+        return out;
+    }
+    clump(&out, clumps, amount, 2.0, 0.5, "", "").unwrap_or(out)
+}
+
 pub fn eval_hair_grow(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     clear_last_error();
     let Some(surface) = inputs.first().copied().flatten() else {
@@ -475,7 +554,7 @@ pub fn eval_hair_grow(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         fade_cook_error("Hair Grow: the input surface is empty.");
         return Geometry::new();
     }
-    grow(
+    let mut out = grow_with_clump(
         surface,
         p.f(HG_DENSITY),
         p.iv(HG_SEGMENTS).max(2) as usize,
@@ -485,8 +564,12 @@ pub fn eval_hair_grow(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         p.f(HG_TIP_WIDTH),
         p.f(HG_LIFT),
         p.f(HG_DROOP),
+        p.f(HG_CLUMP),
+        p.iv(HG_CLUMPS).max(1) as usize,
         p.iv(HG_SEED).max(0) as u32,
-    )
+    );
+    offset_curve_ids(&mut out, p.iv(HG_CURVE_OFFSET));
+    out
 }
 
 /// Report a message without storing it as the last error of the module.
@@ -495,6 +578,109 @@ fn fade_cook_error(message: &str) {
 }
 
 // ---- Hair Comb -----------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CombMode {
+    Bend,
+    Move,
+    Rotate,
+}
+
+impl CombMode {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => CombMode::Move,
+            2 => CombMode::Rotate,
+            _ => CombMode::Bend,
+        }
+    }
+}
+
+/// Comb every selected guide with a direction. **Bend** rotates the tail toward
+/// `direction` (strength is the tip bend in degrees), **Move** offsets the
+/// points along `direction` by `distance` at the tip, and **Rotate** twists
+/// each guide about its root around the `direction` axis by `angle` degrees.
+/// All modes keep the root pinned, ramp the effect to the tip with `falloff`
+/// and scale it by the guide mask and group.
+#[allow(clippy::too_many_arguments)]
+pub fn comb_with_mode(
+    geometry: &Geometry,
+    mode: CombMode,
+    direction: Vec3,
+    strength: f32,
+    falloff: f32,
+    distance: f32,
+    angle: f32,
+    mask_attr: &str,
+    group: &str,
+) -> Result<Geometry, String> {
+    let guides = read_guides(geometry)?;
+    let weights = guide_weights(geometry, &guides, group, mask_attr);
+    let dir = direction.normalize_or_zero();
+    let falloff = falloff.clamp(0.1, 8.0);
+    let mut out = geometry.clone();
+    if dir.length_squared() < 1e-8 {
+        return Ok(out);
+    }
+    let bend = strength.clamp(0.0, 180.0);
+    let distance = distance.clamp(0.0, 10.0);
+    let angle = angle.clamp(-360.0, 360.0);
+    for (guide_index, guide) in guides.iter().enumerate() {
+        let weight = weights[guide_index];
+        if weight <= 0.0 || guide.len() < 2 {
+            continue;
+        }
+        let mut points = guide_points(geometry, guide);
+        let count = points.len();
+        let root = points[0];
+        match mode {
+            CombMode::Bend => {
+                let total = bend.to_radians() * weight;
+                for step in 1..count {
+                    let fraction = step as f32 / (count - 1) as f32;
+                    let previous = (step - 1) as f32 / (count - 1) as f32;
+                    let angle_step = total * (fraction.powf(falloff) - previous.powf(falloff));
+                    if angle_step.abs() < 1e-6 {
+                        continue;
+                    }
+                    let tangent = (points[step] - points[step - 1]).normalize_or_zero();
+                    if tangent.length_squared() < 1e-8 {
+                        continue;
+                    }
+                    let perpendicular = dir - tangent * dir.dot(tangent);
+                    if perpendicular.length_squared() < 1e-8 {
+                        continue;
+                    }
+                    let axis = tangent.cross(perpendicular).normalize_or_zero();
+                    if axis.length_squared() < 1e-8 {
+                        continue;
+                    }
+                    let rotation = Quat::from_axis_angle(axis, angle_step);
+                    let pivot = points[step - 1];
+                    for point in &mut points[step..] {
+                        *point = pivot + rotation * (*point - pivot);
+                    }
+                }
+            }
+            CombMode::Move => {
+                for step in 1..count {
+                    let fraction = step as f32 / (count - 1) as f32;
+                    points[step] += dir * (distance * weight * fraction.powf(falloff));
+                }
+            }
+            CombMode::Rotate => {
+                let total = angle.to_radians() * weight;
+                for step in 1..count {
+                    let fraction = step as f32 / (count - 1) as f32;
+                    let rotation = Quat::from_axis_angle(dir, total * fraction.powf(falloff));
+                    points[step] = root + rotation * (points[step] - root);
+                }
+            }
+        }
+        write_points(&mut out, guide, &points);
+    }
+    Ok(out)
+}
 
 /// Bend every selected guide toward `direction` with a root-to-tip falloff.
 /// Every station rotates the tail about the previous station, so segment
@@ -508,51 +694,17 @@ pub fn comb(
     mask_attr: &str,
     group: &str,
 ) -> Result<Geometry, String> {
-    let guides = read_guides(geometry)?;
-    let weights = guide_weights(geometry, &guides, group, mask_attr);
-    let dir = direction.normalize_or_zero();
-    let strength = strength.clamp(0.0, 180.0);
-    let falloff = falloff.clamp(0.1, 8.0);
-    let mut out = geometry.clone();
-    if dir.length_squared() < 1e-8 {
-        return Ok(out);
-    }
-    for (guide_index, guide) in guides.iter().enumerate() {
-        let weight = weights[guide_index];
-        if weight <= 0.0 || guide.len() < 2 {
-            continue;
-        }
-        let mut points = guide_points(geometry, guide);
-        let count = points.len();
-        let total = strength.to_radians() * weight;
-        for step in 1..count {
-            let fraction = step as f32 / (count - 1) as f32;
-            let previous = (step - 1) as f32 / (count - 1) as f32;
-            let angle = total * (fraction.powf(falloff) - previous.powf(falloff));
-            if angle.abs() < 1e-6 {
-                continue;
-            }
-            let tangent = (points[step] - points[step - 1]).normalize_or_zero();
-            if tangent.length_squared() < 1e-8 {
-                continue;
-            }
-            let perpendicular = dir - tangent * dir.dot(tangent);
-            if perpendicular.length_squared() < 1e-8 {
-                continue;
-            }
-            let axis = tangent.cross(perpendicular).normalize_or_zero();
-            if axis.length_squared() < 1e-8 {
-                continue;
-            }
-            let rotation = Quat::from_axis_angle(axis, angle);
-            let pivot = points[step - 1];
-            for point in &mut points[step..] {
-                *point = pivot + rotation * (*point - pivot);
-            }
-        }
-        write_points(&mut out, guide, &points);
-    }
-    Ok(out)
+    comb_with_mode(
+        geometry,
+        CombMode::Bend,
+        direction,
+        strength,
+        falloff,
+        0.0,
+        0.0,
+        mask_attr,
+        group,
+    )
 }
 
 pub fn eval_hair_comb(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -560,11 +712,15 @@ pub fn eval_hair_comb(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = hair_input(inputs) else {
         return Geometry::new();
     };
-    match comb(
+    let mode = CombMode::from_index(p.iv(HC_MODE).max(0) as usize);
+    match comb_with_mode(
         &geometry,
+        mode,
         p.v(HC_DIRECTION),
         p.f(HC_STRENGTH),
         p.f(HC_FALLOFF),
+        p.f(HC_DISTANCE),
+        p.f(HC_ANGLE),
         &p.string(HC_MASK),
         &p.string(HC_GROUP),
     ) {
@@ -895,6 +1051,298 @@ pub fn eval_hair_frizz(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     }
 }
 
+// ---- Hair Noise ----------------------------------------------------------------
+
+/// Add coherent seeded 3D noise to the selected guides. Unlike Hair Frizz,
+/// which gives every guide its own noise island, Hair Noise samples one Perlin
+/// field in world space (plus a small per-guide offset) so neighbouring guides
+/// move together in waves. The root stays pinned and the displacement ramps to
+/// the tip by `falloff`, scaled by `amplitude`, `strength`, the guide mask and
+/// the group.
+#[allow(clippy::too_many_arguments)]
+pub fn noise_displace(
+    geometry: &Geometry,
+    amplitude: f32,
+    frequency: f32,
+    strength: f32,
+    falloff: f32,
+    seed: u32,
+    mask_attr: &str,
+    group: &str,
+) -> Result<Geometry, String> {
+    let guides = read_guides(geometry)?;
+    let weights = guide_weights(geometry, &guides, group, mask_attr);
+    let amplitude = amplitude.clamp(0.0, 2.0);
+    let frequency = frequency.clamp(0.05, 100.0);
+    let strength = strength.clamp(0.0, 1.0);
+    let falloff = falloff.clamp(0.1, 8.0);
+    let mut out = geometry.clone();
+    let amount = amplitude * strength;
+    if amount <= 0.0 {
+        return Ok(out);
+    }
+    let perlin_x = noise::Perlin::new(seed.wrapping_mul(5).wrapping_add(17));
+    let perlin_y = noise::Perlin::new(seed.wrapping_mul(5).wrapping_add(41));
+    let perlin_z = noise::Perlin::new(seed.wrapping_mul(5).wrapping_add(73));
+    for (guide_index, guide) in guides.iter().enumerate() {
+        let weight = weights[guide_index];
+        if weight <= 0.0 || guide.len() < 2 {
+            continue;
+        }
+        let id = guide_index as f64;
+        let offset = [id * 3.17 + 0.7, id * 5.71 + 2.3, id * 7.93 + 4.9];
+        let mut points = guide_points(geometry, guide);
+        let stations = points.len();
+        let root = points[0];
+        for step in 1..stations {
+            let t = step as f32 / (stations - 1) as f32;
+            let delta = points[step] - root;
+            let base = points[step] - delta * 0.35;
+            let sample = [
+                (base.x * frequency) as f64 + offset[0],
+                (base.y * frequency) as f64 + offset[1],
+                (base.z * frequency) as f64 + offset[2],
+            ];
+            let value = Vec3::new(
+                perlin_x.get(sample) as f32,
+                perlin_y.get(sample) as f32,
+                perlin_z.get(sample) as f32,
+            );
+            points[step] += value * (amount * weight * t.powf(falloff));
+        }
+        write_points(&mut out, guide, &points);
+    }
+    Ok(out)
+}
+
+pub fn eval_hair_noise(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    clear_last_error();
+    let Some(geometry) = hair_input(inputs) else {
+        return Geometry::new();
+    };
+    match noise_displace(
+        &geometry,
+        p.f(HN_AMPLITUDE),
+        p.f(HN_FREQUENCY),
+        p.f(HN_STRENGTH),
+        p.f(HN_FALLOFF),
+        p.iv(HN_SEED).max(0) as u32,
+        &p.string(HN_MASK),
+        &p.string(HN_GROUP),
+    ) {
+        Ok(out) => out,
+        Err(message) => {
+            fail(message);
+            Geometry::new()
+        }
+    }
+}
+
+// ---- Hair Skin -----------------------------------------------------------------
+
+/// Skin groomed guides to a captured skin mesh so the fur follows a posed rig.
+///
+/// The hair input is in rest space. Each guide takes its skin weights from the
+/// capture surface points nearest to its root (`samples` nearest points,
+/// inverse-distance blended), then every guide point is deformed with linear
+/// blend skinning between the rest skeleton stored in the capture and the
+/// posed skeleton on `posed_geo`. The guide mask, group and `blend` scale the
+/// deformation; roots follow the posed surface.
+#[allow(clippy::too_many_arguments)]
+pub fn skin_hair(
+    geometry: &Geometry,
+    capture: &Geometry,
+    posed_geo: &Geometry,
+    blend: f32,
+    samples: usize,
+    mask_attr: &str,
+    group: &str,
+) -> Result<Geometry, String> {
+    let guides = read_guides(geometry)?;
+    let count = capture.point_count();
+    let capture_joints = capture
+        .attributes
+        .arrays
+        .get("capture_joints")
+        .filter(|column| column.len() >= count);
+    let capture_weights = capture
+        .attributes
+        .arrays
+        .get("capture_weights")
+        .filter(|column| column.len() >= count);
+    if capture_joints.is_none() || capture_weights.is_none() || count == 0 {
+        return Err(
+            "input 2 has no capture weights (connect a Capture node to input 2 first).".to_string(),
+        );
+    }
+    let Some(rest) = capture
+        .detail_attributes
+        .strings
+        .get("capture_skeleton")
+        .and_then(|texts| texts.first())
+        .and_then(|json| serde_json::from_str::<crate::rigging::Skeleton>(json).ok())
+    else {
+        return Err(
+            "the captured mesh has no rest skeleton; capture it with the Capture node first."
+                .to_string(),
+        );
+    };
+    if !posed_geo.detail_attributes.strings.contains_key("skeleton")
+        && !posed_geo.attributes.ints.contains_key("parent")
+    {
+        return Err("input 3 is not a skeleton (connect a Rig Pose output).".to_string());
+    }
+    let Some(posed) = crate::rigging::Skeleton::from_geometry(posed_geo) else {
+        return Err("input 3 is not a skeleton (connect a Rig Pose output).".to_string());
+    };
+    if rest.joints.len() != posed.joints.len() {
+        return Err(format!(
+            "the rest skeleton has {} joints but the posed skeleton has {}.",
+            rest.joints.len(),
+            posed.joints.len()
+        ));
+    }
+    if guides.is_empty() {
+        return Ok(geometry.clone());
+    }
+    let capture_joints = capture_joints.unwrap();
+    let capture_weights = capture_weights.unwrap();
+    let rest_positions = capture
+        .attributes
+        .vectors
+        .get("rest")
+        .filter(|column| column.len() >= count)
+        .cloned()
+        .unwrap_or_else(|| capture.positions.clone());
+    let pose = crate::rigging::pose_from_geometry(posed_geo, posed.joints.len());
+    let posed_mats = posed.world_matrices(&pose);
+    let rest_mats = rest.rest_matrices();
+    let joints = rest.joints.len().min(posed_mats.len()).min(rest_mats.len());
+    let weights = guide_weights(geometry, &guides, group, mask_attr);
+    let blend = blend.clamp(0.0, 1.0);
+    let samples = samples.clamp(1, 8);
+    let mut out = geometry.clone();
+    let mut moved = 0usize;
+    for (guide_index, guide) in guides.iter().enumerate() {
+        let guide_weight = weights[guide_index] * blend;
+        if guide_weight <= 0.0 || guide.is_empty() {
+            continue;
+        }
+        let root = geometry.positions[guide[0]];
+        // Nearest capture points by rest position, blended by inverse distance.
+        let mut nearest: Vec<(f32, usize)> = rest_positions
+            .iter()
+            .enumerate()
+            .map(|(index, position)| (position.distance_squared(root), index))
+            .collect();
+        nearest.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        });
+        let mut influences: BTreeMap<usize, f32> = BTreeMap::new();
+        for &(distance_sq, index) in nearest.iter().take(samples.min(count)) {
+            let factor = 1.0 / (distance_sq.sqrt() + 1e-3);
+            let Some(joint_list) = capture_joints.get(index) else {
+                continue;
+            };
+            let Some(weight_list) = capture_weights.get(index) else {
+                continue;
+            };
+            for (&joint, &weight) in joint_list.iter().zip(weight_list.iter()) {
+                let joint = joint.round() as isize;
+                if joint >= 0 && (joint as usize) < joints && weight > 0.0 {
+                    *influences.entry(joint as usize).or_insert(0.0) += weight * factor;
+                }
+            }
+        }
+        let total: f32 = influences.values().sum();
+        if total <= 1e-12 {
+            continue;
+        }
+        let list: Vec<(usize, f32)> = influences
+            .into_iter()
+            .map(|(joint, weight)| (joint, weight / total))
+            .collect();
+        let mut any_moved = false;
+        for &point_index in guide {
+            let rest_point = geometry.positions[point_index];
+            let skinned = rest.skin_point(
+                rest_point,
+                &list,
+                &posed_mats[..joints],
+                &rest_mats[..joints],
+            );
+            let deformed = rest_point.lerp(skinned, guide_weight);
+            let normal = geometry
+                .normals
+                .get(point_index)
+                .copied()
+                .unwrap_or(Vec3::Y);
+            let mut normal_sum = Vec3::ZERO;
+            for &(joint, weight) in &list {
+                let matrix = posed_mats[joint] * rest_mats[joint].inverse();
+                normal_sum += matrix.transform_vector3(normal) * weight;
+            }
+            let deformed_normal = normal.lerp(normal_sum.normalize_or(normal), guide_weight);
+            if deformed.distance(rest_point) > 1e-5 {
+                any_moved = true;
+            }
+            out.positions[point_index] = deformed;
+            if let Some(slot) = out.normals.get_mut(point_index) {
+                *slot = deformed_normal.normalize_or(normal);
+            }
+        }
+        if any_moved {
+            moved += 1;
+        }
+    }
+    out.detail_attributes
+        .floats
+        .insert("hair_skin_guides".to_string(), vec![guides.len() as f32]);
+    out.detail_attributes
+        .floats
+        .insert("hair_skin_moved".to_string(), vec![moved as f32]);
+    out.detail_attributes
+        .floats
+        .insert("hair_skin_bones".to_string(), vec![joints as f32]);
+    out.detail_attributes
+        .floats
+        .insert("hair_skin_blend".to_string(), vec![blend]);
+    Ok(out)
+}
+
+pub fn eval_hair_skin(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    clear_last_error();
+    let Some(geometry) = hair_input(inputs) else {
+        fail("Hair Skin: connect hair on input 1.");
+        return Geometry::new();
+    };
+    let Some(capture) = inputs.get(1).and_then(|input| *input) else {
+        fail("Hair Skin: connect a captured skin mesh on input 2 (connect Capture first).");
+        return Geometry::new();
+    };
+    let Some(posed) = inputs.get(2).and_then(|input| *input) else {
+        fail("Hair Skin: connect the posed skeleton on input 3 (from Rig Pose).");
+        return Geometry::new();
+    };
+    match skin_hair(
+        &geometry,
+        capture,
+        posed,
+        p.f(HS_BLEND),
+        p.iv(HS_SAMPLES).max(1) as usize,
+        &p.string(HS_MASK),
+        &p.string(HS_GROUP),
+    ) {
+        Ok(out) => out,
+        Err(message) => {
+            fail(format!("Hair Skin: {message}"));
+            Geometry::new()
+        }
+    }
+}
+
 // ---- Hair Width ----------------------------------------------------------------
 
 /// Set the per-point `width` attribute of each selected guide, tapering from
@@ -982,6 +1430,29 @@ pub fn interpolate(
     mask_attr: &str,
     group: &str,
 ) -> Result<Geometry, String> {
+    interpolate_with(
+        geometry, hair_count, segments, seed, mask_attr, group, 1.0, 1.0, 0.0, 0.0,
+    )
+}
+
+/// Full interpolation control: `strand_density` scales the requested strand
+/// count, `width_scale` multiplies the interpolated strands' widths and an
+/// explicit `width` and `tip_width` (each above zero) override the tapered
+/// root and tip width of every interpolated strand. Guide strands keep their
+/// own width and are always kept.
+#[allow(clippy::too_many_arguments)]
+pub fn interpolate_with(
+    geometry: &Geometry,
+    hair_count: usize,
+    segments: usize,
+    seed: u32,
+    mask_attr: &str,
+    group: &str,
+    strand_density: f32,
+    width_scale: f32,
+    width: f32,
+    tip_width: f32,
+) -> Result<Geometry, String> {
     let guides = read_guides(geometry)?;
     if guides.is_empty() {
         return Err("the input has no hair guides to interpolate.".to_string());
@@ -990,8 +1461,14 @@ pub fn interpolate(
     let segments = segments.clamp(2, 64);
     let stations = segments + 1;
     let guide_count = guides.len();
-    let total = hair_count.clamp(1, 50_000).max(guide_count);
+    let density = strand_density.clamp(0.05, 8.0);
+    let requested =
+        ((hair_count.clamp(1, 50_000) as f32 * density).round() as usize).clamp(1, 50_000);
+    let total = requested.max(guide_count);
     let interpolated = total - guide_count;
+    let width_scale = width_scale.clamp(0.01, 8.0);
+    let width_override = width.clamp(0.0, 0.5);
+    let tip_override = tip_width.clamp(0.0, 0.5);
 
     let width_column = geometry.attributes.floats.get(A_WIDTH);
     let rootuv_column = geometry.attributes.vectors.get(A_ROOT_UV);
@@ -1185,7 +1662,23 @@ pub fn interpolate(
                 points.push(position);
                 normals.push(normal.normalize_or(Vec3::Y));
                 colors.push(color);
-                strand_widths.push(width_value);
+                strand_widths.push(width_value * width_scale);
+            }
+            if width_override > 0.0 || tip_override > 0.0 {
+                let root_width = if width_override > 0.0 {
+                    width_override
+                } else {
+                    strand_widths[0]
+                };
+                let tip = if tip_override > 0.0 {
+                    tip_override
+                } else {
+                    strand_widths[stations - 1]
+                };
+                for (step, value) in strand_widths.iter_mut().enumerate() {
+                    let t = step as f32 / segments as f32;
+                    *value = root_width + (tip - root_width) * t;
+                }
             }
             push_strand(
                 &mut out,
@@ -1238,15 +1731,22 @@ pub fn eval_hair_interp(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     let Some(geometry) = hair_input(inputs) else {
         return Geometry::new();
     };
-    match interpolate(
+    match interpolate_with(
         &geometry,
         p.iv(HI_HAIR_COUNT).max(1) as usize,
         p.iv(HI_SEGMENTS).max(2) as usize,
         p.iv(HI_SEED).max(0) as u32,
         &p.string(HI_MASK),
         &p.string(HI_GROUP),
+        p.f(HI_STRAND_DENSITY),
+        p.f(HI_WIDTH_SCALE),
+        p.f(HI_WIDTH),
+        p.f(HI_TIP_WIDTH),
     ) {
-        Ok(out) => out,
+        Ok(mut out) => {
+            offset_curve_ids(&mut out, p.iv(HI_CURVE_OFFSET));
+            out
+        }
         Err(message) => {
             fail(message);
             Geometry::new()
@@ -1577,9 +2077,76 @@ pub fn decode_cache(bytes: &[u8]) -> Result<Geometry, String> {
     Ok(geometry)
 }
 
+/// Browser storage key for one cache name. The prefix keeps groom caches
+/// apart from any other page data stored by the app or a user scene.
+pub fn web_cache_key(path: &str) -> String {
+    format!("stream.groom.v1/{}", path.trim())
+}
+
+const WEB_BLOB_PREFIX: &str = "zg1:";
+
+/// Encode groom cache bytes for browser storage: a zlib stream written as
+/// lowercase hex with a version prefix. The browser build has a small storage
+/// quota, so the cache is compressed before it is stored as a string.
+pub fn encode_web_blob(bytes: &[u8]) -> String {
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+    let mut out = String::with_capacity(WEB_BLOB_PREFIX.len() + compressed.len() * 2);
+    out.push_str(WEB_BLOB_PREFIX);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in compressed {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 15) as usize] as char);
+    }
+    out
+}
+
+/// Decode a browser storage blob written by [`encode_web_blob`].
+pub fn decode_web_blob(text: &str) -> Result<Vec<u8>, String> {
+    let Some(hex) = text.strip_prefix(WEB_BLOB_PREFIX) else {
+        return Err("groom cache: browser storage blob has an unknown format.".to_string());
+    };
+    if hex.len() % 2 != 0 {
+        return Err("groom cache: browser storage blob is truncated.".to_string());
+    }
+    let mut compressed = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    let nibble = |ch: u8| -> Result<u8, String> {
+        match ch {
+            b'0'..=b'9' => Ok(ch - b'0'),
+            b'a'..=b'f' => Ok(ch - b'a' + 10),
+            b'A'..=b'F' => Ok(ch - b'A' + 10),
+            _ => Err("groom cache: browser storage blob is corrupt.".to_string()),
+        }
+    };
+    for pair in bytes.chunks_exact(2) {
+        compressed.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    miniz_oxide::inflate::decompress_to_vec_zlib(&compressed)
+        .map_err(|_| "groom cache: browser storage blob cannot be decompressed.".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_storage() -> Option<web_sys::Storage> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok())
+        .flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_store_get(path: &str) -> Option<String> {
+    browser_storage().and_then(|storage| storage.get_item(&web_cache_key(path)).ok().flatten())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_store_set(path: &str, value: &str) -> bool {
+    browser_storage().is_some_and(|storage| storage.set_item(&web_cache_key(path), value).is_ok())
+}
+
 /// Write a groom cache. The desktop build writes a file at `path`; the browser
-/// build has no file system, so it stores the bytes in memory under `path`
-/// for the rest of the session.
+/// build has no file system, so it stores the compressed bytes in browser
+/// storage (localStorage, so a cache survives a page reload) under a namespaced
+/// key and keeps a session copy in memory as a fallback when storage is full or
+/// unavailable.
 pub fn save_cache(path: &str, bytes: &[u8]) -> Result<(), String> {
     let path = path.trim();
     if path.is_empty() {
@@ -1591,13 +2158,16 @@ pub fn save_cache(path: &str, bytes: &[u8]) -> Result<(), String> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WEB_CACHES.with(|caches| caches.borrow_mut().insert(path.to_string(), bytes.to_vec()));
+        let key = web_cache_key(path);
+        WEB_CACHES.with(|caches| caches.borrow_mut().insert(key, bytes.to_vec()));
+        let blob = encode_web_blob(bytes);
+        let _ = browser_store_set(path, &blob);
         Ok(())
     }
 }
 
 /// Read groom cache bytes. On the desktop this reads the file; in the browser
-/// it reads the in-memory store written by [`save_cache`].
+/// it reads the session store or browser storage written by [`save_cache`].
 pub fn load_cache(path: &str) -> Result<Vec<u8>, String> {
     let path = path.trim();
     if path.is_empty() {
@@ -1609,20 +2179,47 @@ pub fn load_cache(path: &str) -> Result<Vec<u8>, String> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WEB_CACHES.with(|caches| {
-            caches.borrow().get(path).cloned().ok_or_else(|| {
-                format!(
-                    "in the browser build the cache lives in memory; save '{path}' in this session before loading it."
-                )
-            })
-        })
+        let key = web_cache_key(path);
+        if let Some(bytes) = WEB_CACHES.with(|caches| caches.borrow().get(&key).cloned()) {
+            return Ok(bytes);
+        }
+        match browser_store_get(path) {
+            Some(blob) => decode_web_blob(&blob)
+                .map_err(|error| format!("in the browser build '{path}' is corrupt: {error}")),
+            None => Err(format!(
+                "in the browser build no cache is stored for '{path}'; save it in this session or an earlier one before loading it."
+            )),
+        }
     }
+}
+
+/// File name of the per-frame cache: `base` with its `.groom` suffix removed,
+/// then `.<frame>` padded to four digits and `.groom` appended.
+pub fn frame_cache_path(base: &str, frame: i32) -> String {
+    let trimmed = base.trim();
+    let stem = trimmed
+        .strip_suffix(".groom")
+        .unwrap_or(trimmed)
+        .trim_end_matches('.');
+    let stem = if stem.is_empty() { "groom" } else { stem };
+    format!("{stem}.{frame:04}.groom")
 }
 
 pub fn eval_hair_cache(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     clear_last_error();
     let mode = p.iv(HCACHE_MODE).max(0);
-    let path = p.string(HCACHE_FILE);
+    let base = p.string(HCACHE_FILE);
+    let per_frame = p.ev(HCACHE_STORAGE) >= 1;
+    let frame = if p.iv(HCACHE_FRAME) >= 0 {
+        p.iv(HCACHE_FRAME)
+    } else {
+        crate::cook::frame().round() as i32
+    };
+    let path = if per_frame {
+        frame_cache_path(&base, frame)
+    } else {
+        base.trim().to_string()
+    };
     if mode == 0 {
         let Some(geometry) = hair_input(inputs) else {
             fail("Hair Cache: connect hair on the first input to save it.");
@@ -1636,21 +2233,40 @@ pub fn eval_hair_cache(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         let mut out = geometry;
         out.detail_attributes
             .strings
-            .insert("groom_cache".to_string(), vec![path.trim().to_string()]);
+            .insert("groom_cache".to_string(), vec![path.clone()]);
         out.detail_attributes
             .floats
             .insert("groom_cache_bytes".to_string(), vec![bytes.len() as f32]);
+        out.detail_attributes
+            .floats
+            .insert("groom_cache_frame".to_string(), vec![frame as f32]);
         out
     } else {
         let bytes = match load_cache(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                fail(format!("Hair Cache: {error}"));
+                if per_frame {
+                    fail(format!(
+                        "Hair Cache: no cached strands for frame {frame} at '{path}': {error}"
+                    ));
+                } else {
+                    fail(format!("Hair Cache: {error}"));
+                }
                 return Geometry::new();
             }
         };
         match decode_cache(&bytes) {
-            Ok(geometry) => geometry,
+            Ok(mut geometry) => {
+                geometry
+                    .detail_attributes
+                    .floats
+                    .insert("groom_cache_frame".to_string(), vec![frame as f32]);
+                geometry
+                    .detail_attributes
+                    .strings
+                    .insert("groom_cache".to_string(), vec![path.clone()]);
+                geometry
+            }
             Err(error) => {
                 fail(format!("Hair Cache: {error}"));
                 Geometry::new()
@@ -2520,5 +3136,657 @@ mod tests {
             ribbons.positions.len(),
             merged.positions.len() + hair.positions.len() * 2
         );
+    }
+
+    // ---- batch 18: grow clumping, comb modes, brush mask, noise, skinning,
+    // interpolation width/density and per-frame caches -------------------------
+
+    fn nearest_tip_spread(geometry: &Geometry, guides: &[Vec<usize>]) -> f32 {
+        let tips: Vec<Vec3> = guides
+            .iter()
+            .map(|guide| geometry.positions[*guide.last().unwrap()])
+            .collect();
+        let mut total = 0.0;
+        for (index, tip) in tips.iter().enumerate() {
+            let nearest = tips
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| tip.distance(*other))
+                .fold(f32::INFINITY, f32::min);
+            total += nearest;
+        }
+        total / tips.len() as f32
+    }
+
+    #[test]
+    fn grow_clumping_gathers_guide_tips_and_pins_roots() {
+        // Grow with clumping and compare against straight growth: the tips
+        // gather into clumps while roots stay on the surface.
+        let surface = sphere(0.5, 24);
+        let straight = grow(&surface, 120.0, 6, 0.45, 0.0, 0.008, 0.001, 1.0, 0.0, 4);
+        let clumped = grow_with_clump(
+            &surface, 120.0, 6, 0.45, 0.0, 0.008, 0.001, 1.0, 0.0, 0.9, 8, 4,
+        );
+        let straight_guides = read_guides(&straight).unwrap();
+        let clumped_guides = read_guides(&clumped).unwrap();
+        assert_eq!(straight_guides.len(), clumped_guides.len());
+        for (a, b) in straight_guides.iter().zip(clumped_guides.iter()) {
+            assert!(
+                straight.positions[a[0]].distance(clumped.positions[b[0]]) < 1e-6,
+                "clumping keeps every root on the surface"
+            );
+        }
+        let before = nearest_tip_spread(&straight, &straight_guides);
+        let after = nearest_tip_spread(&clumped, &clumped_guides);
+        assert!(
+            after < before * 0.9,
+            "grow clumping gathers tips: {before} -> {after}"
+        );
+        // Zero clump is plain growth, deterministic for a seed.
+        let zero = grow_with_clump(
+            &surface, 120.0, 6, 0.45, 0.0, 0.008, 0.001, 1.0, 0.0, 0.0, 8, 4,
+        );
+        assert_eq!(zero.positions, straight.positions);
+        let again = grow_with_clump(
+            &surface, 120.0, 6, 0.45, 0.0, 0.008, 0.001, 1.0, 0.0, 0.9, 8, 4,
+        );
+        assert_eq!(again.positions, clumped.positions);
+        // The Hair Grow node reads the Clump and Clumps parameters.
+        let mut values = default_values(crate::nodes::NodeKind::HairGrow);
+        values.0[HG_DENSITY] = crate::nodes::Value::Float(60.0);
+        values.0[HG_SEGMENTS] = crate::nodes::Value::Int(4);
+        values.0[HG_CLUMP] = crate::nodes::Value::Float(0.8);
+        values.0[HG_CLUMPS] = crate::nodes::Value::Int(6);
+        let node = eval_hair_grow(&[Some(&surface)], &values);
+        let node_guides = read_guides(&node).unwrap();
+        let mut plain = values.clone();
+        plain.0[HG_CLUMP] = crate::nodes::Value::Float(0.0);
+        let plain_out = eval_hair_grow(&[Some(&surface)], &plain);
+        let plain_guides = read_guides(&plain_out).unwrap();
+        assert!(
+            nearest_tip_spread(&node, &node_guides) < nearest_tip_spread(&plain_out, &plain_guides)
+        );
+    }
+
+    #[test]
+    fn comb_move_and_rotate_modes_follow_direction_angle_falloff_and_mask() {
+        let hair = grow_default();
+        let guides = read_guides(&hair).unwrap();
+        assert_eq!(CombMode::from_index(0), CombMode::Bend);
+        assert_eq!(CombMode::from_index(1), CombMode::Move);
+        assert_eq!(CombMode::from_index(2), CombMode::Rotate);
+        // Move: every non-root point shifts along the direction, more at the tip.
+        let moved =
+            comb_with_mode(&hair, CombMode::Move, Vec3::X, 0.0, 1.0, 0.12, 0.0, "", "").unwrap();
+        for guide in &guides {
+            assert!(moved.positions[guide[0]].distance(hair.positions[guide[0]]) < 1e-6);
+            let shift = moved.positions[guide[1]].x - hair.positions[guide[1]].x;
+            let tip_index = *guide.last().unwrap();
+            let tip_shift = moved.positions[tip_index].x - hair.positions[tip_index].x;
+            assert!(
+                (shift - 0.12 / 6.0).abs() < 1e-3,
+                "first station step: {shift}"
+            );
+            assert!(
+                (tip_shift - 0.12).abs() < 1e-3,
+                "tip moves Distance: {tip_shift}"
+            );
+            assert!(
+                (moved.positions[tip_index].y - hair.positions[tip_index].y).abs() < 1e-5,
+                "move stays along the direction"
+            );
+        }
+        // Rotate: twist around the direction axis, keeping distance to the root.
+        let rotated = comb_with_mode(
+            &hair,
+            CombMode::Rotate,
+            Vec3::X,
+            0.0,
+            1.0,
+            0.0,
+            90.0,
+            "",
+            "",
+        )
+        .unwrap();
+        let root = hair.positions[guides[0][0]];
+        let tip_index = *guides[0].last().unwrap();
+        let before_vec = hair.positions[tip_index] - root;
+        let after_vec = rotated.positions[tip_index] - root;
+        assert!(
+            (before_vec.length() - after_vec.length()).abs() < 1e-4,
+            "rotate keeps the distance to the root"
+        );
+        assert!(
+            before_vec.normalize().dot(after_vec.normalize()) < 0.2,
+            "a 90 degree twist turns the guide about the X axis"
+        );
+        assert!(rotated.positions[guides[0][0]].distance(root) < 1e-6);
+        // Mask 0 keeps a guide in place for both Move and Rotate.
+        let mut masked = hair.clone();
+        let mut mask = vec![1.0f32; hair.positions.len()];
+        for point in &guides[0] {
+            mask[*point] = 0.0;
+        }
+        masked.attributes.floats.insert("mask".to_string(), mask);
+        let masked_move = comb_with_mode(
+            &masked,
+            CombMode::Move,
+            Vec3::X,
+            0.0,
+            1.0,
+            0.3,
+            0.0,
+            "mask",
+            "",
+        )
+        .unwrap();
+        let masked_rotate = comb_with_mode(
+            &masked,
+            CombMode::Rotate,
+            Vec3::Y,
+            0.0,
+            1.0,
+            0.0,
+            70.0,
+            "mask",
+            "",
+        )
+        .unwrap();
+        for point in &guides[0] {
+            assert!((masked_move.positions[*point] - hair.positions[*point]).length() < 1e-6);
+            assert!((masked_rotate.positions[*point] - hair.positions[*point]).length() < 1e-6);
+        }
+        // The node reads Mode, Distance and Angle.
+        let mut values = default_values(crate::nodes::NodeKind::HairComb);
+        values.0[HC_MODE] = crate::nodes::Value::Enum(1);
+        values.0[HC_DIRECTION] = crate::nodes::Value::Vec3(Vec3::Z);
+        values.0[HC_DISTANCE] = crate::nodes::Value::Float(0.2);
+        let node = eval_hair_comb(&[Some(&hair)], &values);
+        let tip_shift = node.positions[tip_index].z - hair.positions[tip_index].z;
+        assert!(
+            (tip_shift - 0.2).abs() < 1e-3,
+            "node move mode: {tip_shift}"
+        );
+    }
+
+    #[test]
+    fn brush_respects_mask_and_group_and_keeps_the_root() {
+        let hair = grow_default();
+        let guides = read_guides(&hair).unwrap();
+        let guide = &guides[3];
+        let midpoint = hair.positions[guide[3]];
+        let center = midpoint + Vec3::new(0.02, 0.0, 0.0);
+        let radius = 0.12f32;
+        // Mask 0 guide stays untouched, mask 1 guide moves.
+        let mut masked = hair.clone();
+        let mut mask = vec![1.0f32; hair.positions.len()];
+        for point in &guides[3] {
+            mask[*point] = 0.0;
+        }
+        masked.attributes.floats.insert("mask".to_string(), mask);
+        let out = brush(
+            &masked,
+            BrushMode::Push,
+            center,
+            radius,
+            0.9,
+            0.5,
+            "mask",
+            "",
+        )
+        .unwrap();
+        assert!(
+            (out.positions[guide[3]] - midpoint).length() < 1e-6,
+            "mask 0 guide is untouched by the brush"
+        );
+        // Group selection on one guide moves only that guide.
+        let mut grouped = hair.clone();
+        grouped.groups.points.insert(
+            "picked".to_string(),
+            guides[3].iter().map(|&p| p as u32).collect(),
+        );
+        let out = brush(
+            &grouped,
+            BrushMode::Push,
+            center,
+            radius,
+            0.9,
+            0.5,
+            "",
+            "picked",
+        )
+        .unwrap();
+        assert!(out.positions[guide[3]].distance(midpoint) > 0.005);
+        for other in [&guides[0], &guides[7]] {
+            for &point in other.iter() {
+                assert!(
+                    (out.positions[point] - hair.positions[point]).length() < 1e-6,
+                    "ungrouped guide is untouched"
+                );
+            }
+        }
+        assert!(out.positions[guide[0]].distance(hair.positions[guide[0]]) < 1e-6);
+        assert!(
+            brush(
+                &hair,
+                BrushMode::Pull,
+                center,
+                radius,
+                0.8,
+                0.5,
+                "missing",
+                "none"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn hair_noise_adds_seeded_world_noise_scaled_by_strength_and_mask() {
+        let hair = grow_default();
+        let guides = read_guides(&hair).unwrap();
+        let out = noise_displace(&hair, 0.06, 4.0, 1.0, 1.5, 4, "mask", "").unwrap();
+        let again = noise_displace(&hair, 0.06, 4.0, 1.0, 1.5, 4, "mask", "").unwrap();
+        assert_eq!(out.positions, again.positions, "deterministic for a seed");
+        let other = noise_displace(&hair, 0.06, 4.0, 1.0, 1.5, 9, "mask", "").unwrap();
+        assert_ne!(
+            out.positions, other.positions,
+            "another seed moves the guides"
+        );
+        let mut max_root = 0.0f32;
+        let mut max_tip = 0.0f32;
+        for guide in &guides {
+            max_root = max_root.max(out.positions[guide[0]].distance(hair.positions[guide[0]]));
+            max_tip = max_tip.max(
+                out.positions[*guide.last().unwrap()]
+                    .distance(hair.positions[*guide.last().unwrap()]),
+            );
+        }
+        assert!(max_root < 1e-6, "roots stay pinned");
+        assert!(max_tip > 0.003, "tips move: {max_tip}");
+        // Half strength moves no point further than full strength.
+        let half = noise_displace(&hair, 0.06, 4.0, 0.5, 1.5, 4, "mask", "").unwrap();
+        let mut half_max = 0.0f32;
+        for guide in &guides {
+            let tip = *guide.last().unwrap();
+            half_max = half_max.max(half.positions[tip].distance(hair.positions[tip]));
+            assert!(
+                half.positions[tip].distance(hair.positions[tip])
+                    <= out.positions[tip].distance(hair.positions[tip]) + 1e-5
+            );
+        }
+        assert!(half_max > 0.001, "half strength still moves: {half_max}");
+        let zero = noise_displace(&hair, 0.06, 4.0, 0.0, 1.5, 4, "", "").unwrap();
+        assert_eq!(zero.positions, hair.positions, "strength 0 is a no-op");
+        // Mask 0 and group selection.
+        let mut masked = hair.clone();
+        let mut mask = vec![1.0f32; hair.positions.len()];
+        for point in &guides[0] {
+            mask[*point] = 0.0;
+        }
+        masked.attributes.floats.insert("mask".to_string(), mask);
+        let masked_out = noise_displace(&masked, 0.06, 4.0, 1.0, 1.5, 4, "mask", "").unwrap();
+        for point in &guides[0] {
+            assert!((masked_out.positions[*point] - hair.positions[*point]).length() < 1e-6);
+        }
+        let mut grouped = hair.clone();
+        grouped.groups.points.insert(
+            "one".to_string(),
+            guides[1].iter().map(|&p| p as u32).collect(),
+        );
+        let grouped_out = noise_displace(&grouped, 0.06, 4.0, 1.0, 1.5, 4, "", "one").unwrap();
+        let tip = *guides[1].last().unwrap();
+        assert!(grouped_out.positions[tip].distance(hair.positions[tip]) > 0.001);
+        let untouched_tip = *guides[0].last().unwrap();
+        assert!(
+            grouped_out.positions[untouched_tip].distance(hair.positions[untouched_tip]) < 1e-6
+        );
+        // Node reads Amplitude, Frequency, Strength, Falloff, Seed, Mask, Group.
+        let mut values = default_values(crate::nodes::NodeKind::HairNoise);
+        values.0[HN_AMPLITUDE] = crate::nodes::Value::Float(0.05);
+        values.0[HN_SEED] = crate::nodes::Value::Int(3);
+        let node = eval_hair_noise(&[Some(&hair)], &values);
+        assert!(node.positions.iter().all(|p| p.is_finite()));
+        assert_eq!(node.positions.len(), hair.positions.len());
+        crate::cook::clear_all();
+        let missing = eval_hair_noise(&[], &default_values(crate::nodes::NodeKind::HairNoise));
+        assert!(missing.positions.is_empty());
+    }
+
+    #[test]
+    fn hair_skin_follows_a_posed_capture_and_validates_inputs() {
+        use crate::rigging::{Pose, R_FK_JOINT, R_ROTATE, Skeleton, skeleton_geometry};
+        let surface = sphere(0.5, 24);
+        let hair = grow_default();
+        let skeleton = Skeleton::chain(2, 0.6, Vec3::new(0.0, -0.5, 0.0), "j");
+        let rest_geo = skeleton_geometry(&skeleton, &Pose::rest(2), 0.07, None, None);
+        let captured = crate::rigging::capture(&surface, &skeleton, 0, 2, 2.0, 0.0, "");
+        let mut pose_values = default_values(crate::nodes::NodeKind::RigPose);
+        pose_values.0[R_FK_JOINT] = crate::nodes::Value::Int(0);
+        pose_values.0[R_ROTATE] = crate::nodes::Value::Vec3(Vec3::new(0.0, 0.0, 35.0));
+        let posed = crate::rigging::eval_rig_pose(&[Some(&rest_geo)], &pose_values);
+        let skinned = skin_hair(&hair, &captured, &posed, 1.0, 3, "mask", "").unwrap();
+        let guides = read_guides(&hair).unwrap();
+        let pivot = Vec3::new(0.0, -0.5, 0.0);
+        let rotation = glam::Quat::from_rotation_z(35.0_f32.to_radians());
+        let mut moved_roots = 0;
+        for guide in &guides {
+            let root = hair.positions[guide[0]];
+            let expected = pivot + rotation * (root - pivot);
+            let actual = skinned.positions[guide[0]];
+            assert!(
+                actual.distance(expected) < 5e-3,
+                "guide root follows the posed capture: {root} -> {actual}, expected {expected}"
+            );
+            if root.distance(actual) > 0.02 {
+                moved_roots += 1;
+            }
+            let tip = *guide.last().unwrap();
+            let expected_tip = pivot + rotation * (hair.positions[tip] - pivot);
+            assert!(
+                skinned.positions[tip].distance(expected_tip) < 8e-3,
+                "guide tip follows the posed capture"
+            );
+        }
+        assert!(
+            moved_roots > guides.len() / 2,
+            "most roots moved with the pose: {moved_roots}/{}",
+            guides.len()
+        );
+        assert_eq!(
+            skinned.detail_attributes.floats["hair_skin_guides"][0],
+            guides.len() as f32
+        );
+        assert_eq!(skinned.detail_attributes.floats["hair_skin_bones"][0], 2.0);
+        assert_eq!(
+            skinned.detail_attributes.floats["hair_skin_moved"][0],
+            guides.len() as f32
+        );
+        // Blend 0 keeps the rest guides; mask 0 skips one guide.
+        let unblended = skin_hair(&hair, &captured, &posed, 0.0, 3, "", "").unwrap();
+        assert_eq!(unblended.positions, hair.positions);
+        let mut masked = hair.clone();
+        let mut mask = vec![1.0f32; hair.positions.len()];
+        for point in &guides[0] {
+            mask[*point] = 0.0;
+        }
+        masked.attributes.floats.insert("mask".to_string(), mask);
+        let masked_skin = skin_hair(&masked, &captured, &posed, 1.0, 3, "mask", "").unwrap();
+        for point in &guides[0] {
+            assert!((masked_skin.positions[*point] - hair.positions[*point]).length() < 1e-6);
+        }
+        // Node parameter plumbing and readable errors.
+        let mut values = default_values(crate::nodes::NodeKind::HairSkin);
+        values.0[HS_BLEND] = crate::nodes::Value::Float(1.0);
+        values.0[HS_SAMPLES] = crate::nodes::Value::Int(2);
+        let node = eval_hair_skin(&[Some(&hair), Some(&captured), Some(&posed)], &values);
+        assert!(node.positions.iter().all(|p| p.is_finite()));
+        assert!(node.detail_attributes.floats["hair_skin_moved"][0] > 0.0);
+        crate::cook::clear_all();
+        let missing = eval_hair_skin(&[], &values);
+        assert!(missing.positions.is_empty());
+        assert!(last_error().is_some_and(|message| message.contains("input 1")));
+        crate::cook::clear_all();
+        let no_capture = eval_hair_skin(&[Some(&hair)], &values);
+        assert!(no_capture.positions.is_empty());
+        assert!(last_error().is_some_and(|message| message.contains("input 2")));
+        let no_pose = eval_hair_skin(&[Some(&hair), Some(&captured)], &values);
+        assert!(no_pose.positions.is_empty());
+        assert!(last_error().is_some_and(|message| message.contains("input 3")));
+        let bad_capture = eval_hair_skin(&[Some(&hair), Some(&surface), Some(&posed)], &values);
+        assert!(bad_capture.positions.is_empty());
+        assert!(last_error().is_some_and(|message| message.contains("no capture weights")));
+        let bad_pose = eval_hair_skin(&[Some(&hair), Some(&captured), Some(&surface)], &values);
+        assert!(bad_pose.positions.is_empty());
+        assert!(last_error().is_some_and(|message| message.contains("not a skeleton")));
+        // Non-hair input is reported as not hair.
+        let not_hair = skin_hair(&surface, &captured, &posed, 1.0, 3, "", "").unwrap_err();
+        assert!(not_hair.contains("not hair"), "{not_hair}");
+    }
+
+    #[test]
+    fn interpolation_strand_density_width_scale_and_tip_width() {
+        let hair = grow_default();
+        let guides = read_guides(&hair).unwrap();
+        let base = interpolate_with(
+            &hair,
+            guides.len() + 40,
+            5,
+            3,
+            "mask",
+            "",
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let dense = interpolate_with(
+            &hair,
+            guides.len() + 40,
+            5,
+            3,
+            "mask",
+            "",
+            2.0,
+            1.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(
+            read_guides(&dense).unwrap().len(),
+            (guides.len() + 40) * 2,
+            "density doubles the strand count"
+        );
+        let wide = interpolate_with(
+            &hair,
+            guides.len() + 40,
+            5,
+            3,
+            "mask",
+            "",
+            1.0,
+            2.0,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let base_widths = base.attributes.floats.get(A_WIDTH).unwrap();
+        let wide_widths = wide.attributes.floats.get(A_WIDTH).unwrap();
+        let base_strands = read_guides(&base).unwrap();
+        let wide_strands = read_guides(&wide).unwrap();
+        for index in guides.len()..base_strands.len() {
+            let base_mid = base_widths[base_strands[index][2]];
+            let wide_mid = wide_widths[wide_strands[index][2]];
+            assert!(
+                (wide_mid - base_mid * 2.0).abs() < 1e-5,
+                "width scale doubles interpolated widths: {base_mid} -> {wide_mid}"
+            );
+        }
+        for index in 0..guides.len() {
+            assert_eq!(
+                base_widths[base_strands[index][0]], wide_widths[wide_strands[index][0]],
+                "guides keep their own width"
+            );
+        }
+        let tapered = interpolate_with(
+            &hair,
+            guides.len() + 40,
+            5,
+            3,
+            "mask",
+            "",
+            1.0,
+            1.0,
+            0.02,
+            0.002,
+        )
+        .unwrap();
+        let tapered_widths = tapered.attributes.floats.get(A_WIDTH).unwrap();
+        let tapered_strands = read_guides(&tapered).unwrap();
+        for strand in &tapered_strands[guides.len()..] {
+            assert!(
+                (tapered_widths[strand[0]] - 0.02).abs() < 1e-6,
+                "override root width"
+            );
+            assert!(
+                (tapered_widths[*strand.last().unwrap()] - 0.002).abs() < 1e-6,
+                "override tip width"
+            );
+        }
+        // Node reads the new parameters.
+        let mut values = default_values(crate::nodes::NodeKind::HairInterp);
+        values.0[HI_HAIR_COUNT] = crate::nodes::Value::Int((guides.len() + 10) as i32);
+        values.0[HI_SEGMENTS] = crate::nodes::Value::Int(5);
+        values.0[HI_STRAND_DENSITY] = crate::nodes::Value::Float(3.0);
+        values.0[HI_WIDTH] = crate::nodes::Value::Float(0.01);
+        values.0[HI_TIP_WIDTH] = crate::nodes::Value::Float(0.001);
+        let node = eval_hair_interp(&[Some(&hair)], &values);
+        assert_eq!(read_guides(&node).unwrap().len(), (guides.len() + 10) * 3);
+        let widths = node.attributes.floats.get(A_WIDTH).unwrap();
+        let node_strands = read_guides(&node).unwrap();
+        let last = node_strands.last().unwrap();
+        assert!((widths[last[0]] - 0.01).abs() < 1e-6);
+        assert!((widths[*last.last().unwrap()] - 0.001).abs() < 1e-6);
+    }
+
+    #[test]
+    fn browser_cache_blob_round_trips_and_rejects_corruption() {
+        let hair = grown_for_cache();
+        let bytes = encode_cache(&hair);
+        let blob = encode_web_blob(&bytes);
+        assert!(blob.starts_with("zg1:"));
+        assert!(
+            blob.len() < bytes.len() * 3,
+            "compressed browser blob stays compact: {} vs {}",
+            blob.len(),
+            bytes.len()
+        );
+        let back = decode_web_blob(&blob).expect("decode blob");
+        assert_eq!(back, bytes);
+        assert_eq!(decode_cache(&back).unwrap().positions, hair.positions);
+        assert!(encode_web_blob(&[]).starts_with("zg1:"));
+        assert!(decode_web_blob("nope").unwrap_err().contains("format"));
+        let mut truncated = blob.clone();
+        truncated.truncate(blob.len() - 3);
+        assert!(decode_web_blob(&truncated).is_err());
+        let mut corrupt = blob.clone();
+        corrupt.replace_range(8..10, "zz");
+        assert!(decode_web_blob(&corrupt).unwrap_err().contains("corrupt"));
+        // Storage keys are namespaced away from scene data.
+        assert_eq!(
+            web_cache_key("groom.0007.groom"),
+            "stream.groom.v1/groom.0007.groom"
+        );
+        assert_eq!(frame_cache_path("groom.groom", 12), "groom.0012.groom");
+        assert_eq!(frame_cache_path("caches/fur", 7), "caches/fur.0007.groom");
+        assert_eq!(frame_cache_path("", 3), "groom.0003.groom");
+    }
+
+    #[test]
+    fn per_frame_cache_saves_and_loads_each_frame_and_reports_misses() {
+        crate::cook::clear_all();
+        let hair = grown_for_cache();
+        let dir = std::env::temp_dir().join(format!("stream-groom-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("fur.groom");
+        let base = base.to_string_lossy().to_string();
+        let mut save = default_values(crate::nodes::NodeKind::HairCache);
+        save.0[HCACHE_MODE] = crate::nodes::Value::Enum(0);
+        save.0[HCACHE_FILE] = crate::nodes::Value::Text(base.clone());
+        save.0[HCACHE_STORAGE] = crate::nodes::Value::Enum(1);
+        save.0[HCACHE_FRAME] = crate::nodes::Value::Int(-1);
+        let previous = crate::cook::set_frame(12.0);
+        let saved = eval_hair_cache(&[Some(&hair)], &save);
+        crate::cook::set_frame(previous);
+        assert_eq!(saved.positions, hair.positions, "save passes hair through");
+        let frame12 = frame_cache_path(&base, 12);
+        assert!(
+            std::path::Path::new(&frame12).exists(),
+            "frame 12 cache file exists"
+        );
+        assert_eq!(saved.detail_attributes.strings["groom_cache"][0], frame12);
+        assert_eq!(saved.detail_attributes.floats["groom_cache_frame"][0], 12.0);
+        // Loading at the same frame reads the strands back.
+        let mut load = default_values(crate::nodes::NodeKind::HairCache);
+        load.0[HCACHE_MODE] = crate::nodes::Value::Enum(1);
+        load.0[HCACHE_FILE] = crate::nodes::Value::Text(base.clone());
+        load.0[HCACHE_STORAGE] = crate::nodes::Value::Enum(1);
+        load.0[HCACHE_FRAME] = crate::nodes::Value::Int(-1);
+        let previous = crate::cook::set_frame(12.0);
+        let restored = eval_hair_cache(&[], &load);
+        crate::cook::set_frame(previous);
+        assert_eq!(restored.positions, hair.positions);
+        assert_eq!(restored.attributes.floats, hair.attributes.floats);
+        assert_eq!(
+            restored.detail_attributes.floats["groom_cache_frame"][0],
+            12.0
+        );
+        // Another frame misses with a clear message naming the frame and path.
+        crate::cook::clear_all();
+        let mut graph = crate::graph::Graph::new();
+        let node = graph.add_node(crate::nodes::NodeKind::HairCache, [0.0, 0.0]);
+        {
+            let n = graph.node_mut(node).unwrap();
+            n.title = "fur_cache".to_string();
+            n.params.0[HCACHE_MODE] = crate::nodes::Value::Enum(1);
+            n.params.0[HCACHE_FILE] = crate::nodes::Value::Text(base.clone());
+            n.params.0[HCACHE_STORAGE] = crate::nodes::Value::Enum(1);
+            n.params.0[HCACHE_FRAME] = crate::nodes::Value::Int(-1);
+        }
+        graph.set_display(Some(node));
+        graph.set_frame(13.0);
+        let missing = graph.evaluate().map(|g| (*g).clone()).unwrap_or_default();
+        assert!(missing.positions.is_empty());
+        let error = crate::cook::error_for("fur_cache").expect("miss message");
+        assert!(error.contains("no cached strands for frame 13"), "{error}");
+        assert!(error.contains(&frame_cache_path(&base, 13)), "{error}");
+        // An explicit Frame parameter overrides the scene frame.
+        crate::cook::clear_all();
+        let mut explicit_graph = crate::graph::Graph::new();
+        let explicit_node = explicit_graph.add_node(crate::nodes::NodeKind::HairCache, [0.0, 0.0]);
+        {
+            let n = explicit_graph.node_mut(explicit_node).unwrap();
+            n.title = "fur_cache".to_string();
+            n.params.0[HCACHE_MODE] = crate::nodes::Value::Enum(1);
+            n.params.0[HCACHE_FILE] = crate::nodes::Value::Text(base.clone());
+            n.params.0[HCACHE_STORAGE] = crate::nodes::Value::Enum(1);
+            n.params.0[HCACHE_FRAME] = crate::nodes::Value::Int(12);
+        }
+        explicit_graph.set_display(Some(explicit_node));
+        explicit_graph.set_frame(13.0);
+        let explicit = explicit_graph
+            .evaluate()
+            .map(|g| (*g).clone())
+            .unwrap_or_default();
+        assert_eq!(explicit.positions, hair.positions);
+        assert!(crate::cook::error_for("fur_cache").is_none());
+        // Saving an explicit frame 24 next to frame 12 writes its own file and
+        // leaves frame 12 untouched.
+        let mut save24 = default_values(crate::nodes::NodeKind::HairCache);
+        save24.0[HCACHE_MODE] = crate::nodes::Value::Enum(0);
+        save24.0[HCACHE_FILE] = crate::nodes::Value::Text(base.clone());
+        save24.0[HCACHE_STORAGE] = crate::nodes::Value::Enum(1);
+        save24.0[HCACHE_FRAME] = crate::nodes::Value::Int(24);
+        let shorter = width(&hair, 0.004, 0.0004, "", "").unwrap();
+        let saved24 = eval_hair_cache(&[Some(&shorter)], &save24);
+        assert_eq!(saved24.positions, shorter.positions);
+        assert!(std::path::Path::new(&frame_cache_path(&base, 24)).exists());
+        let mut load12 = load.clone();
+        load12.0[HCACHE_FRAME] = crate::nodes::Value::Int(12);
+        let back12 = eval_hair_cache(&[], &load12);
+        assert_eq!(back12.positions, hair.positions, "frame 12 is unchanged");
+        let mut load24 = load.clone();
+        load24.0[HCACHE_FRAME] = crate::nodes::Value::Int(24);
+        let back24 = eval_hair_cache(&[], &load24);
+        assert_eq!(
+            back24.positions, shorter.positions,
+            "frame 24 has its own strands"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 329 primary entries, 300 breadth presets, 629 node kinds total
+# 330 primary entries, 300 breadth presets, 630 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -78,9 +78,9 @@ and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
 and Light are scene objects, so **615 are geometry SOPs**. After batch 17
 (unreleased): 328 primary node entries + 300 presets = **628 node kinds**;
-Camera and Light are scene objects, so **624 are geometry SOPs**. After batch 18
-(unreleased, curve queries): 329 primary node entries + 300 presets = **629
-node kinds**; Camera and Light are scene objects, so **625 are geometry SOPs**.
+Camera and Light are scene objects, so **624 are geometry SOPs**. After batch
+18 (unreleased): 330 primary node entries + 300 presets = **630 node kinds**;
+Camera and Light are scene objects, so **626 are geometry SOPs**.
 **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
@@ -111,7 +111,7 @@ and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 329 primary kinds plus 300 breadth names.
+and agent geometry. Stream: 330 primary kinds plus 300 breadth names.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -141,7 +141,7 @@ and agent geometry. Stream: 329 primary kinds plus 300 breadth names.
 | Heightfield layers, masks and scatter | Layered heightfields with masks and scatter | Noise, pattern, blur, adjust, slope/height/curvature masks, hydraulic, thermal and slump erosion, heightfield to mesh and scatter (`src/heightfield.rs`) | Done | - |
 | Heightfield sculpting | Interactive heightfield paint and sculpt brushes | `src/sculpt.rs` and the Heightfield SOP: a layer stack stored in the node (Base plus named layers with opacity, Add / Multiply / Max / Mix blend and painted mask layers) cooks a real grid geometry with `height` and `uv` attributes that feeds erosion, noise and remap nodes; brushes Draw, Smooth, Flatten, Erase, Terrace, Noise and Mask with radius, strength, falloff, symmetry and terrace steps; the Scene View Sculpt tool paints strokes with brush cursor rings, a layers window and one undo step per stroke | Done | - |
 | Ocean surface | Gerstner ocean surface | `sop_labs.rs` | Done | - |
-| Hair and fur | Grooming, guides, dynamics | `src/groom.rs`: **Hair Grow** grows curve guides with `width`, `rootuv`, `guide` and `hair` attributes from a surface (Density, Length, Length variance, Lift, Droop, Width, Tip width, Seed) or one per point; **Hair Comb**, **Hair Brush** (Push, Pull, Smooth), **Hair Clump** (clump centres by farthest point sampling, Strength, Falloff, Shape), **Hair Frizz** (seeded Perlin noise), **Hair Width**, **Hair Interpolation** (adds strands up to Hair count from the root UV with inverse-distance guide blending) and **Hair Cache** (binary `.groom` format with version, checksum, attribute tables, groups, detail attributes; scene reload; in-memory browser store), all with mask attribute and point group support; guide ribbons shade through the Fur CVEX path in the desktop viewport, browser view, material preview and headless renderer (`docs/GROOM.md`, scenes `hair-groom` with shots in `docs/shots/hair-groom/`); hair dynamics and skinning are not implemented | Partial | L |
+| Hair and fur | Grooming, guides, dynamics | `src/groom.rs`: **Hair Grow** grows curve guides with `width`, `rootuv`, `guide` and `hair` attributes from a surface (Density, Length, Length variance, Lift, Droop, Width, Tip width, Seed, Clump, Clumps, Curve ID offset) or one per point; **Hair Comb** (Bend, Move, Rotate with Direction, Strength, Distance, Angle, Falloff), **Hair Brush** (Push, Pull, Smooth with Center, Radius, Strength, Falloff), **Hair Clump** (Strength, Falloff, Shape), **Hair Frizz** (seeded Perlin noise), **Hair Noise** (seeded world-space 3D Perlin noise with Amplitude, Frequency, Strength, Falloff, Seed), **Hair Width**, **Hair Interpolation** (Hair count, Strand density, Width scale, Width, Tip width, Curve ID offset, root-UV inverse-distance guide blending), **Hair Skin** (linear blend skinning of guides from root-nearest Capture weights to a posed Rig skeleton, Blend, Skin samples) and **Hair Cache** (binary `.groom` format with version, checksum, attribute tables, groups, detail attributes; single-file and per-frame `frame` caches on desktop disk and compressed browser `localStorage`, clear miss message, scene reload), all with mask attribute and point group support; guide ribbons shade through the Fur CVEX path in the desktop viewport, browser view, material preview and headless renderer (`docs/GROOM.md`, scenes `hair-groom` and `fur-groom` with shots in `docs/shots/hair-groom/` and `docs/shots/fur-groom/`); hair dynamics simulation is not implemented | Partial | L |
 | UV project, flatten, unwrap, pack | UV project, flatten, unwrap and pack | `src/sop_uv.rs`: UV Project (planar, cylindrical, spherical, camera, Box 3 x 2 atlas; Cut seam with seam angle, seam group and seam cutoff for cylindrical/spherical), Auto Seam (dihedral angle on position-welded topology, boundary/spanning-tree cut fallback, writes the persistent `seams` edge group), Unwrap (LSCM with angle fallback, Geodesic sphere 2:1 pole-to-pole strip), Flatten, Relax, Smooth, Stitch, Transfer and Layout (even texel-density packing with one shared scale, padding, optional rotate); older UV nodes call it from `src/nodes.rs` | Done | - |
 | UV viewport inspect and distortion heat map | UV View with islands, seams, distortion | UV View pane draws Shaded / Islands / Distortion modes, coloured per-island fills, seam edges from the persistent edge group, a per-island area-distortion heat map and its legend, click-selectable islands with an accent outline and texel-density footer, the 1001+ UDIM tile grid with used/unused tiles and a clickable selected tile; the Scene View shows a clickable UDIM tile badge; docs scenes `uv-tools`, `uv-distortion`, `uv-unwrap`, `uv-noise`, `udim` (`src/panes.rs`, `src/app.rs`, `src/web.rs`, `docs/UV.md`) | Done | - |
 | UV noise and texture border | UV Noise, Texture Border | `UvNoise` moves UVs with Perlin or Worley noise sampled at the point position (amplitude, frequency, seed, Move U / Move V axis mask), clamped inside the owning tile cell; `TextureBorder` adds border quads around the selected UV islands (UV attribute, width, segments, group) without changing other UV sets (`src/sop_uv.rs`, `docs/UV.md`) | Done | - |
@@ -199,7 +199,7 @@ fields and no full 70-node POP library yet.
 | Crowd extras | Agent clips, layers, fuzzy logic, ragdoll | None | Missing | L |
 | Rig and skinning | Automatic bone chain and skin weights | Bone chain and LBS (`sop_fx.rs`) | Done | - |
 | Ocean simulation | Ocean spectrum, evaluate, flat tank, FLIP coupling | **Ocean Spectrum** and FLIP-driven **Ocean Surface** with fold foam, absorbing wall layer and in-memory resume cache (`src/ocean.rs`, `src/flip.rs`); no flat tank, shallow water, spray or open ocean domain | Missing | L |
-| Hair dynamics | Hair simulation and grooming | Grooming SOPs, interpolation, cache and shaded ribbons in `src/groom.rs`; no hair dynamics simulation or guide skinning | Missing | L |
+| Hair dynamics | Hair simulation and grooming | Grooming SOPs, interpolation, skinning to a posed Capture and single-file/per-frame caches in `src/groom.rs`; no hair dynamics simulation or guide-to-guide collision | Partial | L |
 | Ripple solver | Ripple configure/object/solver | Damped 2D wave equation on a heightfield, fixed edges, sub-stepped for stability, input points as sources (`src/sim.rs`, `tests/sim/ripple_*.json`) | Done | - |
 | Filament solver | Filament object/solver/source | None | Missing | L |
 | SDF fluid solver | Fluid Solver and Particle Fluid | None | Missing | L |

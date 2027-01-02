@@ -5528,6 +5528,7 @@ impl App {
                 | "cvex"
                 | "cvex-fur"
                 | "hair-groom"
+                | "fur-groom"
                 | "hython-scene"
                 | "python-geometry"
                 | "poly-quads"
@@ -11577,6 +11578,331 @@ impl App {
                 app.selected = Some(clump);
                 None
             }
+            "fur-groom" => {
+                // Four copies of the same furry ball side by side: the base
+                // guides, after Hair Comb, after Hair Brush and the finished
+                // groom (comb, clump, frizz, noise, interpolation and Hair Skin
+                // following a posed rig capture). Each copy has its own curve
+                // id offset so the merged display keeps every strand separate;
+                // one Fur CVEX shader colours all four panels.
+                use crate::groom::{
+                    HB_CENTER, HB_FALLOFF, HB_GROUP, HB_MASK, HB_MODE, HB_RADIUS, HB_STRENGTH,
+                    HC_ANGLE, HC_DIRECTION, HC_DISTANCE, HC_FALLOFF, HC_GROUP, HC_MASK, HC_MODE,
+                    HC_STRENGTH, HF_AMPLITUDE, HF_FALLOFF, HF_FREQUENCY, HF_GROUP, HF_MASK,
+                    HF_SEED, HG_CLUMP, HG_CLUMPS, HG_CURVE_OFFSET, HG_DENSITY, HG_DROOP, HG_LENGTH,
+                    HG_LENGTH_VARIANCE, HG_LIFT, HG_SEED, HG_SEGMENTS, HG_TIP_WIDTH, HG_WIDTH,
+                    HI_CURVE_OFFSET, HI_GROUP, HI_HAIR_COUNT, HI_MASK, HI_SEED, HI_SEGMENTS,
+                    HI_TIP_WIDTH, HI_WIDTH, HL_CLUMPS, HL_FALLOFF, HL_GROUP, HL_MASK, HL_SHAPE,
+                    HL_STRENGTH, HN_AMPLITUDE, HN_FALLOFF, HN_FREQUENCY, HN_GROUP, HN_MASK,
+                    HN_SEED, HN_STRENGTH, HS_BLEND, HS_GROUP, HS_MASK, HS_SAMPLES, HW_TIP_WIDTH,
+                    HW_WIDTH,
+                };
+                use crate::rigging::{
+                    C_FALLOFF, C_GROUP, C_MAX, C_METHOD, C_REACH, R_FK_JOINT, R_ROTATE, SK_JOINTS,
+                    SK_ROOT, SK_SPACING,
+                };
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, 70.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(0.5));
+                docs_set(&mut app.graph, ball, 1, Value::Int(32));
+                // Each panel grows its own identical guides with a distinct
+                // curve id range: 0, 1000, 2000 and 3000.
+                let mut grows = Vec::new();
+                for (title, y, offset) in [
+                    ("grow_base", -90.0, 0),
+                    ("grow_comb", 10.0, 1000),
+                    ("grow_brush", 110.0, 2000),
+                    ("grow_final", 210.0, 0),
+                ] {
+                    let id = docs_add(&mut app.graph, title, NodeKind::HairGrow, [140.0, y]);
+                    docs_set(&mut app.graph, id, HG_DENSITY, Value::Float(170.0));
+                    docs_set(&mut app.graph, id, HG_SEGMENTS, Value::Int(10));
+                    docs_set(&mut app.graph, id, HG_LENGTH, Value::Float(0.42));
+                    docs_set(&mut app.graph, id, HG_LENGTH_VARIANCE, Value::Float(0.3));
+                    docs_set(&mut app.graph, id, HG_WIDTH, Value::Float(0.0075));
+                    docs_set(&mut app.graph, id, HG_TIP_WIDTH, Value::Float(0.0008));
+                    docs_set(&mut app.graph, id, HG_LIFT, Value::Float(1.0));
+                    docs_set(&mut app.graph, id, HG_DROOP, Value::Float(0.35));
+                    docs_set(&mut app.graph, id, HG_SEED, Value::Int(7));
+                    docs_set(&mut app.graph, id, HG_CLUMP, Value::Float(0.0));
+                    docs_set(&mut app.graph, id, HG_CLUMPS, Value::Int(12));
+                    docs_set(&mut app.graph, id, HG_CURVE_OFFSET, Value::Int(offset));
+                    docs_connect(&mut app.graph, ball, id);
+                    grows.push(id);
+                }
+                let (grow_base, grow_comb, grow_brush, grow_final) =
+                    (grows[0], grows[1], grows[2], grows[3]);
+                // Panel 1: base guides moved to the left.
+                let panel_base = docs_add(
+                    &mut app.graph,
+                    "panel_base",
+                    NodeKind::Transform,
+                    [280.0, -90.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    panel_base,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-3.3, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, grow_base, panel_base);
+                // Panel 2: after Hair Comb (bend).
+                let comb = docs_add(
+                    &mut app.graph,
+                    "comb_after",
+                    NodeKind::HairComb,
+                    [280.0, 10.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    comb,
+                    HC_DIRECTION,
+                    Value::Vec3(glam::Vec3::new(1.0, -0.15, 0.2)),
+                );
+                docs_set(&mut app.graph, comb, HC_STRENGTH, Value::Float(65.0));
+                docs_set(&mut app.graph, comb, HC_FALLOFF, Value::Float(1.2));
+                docs_set(
+                    &mut app.graph,
+                    comb,
+                    HC_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, comb, HC_GROUP, Value::Text(String::new()));
+                docs_set(&mut app.graph, comb, HC_MODE, Value::Enum(0));
+                docs_set(&mut app.graph, comb, HC_DISTANCE, Value::Float(0.15));
+                docs_set(&mut app.graph, comb, HC_ANGLE, Value::Float(45.0));
+                docs_connect(&mut app.graph, grow_comb, comb);
+                let panel_comb = docs_add(
+                    &mut app.graph,
+                    "panel_comb",
+                    NodeKind::Transform,
+                    [420.0, 10.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    panel_comb,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-1.1, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, comb, panel_comb);
+                // Panel 3: after Hair Brush (push inside a sphere).
+                let brush = docs_add(
+                    &mut app.graph,
+                    "brush_after",
+                    NodeKind::HairBrush,
+                    [280.0, 110.0],
+                );
+                docs_set(&mut app.graph, brush, HB_MODE, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    brush,
+                    HB_CENTER,
+                    Value::Vec3(glam::Vec3::new(0.4, 0.38, 0.3)),
+                );
+                docs_set(&mut app.graph, brush, HB_RADIUS, Value::Float(0.58));
+                docs_set(&mut app.graph, brush, HB_STRENGTH, Value::Float(0.95));
+                docs_set(&mut app.graph, brush, HB_FALLOFF, Value::Float(0.7));
+                docs_set(
+                    &mut app.graph,
+                    brush,
+                    HB_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, brush, HB_GROUP, Value::Text(String::new()));
+                docs_connect(&mut app.graph, grow_brush, brush);
+                let panel_brush = docs_add(
+                    &mut app.graph,
+                    "panel_brush",
+                    NodeKind::Transform,
+                    [420.0, 110.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    panel_brush,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.1, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, brush, panel_brush);
+                // Panel 4: comb, clump, frizz, noise, interpolate and skin.
+                let comb_final = docs_add(
+                    &mut app.graph,
+                    "comb_final",
+                    NodeKind::HairComb,
+                    [280.0, 210.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    comb_final,
+                    HC_DIRECTION,
+                    Value::Vec3(glam::Vec3::new(1.0, -0.15, 0.2)),
+                );
+                docs_set(&mut app.graph, comb_final, HC_STRENGTH, Value::Float(55.0));
+                docs_set(&mut app.graph, comb_final, HC_FALLOFF, Value::Float(1.3));
+                docs_set(
+                    &mut app.graph,
+                    comb_final,
+                    HC_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    comb_final,
+                    HC_GROUP,
+                    Value::Text(String::new()),
+                );
+                docs_connect(&mut app.graph, grow_final, comb_final);
+                let clump = docs_add(&mut app.graph, "clump", NodeKind::HairClump, [420.0, 210.0]);
+                docs_set(&mut app.graph, clump, HL_CLUMPS, Value::Int(12));
+                docs_set(&mut app.graph, clump, HL_STRENGTH, Value::Float(0.95));
+                docs_set(&mut app.graph, clump, HL_FALLOFF, Value::Float(2.2));
+                docs_set(&mut app.graph, clump, HL_SHAPE, Value::Float(0.3));
+                docs_set(
+                    &mut app.graph,
+                    clump,
+                    HL_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, clump, HL_GROUP, Value::Text(String::new()));
+                docs_connect(&mut app.graph, comb_final, clump);
+                let frizz = docs_add(&mut app.graph, "frizz", NodeKind::HairFrizz, [560.0, 210.0]);
+                docs_set(&mut app.graph, frizz, HF_AMPLITUDE, Value::Float(0.012));
+                docs_set(&mut app.graph, frizz, HF_FREQUENCY, Value::Float(9.0));
+                docs_set(&mut app.graph, frizz, HF_FALLOFF, Value::Float(1.6));
+                docs_set(&mut app.graph, frizz, HF_SEED, Value::Int(5));
+                docs_set(
+                    &mut app.graph,
+                    frizz,
+                    HF_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, frizz, HF_GROUP, Value::Text(String::new()));
+                docs_connect(&mut app.graph, clump, frizz);
+                let noise = docs_add(&mut app.graph, "noise", NodeKind::HairNoise, [700.0, 210.0]);
+                docs_set(&mut app.graph, noise, HN_AMPLITUDE, Value::Float(0.012));
+                docs_set(&mut app.graph, noise, HN_FREQUENCY, Value::Float(5.0));
+                docs_set(&mut app.graph, noise, HN_STRENGTH, Value::Float(0.8));
+                docs_set(&mut app.graph, noise, HN_FALLOFF, Value::Float(1.5));
+                docs_set(&mut app.graph, noise, HN_SEED, Value::Int(3));
+                docs_set(
+                    &mut app.graph,
+                    noise,
+                    HN_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, noise, HN_GROUP, Value::Text(String::new()));
+                docs_connect(&mut app.graph, frizz, noise);
+                let interp = docs_add(
+                    &mut app.graph,
+                    "interpolate",
+                    NodeKind::HairInterp,
+                    [840.0, 210.0],
+                );
+                docs_set(&mut app.graph, interp, HI_HAIR_COUNT, Value::Int(2800));
+                docs_set(&mut app.graph, interp, HI_SEGMENTS, Value::Int(10));
+                docs_set(&mut app.graph, interp, HI_SEED, Value::Int(3));
+                docs_set(
+                    &mut app.graph,
+                    interp,
+                    HI_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, interp, HI_GROUP, Value::Text(String::new()));
+                docs_set(&mut app.graph, interp, HI_WIDTH, Value::Float(0.0072));
+                docs_set(&mut app.graph, interp, HI_TIP_WIDTH, Value::Float(0.0007));
+                docs_set(&mut app.graph, interp, HI_CURVE_OFFSET, Value::Int(3000));
+                docs_connect(&mut app.graph, noise, interp);
+                // Rig: capture the ball to a two-joint chain and rotate the
+                // root joint so the skinned fur bends with the posed surface.
+                let skeleton = docs_add(&mut app.graph, "rig", NodeKind::Skeleton, [420.0, 340.0]);
+                docs_set(&mut app.graph, skeleton, SK_JOINTS, Value::Int(2));
+                docs_set(&mut app.graph, skeleton, SK_SPACING, Value::Float(0.55));
+                docs_set(
+                    &mut app.graph,
+                    skeleton,
+                    SK_ROOT,
+                    Value::Vec3(glam::Vec3::new(0.0, -0.45, 0.0)),
+                );
+                let capture =
+                    docs_add(&mut app.graph, "capture", NodeKind::Capture, [560.0, 340.0]);
+                docs_set(&mut app.graph, capture, C_METHOD, Value::Enum(0));
+                docs_set(&mut app.graph, capture, C_MAX, Value::Int(2));
+                docs_set(&mut app.graph, capture, C_FALLOFF, Value::Float(2.0));
+                docs_set(&mut app.graph, capture, C_REACH, Value::Float(0.0));
+                docs_set(&mut app.graph, capture, C_GROUP, Value::Text(String::new()));
+                app.graph.connect(ball, capture, 0);
+                app.graph.connect(skeleton, capture, 1);
+                let rig_pose = docs_add(&mut app.graph, "posed", NodeKind::RigPose, [700.0, 340.0]);
+                docs_set(&mut app.graph, rig_pose, R_FK_JOINT, Value::Int(0));
+                docs_set(
+                    &mut app.graph,
+                    rig_pose,
+                    R_ROTATE,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.0, 20.0)),
+                );
+                docs_connect(&mut app.graph, skeleton, rig_pose);
+                let skin = docs_add(&mut app.graph, "skin", NodeKind::HairSkin, [980.0, 210.0]);
+                docs_set(&mut app.graph, skin, HS_GROUP, Value::Text(String::new()));
+                docs_set(
+                    &mut app.graph,
+                    skin,
+                    HS_MASK,
+                    Value::Text("mask".to_string()),
+                );
+                docs_set(&mut app.graph, skin, HS_BLEND, Value::Float(1.0));
+                docs_set(&mut app.graph, skin, HS_SAMPLES, Value::Int(3));
+                docs_connect(&mut app.graph, interp, skin);
+                app.graph.connect(capture, skin, 1);
+                app.graph.connect(rig_pose, skin, 2);
+                let panel_skin = docs_add(
+                    &mut app.graph,
+                    "panel_skin",
+                    NodeKind::Transform,
+                    [1120.0, 210.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    panel_skin,
+                    0,
+                    Value::Vec3(glam::Vec3::new(3.3, 0.0, 0.0)),
+                );
+                docs_connect(&mut app.graph, skin, panel_skin);
+                let merge = docs_add(&mut app.graph, "panels", NodeKind::Merge, [1260.0, 60.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(4));
+                for (slot, panel) in [panel_base, panel_comb, panel_brush, panel_skin]
+                    .into_iter()
+                    .enumerate()
+                {
+                    app.graph.connect(panel, merge, slot as u32);
+                }
+                let fur = docs_add(
+                    &mut app.graph,
+                    "fur_shader",
+                    NodeKind::CvexFur,
+                    [1400.0, 60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    fur,
+                    0,
+                    Value::Text(
+                        "void fur_shader() {\n    float t = @curveu;\n    @Cd = {0.12 + 0.62 * t, 0.06 + 0.40 * t, 0.025 + 0.20 * t};\n    @fur_tip = t;\n}"
+                            .to_string(),
+                    ),
+                );
+                docs_set(&mut app.graph, fur, 1, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    fur,
+                    2,
+                    Value::Text("fur_shader".to_string()),
+                );
+                docs_set(&mut app.graph, fur, 3, Value::Text(String::new()));
+                docs_set(&mut app.graph, fur, 4, Value::Bool(false));
+                docs_set(&mut app.graph, fur, 5, Value::Int(1));
+                docs_connect(&mut app.graph, merge, fur);
+                app.graph.set_display(Some(fur));
+                app.selected = Some(brush);
+                None
+            }
             "geometry-model" => {
                 // Grid -> Mountain -> Geometry Data chain. The chain adds typed
                 // attributes on all four classes (point mass, primitive panel,
@@ -12119,6 +12445,14 @@ impl App {
             app.viewport.camera.yaw = 0.55;
             app.viewport.camera.distance = 3.0;
         }
+        // The fur scene frames the four panel balls side by side: base, after
+        // comb, after brush and the finished clumped and skinned groom.
+        if what == "fur-groom" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.28, 0.0);
+            app.viewport.camera.pitch = 0.12;
+            app.viewport.camera.yaw = 0.3;
+            app.viewport.camera.distance = 4.6;
+        }
         // The Pyro scene frames the fire column in the middle of the domain.
         if what == "pyro-fire" {
             app.viewport.camera.target = glam::Vec3::new(0.0, 0.55, 0.0);
@@ -12559,6 +12893,7 @@ impl App {
             || name == "fracture"
             || name == "vellum-cloth"
             || name == "hair-groom"
+            || name == "fur-groom"
             || name == "heightfield-sculpt"
             || name == "flip-fluid"
             || name == "pyro-fire"
@@ -16026,6 +16361,204 @@ mod history_tests {
         let back = reopened.evaluate().expect("reopened groom evaluates");
         assert_eq!(back.positions, geometry.positions);
         assert_eq!(back.attributes.floats, geometry.attributes.floats);
+    }
+
+    #[test]
+    fn fur_groom_docs_scene_shows_clumps_brush_changes_and_skinned_fur() {
+        use glam::Vec3;
+        let mut app = App::docs("fur-groom").expect("fur-groom docs scene");
+        app.timeline.frame = 24.0;
+        let grow_one = |app: &mut App, title: &str| -> Geometry {
+            let id = app
+                .graph
+                .nodes()
+                .into_iter()
+                .find(|&id| app.graph.node(id).is_some_and(|node| node.title == title))
+                .unwrap_or_else(|| panic!("{title} node"));
+            (*app.graph.evaluate_node(id).expect("growth evaluates")).clone()
+        };
+        let base_geo = grow_one(&mut app, "grow_base");
+        let guides = crate::groom::read_guides(&base_geo).unwrap().len();
+        assert!(guides > 300, "the ball carries guides: {guides}");
+        let geometry = (*app.graph.evaluate().expect("fur-groom evaluates")).clone();
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        assert_eq!(
+            geometry.indices.len(),
+            0,
+            "hair stays curves before display"
+        );
+        let curves = crate::groom::read_guides(&geometry).expect("merged hair curves");
+        let stations = 11usize;
+        let panel = guides * stations;
+        let final_strands = 2800usize;
+        assert_eq!(
+            curves.len(),
+            3 * guides + final_strands,
+            "base, comb, brush and final panels keep separate curves"
+        );
+        assert_eq!(
+            geometry.positions.len(),
+            3 * panel + final_strands * stations,
+            "four panels of curves"
+        );
+        // Roots sit around the four panel centres.
+        let root_x = |curve: &[usize]| geometry.positions[curve[0]].x;
+        let close = |x: f32, centre: f32| (x - centre).abs() < 0.75;
+        for (index, centre) in [(0usize, -3.3f32), (guides, -1.1), (2 * guides, 1.1)]
+            .into_iter()
+            .chain((0..final_strands).map(|_| (3 * guides, 3.3)))
+        {
+            assert!(
+                close(root_x(&curves[index]), centre),
+                "curve {index} root at {centre}: {}",
+                root_x(&curves[index])
+            );
+        }
+        // Hair Comb bends the comb panel's tips away from the base panel.
+        let mut comb_moved = 0;
+        let mut comb_max = 0.0f32;
+        for index in 0..guides {
+            let base_tip = geometry.positions[*curves[index].last().unwrap()];
+            let comb_tip = geometry.positions[*curves[guides + index].last().unwrap()];
+            let shift = (comb_tip - base_tip - Vec3::new(2.2, 0.0, 0.0)).length();
+            comb_max = comb_max.max(shift);
+            if shift > 0.05 {
+                comb_moved += 1;
+            }
+        }
+        assert!(
+            comb_moved > guides / 2 && comb_max > 0.15,
+            "comb bends most tips: {comb_moved}/{guides}, max {comb_max}"
+        );
+        // Hair Brush pushes the brush panel's guides inside its ball.
+        let mut brush_moved = 0;
+        let mut brush_max = 0.0f32;
+        for index in 0..guides {
+            let base_tip = geometry.positions[*curves[index].last().unwrap()];
+            let brush_tip = geometry.positions[*curves[2 * guides + index].last().unwrap()];
+            let shift = (brush_tip - base_tip - Vec3::new(4.4, 0.0, 0.0)).length();
+            brush_max = brush_max.max(shift);
+            if shift > 0.02 {
+                brush_moved += 1;
+            }
+        }
+        assert!(
+            brush_moved > 20 && brush_max > 0.1,
+            "brush moves its panel: {brush_moved}/{guides}, max {brush_max}"
+        );
+        // Hair Clump gathers the final panel's guide tips into clumps: the
+        // mean nearest-tip distance drops against the untouched base panel.
+        let spread = |tips: &[Vec3]| -> f32 {
+            let mut total = 0.0;
+            for (index, tip) in tips.iter().enumerate() {
+                let nearest = tips
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .map(|(_, other)| tip.distance(*other))
+                    .fold(f32::INFINITY, f32::min);
+                total += nearest;
+            }
+            total / tips.len() as f32
+        };
+        let base_tips: Vec<Vec3> = (0..guides)
+            .map(|index| geometry.positions[*curves[index].last().unwrap()])
+            .collect();
+        let final_tips: Vec<Vec3> = (0..guides)
+            .map(|index| geometry.positions[*curves[3 * guides + index].last().unwrap()])
+            .collect();
+        let before = spread(&base_tips);
+        let after = spread(&final_tips);
+        assert!(
+            after < before * 0.85,
+            "clumps gather the final tips: {before} -> {after}"
+        );
+        // Hair Skin posed the final panel: roots moved off the rest sphere
+        // around the root joint, keeping their distance to the joint pivot.
+        let pivot = Vec3::new(0.0, -0.45, 0.0);
+        let final_offset = Vec3::new(3.3, 0.0, 0.0);
+        let rotation = glam::Quat::from_rotation_z(20.0_f32.to_radians());
+        let base_offset = Vec3::new(-3.3, 0.0, 0.0);
+        let mut skinned_roots = 0;
+        let mut follows_pose = 0;
+        for index in 0..guides {
+            let base_root = geometry.positions[curves[index][0]] - base_offset;
+            let final_root = geometry.positions[curves[3 * guides + index][0]] - final_offset;
+            if base_root.distance(final_root) > 0.02 {
+                skinned_roots += 1;
+            }
+            let expected = pivot + rotation * (base_root - pivot);
+            if final_root.distance(expected) < 0.02 {
+                follows_pose += 1;
+            }
+        }
+        assert!(
+            skinned_roots > guides / 2,
+            "posed fur follows the skin: {skinned_roots}/{guides} roots moved"
+        );
+        assert!(
+            follows_pose > guides * 9 / 10,
+            "skinned roots follow the posed skin: {follows_pose}/{guides}"
+        );
+        // The Fur CVEX shader colours the ribbons warm and the still renderer
+        // draws the four groomed panels.
+        let ribbons = crate::groom::ribbon_geometry(&geometry).expect("ribbons");
+        let warm = ribbons
+            .colors
+            .iter()
+            .filter(|color| color.x > color.z + 0.2)
+            .count();
+        assert!(
+            warm > ribbons.colors.len() / 2,
+            "fur shader colours on the ribbons: {warm}"
+        );
+        let white = ribbons
+            .colors
+            .iter()
+            .filter(|color| color.x > 0.99 && color.y > 0.99 && color.z > 0.99)
+            .count();
+        assert_eq!(white, 0, "every ribbon vertex is shaded");
+        let pixels = app.shot_scene(480, 270).expect("headless render");
+        let background = [pixels[0], pixels[1], pixels[2], pixels[3]];
+        let mut differing = 0usize;
+        let mut warm_pixels = 0usize;
+        for pixel in pixels.chunks_exact(4) {
+            if pixel != background {
+                differing += 1;
+            }
+            if pixel[0] as i32 > pixel[2] as i32 + 24 && pixel[0] > 70 {
+                warm_pixels += 1;
+            }
+        }
+        assert!(differing > 1500, "the four panels show: {differing}");
+        assert!(warm_pixels > 400, "the fur colour shows: {warm_pixels}");
+        // Selected node is Hair Brush so the shot shows the brush settings.
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::HairBrush);
+        assert_eq!(selected.params.ev(0), 0);
+        // Per-frame groom cache round trip on the evaluated groom: encode,
+        // save one frame, load it back and compare strands and attributes.
+        let bytes = crate::groom::encode_cache(&geometry);
+        let dir =
+            std::env::temp_dir().join(format!("stream-fur-scene-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = crate::groom::frame_cache_path(&dir.join("fur.groom").to_string_lossy(), 12);
+        crate::groom::save_cache(&path, &bytes).expect("save groom cache");
+        let loaded = crate::groom::load_cache(&path).expect("load groom cache");
+        let restored = crate::groom::decode_cache(&loaded).expect("decode groom cache");
+        assert_eq!(restored.positions, geometry.positions);
+        assert_eq!(restored.attributes.floats, geometry.attributes.floats);
+        assert_eq!(restored.attributes.vectors, geometry.attributes.vectors);
+        let _ = std::fs::remove_dir_all(&dir);
+        // Deterministic and reopens to the same groom.
+        let again = App::docs("fur-groom").unwrap().graph.evaluate().unwrap();
+        assert_eq!(geometry.positions, again.positions);
+        let text = app.graph.to_scene_json(&app.timeline).unwrap();
+        let (mut reopened, _) = Graph::from_scene_json(&text).unwrap();
+        reopened.set_frame(24.0);
+        let back = reopened.evaluate().expect("reopened fur scene evaluates");
+        assert_eq!(back.positions, geometry.positions);
     }
 
     #[test]

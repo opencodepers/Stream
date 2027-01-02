@@ -4313,7 +4313,12 @@ impl Graph {
             _ => {
                 let slices: Vec<Option<&Geometry>> =
                     inputs.iter().map(|input| input.as_deref()).collect();
-                Some(Arc::new(nodes::evaluate(node.kind, &slices, &values)))
+                // Operators that follow the timeline on their own (per-frame
+                // groom caches) read the cook frame from cook::frame().
+                let previous = crate::cook::set_frame(self.frame);
+                let evaluated = nodes::evaluate(node.kind, &slices, &values);
+                crate::cook::set_frame(previous);
+                Some(Arc::new(evaluated))
             }
         }
     }
