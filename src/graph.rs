@@ -2103,6 +2103,9 @@ impl Graph {
                     Some(NodeKind::SubnetInput) => external.clone(),
                     Some(NodeKind::Subnet) => self.evaluate_subnet(id, &inputs, signature),
                     Some(NodeKind::ForEach) => self.evaluate_foreach(id, &inputs, signature),
+                    Some(NodeKind::AttributeFrameOffset) => {
+                        self.evaluate_attribute_frame_offset(id, &mut inputs)
+                    }
                     Some(NodeKind::TimeShift) => self.evaluate_time_shift(id, &mut inputs),
                     Some(NodeKind::ObjectMerge) => self.evaluate_object_merge(id, &inputs),
                     Some(NodeKind::Cache) => self.evaluate_cache_node(id, &inputs),
@@ -2452,6 +2455,80 @@ impl Graph {
                 Some(Arc::new(Geometry::new()))
             }
         }
+    }
+
+    /// Attribute Frame Offset: cook the upstream input at
+    /// `clamp(current + Offset, Start, End)` and copy the chosen attribute (or
+    /// every attribute of the class) from that frame onto the current result.
+    fn evaluate_attribute_frame_offset(
+        &mut self,
+        id: NodeId,
+        inputs: &mut [Option<Arc<Geometry>>],
+    ) -> Option<Arc<Geometry>> {
+        use crate::sop_attr3::{P_FRAME_CLAMP, P_FRAME_END, P_FRAME_OFFSET, P_FRAME_START};
+        let frame = self.frame;
+        let Some(values) = self.g.node_weight(id).map(|node| node.resolved(frame)) else {
+            return None;
+        };
+        let source = self
+            .g
+            .edges_directed(id, Direction::Incoming)
+            .filter(|edge| *edge.weight() == 0)
+            .map(|edge| edge.source())
+            .next();
+        let Some(source) = source else {
+            crate::cook::report_current("Attribute Frame Offset: input is not connected.");
+            return Some(Arc::new(Geometry::new()));
+        };
+        let Some(current) = inputs.first().and_then(|input| input.clone()) else {
+            crate::cook::report_current(
+                "Attribute Frame Offset: input produced no geometry at this frame.",
+            );
+            return Some(Arc::new(Geometry::new()));
+        };
+        let offset = f64::from(values.f(P_FRAME_OFFSET));
+        let raw_target = f64::from(frame) + offset;
+        let mut target = raw_target;
+        if values.bv(P_FRAME_CLAMP) {
+            let start = f64::from(values.f(P_FRAME_START));
+            let end = f64::from(values.f(P_FRAME_END));
+            let (low, high) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            target = target.clamp(low, high);
+        }
+        if !target.is_finite() || target.abs() > 1_000_000.0 {
+            crate::cook::report_current(format!(
+                "Attribute Frame Offset: target frame {target} is out of range."
+            ));
+            return Some(Arc::new(Geometry::new()));
+        }
+        let clamped = (target - raw_target).abs() > 1e-6;
+        let source_frame = target as f32;
+        let saved = self.frame;
+        self.frame = source_frame;
+        let cooked = self.evaluate_branch(Some(source), None);
+        self.frame = saved;
+        if self.loop_pending_now {
+            return None;
+        }
+        let Some(upstream) = cooked else {
+            crate::cook::report_current(format!(
+                "Attribute Frame Offset: no geometry at frame {source_frame}."
+            ));
+            return Some(Arc::new(Geometry::new()));
+        };
+        let out = crate::sop_attr3::apply_frame_offset(
+            &current,
+            &upstream,
+            &values,
+            frame,
+            source_frame,
+            clamped,
+        );
+        Some(Arc::new(out))
     }
 
     /// Split an Object Merge path into its title pattern match in this
@@ -5038,6 +5115,35 @@ fn migrate_scene_params(kind: NodeKind, version: u32, params: Values) -> Values 
             next.0[1] = Value::Text(format!("@{attribute} > {threshold}"));
             next
         }
+        NodeKind::AttributeFade if params.0.len() <= 3 => {
+            // Old layout: Attribute, From, To. The old fade ran radially from
+            // the origin to zero; map it to From Point toward the constant 0.
+            let attribute = old_text(0, "height");
+            let from = old_float(1, 0.0);
+            let to = old_float(2, 5.0);
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Text(attribute);
+            next.0[6] = Value::Enum(1);
+            next.0[9] = Value::Float(from);
+            next.0[10] = Value::Float(to);
+            next
+        }
+        NodeKind::AttributeComposite
+            if params.0.len() <= 4 && matches!(old(0), Some(Value::Text(_))) =>
+        {
+            // Old layout: X, Y, Z scalar attributes into one vector Output.
+            let x = old_text(0, "x");
+            let y = old_text(1, "y");
+            let z = old_text(2, "z");
+            let output = old_text(3, "v");
+            let mut next = nodes::defaults(kind);
+            next.0[0] = Value::Enum(8);
+            next.0[1] = Value::Text(x);
+            next.0[2] = Value::Text(y);
+            next.0[3] = Value::Text(z);
+            next.0[4] = Value::Text(output);
+            next
+        }
         _ => params,
     }
 }
@@ -6513,6 +6619,233 @@ mod flow_tests {
                 .unwrap_or_default()
                 .contains("input is not connected")
         );
+    }
+
+    #[test]
+    fn attribute_composite_fade_and_frame_offset_cook_through_the_graph() {
+        let mut graph = Graph::new();
+        let left = grid(&mut graph, "left", 2);
+        let right = grid(&mut graph, "right", 2);
+        let left_value = block(
+            &mut graph,
+            NodeKind::AttributeExpression,
+            "left_value",
+            [180.0, 0.0],
+        );
+        graph.connect(left, left_value, 0);
+        set(
+            &mut graph,
+            left_value,
+            &[(
+                0,
+                Value::Text("f@height = @P.x * 2.0 + 1.0 + @Frame * 0.05;".to_string()),
+            )],
+        );
+        let right_value = block(
+            &mut graph,
+            NodeKind::AttributeExpression,
+            "right_value",
+            [180.0, 130.0],
+        );
+        graph.connect(right, right_value, 0);
+        set(
+            &mut graph,
+            right_value,
+            &[(0, Value::Text("f@height = 3.0;".to_string()))],
+        );
+        let composite = block(
+            &mut graph,
+            NodeKind::AttributeComposite,
+            "composite",
+            [360.0, 0.0],
+        );
+        graph.connect(left_value, composite, 0);
+        graph.connect(right_value, composite, 1);
+        set(
+            &mut graph,
+            composite,
+            &[
+                (1, Value::Text("height".to_string())),
+                (2, Value::Text("height".to_string())),
+                (4, Value::Text("sum".to_string())),
+                (5, Value::Enum(0)),
+            ],
+        );
+        let fade = block(&mut graph, NodeKind::AttributeFade, "fade", [540.0, 0.0]);
+        graph.connect(composite, fade, 0);
+        set(
+            &mut graph,
+            fade,
+            &[
+                (0, Value::Text("sum".to_string())),
+                (7, Value::Enum(0)),
+                (9, Value::Float(-1.0)),
+                (10, Value::Float(1.0)),
+                (12, Value::Text("sum".to_string())),
+            ],
+        );
+        let offset = block(
+            &mut graph,
+            NodeKind::AttributeFrameOffset,
+            "offset",
+            [720.0, 0.0],
+        );
+        graph.connect(fade, offset, 0);
+        set(
+            &mut graph,
+            offset,
+            &[
+                (0, Value::Text("sum".to_string())),
+                (2, Value::Float(-1.0)),
+                (4, Value::Int(1)),
+                (5, Value::Int(10)),
+                (6, Value::Text("sum".to_string())),
+            ],
+        );
+        graph.set_frame(5.0);
+        graph.set_display(Some(offset));
+        let result = graph.evaluate().expect("attribute chain cooks");
+        assert_eq!(graph.frame, 5.0, "the graph frame is restored");
+        let x_minus_one = result
+            .positions
+            .iter()
+            .position(|p| (p.x + 1.0).abs() < 1e-4)
+            .expect("grid point at x = -1");
+        let x_one = result
+            .positions
+            .iter()
+            .position(|p| (p.x - 1.0).abs() < 1e-4)
+            .expect("grid point at x = 1");
+        // Frame 5 offset -1 samples frame 4: height = x*2 + 1 + 0.2, plus 3
+        // from the second input, so sum = x*2 + 4.2. The fade keeps x = -1
+        // (ramp 0) and fades x = 1 fully to 0 (ramp 1).
+        let sums = &result.attributes.floats["sum"];
+        assert!(
+            (sums[x_minus_one] - 2.2).abs() < 1e-4,
+            "clamped point got {}",
+            sums[x_minus_one]
+        );
+        assert!(sums[x_one].abs() < 1e-4, "faded end got {}", sums[x_one]);
+        assert_eq!(
+            result.detail_attributes.floats["frame_offset_source"][0],
+            4.0
+        );
+        assert_eq!(
+            result.detail_attributes.floats["frame_offset_current"][0],
+            5.0
+        );
+        assert_eq!(
+            result.detail_attributes.floats["frame_offset_clamped"][0],
+            0.0
+        );
+        // A huge negative offset clamps to Start = 1: frame 1 sum at x = -1 is
+        // (-2 + 1 + 0.05) + 3 = 2.05.
+        set(&mut graph, offset, &[(2, Value::Float(-100.0))]);
+        let clamped = graph.evaluate().expect("clamped chain cooks");
+        let sums = &clamped.attributes.floats["sum"];
+        assert!(
+            (sums[x_minus_one] - 2.05).abs() < 2e-3,
+            "clamped offset got {}",
+            sums[x_minus_one]
+        );
+        assert_eq!(
+            clamped.detail_attributes.floats["frame_offset_source"][0],
+            1.0
+        );
+        assert_eq!(
+            clamped.detail_attributes.floats["frame_offset_clamped"][0],
+            1.0
+        );
+        assert_eq!(graph.frame, 5.0);
+        // A lonely node reports its missing input.
+        let mut lonely = Graph::new();
+        let empty = lonely.add_node(NodeKind::AttributeFrameOffset, [0.0, 0.0]);
+        lonely.set_display(Some(empty));
+        let geometry = lonely.evaluate().expect("empty offset still cooks");
+        assert!(geometry.is_empty());
+        assert!(
+            crate::cook::error_for("Attribute Frame Offset")
+                .unwrap_or_default()
+                .contains("input is not connected")
+        );
+    }
+
+    #[test]
+    fn old_attribute_fade_and_composite_scenes_migrate_to_the_new_layout() {
+        let old_fade = Values(vec![
+            Value::Text("height".to_string()),
+            Value::Float(0.0),
+            Value::Float(2.0),
+        ]);
+        let fade = migrate_scene_params(NodeKind::AttributeFade, 1, old_fade);
+        assert_eq!(fade.string(0), "height");
+        assert_eq!(fade.ev(1), 0, "point class");
+        assert_eq!(fade.ev(2), 0, "constant target zero");
+        assert_eq!(fade.ev(6), 1, "radial falloff from a point");
+        assert_eq!(fade.f(9), 0.0);
+        assert_eq!(fade.f(10), 2.0);
+        assert!(matches!(fade.0[11], Value::Ramp(_)));
+        // The migrated fade still fades radially toward zero: the corner at
+        // distance sqrt(2) loses sqrt(2)/2 of its value and the centre keeps it.
+        let mut geo = crate::geometry::grid_mesh(glam::Vec2::new(2.0, 2.0), 2);
+        let count = geo.point_count();
+        geo.attributes
+            .floats
+            .insert("height".to_string(), vec![10.0; count]);
+        crate::cook::begin("old_fade");
+        let faded = nodes::evaluate(NodeKind::AttributeFade, &[Some(&geo)], &fade);
+        crate::cook::end();
+        let corner = 10.0 * (1.0 - std::f32::consts::SQRT_2 * 0.5);
+        assert!(
+            (faded.attributes.floats["height"][0] - corner).abs() < 1e-3,
+            "corner got {}",
+            faded.attributes.floats["height"][0]
+        );
+        let center = geo
+            .positions
+            .iter()
+            .position(|p| p.length() < 1e-5)
+            .unwrap();
+        assert_eq!(faded.attributes.floats["height"][center], 10.0);
+
+        let old_composite = Values(vec![
+            Value::Text("x".to_string()),
+            Value::Text("y".to_string()),
+            Value::Text("z".to_string()),
+            Value::Text("v".to_string()),
+        ]);
+        let composite = migrate_scene_params(NodeKind::AttributeComposite, 1, old_composite);
+        assert_eq!(composite.ev(0), 8, "Compose XYZ");
+        assert_eq!(composite.string(1), "x");
+        assert_eq!(composite.string(2), "y");
+        assert_eq!(composite.string(3), "z");
+        assert_eq!(composite.string(4), "v");
+        let mut comp_geo = crate::geometry::grid_mesh(glam::Vec2::new(2.0, 2.0), 2);
+        let count = comp_geo.point_count();
+        comp_geo
+            .attributes
+            .floats
+            .insert("x".to_string(), vec![1.0; count]);
+        comp_geo
+            .attributes
+            .floats
+            .insert("y".to_string(), vec![2.0; count]);
+        comp_geo
+            .attributes
+            .floats
+            .insert("z".to_string(), vec![3.0; count]);
+        crate::cook::begin("old_comp");
+        let composed =
+            nodes::evaluate(NodeKind::AttributeComposite, &[Some(&comp_geo)], &composite);
+        crate::cook::end();
+        assert_eq!(
+            composed.attributes.vectors["v"][0],
+            glam::Vec3::new(1.0, 2.0, 3.0)
+        );
+        // Current-version layouts pass through untouched.
+        let fresh = nodes::defaults(NodeKind::AttributeComposite);
+        let same = migrate_scene_params(NodeKind::AttributeComposite, 2, fresh.clone());
+        assert_eq!(same, fresh);
     }
 
     #[test]

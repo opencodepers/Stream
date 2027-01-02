@@ -617,7 +617,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 330] = [
+const NEW: [ShelfTool; 331] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -891,6 +891,11 @@ const NEW: [ShelfTool; 330] = [
         "Attribute Transfer by UV",
         Icon::Tree,
         NodeKind::AttributeTransferByUV,
+    ),
+    tool(
+        "Attribute Frame Offset",
+        Icon::Tree,
+        NodeKind::AttributeFrameOffset,
     ),
     tool("Extract Transform", Icon::Move, NodeKind::ExtractTransform),
     tool("Group Find Path", Icon::Tree, NodeKind::GroupFindPath),
@@ -1341,6 +1346,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::RestPosition => Icon::Tree,
         NodeKind::BlastByAttribute => Icon::Close,
         NodeKind::AttributeTransferByUV => Icon::Tree,
+        NodeKind::AttributeFrameOffset => Icon::Tree,
         NodeKind::ExtractTransform => Icon::Move,
         NodeKind::GroupFindPath => Icon::Tree,
         NodeKind::GroupRange => Icon::Group,

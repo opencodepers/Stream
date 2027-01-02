@@ -14,7 +14,15 @@ Stream has ten networks today: SOP, DOP, POP, FEM, VOP, CHOP, LOP, COP, MAT and 
 
 **Version 0.14.0** adds sparse VDB volumes with real OpenVDB file read and write, first-class point clouds with spatial queries in VEX and Python and `.ply` / `.pcf` files, and hair and fur grooming with grooms, caches and shaded ribbon rendering, and fixes v0.13.0 rough edges in the ocean, MPM and Animation Editor ([CHANGELOG.md](CHANGELOG.md)).
 
-**Unreleased (batch 17, no release yet).** Batch 17 adds a shared geometry data model with typed attributes, groups and lazy cook counts ([docs/GEOMETRY-MODEL.md](docs/GEOMETRY-MODEL.md)), NURBS and Bezier curves and surfaces with real basis functions, knots, weights, continuity and analytical normals and tangents ([docs/NURBS.md](docs/NURBS.md)), three-mode remeshing ([docs/REMESH.md](docs/REMESH.md)) and marching-cubes metaballs ([docs/METABALLS.md](docs/METABALLS.md)). No release is cut yet.
+**Unreleased (batches 17 and 18, no release yet).** Batch 17 adds a shared geometry data model with typed attributes, groups and lazy cook counts ([docs/GEOMETRY-MODEL.md](docs/GEOMETRY-MODEL.md)), NURBS and Bezier curves and surfaces with real basis functions, knots, weights, continuity and analytical normals and tangents ([docs/NURBS.md](docs/NURBS.md)), three-mode remeshing ([docs/REMESH.md](docs/REMESH.md)) and marching-cubes metaballs ([docs/METABALLS.md](docs/METABALLS.md)). Batch 18 finishes remeshing, adds curve and surface queries, completes the hair and fur grooming tools and adds attribute composite, fade, transfer and frame offset operators. No release is cut yet.
+
+## What is new in batch 18 (unreleased)
+
+**Attribute composite, fade, transfer and type conversion.** **Attribute Composite** combines two inputs' attributes by add, subtract, multiply, max, min, average, replace or missing-only on every class, with missing-attribute defaults and a Compose XYZ mode that keeps old scenes working. **Attribute Fade** blends an attribute toward a constant or a second attribute with an along-axis or from-point distance falloff and an editable ramp. **Attribute Transfer** gains **By UV** and **By Parameter** modes that interpolate inside the source polygons, and **Attribute Transfer by UV** is now a real interpolating transfer. The new **Attribute Frame Offset** SOP reads an upstream frame by an offset, clamps it to a range and copies the attribute from that frame. **Attribute Cast** now writes a visible warning for lossy conversions such as arrays to scalars, vectors to floats and text to numbers instead of silently using zero ([docs/ATTRIBUTES.md](docs/ATTRIBUTES.md)).
+
+![Attribute tools: two UV-mapped grids, attribute transfer by UV, composite add, fade with a ramp along X, frame offset and the Geometry Spreadsheet with the typed columns](docs/shots/attribute-tools/attribute-tools-dark-1440x900.png)
+
+**Known limits (attribute tools).** Composite and Fade combine float, int and vector columns; strings, dictionaries and arrays warn and pass through. UV and parameter transfer interpolate from source point attributes across source triangles with a lookup linear in the triangle count. Attribute Frame Offset copies column data rather than groups, and needs the graph cook.
 
 ## What is new in batch 18 (unreleased)
 

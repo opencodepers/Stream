@@ -202,6 +202,10 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=geometry-model` opens the data model scene:
                         // typed attributes on every class and first-class groups.
                         app = crate::app::App::docs("geometry-model").unwrap_or(app);
+                    } else if search.contains("pane=attribute-tools") {
+                        // `?pane=attribute-tools` opens the attribute finishing
+                        // scene: composite, fade, transfer by UV and frame offset.
+                        app = crate::app::App::docs("attribute-tools").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

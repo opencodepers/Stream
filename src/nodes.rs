@@ -103,6 +103,7 @@ pub enum NodeKind {
     Sort,
     GroupCombine,
     AttributeTransfer,
+    AttributeFrameOffset,
     Clip,
     GroupExpand,
     GroupShrink,
@@ -554,7 +555,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 330] = [
+    pub const PRIMARY: [NodeKind; 331] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -886,6 +887,7 @@ impl NodeKind {
         NodeKind::AttributeFromPointCloud,
         NodeKind::GeoData,
         NodeKind::CurveSurfaceQuery,
+        NodeKind::AttributeFrameOffset,
     ];
 
     /// Every node kind: the primary kinds and the breadth batch.
@@ -1250,6 +1252,7 @@ impl NodeKind {
             NodeKind::AttributeFromPointCloud => "Attribute from Point Cloud",
             NodeKind::GeoData => "Geometry Data",
             NodeKind::CurveSurfaceQuery => "Curve/Surface Query",
+            NodeKind::AttributeFrameOffset => "Attribute Frame Offset",
             NodeKind::ObjGeo => "Geo",
             NodeKind::ObjXform => "Xform",
             NodeKind::ObjMerge => "Merge Object",
@@ -1335,6 +1338,10 @@ impl NodeKind {
             "attribcreate" | "attribute_create" => Some(NodeKind::AttributeCreate),
             "attribdelete" | "attribute_delete" => Some(NodeKind::AttributeDelete),
             "attribtransfer" | "attribute_transfer" => Some(NodeKind::AttributeTransfer),
+            "attributeframeoffset"
+            | "attribute_frame_offset"
+            | "attribframeoffset"
+            | "attribute_frameoffset" => Some(NodeKind::AttributeFrameOffset),
             "attribcopy" | "attribute_copy" => Some(NodeKind::AttributeCopy),
             "attribnoise" | "attribute_noise" => Some(NodeKind::AttributeNoise),
             "attribrename" | "attribute_rename" => Some(NodeKind::AttributeRename),
@@ -1789,7 +1796,13 @@ const UV_NOISE_TYPES: [&str; 2] = ["Perlin", "Worley"];
 const UV_BAKE_MATERIALS: [&str; 2] = ["Scene material", "Constant colour"];
 const UV_BAKE_RESOLUTIONS: [&str; 5] = ["256", "512", "1024", "2048", "4096"];
 const UV_BAKE_MAPS: [&str; 4] = ["Base Colour", "Normal", "Ambient Occlusion", "Curvature"];
-const UV_TRANSFER_MODES: [&str; 3] = ["Nearest Point", "Nearest Surface", "By Distance"];
+const UV_TRANSFER_MODES: [&str; 5] = [
+    "Nearest Point",
+    "Nearest Surface",
+    "By Distance",
+    "By UV",
+    "By Parameter",
+];
 const GEO_DATA_OPERATIONS: [&str; 4] = [
     "Add Attribute",
     "Add to Group",
@@ -1810,7 +1823,6 @@ const ATTRIBUTE_TYPES: [&str; 8] = [
 ];
 const ATTRIBUTE_CLASSES: [&str; 4] = ["Point", "Primitive", "Detail", "Vertex"];
 const ATTRIBUTE_ADJUST_MODES: [&str; 4] = ["Set", "Add", "Multiply", "Subtract"];
-const ATTRIBUTE_TRANSFER_CLASSES: [&str; 2] = ["Point", "Primitive"];
 const ATTRIBUTE_PROMOTE_METHODS: [&str; 5] = ["Average", "Min", "Max", "Sum", "First"];
 const ATTRIBUTE_PALETTES: [&str; 4] = ["Heat", "Viridis", "Grayscale", "Hue"];
 const POLY_SPLIT_MODES: [&str; 2] = ["Point Cuts", "Edge Cuts"];
@@ -2317,6 +2329,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::PolyLoft
         | NodeKind::ConnectAdjacentPieces
         | NodeKind::AttributeCombine
+        | NodeKind::AttributeComposite
+        | NodeKind::AttributeFade
         | NodeKind::DistanceFromGeometry
         | NodeKind::Proximity
         | NodeKind::AttributeTransferByUV
@@ -2552,22 +2566,62 @@ fn eval_attribute_copy(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_attribute_transfer(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 attribute, 1 distance, 2 mode, 3 falloff, 4 target attribute, 5 class
+    // 0 attribute, 1 distance, 2 mode, 3 falloff, 4 target attribute, 5 class,
+    // 6 UV attribute, 7 U attribute, 8 V attribute, 9 source UV attribute.
     let Some(target) = slot(inputs, 0) else {
+        crate::cook::report_current("Attribute Transfer: input 1 is not connected.");
         return Geometry::new();
     };
     let Some(source) = slot(inputs, 1) else {
+        crate::cook::report_current("Attribute Transfer: input 2 is not connected.");
         return target.clone();
     };
     let name = p.string(0).trim();
-    let class = p.ev(5);
-    let out =
-        crate::sop_attr::attribute_transfer(target, source, name, p.ev(2), p.f(1), p.f(3), class);
+    let class = p.ev(5).min(3);
     let target_name = p.string(4).trim();
-    if target_name.is_empty() || target_name == name {
-        out
-    } else {
-        crate::sop_attr::attribute_copy(&out, &out, name, target_name, class, class)
+    let mode = p.ev(2);
+    match mode {
+        3 => {
+            let uv = p.string(6);
+            let source_uv = {
+                let value = p.string(9).trim();
+                if value.is_empty() { uv } else { value }
+            };
+            crate::sop_attr::attribute_transfer_by_uv(
+                target,
+                source,
+                name,
+                target_name,
+                uv,
+                source_uv,
+                class,
+            )
+        }
+        4 => crate::sop_attr::attribute_transfer_by_parameter(
+            target,
+            source,
+            name,
+            target_name,
+            p.string(7),
+            p.string(8),
+            class,
+        ),
+        _ => {
+            let out = crate::sop_attr::attribute_transfer(
+                target,
+                source,
+                name,
+                mode,
+                p.f(1),
+                p.f(3),
+                class,
+            );
+            if target_name.is_empty() || target_name == name {
+                out
+            } else {
+                crate::sop_attr::attribute_copy(&out, &out, name, target_name, class, class)
+            }
+        }
     }
 }
 
@@ -6241,9 +6295,28 @@ for point in geo.points():
                 choice("Mode", 0, &UV_TRANSFER_MODES),
                 float("Falloff", 1.0, 0.1, 8.0),
                 text("Target attribute", ""),
-                choice("Class", 0, &ATTRIBUTE_TRANSFER_CLASSES),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("UV attribute", "uv"),
+                text("U attribute", "u"),
+                text("V attribute", "v"),
+                text("Source UV attribute", ""),
             ],
             eval: eval_attribute_transfer,
+        },
+        NodeDef {
+            kind: NodeKind::AttributeFrameOffset,
+            label: "Attribute Frame Offset",
+            category: Category::Modifier,
+            params: vec![
+                text("Attribute", "height"),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                float("Offset", -1.0, -10000.0, 10000.0),
+                boolean("Clamp", true),
+                int("Start", 1, 1, 100000),
+                int("End", 240, 1, 100000),
+                text("Output", ""),
+            ],
+            eval: crate::sop_attr3::eval_attribute_frame_offset,
         },
         NodeDef {
             kind: NodeKind::Clip,
@@ -7689,8 +7762,19 @@ for point in geo.points():
             Modifier,
             vec![
                 text("Attribute", "height"),
-                float("From", 0.0, 0.0, 100.0),
-                float("To", 5.0, 0.001, 100.0)
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                choice("Target", 0, &crate::sop_attr3::FADE_TARGETS),
+                float("Constant", 0.0, -100000.0, 100000.0),
+                vector("Constant vector", Vec3::ZERO),
+                text("Second attribute", "height_b"),
+                choice("Falloff", 0, &crate::sop_attr3::FADE_FALLOFFS),
+                choice("Axis", 1, &AXES),
+                vector("Point", Vec3::ZERO),
+                float("Start", 0.0, -10000.0, 10000.0),
+                float("End", 1.0, -10000.0, 10000.0),
+                ramp_param("Ramp"),
+                text("Output", ""),
+                text("Group", ""),
             ]
         ),
         extra_def!(
@@ -7713,12 +7797,16 @@ for point in geo.points():
         extra_def!(
             AttributeComposite,
             "Attribute Composite",
-            Modifier,
+            Combiner,
             vec![
-                text("X", "x"),
-                text("Y", "y"),
-                text("Z", "z"),
-                text("Output", "v")
+                choice("Operation", 0, &crate::sop_attr3::COMPOSITE_OPS),
+                text("Attribute A", "height"),
+                text("Attribute B", "height"),
+                text("Attribute C", "z"),
+                text("Output", "height_out"),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                float("Default A", 0.0, -100000.0, 100000.0),
+                float("Default B", 0.0, -100000.0, 100000.0),
             ]
         ),
         extra_def!(
@@ -7858,7 +7946,13 @@ for point in geo.points():
             AttributeTransferByUV,
             "Attribute Transfer by UV",
             Combiner,
-            vec![text("Attribute", "height"), text("UV", "uv")]
+            vec![
+                text("Attribute", "height"),
+                text("UV", "uv"),
+                text("Target attribute", ""),
+                choice("Class", 0, &ATTRIBUTE_CLASSES),
+                text("Source UV", ""),
+            ]
         ),
         extra_def!(ExtractTransform, "Extract Transform", Modifier, Vec::new()),
         extra_def!(
@@ -11023,17 +11117,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_630_kinds_and_626_geometry_sops() {
+    fn the_library_has_631_kinds_and_627_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 630);
-        assert_eq!(NodeKind::PRIMARY.len(), 330);
+        assert_eq!(all.len(), 631);
+        assert_eq!(NodeKind::PRIMARY.len(), 331);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            626
+            627
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 630, "node labels must be unique");
+        assert_eq!(labels.len(), 631, "node labels must be unique");
     }
 
     #[test]
