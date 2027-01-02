@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-12; counts refreshed 2027-01-01 for batch 16 (v0.14.0).
+- Audited: 2026-12-12; counts refreshed 2027-01-02 for batch 17 (unreleased, no release yet).
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 326 primary entries, 300 breadth presets, 626 node kinds total
+# 328 primary entries, 300 breadth presets, 628 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -77,8 +77,8 @@ and Light are scene objects, so **588 are geometry SOPs**. After batch 15
 and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
 and Light are scene objects, so **615 are geometry SOPs**. After batch 17
-(unreleased, NURBS branch): 326 primary node entries + 300 presets = **626 node
-kinds**; Camera and Light are scene objects, so **622 are geometry SOPs**.
+(unreleased): 328 primary node entries + 300 presets = **628 node kinds**;
+Camera and Light are scene objects, so **624 are geometry SOPs**.
 **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
@@ -93,29 +93,27 @@ and FLIP-driven surface in `src/ocean.rs`, the MPM and FEM soft-body solvers in
 and `src/anim.rs`, hair grooming in `src/groom.rs`, sparse VDB grids and
 OpenVDB files in `src/vdb.rs` and `src/vdb_io.rs`, and point clouds, PLY/PCF
 files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`,
-and NURBS, Bezier, revolution and skin surfaces in `src/nurbs.rs`;
+and NURBS, Bezier, revolution and skin surfaces in `src/nurbs.rs`, metaball
+implicit surfaces in `src/metaball.rs`, and the shared geometry model,
+primitive library and lazy rebuild counters in `src/geodata.rs`;
 **92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
-graphs, USD stages and image graphs); **1,073 test functions** (950 in `src/`
-and 123 in `tests/`); the NURBS branch adds 14 tests (`nurbs::tests` 11 and
-three integration and scene tests in `src/app.rs`) on top of the 2,288 passed
-and 3 ignored from the v0.14.0 full run.
-graphs, USD stages and image graphs); **1,071 test functions** (948 in `src/`
-and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored (batch 17 adds the `sop_remesh` and docs-scene tests).
+graphs, USD stages and image graphs); **1,104 test functions** (981 in `src/`
+and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files).
 
 ---
 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 299 primary kinds plus 300 breadth names, all
-triangle meshes.
+and agent geometry. Stream: 328 primary kinds plus 300 breadth names.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
 | Triangle polygon mesh | Poly soups and triangle meshes with all attribute classes | `src/geometry.rs`, `src/attributes.rs` | Done | - |
 | Quad and n-gon polygons | Native quads and n-gons, not just triangles | Python-built quads and SOP-made polygons keep logical topology through HOM, scene JSON, VEX, the viewport and the headless renderer, triangulated only at draw time with picking mapped back to the polygon. Grid (100 quads, 121 points), Box (6 quads), Sphere (720 quads and 80 pole triangles), Font outlines (holes as separate polygons) and the other generators output logical polygons; Subdivide, Smooth, Bevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft, Skin, Refine, PolySplit, PolyCut, PolySoup, PolyReduce, PolyWire and Boolean keep or make polygons. Boolean clips whole polygons and emits triangles only from triangle inputs or three-corner cut pieces. Triangulate, Triangulate 2D and TriDivide deliberately make triangles and say so in their tooltips (`src/geometry.rs`, `src/sop_curves2.rs`, `src/sop_ops.rs`, `src/text.rs`, `src/viewport.rs`, `src/vex/`, `tests/poly_quads.rs`, `tests/sop_quads.rs`, `tests/sop_polys.rs`) | Done | - |
+| Shared geometry data model and lazy evaluation | Point, vertex, primitive and detail ownership; typed attributes with defaults; first-class groups; pluggable primitives; lazy cook counts | `src/geodata.rs`, `docs/GEOMETRY-MODEL.md`: `GeoModel` owns points, vertices (each with point and `(prim, corner)` owner), primitives with vertex runs and kinds, and detail; `AttrTable` stores float, int, vector, string, dict, float-array, vector-array and string-array columns with defaults and rejects wrong types; point, vertex and primitive groups add, remove, delete, rename and promote through ownership; `PrimitiveType` and `PrimitiveLib` register kinds (polygon, polyline and empty built in) without SOP changes; `Graph` reports 0 rebuilds on an unchanged cook and per-node totals, shown in the status bar; the **Geometry Data** SOP edits attributes and groups and writes `model_info`; `Geometry` carries an Arc-shared model handle that bridges HOM, VEX (`.bgeo` serialises vertex groups too), glTF/GLB/OBJ, viewport, renderer and Geometry Spreadsheet; limits: sidecar behind flat arrays, clone drops the handle, edge groups stay in `Extras`, HOM/VEX use the bridge; `geodata::tests` (7), graph lazy/HOM/VEX/bgeo/glTF and docs-scene tests | Done | - |
 | NURBS curves and surfaces | Native NURBS primitives and SOPs | `src/nurbs.rs` and `docs/NURBS.md`: **NURBS Curve** and **NURBS Surface** with Cox–de Boor rational basis functions, clamped and periodic closed knot vectors, weights, degrees 1 to 3, analytic tangents and a chord-tolerance adaptive quad tessellator; **Convert Surface** (NURBS, Bezier or Polygon); **Surface of Revolution** with exact rational quadratic arcs; **Skin Loft**; Normals from surface derivatives travel through the Scene View, browser view, `--render`, glTF/GLB, OBJ and `.bgeo`; `SurfacePrim` round-trips in scene JSON; scene `nurbs-surfaces` with shots in `docs/shots/nurbs-surfaces/`; `nurbs::tests` (11) and three integration tests in `src/app.rs`. Trims, curve-on-surface, birail, boundary, stitch, detach, extend, fillet and knot editing are not implemented | Partial | L |
 | Bezier curve SOP | Editable Bezier curves with handles | **Bezier Curve** SOP (`src/nurbs.rs`): piecewise de Casteljau spans of degree 1 to 3, rational weights, closed rings, analytical tangent (`tangent` attribute), control handles, `nurbs-surfaces` docs scene and tests in `nurbs::tests` and `src/app.rs`; editing handles in the viewport stays open | Done | - |
 | Bezier surface generator | Tessellated Bezier patch | **Bezier Patch** SOP (`src/nurbs.rs`): piecewise tensor-product Bezier patches with degree U and V 1 to 3, closed directions, rational weights, analytic normals and tangents, adaptive quad tessellation, export through glTF/GLB, OBJ and `.bgeo`; earlier `sop_labs.rs` bicubic surface remains; `nurbs-surfaces` docs scene and tests in `nurbs::tests` | Done | - |
@@ -132,7 +130,7 @@ triangle meshes.
 | Curve toolset | Draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, fillet, project and convert curves | `CurveEdit` SOP (`src/sop_curve_tools.rs`) with 14 operations: Draw, Edit, Append, Extend, Close, Join, Reverse, Resample, Smooth, Refine, Carve, Trim, Project and Convert to Polygons, on an input curve or point list, with Points, Closed, Segments, First, Last, Iterations, Strength, Tolerance, Length, Axis and Plane parameters, open and closed curve handling, and point, primitive and detail attributes and groups kept where the elements survive. The viewport **Curve** tool edits spline networks (place, drag, Shift-click remove) and **Spline Pen** draws pen curves. `sop_curve_tools::tests` (15), `nodes::tests::spline_curve_edit_and_subdivision_nodes_work_end_to_end`; scene `curve-tools` with shots in `docs/shots/curve-tools/`. Fillet is not implemented yet | Partial | M |
 | Spline patch modelling | Place lone vertices, draw pen curves through them as editable control points, fill 3 to 5 sided patches with live previews, freeze patches to polygons and splines to edges, spline-network primitives | **Spline Primitives** (Square, Circle, Triangle, Pentagon, Grid 3 x 3, Star, Line), **Spline Network** (control points with `spline` curve prims) and **Spline Patches** (`src/sop_spline.rs`): the live preview fills every closed 3, 4 or 5-sided loop (Divisions 1 to 12) and follows edits; Freeze turns patches into logical polygon surfaces and splines into polyline edges, and frozen patches are real n-gons in the Geometry Spreadsheet. The viewport **Spline Pen** places lone points and draws pen curves through placed or new points; the **Curve** tool drags, adds and removes controls; each edit is one undo step. Desktop and browser; `sop_spline::tests` (15), `app::tests::{batch_12_docs_scenes_evaluate, spline_pen_and_subdivision_keys_work_in_the_scene_view}`; scenes `spline-draw`, `spline-preview`, `spline-frozen` with shots in `docs/shots/spline-*/`. Fills with more than 5 sides and NURBS patches are not implemented | Done | - |
 | Remesh and polyreduce | Voxel (uniform and curvature-adaptive), quadric edge collapse decimation, isotropic remeshing | **Remesh** SOP (`src/sop_remesh.rs`, `docs/REMESH.md`): **Voxel** builds a closed logical-quad shell from a rectilinear occupancy grid (exact triangle / box tests) with **Adaptive** half-size grid lines near vertices whose angle defect exceeds the Curvature Threshold; **Decimate** runs Garland-Heckbert quadric edge collapse to a Target Count with boundary and hard-edge constraint quadrics, corner locking, link-condition checks and normal-flip rejection; **Isotropic** runs split / collapse / flip / smooth passes to a Target Edge Length with projection to the input surface. Boundaries and hard edges are kept in Decimate and Isotropic, and hard-edge normal splitting keeps creases flat. Point attributes, colours, UV point attributes, point/primitive groups and primitive attributes transfer from the nearest input surface point in all modes; vertex attributes, vertex groups and edge groups are dropped and `remesh_dropped` records it. SOP Info card and detail attributes report before/after point and prim counts. Old one-parameter Remesh scenes migrate on load. Tests: `sop_remesh::tests` (11), `app::tests::remesh_modes_docs_scene_remeshes_one_torus_three_ways_and_reports_info`, scene `remesh-modes` with shots in `docs/shots/remesh-modes/`. No quad remesh, symmetry, UV seam cut, attribute-aware decimation or octree adaptive cells | Done | - |
-| Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
+| Metaballs and isosurfaces | Metaball and convert-volume workflows | **Metaballs** SOP (`src/metaball.rs`): sphere, axis-aligned ellipsoid, capsule, plane and box elements recognised from input geometry by shape tests on spatially welded components; four compact kernels (Wyvill 6-4-3, Blinn, Quadratic, Inverse distance), Threshold, Resolution, Radius scale, Weight and Padding; signed per-primitive or per-point `weight` attribute (negative subtracts, punching holes and dents); marching cubes over the whole field with shared crossing vertices, four-vertex loops kept as logical quads, two clamped Newton iso-surface refinement steps, analytic field-gradient normals with face-normal fallback and a blue-teal-amber `Cd` height gradient; detail attributes report element, sample and quad counts; viewport, browser, `--render`, OBJ, glTF/GLB and `.bgeo` exports; `docs/METABALLS.md`; scene `metaballs` with shots; 9 tests. Only the five element shapes are supported, ellipsoids/capsules/boxes/planes must be axis-aligned, quads are only four-vertex marching-cube loops, source attributes and UVs are not transferred, and other implicit-surface meshing stays open | Done | - |
 | Sparse VDB volumes | OpenVDB level sets and fog volumes, `.vdb` file read and write, VDB SOPs, VEX volume sample and gradient | `src/vdb.rs`, `src/vdb_io.rs`: **VDB from Polygons** (level set and fog, mesh or point cloud), **VDB Combine** (union, intersection, difference, sum, max), **VDB Smooth**, **VDB Resample**, **VDB Activate** and **Convert VDB** (watertight marching tetrahedra to polygons and polygons to VDB); sparse 8x8x8 leaf and 8/128/4096 tile tree; OpenVDB format 224 reader/writer (uncompressed write, none/zlib/active-mask/Blosc read), File SOP import and File > Export VDB; preview iso-surface with three slice planes in the viewport, browser and still render; VEX `volumesample` / `volumegradient`; docs scene `vdb-volume` (`docs/VDB.md`) | Done | - |
 | Terrain heightfield | Noise heightfield and thermal erosion | `sop_labs.rs` | Done | - |
 | Heightfield layers, masks and scatter | Layered heightfields with masks and scatter | Noise, pattern, blur, adjust, slope/height/curvature masks, hydraulic, thermal and slump erosion, heightfield to mesh and scatter (`src/heightfield.rs`) | Done | - |

@@ -649,6 +649,10 @@ const OP_HELP: &[(&str, &str)] = &[
         "Converts between VDB grids and polygons: a level set to a polygon mesh at an iso value (or a fog volume to its iso surface), or a polygon mesh or point cloud to a VDB grid.",
     ),
     (
+        "Metaballs",
+        "Blends spheres, ellipsoids, capsules, planes and boxes from the input geometry into one implicit field and polygonises it with marching cubes into a welded quad iso-surface mesh; a negative weight attribute subtracts field to cut holes.",
+    ),
+    (
         "Clean",
         "Removes degenerate and duplicate primitives to the given tolerance.",
     ),
@@ -1704,6 +1708,8 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Geometry Data",
         "New name",
         "Optional new group name for Promote Group; empty keeps the source group name.",
+    ),
+    (
         "Remesh",
         "Mode",
         "Remesh method: Voxel rebuilds a closed quad shell from a voxel grid, Decimate runs quadric edge collapse toward Target Count, and Isotropic remeshes toward Target Edge Length.",
@@ -3049,6 +3055,36 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Convert VDB",
         "Grid name",
         "Which grid to mesh in VDB to Polygons mode, or the name of the new grid in Polygons to VDB mode.",
+    ),
+    (
+        "Metaballs",
+        "Kernel",
+        "Falloff shape of each element: Wyvill 6-4-3, Blinn (1 - x^2)^3, Quadratic (1 - x^2)^2 or Inverse distance; all fall to zero at the element support edge.",
+    ),
+    (
+        "Metaballs",
+        "Threshold",
+        "Iso value of the surface. The solid is where the summed field is at or above this value; a higher threshold shrinks every blob and separates shapes earlier.",
+    ),
+    (
+        "Metaballs",
+        "Resolution",
+        "Number of marching cube cells along the longest axis of the field bounds, from 8 to 128. Higher values resolve finer detail and cost more time and memory.",
+    ),
+    (
+        "Metaballs",
+        "Radius scale",
+        "Multiplies the radius or support of every element. Sphere and capsule radii scale directly; plane and box falloff reach scales with it too.",
+    ),
+    (
+        "Metaballs",
+        "Weight",
+        "Multiplies every element weight. Negative values subtract the whole field; the per-element weight attribute (default 1) multiplies this value.",
+    ),
+    (
+        "Metaballs",
+        "Padding",
+        "Extra empty space around the field bounds as a fraction of the field extent. At least two voxels are always added so the iso-surface closes inside the grid.",
     ),
     (
         "Point Cloud",

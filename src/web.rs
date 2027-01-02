@@ -162,6 +162,10 @@ pub fn start() -> Result<(), JsValue> {
                         // surfaces scene: a revolved vase, a NURBS dome and a
                         // Bezier patch converted to polygons.
                         app = crate::app::App::docs("nurbs-surfaces").unwrap_or(app);
+                    } else if search.contains("pane=metaballs") {
+                        // `?pane=metaballs` opens the metaball docs scene: five
+                        // blended primitive shapes cut by a negative cutter.
+                        app = crate::app::App::docs("metaballs").unwrap_or(app);
                     } else if search.contains("pane=rigging-pose") {
                         // `?pane=rigging-pose` opens the KineFX pose scene: a
                         // captured box bent by FK and IK with rig handles.

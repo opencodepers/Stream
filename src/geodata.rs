@@ -164,7 +164,9 @@ impl AttrValue {
             AttrType::Vector => {
                 let values = parse_numbers(text)?;
                 if values.len() != 3 {
-                    return Err(format!("`{text}` is not a vector; write 3 numbers like 1,2,3"));
+                    return Err(format!(
+                        "`{text}` is not a vector; write 3 numbers like 1,2,3"
+                    ));
                 }
                 Ok(AttrValue::Vector(Vec3::new(
                     values[0], values[1], values[2],
@@ -190,13 +192,13 @@ impl AttrValue {
                 }
                 Ok(AttrValue::VectorArray(vectors))
             }
-            AttrType::StringArray => Ok(AttrValue::StringArray(
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    text.split(',').map(|part| part.trim().to_string()).collect()
-                },
-            )),
+            AttrType::StringArray => Ok(AttrValue::StringArray(if text.is_empty() {
+                Vec::new()
+            } else {
+                text.split(',')
+                    .map(|part| part.trim().to_string())
+                    .collect()
+            })),
         }
     }
 
@@ -389,12 +391,7 @@ struct AttrColumn {
 }
 
 impl AttrColumn {
-    fn new(
-        ty: AttrType,
-        default: AttrValue,
-        data: ColumnData,
-        description: String,
-    ) -> AttrColumn {
+    fn new(ty: AttrType, default: AttrValue, data: ColumnData, description: String) -> AttrColumn {
         AttrColumn {
             ty,
             default,
@@ -445,11 +442,7 @@ impl AttrTable {
             .map(|column| column.description.as_str())
     }
 
-    pub fn set_description(
-        &mut self,
-        name: &str,
-        description: &str,
-    ) -> Result<(), String> {
+    pub fn set_description(&mut self, name: &str, description: &str) -> Result<(), String> {
         let column = self
             .columns
             .get_mut(name.trim())
@@ -728,7 +721,11 @@ impl AttrTable {
     }
 
     pub fn default_rows(&self) -> usize {
-        self.columns.values().next().map(AttrColumn::len).unwrap_or(0)
+        self.columns
+            .values()
+            .next()
+            .map(AttrColumn::len)
+            .unwrap_or(0)
     }
 
     /// Read an existing `Attributes` block into typed columns. Natural
@@ -1005,7 +1002,14 @@ impl GeoModel {
         let group_list: Vec<String> = self
             .groups
             .values()
-            .map(|group| format!("{} {} ({})", group.class.label(), group.name, group.members.len()))
+            .map(|group| {
+                format!(
+                    "{} {} ({})",
+                    group.class.label(),
+                    group.name,
+                    group.members.len()
+                )
+            })
             .collect();
         let groups = if group_list.is_empty() {
             "none".to_string()
@@ -1129,7 +1133,12 @@ impl GeoModel {
 
     /// Add one member to a group, creating the group when it is new. The
     /// member must exist on that class.
-    pub fn group_add(&mut self, class: GroupClass, name: &str, member: u32) -> Result<bool, String> {
+    pub fn group_add(
+        &mut self,
+        class: GroupClass,
+        name: &str,
+        member: u32,
+    ) -> Result<bool, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("group name is empty".to_string());
@@ -1191,12 +1200,7 @@ impl GeoModel {
             .is_some()
     }
 
-    pub fn group_rename(
-        &mut self,
-        class: GroupClass,
-        from: &str,
-        to: &str,
-    ) -> Result<(), String> {
+    pub fn group_rename(&mut self, class: GroupClass, from: &str, to: &str) -> Result<(), String> {
         let from = from.trim();
         let to = to.trim();
         if from.is_empty() || to.is_empty() {
@@ -1258,7 +1262,10 @@ impl GeoModel {
             (GroupClass::Point, GroupClass::Prim) => {
                 for (index, prim) in self.prims.iter().enumerate() {
                     let range = prim.vertex_range();
-                    if self.vertices[range].iter().any(|vertex| source.contains(&vertex.point)) {
+                    if self.vertices[range]
+                        .iter()
+                        .any(|vertex| source.contains(&vertex.point))
+                    {
                         members.insert(index as u32);
                     }
                 }
@@ -1359,11 +1366,20 @@ impl GeoModel {
                 self.vertices.len()
             ));
         }
-        for class in [AttrClass::Point, AttrClass::Vertex, AttrClass::Prim, AttrClass::Detail] {
+        for class in [
+            AttrClass::Point,
+            AttrClass::Vertex,
+            AttrClass::Prim,
+            AttrClass::Detail,
+        ] {
             let rows = self.rows(class);
             let table = self.attrs(class);
             for (name, column) in &table.columns {
-                let valid_rows = if class == AttrClass::Detail { rows } else { rows };
+                let valid_rows = if class == AttrClass::Detail {
+                    rows
+                } else {
+                    rows
+                };
                 if column.len() != valid_rows {
                     return Err(format!(
                         "{} attribute `{name}` has {} rows; {valid_rows} were expected",
@@ -1372,10 +1388,7 @@ impl GeoModel {
                     ));
                 }
                 if column.ty != column.data.ty() || column.ty != column.default.ty() {
-                    return Err(format!(
-                        "{} attribute `{name}` mixes types",
-                        class.label()
-                    ));
+                    return Err(format!("{} attribute `{name}` mixes types", class.label()));
                 }
             }
         }
@@ -1411,19 +1424,19 @@ impl GeoModel {
         colors.resize(points, Vec3::ONE);
         let mut pscale = geo.pscale.clone();
         pscale.resize(points, 1.0);
-        let _ = model.point_attrs.insert_vectors("N", Vec3::ZERO, normals, "");
-        let _ = model.point_attrs.insert_vectors("Cd", Vec3::ONE, colors, "");
+        let _ = model
+            .point_attrs
+            .insert_vectors("N", Vec3::ZERO, normals, "");
+        let _ = model
+            .point_attrs
+            .insert_vectors("Cd", Vec3::ONE, colors, "");
         let _ = model.point_attrs.insert_floats("pscale", 1.0, pscale, "");
 
         let active_topology = geo.active_topology();
         let has_topology = active_topology.is_some();
         if let Some(topology) = active_topology {
             for record in &topology.prims {
-                if record
-                    .points
-                    .iter()
-                    .any(|point| *point as usize >= points)
-                {
+                if record.points.iter().any(|point| *point as usize >= points) {
                     continue;
                 }
                 if record
@@ -1475,7 +1488,8 @@ impl GeoModel {
         // Primitive attributes: the flat geometry stores them per render
         // triangle (plus placeholders); the model stores one row per logical
         // primitive.
-        let source_prims = AttrTable::from_attributes(&geo.prim_attributes, geo.prim_storage_count());
+        let source_prims =
+            AttrTable::from_attributes(&geo.prim_attributes, geo.prim_storage_count());
         let prim_rows = model.prims.len();
         let mut prim_attrs = AttrTable::new();
         for (name, column) in &source_prims.columns {
@@ -1516,14 +1530,13 @@ impl GeoModel {
         for (name, corners) in &geo.vertex_groups.corners {
             for &corner in corners {
                 let logical = if has_topology {
-                    geo.render_corner_location(corner as usize).and_then(
-                        |(prim, local_corner)| {
+                    geo.render_corner_location(corner as usize)
+                        .and_then(|(prim, local_corner)| {
                             model.prims.get(prim).and_then(|record| {
                                 let vertex = record.first_vertex as usize + local_corner;
                                 (vertex < model.vertices.len()).then_some(vertex as u32)
                             })
-                        },
-                    )
+                        })
                 } else {
                     ((corner as usize) < vertex_rows).then_some(corner)
                 };
@@ -1664,7 +1677,9 @@ impl GeoModel {
         out.pscale = (0..self.points.len())
             .map(|index| self.point_attrs.get_f32("pscale", index).unwrap_or(1.0))
             .collect();
-        out.attributes = self.point_attrs.to_attributes_excluding(&["N", "Cd", "pscale"]);
+        out.attributes = self
+            .point_attrs
+            .to_attributes_excluding(&["N", "Cd", "pscale"]);
 
         // Vertex attributes: one value per render corner from its logical vertex.
         if !self.vertex_attrs.is_empty() {
@@ -1708,14 +1723,8 @@ impl GeoModel {
                     .default_of(&name)
                     .cloned()
                     .unwrap_or_else(|| AttrValue::default_for(ty));
-                let description = self
-                    .prim_attrs
-                    .description(&name)
-                    .unwrap_or("")
-                    .to_string();
-                let values: Vec<AttrValue> = (0..rows)
-                    .map(|row| default.clone())
-                    .collect();
+                let description = self.prim_attrs.description(&name).unwrap_or("").to_string();
+                let values: Vec<AttrValue> = (0..rows).map(|row| default.clone()).collect();
                 storage
                     .insert_values(&name, ty, default.clone(), &description, &values)
                     .expect("prim column types agree");
@@ -1739,16 +1748,13 @@ impl GeoModel {
         for group in self.groups.values() {
             match group.class {
                 GroupClass::Point => {
-                    out.groups.points.insert(
-                        group.name.clone(),
-                        group.members.iter().copied().collect(),
-                    );
+                    out.groups
+                        .points
+                        .insert(group.name.clone(), group.members.iter().copied().collect());
                 }
                 GroupClass::Prim => {
-                    out.prim_groups.insert(
-                        group.name.clone(),
-                        group.members.iter().copied().collect(),
-                    );
+                    out.prim_groups
+                        .insert(group.name.clone(), group.members.iter().copied().collect());
                 }
                 GroupClass::Vertex => {
                     let mut corners: Vec<u32> = Vec::new();
@@ -1761,7 +1767,9 @@ impl GeoModel {
                     }
                     corners.sort_unstable();
                     corners.dedup();
-                    out.vertex_groups.corners.insert(group.name.clone(), corners);
+                    out.vertex_groups
+                        .corners
+                        .insert(group.name.clone(), corners);
                 }
             }
         }
@@ -1953,9 +1961,11 @@ impl PrimitiveLib {
     }
 
     /// Add a primitive type. Returns the handler it replaced, if any.
-    pub fn register(&mut self, primitive: Arc<dyn PrimitiveType>) -> Option<Arc<dyn PrimitiveType>> {
-        self.types
-            .insert(primitive.kind().to_string(), primitive)
+    pub fn register(
+        &mut self,
+        primitive: Arc<dyn PrimitiveType>,
+    ) -> Option<Arc<dyn PrimitiveType>> {
+        self.types.insert(primitive.kind().to_string(), primitive)
     }
 
     pub fn get(&self, kind: &str) -> Option<Arc<dyn PrimitiveType>> {
@@ -1977,11 +1987,7 @@ impl PrimitiveLib {
         let fallback = PolygonPrimitive::new("polygon");
         for (index, prim) in model.prims.iter().enumerate() {
             let start = result.triangles.len();
-            let context = PrimitiveContext {
-                model,
-                prim,
-                index,
-            };
+            let context = PrimitiveContext { model, prim, index };
             let triangles = match self.types.get(&prim.kind) {
                 Some(primitive) => primitive.tessellate(&context)?,
                 None => fallback.tessellate(&context)?,
@@ -2012,7 +2018,14 @@ mod tests {
 
     fn quad_model() -> GeoModel {
         let mut model = GeoModel::new();
-        for (x, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (2.0, 0.0), (2.0, 1.0)] {
+        for (x, z) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (2.0, 0.0),
+            (2.0, 1.0),
+        ] {
             model.add_point(Vec3::new(x, 0.0, z));
         }
         model.add_polygon(&[0, 1, 2, 3]).unwrap();
@@ -2130,8 +2143,16 @@ mod tests {
         // prim 0 = points 0..3 (vertices 0..3), prim 1 = points 1,4,5,2 (vertices 4..7)
         assert!(model.group_add(GroupClass::Point, "pins", 0).unwrap());
         assert!(!model.group_add(GroupClass::Point, "pins", 0).unwrap());
-        model.group_add_many(GroupClass::Point, "pins", &[4, 5]).unwrap();
-        assert_eq!(model.group_members(GroupClass::Point, "pins").unwrap().len(), 3);
+        model
+            .group_add_many(GroupClass::Point, "pins", &[4, 5])
+            .unwrap();
+        assert_eq!(
+            model
+                .group_members(GroupClass::Point, "pins")
+                .unwrap()
+                .len(),
+            3
+        );
         assert!(model.group_contains(GroupClass::Point, "pins", 4));
         assert!(model.group_add(GroupClass::Point, "pins", 99).is_err());
         assert!(model.group_add(GroupClass::Vertex, "bad", 0).is_ok());
@@ -2144,20 +2165,32 @@ mod tests {
                 .unwrap(),
             3
         );
-        let verts = model.group_members(GroupClass::Vertex, "pin_verts").unwrap();
+        let verts = model
+            .group_members(GroupClass::Vertex, "pin_verts")
+            .unwrap();
         assert_eq!(verts.iter().copied().collect::<Vec<_>>(), vec![0, 5, 6]);
 
         // Vertex -> Primitive: prims owning vertices 0, 5 and 6.
         assert_eq!(
             model
-                .promote_group(GroupClass::Vertex, GroupClass::Prim, "pin_verts", "pin_prims")
+                .promote_group(
+                    GroupClass::Vertex,
+                    GroupClass::Prim,
+                    "pin_verts",
+                    "pin_prims"
+                )
                 .unwrap(),
             2
         );
         // Point -> Primitive directly.
         assert_eq!(
             model
-                .promote_group(GroupClass::Point, GroupClass::Prim, "pins", "pins_from_points")
+                .promote_group(
+                    GroupClass::Point,
+                    GroupClass::Prim,
+                    "pins",
+                    "pins_from_points"
+                )
                 .unwrap(),
             2
         );
@@ -2171,7 +2204,9 @@ mod tests {
                 .unwrap(),
             4
         );
-        let points = model.group_members(GroupClass::Point, "one_points").unwrap();
+        let points = model
+            .group_members(GroupClass::Point, "one_points")
+            .unwrap();
         assert_eq!(points.iter().copied().collect::<Vec<_>>(), vec![1, 2, 4, 5]);
         assert_eq!(
             model
@@ -2184,9 +2219,17 @@ mod tests {
         assert!(model.group_remove(GroupClass::Point, "pins", 0).unwrap());
         assert!(!model.group_remove(GroupClass::Point, "pins", 0).unwrap());
         assert!(!model.group_contains(GroupClass::Point, "pins", 0));
-        model.group_rename(GroupClass::Point, "pins", "held").unwrap();
+        model
+            .group_rename(GroupClass::Point, "pins", "held")
+            .unwrap();
         assert!(model.group_members(GroupClass::Point, "pins").is_none());
-        assert_eq!(model.group_members(GroupClass::Point, "held").unwrap().len(), 2);
+        assert_eq!(
+            model
+                .group_members(GroupClass::Point, "held")
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(
             model
                 .promote_group(GroupClass::Point, GroupClass::Prim, "missing", "")
@@ -2209,7 +2252,10 @@ mod tests {
             if ring.len() < 4 {
                 return Ok(Vec::new());
             }
-            Ok(vec![[ring[0], ring[2], ring[1]], [ring[0], ring[3], ring[2]]])
+            Ok(vec![
+                [ring[0], ring[2], ring[1]],
+                [ring[0], ring[3], ring[2]],
+            ])
         }
     }
 
@@ -2236,17 +2282,11 @@ mod tests {
         assert!(lib.register(Arc::new(FlagPrimitive)).is_none());
         assert!(lib.kinds().iter().any(|kind| kind == "flag"));
         let tessellated = model.tessellate(&lib).unwrap();
-        assert_eq!(
-            tessellated.triangles,
-            vec![[0, 2, 1], [0, 3, 2]]
-        );
+        assert_eq!(tessellated.triangles, vec![[0, 2, 1], [0, 3, 2]]);
         let geometry = model.to_geometry_with(&lib).unwrap();
         assert_eq!(geometry.indices, vec![0, 2, 1, 0, 3, 2]);
         assert_eq!(geometry.tri_count(), 2);
-        assert_eq!(
-            geometry.active_topology().unwrap().prims[0].kind,
-            "flag"
-        );
+        assert_eq!(geometry.active_topology().unwrap().prims[0].kind, "flag");
         // A second registration replaces the handler.
         lib.register(Arc::new(FlagPrimitive));
         assert_eq!(lib.kinds().iter().filter(|kind| *kind == "flag").count(), 1);
@@ -2257,7 +2297,12 @@ mod tests {
         let mut model = quad_model();
         model
             .point_attrs
-            .insert_floats("mass", 3.0, vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0], "point mass")
+            .insert_floats(
+                "mass",
+                3.0,
+                vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+                "point mass",
+            )
             .unwrap();
         model
             .point_attrs
@@ -2295,21 +2340,31 @@ mod tests {
                 "where it came from",
             )
             .unwrap();
-        model.group_add_many(GroupClass::Point, "pins", &[0, 4]).unwrap();
+        model
+            .group_add_many(GroupClass::Point, "pins", &[0, 4])
+            .unwrap();
         model.group_add(GroupClass::Prim, "wood", 1).unwrap();
-        model.group_add_many(GroupClass::Vertex, "edges", &[0, 5]).unwrap();
+        model
+            .group_add_many(GroupClass::Vertex, "edges", &[0, 5])
+            .unwrap();
 
         let geometry = model.to_geometry_with(&PrimitiveLib::builtin()).unwrap();
         assert_eq!(geometry.point_count(), 6);
         assert_eq!(geometry.logical_prim_count(), 2);
         assert_eq!(geometry.logical_vertex_count(), 8);
-        assert_eq!(geometry.attributes.floats["mass"], vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(
+            geometry.attributes.floats["mass"],
+            vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        );
         assert_eq!(geometry.vertex_attributes.ints["corner"][0], 0);
         // Prim attribute is replicated over the two triangles of the quad.
         assert_eq!(geometry.prim_storage_count(), 4);
         assert_eq!(geometry.prim_attributes.strings["panel"][0], "metal");
         assert_eq!(geometry.prim_attributes.strings["panel"][2], "wood");
-        assert_eq!(geometry.detail_attributes.strings["source"][0], "procedural");
+        assert_eq!(
+            geometry.detail_attributes.strings["source"][0],
+            "procedural"
+        );
         assert_eq!(geometry.point_group("pins"), vec![0, 4]);
         assert_eq!(geometry.prim_group("wood"), vec![1]);
 
@@ -2323,13 +2378,16 @@ mod tests {
         assert_eq!(back.point_attrs.ty("pscale"), Some(AttrType::Float));
         back.validate().unwrap();
         assert_eq!(back.point_attrs.get_f32("mass", 2), Some(5.0));
-        assert_eq!(back.point_attrs.default_of("mass"), Some(&AttrValue::Float(3.0)));
         assert_eq!(
-            back.point_attrs.description("mass"),
-            Some("point mass")
+            back.point_attrs.default_of("mass"),
+            Some(&AttrValue::Float(3.0))
         );
+        assert_eq!(back.point_attrs.description("mass"), Some("point mass"));
         assert_eq!(back.vertex_attrs.get_i32("corner", 3), Some(3));
-        assert_eq!(back.vertex_attrs.default_of("corner"), Some(&AttrValue::Int(9)));
+        assert_eq!(
+            back.vertex_attrs.default_of("corner"),
+            Some(&AttrValue::Int(9))
+        );
         assert_eq!(
             back.prim_attrs.get_string("panel", 0).as_deref(),
             Some("metal")

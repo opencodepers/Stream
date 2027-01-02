@@ -1323,10 +1323,7 @@ fn geometry_tree(geometry: &Geometry) -> Result<BValue, String> {
             members.dedup();
             logical_groups.insert(name.clone(), members);
         }
-        root_pairs.push((
-            "vertexgroups",
-            encode_groups(&logical_groups, vertex_count),
-        ));
+        root_pairs.push(("vertexgroups", encode_groups(&logical_groups, vertex_count)));
     }
     Ok(flat(root_pairs))
 }

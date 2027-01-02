@@ -43,9 +43,9 @@ mod fem_scenarios;
 mod flip;
 mod fluid;
 mod fracture;
+mod geodata;
 mod geometry;
 mod geometry_types;
-mod geodata;
 mod graph;
 mod groom;
 mod hda;
@@ -66,6 +66,7 @@ mod lucide;
 #[cfg(test)]
 mod mat_scenarios;
 mod matrender;
+mod metaball;
 mod network;
 mod nodes;
 mod nurbs;

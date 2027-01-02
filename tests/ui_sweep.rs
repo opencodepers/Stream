@@ -83,10 +83,10 @@ mod flip;
 mod fluid;
 #[path = "../src/fracture.rs"]
 mod fracture;
-#[path = "../src/geometry.rs"]
-mod geometry;
 #[path = "../src/geodata.rs"]
 mod geodata;
+#[path = "../src/geometry.rs"]
+mod geometry;
 #[path = "../src/geometry_types.rs"]
 mod geometry_types;
 #[path = "../src/graph.rs"]
@@ -127,6 +127,8 @@ mod lucide;
 mod mat_scenarios;
 #[path = "../src/matrender.rs"]
 mod matrender;
+#[path = "../src/metaball.rs"]
+mod metaball;
 #[path = "../src/network.rs"]
 mod network;
 #[path = "../src/nodes.rs"]

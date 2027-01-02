@@ -56,10 +56,10 @@ mod pointcloud {
     pub struct PointCloud;
 }
 
-#[path = "../src/geometry.rs"]
-mod geometry;
 #[path = "../src/geodata.rs"]
 mod geodata;
+#[path = "../src/geometry.rs"]
+mod geometry;
 #[path = "../src/geometry_types.rs"]
 mod geometry_types;
 #[path = "../src/nurbs.rs"]

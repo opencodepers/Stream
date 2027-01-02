@@ -7586,7 +7586,13 @@ mod flow_tests {
         let points = model.point_count();
         model
             .point_attrs
-            .define("temp", AttrType::Float, Some(AttrValue::Float(1.5)), points, "temperature")
+            .define(
+                "temp",
+                AttrType::Float,
+                Some(AttrValue::Float(1.5)),
+                points,
+                "temperature",
+            )
             .unwrap();
         for point in 0..points {
             model
@@ -7612,7 +7618,13 @@ mod flow_tests {
         let vertices = model.vertex_count();
         model
             .vertex_attrs
-            .define("corner", AttrType::Int, Some(AttrValue::Int(5)), vertices, "")
+            .define(
+                "corner",
+                AttrType::Int,
+                Some(AttrValue::Int(5)),
+                vertices,
+                "",
+            )
             .unwrap();
         model
             .vertex_attrs
@@ -7628,7 +7640,9 @@ mod flow_tests {
                 "",
             )
             .unwrap();
-        model.group_add_many(GroupClass::Point, "pins", &[0, 1]).unwrap();
+        model
+            .group_add_many(GroupClass::Point, "pins", &[0, 1])
+            .unwrap();
         model.group_add(GroupClass::Prim, "first", 0).unwrap();
         model.group_add(GroupClass::Vertex, "vfirst", 0).unwrap();
         model.validate().unwrap();

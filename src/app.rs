@@ -5600,6 +5600,7 @@ impl App {
                 | "ocean-waves"
                 | "vdb-volume"
                 | "nurbs-surfaces"
+                | "metaballs"
                 | "rigging-pose"
                 | "rigging-apex"
                 | "help-recipes"
@@ -7517,6 +7518,191 @@ impl App {
                 docs_connect(&mut app.graph, vdb, smooth);
                 app.graph.set_display(Some(smooth));
                 app.selected = Some(vdb);
+                None
+            }
+            "metaballs" => {
+                // Five primitive types (sphere, axis-scaled sphere ellipsoid,
+                // capsule, Grid plate and box) plus a negative-weight cutter
+                // sphere feed one Metaball SOP. The cutter's Attribute Wrangle
+                // sets a negative prim weight so its field subtracts and dents
+                // the blended surface; the plate carries a lower weight.
+                use crate::metaball::{
+                    DEFAULT_PADDING, DEFAULT_THRESHOLD, DEFAULT_WEIGHT, KERNEL_WYVILL, MB_KERNEL,
+                    MB_PADDING, MB_RADIUS_SCALE, MB_RESOLUTION, MB_THRESHOLD, MB_WEIGHT,
+                };
+                let ball = docs_add(&mut app.graph, "ball", NodeKind::Sphere, [0.0, -60.0]);
+                docs_set(&mut app.graph, ball, 0, Value::Float(1.15));
+                docs_set(&mut app.graph, ball, 1, Value::Int(24));
+
+                let ellipsoid_sphere =
+                    docs_add(&mut app.graph, "ell_src", NodeKind::Sphere, [0.0, 0.0]);
+                docs_set(&mut app.graph, ellipsoid_sphere, 0, Value::Float(0.95));
+                docs_set(&mut app.graph, ellipsoid_sphere, 1, Value::Int(20));
+                let ellipsoid_xf = docs_add(
+                    &mut app.graph,
+                    "ellipsoid",
+                    NodeKind::Transform,
+                    [170.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    ellipsoid_xf,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.62, 0.18, 0.05)),
+                );
+                docs_set(
+                    &mut app.graph,
+                    ellipsoid_xf,
+                    2,
+                    Value::Vec3(glam::Vec3::new(1.25, 0.68, 0.9)),
+                );
+
+                let capsule_src =
+                    docs_add(&mut app.graph, "cap_src", NodeKind::Capsule, [0.0, 60.0]);
+                docs_set(&mut app.graph, capsule_src, 0, Value::Float(0.55));
+                docs_set(&mut app.graph, capsule_src, 1, Value::Float(1.3));
+                docs_set(&mut app.graph, capsule_src, 2, Value::Int(16));
+                let capsule_xf = docs_add(
+                    &mut app.graph,
+                    "capsule",
+                    NodeKind::Transform,
+                    [170.0, 60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    capsule_xf,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-0.18, 0.62, -0.35)),
+                );
+
+                let ground_grid =
+                    docs_add(&mut app.graph, "plate_src", NodeKind::Grid, [340.0, -60.0]);
+                docs_set(
+                    &mut app.graph,
+                    ground_grid,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.2, 0.0, 1.7)),
+                );
+                docs_set(&mut app.graph, ground_grid, 1, Value::Int(4));
+                let ground_xf = docs_add(
+                    &mut app.graph,
+                    "plate_xf",
+                    NodeKind::Transform,
+                    [510.0, -60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    ground_xf,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.15, -0.66, 0.0)),
+                );
+                let ground_weight = docs_add(
+                    &mut app.graph,
+                    "plate_w",
+                    NodeKind::AttributeWrangle,
+                    [680.0, -60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    ground_weight,
+                    0,
+                    Value::Text("@weight = 0.9;".to_string()),
+                );
+                docs_set(&mut app.graph, ground_weight, 1, Value::Enum(1));
+
+                let box_src = docs_add(&mut app.graph, "box_src", NodeKind::Box, [340.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    box_src,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.72, 0.62, 0.68)),
+                );
+                docs_set(&mut app.graph, box_src, 1, Value::Int(1));
+                let box_xf = docs_add(&mut app.graph, "box", NodeKind::Transform, [510.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    box_xf,
+                    0,
+                    Value::Vec3(glam::Vec3::new(1.02, 0.16, -0.42)),
+                );
+
+                let cutter_sphere =
+                    docs_add(&mut app.graph, "cut_src", NodeKind::Sphere, [340.0, 60.0]);
+                docs_set(&mut app.graph, cutter_sphere, 0, Value::Float(0.42));
+                docs_set(&mut app.graph, cutter_sphere, 1, Value::Int(20));
+                let cutter_xf =
+                    docs_add(&mut app.graph, "cutter", NodeKind::Transform, [510.0, 60.0]);
+                docs_set(
+                    &mut app.graph,
+                    cutter_xf,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-0.55, -0.66, 0.42)),
+                );
+                let cutter_weight = docs_add(
+                    &mut app.graph,
+                    "cut_w",
+                    NodeKind::AttributeWrangle,
+                    [680.0, 60.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    cutter_weight,
+                    0,
+                    Value::Text("@weight = -2.2;".to_string()),
+                );
+                docs_set(&mut app.graph, cutter_weight, 1, Value::Enum(1));
+
+                let merge = docs_add(&mut app.graph, "sources", NodeKind::Merge, [880.0, 0.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(6));
+                let metaball = docs_add(
+                    &mut app.graph,
+                    "metaball",
+                    NodeKind::Metaball,
+                    [1080.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    metaball,
+                    MB_KERNEL,
+                    Value::Enum(KERNEL_WYVILL),
+                );
+                docs_set(
+                    &mut app.graph,
+                    metaball,
+                    MB_THRESHOLD,
+                    Value::Float(DEFAULT_THRESHOLD),
+                );
+                docs_set(&mut app.graph, metaball, MB_RESOLUTION, Value::Int(48));
+                docs_set(&mut app.graph, metaball, MB_RADIUS_SCALE, Value::Float(1.2));
+                docs_set(
+                    &mut app.graph,
+                    metaball,
+                    MB_WEIGHT,
+                    Value::Float(DEFAULT_WEIGHT),
+                );
+                docs_set(
+                    &mut app.graph,
+                    metaball,
+                    MB_PADDING,
+                    Value::Float(DEFAULT_PADDING),
+                );
+
+                docs_connect(&mut app.graph, ellipsoid_sphere, ellipsoid_xf);
+                docs_connect(&mut app.graph, capsule_src, capsule_xf);
+                docs_connect(&mut app.graph, ground_grid, ground_xf);
+                docs_connect(&mut app.graph, ground_xf, ground_weight);
+                docs_connect(&mut app.graph, box_src, box_xf);
+                docs_connect(&mut app.graph, cutter_sphere, cutter_xf);
+                docs_connect(&mut app.graph, cutter_xf, cutter_weight);
+                app.graph.connect(ball, merge, 0);
+                app.graph.connect(ellipsoid_xf, merge, 1);
+                app.graph.connect(capsule_xf, merge, 2);
+                app.graph.connect(ground_weight, merge, 3);
+                app.graph.connect(box_xf, merge, 4);
+                app.graph.connect(cutter_weight, merge, 5);
+                docs_connect(&mut app.graph, merge, metaball);
+                app.graph.set_display(Some(metaball));
+                app.selected = Some(metaball);
                 None
             }
             "mpm-softbody" => {
@@ -11285,12 +11471,7 @@ impl App {
                     V::Vec3(glam::Vec3::new(2.8, 0.0, 2.8)),
                 );
                 docs_set(&mut app.graph, grid, 1, V::Int(6));
-                let mountain = docs_add(
-                    &mut app.graph,
-                    "relief",
-                    NodeKind::Mountain,
-                    [170.0, 0.0],
-                );
+                let mountain = docs_add(&mut app.graph, "relief", NodeKind::Mountain, [170.0, 0.0]);
                 docs_set(&mut app.graph, mountain, 0, V::Float(0.42));
                 docs_set(&mut app.graph, mountain, 1, V::Float(0.72));
                 fn add_attr(
@@ -11314,20 +11495,50 @@ impl App {
                     docs_set(graph, id, 6, V::Text(value.to_string()));
                     id
                 }
-                let panel = add_attr(&mut app.graph, "prim_panel", 340.0, 2, "panel", 3, "wood", "0-17", "metal");
-                let corner = add_attr(&mut app.graph, "vert_corner", 510.0, 1, "corner", 2, "0", "0-3", "1");
-                let source = add_attr(&mut app.graph, "detail_source", 680.0, 3, "source", 3, "procedural", "", "");
-                let pin = docs_add(&mut app.graph, "point_group", NodeKind::GeoData, [850.0, 0.0]);
+                let panel = add_attr(
+                    &mut app.graph,
+                    "prim_panel",
+                    340.0,
+                    2,
+                    "panel",
+                    3,
+                    "wood",
+                    "0-17",
+                    "metal",
+                );
+                let corner = add_attr(
+                    &mut app.graph,
+                    "vert_corner",
+                    510.0,
+                    1,
+                    "corner",
+                    2,
+                    "0",
+                    "0-3",
+                    "1",
+                );
+                let source = add_attr(
+                    &mut app.graph,
+                    "detail_source",
+                    680.0,
+                    3,
+                    "source",
+                    3,
+                    "procedural",
+                    "",
+                    "",
+                );
+                let pin = docs_add(
+                    &mut app.graph,
+                    "point_group",
+                    NodeKind::GeoData,
+                    [850.0, 0.0],
+                );
                 docs_set(&mut app.graph, pin, 0, V::Enum(1));
                 docs_set(&mut app.graph, pin, 1, V::Enum(0));
                 docs_set(&mut app.graph, pin, 2, V::Text("pinned".to_string()));
                 docs_set(&mut app.graph, pin, 5, V::Text("0-6".to_string()));
-                let promote = docs_add(
-                    &mut app.graph,
-                    "promote",
-                    NodeKind::GeoData,
-                    [1020.0, 0.0],
-                );
+                let promote = docs_add(&mut app.graph, "promote", NodeKind::GeoData, [1020.0, 0.0]);
                 docs_set(&mut app.graph, promote, 0, V::Enum(3));
                 docs_set(&mut app.graph, promote, 1, V::Enum(0));
                 docs_set(&mut app.graph, promote, 2, V::Text("pinned".to_string()));
@@ -11338,14 +11549,29 @@ impl App {
                     8,
                     V::Text("pinned_faces".to_string()),
                 );
-                let verts = docs_add(&mut app.graph, "vertex_group", NodeKind::GeoData, [1190.0, 0.0]);
+                let verts = docs_add(
+                    &mut app.graph,
+                    "vertex_group",
+                    NodeKind::GeoData,
+                    [1190.0, 0.0],
+                );
                 docs_set(&mut app.graph, verts, 0, V::Enum(1));
                 docs_set(&mut app.graph, verts, 1, V::Enum(1));
                 docs_set(&mut app.graph, verts, 2, V::Text("rim_corners".to_string()));
                 docs_set(&mut app.graph, verts, 5, V::Text("0-3".to_string()));
                 // The selected and displayed node is the last one, so its
                 // geometry carries every attribute and group in the chain.
-                let mass = add_attr(&mut app.graph, "point_mass", 1360.0, 0, "mass", 0, "2.5", "0-6", "6");
+                let mass = add_attr(
+                    &mut app.graph,
+                    "point_mass",
+                    1360.0,
+                    0,
+                    "mass",
+                    0,
+                    "2.5",
+                    "0-6",
+                    "6",
+                );
                 for (from, to) in [
                     (grid, mountain),
                     (mountain, panel),
@@ -11516,7 +11742,8 @@ impl App {
             // View so the typed point columns are readable next to the groups.
             let mut state = DockState::new(vec![Pane::SceneView]);
             let surface = state.main_surface_mut();
-            let [left, _params] = surface.split_right(NodeIndex::root(), 0.78, vec![Pane::Parameters]);
+            let [left, _params] =
+                surface.split_right(NodeIndex::root(), 0.78, vec![Pane::Parameters]);
             let [top, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
             let _ = surface.split_right(top, 0.38, vec![Pane::GeometrySpreadsheet]);
             let _ = surface.set_active_tab(network, 0);
@@ -11658,6 +11885,14 @@ impl App {
             app.viewport.camera.pitch = 0.66;
             app.viewport.camera.yaw = 0.34;
             app.viewport.camera.distance = 5.8;
+        }
+        // The metaball shot frames the blended blob cluster on its plate and
+        // the source graph with the Metaball parameters in view.
+        if what == "metaballs" {
+            app.viewport.camera.target = glam::Vec3::new(0.14, 0.24, -0.02);
+            app.viewport.camera.pitch = 0.52;
+            app.viewport.camera.yaw = 0.68;
+            app.viewport.camera.distance = 4.4;
         }
         // The rigging shot frames the bent, skinned body and the skeleton with
         // its FK and IK handles.
@@ -12040,6 +12275,7 @@ impl App {
             || name == "ocean-waves"
             || name == "vdb-volume"
             || name == "nurbs-surfaces"
+            || name == "metaballs"
             || name == "rigging-pose"
             || name == "rigging-apex"
             || name == "geometry-model"
@@ -12730,6 +12966,91 @@ mod tests {
         );
         let shot = app.shot_scene(320, 180).expect("headless shot");
         assert!(shot.len() > 1000);
+    }
+
+    #[test]
+    fn metaballs_docs_scene_polygonises_a_blended_manifold_mesh() {
+        let mut app = App::docs("metaballs").expect("metaballs docs scene");
+        let geometry = app.graph.evaluate().expect("metaballs scene evaluates");
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Metaball);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Metaball);
+        assert_eq!(selected.params.iv(crate::metaball::MB_RESOLUTION), 48);
+        assert!((selected.params.f(crate::metaball::MB_RADIUS_SCALE) - 1.2).abs() < 1e-5);
+        assert_eq!(
+            geometry.detail_attributes.floats["metaball_elements"][0], 6.0,
+            "five positive shapes plus the negative cutter"
+        );
+        assert!(
+            geometry.point_count() > 1000,
+            "metaball points {}",
+            geometry.point_count()
+        );
+        assert!(geometry.logical_polygons().len() > 1000);
+        let quads = geometry
+            .topology
+            .as_ref()
+            .expect("quad topology")
+            .prims
+            .iter()
+            .filter(|prim| prim.points.len() == 4)
+            .count();
+        assert!(quads > 100, "quads {quads}");
+        let mut edges = std::collections::HashMap::new();
+        for triangle in geometry.indices.chunks_exact(3) {
+            for (a, b) in [
+                (triangle[0], triangle[1]),
+                (triangle[1], triangle[2]),
+                (triangle[2], triangle[0]),
+            ] {
+                let key = (a.min(b), a.max(b));
+                *edges.entry(key).or_insert(0usize) += 1;
+            }
+        }
+        assert!(
+            edges.values().all(|count| *count == 2),
+            "every edge is shared by exactly two faces"
+        );
+        // The negative-weight cutter punches a round hole through the plate:
+        // no surface lies on the hole axis inside the plate slab, while a rim
+        // of plate vertices surrounds the opening.
+        let hole = (-0.55_f32, 0.42_f32);
+        let hollow = geometry
+            .positions
+            .iter()
+            .filter(|point| {
+                (point.y + 0.66).abs() < 0.25
+                    && (point.x - hole.0).powi(2) + (point.z - hole.1).powi(2) < 0.1_f32.powi(2)
+            })
+            .count();
+        assert_eq!(
+            hollow, 0,
+            "the negative cutter opens the plate: {hollow} points"
+        );
+        let rim = geometry
+            .positions
+            .iter()
+            .filter(|point| {
+                let radius = ((point.x - hole.0).powi(2) + (point.z - hole.1).powi(2)).sqrt();
+                (point.y + 0.66).abs() < 0.3 && (0.2..0.5).contains(&radius)
+            })
+            .count();
+        assert!(rim > 20, "the hole has a rim: {rim} vertices");
+        let bounds = geometry.bounds();
+        assert!(bounds.min.x < -0.65, "ball fills the left side: {bounds:?}");
+        assert!(bounds.max.x > 1.2, "box sits on the right: {bounds:?}");
+        assert!(
+            geometry.positions.iter().all(|point| point.is_finite()),
+            "finite points"
+        );
+        assert!(
+            geometry
+                .normals
+                .iter()
+                .all(|normal| (normal.length() - 1.0).abs() < 1e-3),
+            "unit normals"
+        );
     }
 
     #[test]
@@ -15343,19 +15664,31 @@ mod history_tests {
         use crate::geodata::{AttrType, GroupClass};
         let mut app = App::docs("geometry-model").expect("geometry-model docs scene");
         let geometry = app.graph.evaluate().expect("geometry-model evaluates");
-        assert!(geometry.shared_model().is_some(), "the display geometry keeps its model");
+        assert!(
+            geometry.shared_model().is_some(),
+            "the display geometry keeps its model"
+        );
         let model = geometry.to_model();
         model.validate().expect("model is valid");
         assert_eq!(model.point_attrs.ty("mass"), Some(AttrType::Float));
         assert_eq!(model.point_attrs.get_f32("mass", 0), Some(6.0));
         assert_eq!(model.point_attrs.get_f32("mass", 7), Some(2.5));
         assert_eq!(model.prim_attrs.ty("panel"), Some(AttrType::String));
-        assert_eq!(model.prim_attrs.get_string("panel", 0).as_deref(), Some("metal"));
-        assert_eq!(model.prim_attrs.get_string("panel", 18).as_deref(), Some("wood"));
+        assert_eq!(
+            model.prim_attrs.get_string("panel", 0).as_deref(),
+            Some("metal")
+        );
+        assert_eq!(
+            model.prim_attrs.get_string("panel", 18).as_deref(),
+            Some("wood")
+        );
         assert_eq!(model.vertex_attrs.ty("corner"), Some(AttrType::Int));
         assert_eq!(model.vertex_attrs.get_i32("corner", 0), Some(1));
         assert_eq!(model.vertex_attrs.get_i32("corner", 4), Some(0));
-        assert_eq!(model.detail_attrs.get_string("source", 0).as_deref(), Some("procedural"));
+        assert_eq!(
+            model.detail_attrs.get_string("source", 0).as_deref(),
+            Some("procedural")
+        );
         assert!(model.group_contains(GroupClass::Point, "pinned", 0));
         assert!(!model.group_contains(GroupClass::Point, "pinned", 7));
         assert!(model.group_contains(GroupClass::Prim, "pinned_faces", 0));
