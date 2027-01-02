@@ -615,7 +615,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 328] = [
+const NEW: [ShelfTool; 329] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -704,6 +704,11 @@ const NEW: [ShelfTool; 328] = [
     tool("Convert VDB", Icon::Polyhedron, NodeKind::ConvertVdb),
     tool("Metaballs", Icon::Sphere, NodeKind::Metaball),
     tool("Geometry Data", Icon::Tree, NodeKind::GeoData),
+    tool(
+        "Curve/Surface Query",
+        Icon::Search,
+        NodeKind::CurveSurfaceQuery,
+    ),
     tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
@@ -1449,6 +1454,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::PointCloudToPoints => Icon::Circle,
         NodeKind::AttributeFromPointCloud => Icon::Tree,
         NodeKind::GeoData => Icon::Tree,
+        NodeKind::CurveSurfaceQuery => Icon::Search,
         NodeKind::ObjGeo
         | NodeKind::ObjXform
         | NodeKind::ObjMerge

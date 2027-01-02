@@ -5605,6 +5605,7 @@ impl App {
                 | "ocean-waves"
                 | "vdb-volume"
                 | "nurbs-surfaces"
+                | "curve-query"
                 | "metaballs"
                 | "rigging-pose"
                 | "rigging-apex"
@@ -11852,6 +11853,156 @@ impl App {
                 app.selected = Some(nurbs);
                 None
             }
+            "curve-query" => {
+                // A wavy NURBS sheet coloured by its mean curvature through
+                // Curve/Surface Query (Curvature) and Attribute Visualise. A
+                // closed NURBS loop and a Bezier curve cross each other and the
+                // sheet; the Curve/Surface Query nodes report the curve/curve
+                // and curve/surface crossings plus a point evaluated at UV, and
+                // the points are copied as small warm beads.
+                let sheet = docs_add(
+                    &mut app.graph,
+                    "sheet",
+                    NodeKind::NurbsSurface,
+                    [-500.0, -110.0],
+                );
+                docs_set(&mut app.graph, sheet, 0, Value::Int(5));
+                docs_set(&mut app.graph, sheet, 1, Value::Int(5));
+                docs_set(&mut app.graph, sheet, 2, Value::Int(3));
+                docs_set(&mut app.graph, sheet, 3, Value::Int(3));
+                docs_set(&mut app.graph, sheet, 7, Value::Float(0.02));
+                let curvature = docs_add(
+                    &mut app.graph,
+                    "curvature",
+                    NodeKind::CurveSurfaceQuery,
+                    [-280.0, -110.0],
+                );
+                docs_set(&mut app.graph, curvature, 0, Value::Enum(6));
+                docs_connect(&mut app.graph, sheet, curvature);
+                let visualise = docs_add(
+                    &mut app.graph,
+                    "visualise",
+                    NodeKind::AttributeVisualise,
+                    [-60.0, -110.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualise,
+                    0,
+                    Value::Text("curvature".to_string()),
+                );
+                docs_set(&mut app.graph, visualise, 2, Value::Enum(0));
+                docs_set(&mut app.graph, visualise, 5, Value::Bool(true));
+                docs_connect(&mut app.graph, curvature, visualise);
+
+                let loop_node =
+                    docs_add(&mut app.graph, "loop", NodeKind::NurbsCurve, [-500.0, 10.0]);
+                docs_set(
+                    &mut app.graph,
+                    loop_node,
+                    0,
+                    Value::Text(
+                        "1.15, 0, 0.28; 0.813, 0.813, 0.28; 0, 1.15, 0.28; -0.813, 0.813, 0.28; -1.15, 0, 0.28; -0.813, -0.813, 0.28; 0, -1.15, 0.28; 0.813, -0.813, 0.28"
+                            .to_string(),
+                    ),
+                );
+                docs_set(&mut app.graph, loop_node, 1, Value::Int(3));
+                docs_set(&mut app.graph, loop_node, 2, Value::Bool(true));
+                docs_set(&mut app.graph, loop_node, 4, Value::Float(0.008));
+
+                let cross = docs_add(
+                    &mut app.graph,
+                    "cross",
+                    NodeKind::BezierCurve,
+                    [-500.0, 125.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    cross,
+                    0,
+                    Value::Text(
+                        "-1.7, -1.35, 0.28; -0.6, -0.45, 0.28; 0.6, 0.45, 0.28; 1.7, 1.35, 0.28"
+                            .to_string(),
+                    ),
+                );
+                docs_set(&mut app.graph, cross, 1, Value::Int(3));
+                docs_set(&mut app.graph, cross, 4, Value::Float(0.008));
+
+                let hit_curves = docs_add(
+                    &mut app.graph,
+                    "hit_curves",
+                    NodeKind::CurveSurfaceQuery,
+                    [-280.0, 10.0],
+                );
+                docs_set(&mut app.graph, hit_curves, 0, Value::Enum(1));
+                app.graph.connect(loop_node, hit_curves, 0);
+                app.graph.connect(cross, hit_curves, 1);
+
+                let hit_surface = docs_add(
+                    &mut app.graph,
+                    "hit_surface",
+                    NodeKind::CurveSurfaceQuery,
+                    [-280.0, 125.0],
+                );
+                docs_set(&mut app.graph, hit_surface, 0, Value::Enum(2));
+                app.graph.connect(sheet, hit_surface, 0);
+                app.graph.connect(loop_node, hit_surface, 1);
+
+                let evaluate = docs_add(
+                    &mut app.graph,
+                    "evaluate",
+                    NodeKind::CurveSurfaceQuery,
+                    [-60.0, 15.0],
+                );
+                docs_set(&mut app.graph, evaluate, 0, Value::Enum(7));
+                docs_set(&mut app.graph, evaluate, 6, Value::Float(0.32));
+                docs_set(&mut app.graph, evaluate, 7, Value::Float(0.7));
+                docs_connect(&mut app.graph, sheet, evaluate);
+
+                let bead = docs_add(&mut app.graph, "bead", NodeKind::Sphere, [-60.0, 140.0]);
+                docs_set(&mut app.graph, bead, 0, Value::Float(0.075));
+                docs_set(&mut app.graph, bead, 1, Value::Int(3));
+                let bead_color = docs_add(
+                    &mut app.graph,
+                    "bead_color",
+                    NodeKind::Color,
+                    [140.0, 150.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    bead_color,
+                    0,
+                    Value::Color(glam::Vec3::new(1.0, 0.28, 0.08)),
+                );
+                docs_set(&mut app.graph, bead_color, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, bead, bead_color);
+
+                let points = docs_add(&mut app.graph, "points", NodeKind::Merge, [150.0, 20.0]);
+                docs_set(&mut app.graph, points, 0, Value::Int(3));
+                app.graph.connect(hit_curves, points, 0);
+                app.graph.connect(hit_surface, points, 1);
+                app.graph.connect(evaluate, points, 2);
+                let beads = docs_add(
+                    &mut app.graph,
+                    "beads",
+                    NodeKind::CopyToPoints,
+                    [380.0, 70.0],
+                );
+                docs_set(&mut app.graph, beads, 0, Value::Bool(false));
+                docs_set(&mut app.graph, beads, 1, Value::Bool(false));
+                app.graph.connect(bead_color, beads, 0);
+                app.graph.connect(points, beads, 1);
+
+                let result = docs_add(&mut app.graph, "result", NodeKind::Merge, [620.0, -40.0]);
+                docs_set(&mut app.graph, result, 0, Value::Int(4));
+                app.graph.connect(visualise, result, 0);
+                app.graph.connect(loop_node, result, 1);
+                app.graph.connect(cross, result, 2);
+                app.graph.connect(beads, result, 3);
+                app.graph.set_display(Some(result));
+                app.selected = Some(hit_surface);
+                None
+            }
             _ => unreachable!(),
         };
 
@@ -12017,6 +12168,14 @@ impl App {
             app.viewport.camera.pitch = 0.66;
             app.viewport.camera.yaw = 0.34;
             app.viewport.camera.distance = 5.8;
+        }
+        // The curve/surface query scene frames the heat-curved NURBS sheet,
+        // the crossing loop and Bezier curve and the intersection beads.
+        if what == "curve-query" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.03, 0.12);
+            app.viewport.camera.pitch = 0.40;
+            app.viewport.camera.yaw = 0.56;
+            app.viewport.camera.distance = 4.2;
         }
         // The metaball shot frames the blended blob cluster on its plate and
         // the source graph with the Metaball parameters in view.
@@ -12408,6 +12567,7 @@ impl App {
             || name == "ocean-waves"
             || name == "vdb-volume"
             || name == "nurbs-surfaces"
+            || name == "curve-query"
             || name == "metaballs"
             || name == "rigging-pose"
             || name == "rigging-apex"
@@ -15917,6 +16077,101 @@ mod history_tests {
         let again = app.graph.evaluate().expect("steady cook");
         assert_eq!(app.graph.rebuilds_this_frame(), 0);
         assert_eq!(again.point_count(), geometry.point_count());
+    }
+
+    #[test]
+    fn curve_query_docs_scene_intersects_colours_curvature_and_evaluates_uv() {
+        use crate::curve_query::{P_MODE, P_U, P_V};
+        let mut app = App::docs("curve-query").expect("curve-query docs scene");
+        let geometry = app.graph.evaluate().expect("curve-query scene evaluates");
+        assert!(!geometry.is_empty());
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        assert_eq!(display.params.iv(0), 4);
+        // The displayed merge carries the curvature visualiser legend name,
+        // the heat-coloured sheet, both curves and the intersection beads.
+        assert_eq!(
+            geometry.detail_attributes.strings["visualise_name"][0],
+            "curvature"
+        );
+        assert!(
+            geometry
+                .attributes
+                .floats
+                .get("curvature")
+                .is_some_and(|column| column.iter().any(|value| *value > 0.05)),
+            "curvature flows into the displayed merge"
+        );
+        assert!(
+            geometry.curves.len() >= 2,
+            "the loop and cross curves keep their curve payloads: {}",
+            geometry.curves.len()
+        );
+        assert!(geometry.prim_count() > 20, "sheet and beads have faces");
+        let by_title = |app: &App, title: &str| {
+            app.graph
+                .nodes()
+                .into_iter()
+                .find(|id| app.graph.node(*id).is_some_and(|node| node.title == title))
+                .unwrap_or_else(|| panic!("{title} node"))
+        };
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::CurveSurfaceQuery);
+        assert_eq!(selected.title, "hit_surface");
+        assert_eq!(selected.params.ev(P_MODE), 2);
+        let hit_surface = app
+            .graph
+            .evaluate_node(by_title(&app, "hit_surface"))
+            .expect("curve/surface query cooks");
+        assert_eq!(
+            hit_surface.detail_attributes.strings["kind"][0],
+            "curve/surface"
+        );
+        assert!(
+            hit_surface.detail_attributes.floats["hit_count"][0] >= 2.0,
+            "the loop crosses the sheet: {:?}",
+            hit_surface.detail_attributes
+        );
+        for name in ["u", "v", "curveu", "hit", "off"] {
+            assert!(
+                hit_surface.attributes.floats.contains_key(name),
+                "hit_surface writes {name}"
+            );
+        }
+        let hit_curves = app
+            .graph
+            .evaluate_node(by_title(&app, "hit_curves"))
+            .expect("curve/curve query cooks");
+        assert!(
+            hit_curves.detail_attributes.floats["hit_count"][0] >= 2.0,
+            "the Bezier cross cuts the loop: {:?}",
+            hit_curves.detail_attributes
+        );
+        let evaluate = app
+            .graph
+            .evaluate_node(by_title(&app, "evaluate"))
+            .expect("evaluate query cooks");
+        assert_eq!(evaluate.point_count(), 1);
+        assert_eq!(evaluate.attributes.floats["off"][0], 0.0);
+        let curvature = app
+            .graph
+            .evaluate_node(by_title(&app, "curvature"))
+            .expect("curvature query cooks");
+        assert!(
+            curvature.attributes.floats["curvature"]
+                .iter()
+                .any(|value| *value > 0.05),
+            "the wavy sheet has curvature"
+        );
+        assert_eq!(
+            curvature.detail_attributes.floats["curvature_points"][0] as usize,
+            curvature.point_count()
+        );
+        let evaluate_node = app.graph.node(by_title(&app, "evaluate")).unwrap();
+        assert!((evaluate_node.params.f(P_U) - 0.32).abs() < 1e-6);
+        assert!((evaluate_node.params.f(P_V) - 0.7).abs() < 1e-6);
+        let shot = app.shot_scene(320, 180).expect("headless shot");
+        assert!(shot.len() > 1000);
     }
 
     #[test]

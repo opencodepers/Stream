@@ -29,6 +29,7 @@ mod cook;
 mod cop;
 #[cfg(test)]
 mod cop_scenarios;
+mod curve_query;
 mod cvex;
 mod dop;
 #[cfg(test)]

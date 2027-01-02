@@ -515,6 +515,9 @@ pub enum NodeKind {
     /// Edit the shared geometry data model: typed attributes on any class and
     /// first-class point, vertex and primitive groups with promotion.
     GeoData,
+    /// Query curves and surfaces: closest point, intersections, arc length,
+    /// frames, curvature and NURBS/Bezier parameter evaluation.
+    CurveSurfaceQuery,
     /// An operator created from an installed Houdini add-on. Its definition
     /// snapshot lives on the node (`Node.addon`), not in the static table.
     Addon,
@@ -547,7 +550,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 328] = [
+    pub const PRIMARY: [NodeKind; 329] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -876,6 +879,7 @@ impl NodeKind {
         NodeKind::PointCloudToPoints,
         NodeKind::AttributeFromPointCloud,
         NodeKind::GeoData,
+        NodeKind::CurveSurfaceQuery,
     ];
 
     /// Every node kind: the primary kinds and the breadth batch.
@@ -1237,6 +1241,7 @@ impl NodeKind {
             NodeKind::PointCloudToPoints => "Point Cloud to Points",
             NodeKind::AttributeFromPointCloud => "Attribute from Point Cloud",
             NodeKind::GeoData => "Geometry Data",
+            NodeKind::CurveSurfaceQuery => "Curve/Surface Query",
             NodeKind::ObjGeo => "Geo",
             NodeKind::ObjXform => "Xform",
             NodeKind::ObjMerge => "Merge Object",
@@ -1345,6 +1350,12 @@ impl NodeKind {
             }
             "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
             "geodata" | "geometry_data" | "geomodel" | "geometry_model" => Some(NodeKind::GeoData),
+            "curvesurfacequery"
+            | "curve_surface_query"
+            | "curvequery"
+            | "curve_query"
+            | "surfacequery"
+            | "surface_query" => Some(NodeKind::CurveSurfaceQuery),
             "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
             "grouprange" | "group_range" => Some(NodeKind::GroupRange),
             "groupcreate" | "group_create" => Some(NodeKind::GroupCreate),
@@ -1521,6 +1532,7 @@ impl NodeKind {
             | NodeKind::Blend
             | NodeKind::Subnet
             | NodeKind::Boolean => Category::Combiner,
+            NodeKind::CurveSurfaceQuery => Category::Combiner,
             NodeKind::SubnetInput
             | NodeKind::Heightfield
             | NodeKind::HeightfieldNoise
@@ -2302,7 +2314,8 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         | NodeKind::SequenceBlend
         | NodeKind::BlendShapes
         | NodeKind::MatchSize
-        | NodeKind::SwitchIf => 2,
+        | NodeKind::SwitchIf
+        | NodeKind::CurveSurfaceQuery => 2,
         NodeKind::ObjectMerge => 8,
         NodeKind::ObjXform => 1,
         NodeKind::ObjInstance => 2,
@@ -9245,6 +9258,23 @@ for point in geo.points():
             ],
             eval: eval_geo_data,
         },
+        NodeDef {
+            kind: NodeKind::CurveSurfaceQuery,
+            label: "Curve/Surface Query",
+            category: Category::Combiner,
+            params: vec![
+                choice("Mode", 0, &crate::curve_query::MODES),
+                vector("Position", Vec3::ZERO),
+                float("Start", 0.0, 0.0, 10000.0),
+                float("End", 1.0, 0.0, 10000.0),
+                vector("Up", Vec3::Y),
+                float("Twist", 0.0, -720.0, 720.0),
+                float("U", 0.5, 0.0, 1.0),
+                float("V", 0.5, 0.0, 1.0),
+                int("Samples", 48, 2, 512),
+            ],
+            eval: crate::curve_query::eval_query,
+        },
     ]
 }
 
@@ -10942,17 +10972,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_628_kinds_and_624_geometry_sops() {
+    fn the_library_has_629_kinds_and_625_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 628);
-        assert_eq!(NodeKind::PRIMARY.len(), 328);
+        assert_eq!(all.len(), 629);
+        assert_eq!(NodeKind::PRIMARY.len(), 329);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            624
+            625
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 628, "node labels must be unique");
+        assert_eq!(labels.len(), 629, "node labels must be unique");
     }
 
     #[test]

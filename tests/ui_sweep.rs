@@ -57,6 +57,8 @@ mod cop;
 #[cfg(test)]
 #[path = "../src/cop_scenarios.rs"]
 mod cop_scenarios;
+#[path = "../src/curve_query.rs"]
+mod curve_query;
 #[path = "../src/cvex.rs"]
 mod cvex;
 #[path = "../src/dop.rs"]
