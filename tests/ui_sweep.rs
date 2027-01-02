@@ -125,6 +125,8 @@ mod lucide;
 mod mat_scenarios;
 #[path = "../src/matrender.rs"]
 mod matrender;
+#[path = "../src/metaball.rs"]
+mod metaball;
 #[path = "../src/network.rs"]
 mod network;
 #[path = "../src/nodes.rs"]

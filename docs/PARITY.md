@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 319 primary entries, 300 breadth presets, 619 node kinds total
+# 320 primary entries, 300 breadth presets, 620 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -76,7 +76,10 @@ and Light are scene objects, so **588 are geometry SOPs**. After batch 15
 (v0.13.0): 299 primary node entries + 300 presets = **599 node kinds**; Camera
 and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
-and Light are scene objects, so **615 are geometry SOPs**. **300 of those
+and Light are scene objects, so **615 are geometry SOPs**. Adding the
+**Metaballs** SOP (batch 17): 320 primary node entries + 300 presets = **620
+node kinds**; Camera and Light are scene objects, so **616 are geometry SOPs**.
+**300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
 Wire, Ocean, Hair Guides and the terrain pair in `src/sop_labs.rs`, the
@@ -89,20 +92,20 @@ and FLIP-driven surface in `src/ocean.rs`, the MPM and FEM soft-body solvers in
 `src/apex.rs`, CHOP, expression and animation in `src/chop.rs`, `src/expr.rs`
 and `src/anim.rs`, hair grooming in `src/groom.rs`, sparse VDB grids and
 OpenVDB files in `src/vdb.rs` and `src/vdb_io.rs`, and point clouds, PLY/PCF
-files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`;
+files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`,
+and metaball implicit surfaces in `src/metaball.rs`;
 **92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
-graphs, USD stages and image graphs); **1,059 test functions** (936 in `src/`
-and 123 in `tests/`); the full `cargo test --locked` run reports 2,288 passed and 3 ignored.
+graphs, USD stages and image graphs); **1,068 test functions** (945 in `src/`
+and 123 in `tests/`); the full `cargo test --locked` run reports 2,306 passed and 3 ignored.
 
 ---
 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 299 primary kinds plus 300 breadth names, all
-triangle meshes.
+and agent geometry. Stream: 320 primary kinds plus 300 breadth names.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -124,7 +127,7 @@ triangle meshes.
 | Curve toolset | Draw, edit, append, extend, close, join, reverse, resample, smooth, refine, carve, trim, fillet, project and convert curves | `CurveEdit` SOP (`src/sop_curve_tools.rs`) with 14 operations: Draw, Edit, Append, Extend, Close, Join, Reverse, Resample, Smooth, Refine, Carve, Trim, Project and Convert to Polygons, on an input curve or point list, with Points, Closed, Segments, First, Last, Iterations, Strength, Tolerance, Length, Axis and Plane parameters, open and closed curve handling, and point, primitive and detail attributes and groups kept where the elements survive. The viewport **Curve** tool edits spline networks (place, drag, Shift-click remove) and **Spline Pen** draws pen curves. `sop_curve_tools::tests` (15), `nodes::tests::spline_curve_edit_and_subdivision_nodes_work_end_to_end`; scene `curve-tools` with shots in `docs/shots/curve-tools/`. Fillet is not implemented yet | Partial | M |
 | Spline patch modelling | Place lone vertices, draw pen curves through them as editable control points, fill 3 to 5 sided patches with live previews, freeze patches to polygons and splines to edges, spline-network primitives | **Spline Primitives** (Square, Circle, Triangle, Pentagon, Grid 3 x 3, Star, Line), **Spline Network** (control points with `spline` curve prims) and **Spline Patches** (`src/sop_spline.rs`): the live preview fills every closed 3, 4 or 5-sided loop (Divisions 1 to 12) and follows edits; Freeze turns patches into logical polygon surfaces and splines into polyline edges, and frozen patches are real n-gons in the Geometry Spreadsheet. The viewport **Spline Pen** places lone points and draws pen curves through placed or new points; the **Curve** tool drags, adds and removes controls; each edit is one undo step. Desktop and browser; `sop_spline::tests` (15), `app::tests::{batch_12_docs_scenes_evaluate, spline_pen_and_subdivision_keys_work_in_the_scene_view}`; scenes `spline-draw`, `spline-preview`, `spline-frozen` with shots in `docs/shots/spline-*/`. Fills with more than 5 sides and NURBS patches are not implemented | Done | - |
 | Remesh and polyreduce | Voxel remesh, decimation | `geometry.rs`, `sop_ops.rs` | Done | - |
-| Metaballs and isosurfaces | Metaball and convert-volume workflows | None | Missing | L |
+| Metaballs and isosurfaces | Metaball and convert-volume workflows | **Metaballs** SOP (`src/metaball.rs`): sphere, axis-aligned ellipsoid, capsule, plane and box elements recognised from input geometry by shape tests on spatially welded components; four compact kernels (Wyvill 6-4-3, Blinn, Quadratic, Inverse distance), Threshold, Resolution, Radius scale, Weight and Padding; signed per-primitive or per-point `weight` attribute (negative subtracts, punching holes and dents); marching cubes over the whole field with shared crossing vertices, four-vertex loops kept as logical quads, two clamped Newton iso-surface refinement steps, analytic field-gradient normals with face-normal fallback and a blue-teal-amber `Cd` height gradient; detail attributes report element, sample and quad counts; viewport, browser, `--render`, OBJ, glTF/GLB and `.bgeo` exports; `docs/METABALLS.md`; scene `metaballs` with shots; 9 tests. Only the five element shapes are supported, ellipsoids/capsules/boxes/planes must be axis-aligned, quads are only four-vertex marching-cube loops, source attributes and UVs are not transferred, and other implicit-surface meshing stays open | Done | - |
 | Sparse VDB volumes | OpenVDB level sets and fog volumes, `.vdb` file read and write, VDB SOPs, VEX volume sample and gradient | `src/vdb.rs`, `src/vdb_io.rs`: **VDB from Polygons** (level set and fog, mesh or point cloud), **VDB Combine** (union, intersection, difference, sum, max), **VDB Smooth**, **VDB Resample**, **VDB Activate** and **Convert VDB** (watertight marching tetrahedra to polygons and polygons to VDB); sparse 8x8x8 leaf and 8/128/4096 tile tree; OpenVDB format 224 reader/writer (uncompressed write, none/zlib/active-mask/Blosc read), File SOP import and File > Export VDB; preview iso-surface with three slice planes in the viewport, browser and still render; VEX `volumesample` / `volumegradient`; docs scene `vdb-volume` (`docs/VDB.md`) | Done | - |
 | Terrain heightfield | Noise heightfield and thermal erosion | `sop_labs.rs` | Done | - |
 | Heightfield layers, masks and scatter | Layered heightfields with masks and scatter | Noise, pattern, blur, adjust, slope/height/curvature masks, hydraulic, thermal and slump erosion, heightfield to mesh and scatter (`src/heightfield.rs`) | Done | - |

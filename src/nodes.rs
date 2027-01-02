@@ -144,6 +144,9 @@ pub enum NodeKind {
     VdbActivate,
     /// Convert between VDB grids and polygon meshes.
     ConvertVdb,
+    /// Blend sphere, ellipsoid, capsule, plane and box field elements into one
+    /// polygonised iso-surface mesh.
+    Metaball,
     Ripple,
     Clean,
     AttributeBlur,
@@ -527,7 +530,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 319] = [
+    pub const PRIMARY: [NodeKind; 320] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -602,6 +605,7 @@ impl NodeKind {
         NodeKind::VdbResample,
         NodeKind::VdbActivate,
         NodeKind::ConvertVdb,
+        NodeKind::Metaball,
         NodeKind::Clean,
         NodeKind::AttributeBlur,
         NodeKind::GroupRename,
@@ -960,6 +964,7 @@ impl NodeKind {
             NodeKind::VdbResample => "VDB Resample",
             NodeKind::VdbActivate => "VDB Activate",
             NodeKind::ConvertVdb => "Convert VDB",
+            NodeKind::Metaball => "Metaballs",
             NodeKind::Clean => "Clean",
             NodeKind::AttributeBlur => "Attribute Blur",
             NodeKind::GroupRename => "Group Rename",
@@ -1402,6 +1407,7 @@ impl NodeKind {
             | NodeKind::Pyro
             | NodeKind::OceanSpectrum
             | NodeKind::VdbFromPolygons
+            | NodeKind::Metaball
             | NodeKind::Ripple => Category::Generator,
             NodeKind::Camera | NodeKind::Light => Category::Generator,
             NodeKind::Transform
@@ -2197,7 +2203,7 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Flip | NodeKind::Pyro | NodeKind::FlipSurface | NodeKind::VolumeVisualize => 1,
         NodeKind::FlipSource | NodeKind::OceanSpectrum => 0,
         NodeKind::OceanSurface => 1,
-        NodeKind::VdbFromPolygons | NodeKind::ConvertVdb => 1,
+        NodeKind::VdbFromPolygons | NodeKind::ConvertVdb | NodeKind::Metaball => 1,
         NodeKind::VdbCombine => 2,
         NodeKind::VdbSmooth | NodeKind::VdbResample | NodeKind::VdbActivate => 1,
         NodeKind::Mpm | NodeKind::Fem => 2,
@@ -2584,6 +2590,24 @@ fn eval_vdb_activate(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 
 fn eval_convert_vdb(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     crate::vdb::convert_geometry(inputs, p)
+}
+
+fn eval_metaball(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let params = crate::metaball::MetaballParams {
+        kernel: p.ev(crate::metaball::MB_KERNEL),
+        threshold: p.f(crate::metaball::MB_THRESHOLD),
+        resolution: p.iv(crate::metaball::MB_RESOLUTION).max(0) as usize,
+        radius_scale: p.f(crate::metaball::MB_RADIUS_SCALE),
+        weight: p.f(crate::metaball::MB_WEIGHT),
+        padding: p.f(crate::metaball::MB_PADDING),
+    };
+    match crate::metaball::metaball(primary(inputs), params) {
+        Ok(geometry) => geometry,
+        Err(error) => {
+            crate::cook::report_current(format!("Metaballs: {error}"));
+            Geometry::new()
+        }
+    }
 }
 
 fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -5493,6 +5517,25 @@ for point in geo.points():
                 choice("Class", 0, &crate::vdb::CLASS_OPTIONS),
             ],
             eval: eval_convert_vdb,
+        },
+        NodeDef {
+            kind: NodeKind::Metaball,
+            label: "Metaballs",
+            category: Category::Generator,
+            params: vec![
+                choice("Kernel", 0, crate::metaball::KERNEL_OPTIONS),
+                float("Threshold", crate::metaball::DEFAULT_THRESHOLD, 0.01, 4.0),
+                int("Resolution", crate::metaball::DEFAULT_RESOLUTION, 8, 128),
+                float(
+                    "Radius scale",
+                    crate::metaball::DEFAULT_RADIUS_SCALE,
+                    0.05,
+                    4.0,
+                ),
+                float("Weight", crate::metaball::DEFAULT_WEIGHT, -4.0, 4.0),
+                float("Padding", crate::metaball::DEFAULT_PADDING, 0.0, 1.0),
+            ],
+            eval: eval_metaball,
         },
         NodeDef {
             kind: NodeKind::Ripple,
@@ -10213,17 +10256,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_619_kinds_and_615_geometry_sops() {
+    fn the_library_has_620_kinds_and_616_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 619);
-        assert_eq!(NodeKind::PRIMARY.len(), 319);
+        assert_eq!(all.len(), 620);
+        assert_eq!(NodeKind::PRIMARY.len(), 320);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            615
+            616
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 619, "node labels must be unique");
+        assert_eq!(labels.len(), 620, "node labels must be unique");
     }
 
     #[test]

@@ -153,6 +153,10 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=vdb-volume` opens the VDB docs scene: a torus
                         // level set smoothed and drawn with slice planes.
                         app = crate::app::App::docs("vdb-volume").unwrap_or(app);
+                    } else if search.contains("pane=metaballs") {
+                        // `?pane=metaballs` opens the metaball docs scene: five
+                        // blended primitive shapes cut by a negative cutter.
+                        app = crate::app::App::docs("metaballs").unwrap_or(app);
                     } else if search.contains("pane=rigging-pose") {
                         // `?pane=rigging-pose` opens the KineFX pose scene: a
                         // captured box bent by FK and IK with rig handles.

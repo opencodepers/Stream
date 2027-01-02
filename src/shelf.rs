@@ -615,7 +615,7 @@ const VOLUME: [ShelfTool; 6] = [
     tool("Volume", Icon::Sphere, NodeKind::Volume),
 ];
 
-const NEW: [ShelfTool; 319] = [
+const NEW: [ShelfTool; 320] = [
     tool("File", Icon::Search, NodeKind::File),
     tool("Box", Icon::Box, NodeKind::Box),
     tool("Sphere", Icon::Sphere, NodeKind::Sphere),
@@ -702,6 +702,7 @@ const NEW: [ShelfTool; 319] = [
     tool("VDB Resample", Icon::Grid, NodeKind::VdbResample),
     tool("VDB Activate", Icon::Box, NodeKind::VdbActivate),
     tool("Convert VDB", Icon::Polyhedron, NodeKind::ConvertVdb),
+    tool("Metaballs", Icon::Sphere, NodeKind::Metaball),
     tool("Clean", Icon::Spray, NodeKind::Clean),
     tool("Attribute Blur", Icon::Spray, NodeKind::AttributeBlur),
     tool("Group Rename", Icon::Tree, NodeKind::GroupRename),
@@ -1194,6 +1195,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::VdbResample => Icon::Grid,
         NodeKind::VdbActivate => Icon::Box,
         NodeKind::ConvertVdb => Icon::Polyhedron,
+        NodeKind::Metaball => Icon::Sphere,
         NodeKind::Clean => Icon::Spray,
         NodeKind::AttributeBlur => Icon::Spray,
         NodeKind::GroupRename => Icon::Tree,

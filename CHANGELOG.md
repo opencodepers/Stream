@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Batch 17 — Metaballs
+
+- **Metaballs (`src/metaball.rs`):** a new **Metaballs** SOP blends implicit field elements read from ordinary input geometry. Connected pieces are recognised (after spatial welding) as a sphere, an axis-aligned ellipsoid, an axis-aligned capsule, a finite plane sheet (Grid) or an axis-aligned box; a points-only input makes one sphere per point (a `radius` attribute overrides the default radius). Four compact kernels (Wyvill 6-4-3, Blinn, Quadratic, Inverse distance), a threshold, a resolution control (8 to 128 cells along the longest axis, up to 400,000 field samples), a radius scale, a global weight and padding control the field. A signed per-primitive or per-point `weight` attribute scales each element; negative weights subtract the field and cut holes and dents. The SOP polygonises the whole field with marching cubes, refines crossing vertices onto the iso-surface, shares vertices across cells into one welded closed manifold mesh, keeps four-vertex loops as logical quads and writes smooth normals from the field gradient plus a height `Cd` gradient. Output renders in the Scene View, browser view and `--render`, and exports to OBJ, glTF/GLB and `.bgeo` with the quads and normals. Detail attributes report `metaball_elements`, `metaball_samples`, `metaball_quads` and `metaball_threshold`; `docs/METABALLS.md`; docs scene `metaballs` with shots in `docs/shots/metaballs/`; tests in `metaball::tests` (eight) and the `metaballs` docs scene test. No release is cut for this batch yet.
+
 ## [0.14.0] - 2027-01-01
 
 ### Batch 16 — VDB volumes, point clouds, hair grooming and v0.13.0 fixes

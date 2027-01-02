@@ -65,6 +65,7 @@ mod lucide;
 #[cfg(test)]
 mod mat_scenarios;
 mod matrender;
+mod metaball;
 mod network;
 mod nodes;
 mod ocean;
