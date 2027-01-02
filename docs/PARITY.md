@@ -105,7 +105,7 @@ rebuild counters in `src/geodata.rs`;
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
 graphs, USD stages and image graphs); **1,147 test functions** (1,024 in `src/`
-and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files).
+and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files); the v0.15.0 full `cargo test --locked --all-targets` run reports 2,482 passed and 3 ignored (1,076 unit tests, 1,079 in `ui_sweep`, 327 across the other integration files).
 
 ---
 
