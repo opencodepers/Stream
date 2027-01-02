@@ -45,6 +45,7 @@ mod fluid;
 mod fracture;
 mod geometry;
 mod geometry_types;
+mod geodata;
 mod graph;
 mod groom;
 mod hda;

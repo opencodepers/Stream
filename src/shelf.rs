@@ -1425,6 +1425,7 @@ pub fn node_icon(kind: NodeKind) -> Icon {
         NodeKind::PointCloudMerge => Icon::Group,
         NodeKind::PointCloudToPoints => Icon::Circle,
         NodeKind::AttributeFromPointCloud => Icon::Tree,
+        NodeKind::GeoData => Icon::Tree,
         NodeKind::ObjGeo
         | NodeKind::ObjXform
         | NodeKind::ObjMerge

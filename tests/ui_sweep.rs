@@ -85,6 +85,8 @@ mod fluid;
 mod fracture;
 #[path = "../src/geometry.rs"]
 mod geometry;
+#[path = "../src/geodata.rs"]
+mod geodata;
 #[path = "../src/geometry_types.rs"]
 mod geometry_types;
 #[path = "../src/graph.rs"]

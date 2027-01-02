@@ -52,6 +52,10 @@ pub struct AttrMeta {
     /// Free-form note set by Attribute Create or edited in the spreadsheet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Custom default stored with the column by the geometry data model, so a
+    /// scene save keeps typed defaults. `None` means the natural zero value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<crate::geodata::AttrValue>,
 }
 
 impl Attributes {

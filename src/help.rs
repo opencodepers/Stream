@@ -1624,9 +1624,58 @@ const OP_HELP: &[(&str, &str)] = &[
         "Attribute from Point Cloud",
         "For every point of input 1, samples attributes from the point cloud on input 2 by nearest point or by a falloff-weighted average of the points within Radius. Attributes is a comma or space separated list; an empty list or * transfers every column.",
     ),
+    (
+        "Geometry Data",
+        "Edits the shared geometry data model: adds a typed attribute with a default on the point, vertex, primitive or detail class, adds or removes first-class point, vertex and primitive group members, or promotes a group to another class through ownership. The result keeps its logical model handle for the next model-aware SOP.",
+    ),
 ];
 
 const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
+    (
+        "Geometry Data",
+        "Operation",
+        "What to change on the model: Add Attribute defines a typed attribute, Add to Group and Remove from Group edit membership, and Promote Group converts membership to another class through ownership.",
+    ),
+    (
+        "Geometry Data",
+        "Class",
+        "Ownership level the operation acts on: Point, Vertex, Primitive or Detail. Group operations accept points, vertices and primitives, not detail.",
+    ),
+    (
+        "Geometry Data",
+        "Name",
+        "Attribute name for Add Attribute, or group name for the group operations. Names are trimmed and cannot be empty.",
+    ),
+    (
+        "Geometry Data",
+        "Type",
+        "Storage type of the new attribute: Float, Vector, Integer, String, Dictionary, Array (float array), Vector Array or String Array. An existing attribute of another type is an error.",
+    ),
+    (
+        "Geometry Data",
+        "Default",
+        "Default value for every row of the new attribute, written as text in its type: a number, three numbers like 1,2,3 for a vector, JSON for a dictionary, or a comma separated list for arrays.",
+    ),
+    (
+        "Geometry Data",
+        "Pattern",
+        "Optional row selection: a comma separated list or range like 0-5,10 for attributes, and the member pattern for group operations. A group operation requires a pattern; an attribute without a Value keeps its default on every row.",
+    ),
+    (
+        "Geometry Data",
+        "Value",
+        "Optional typed value written to the rows matched by Pattern after the attribute is defined; leave it empty to keep the default on every row.",
+    ),
+    (
+        "Geometry Data",
+        "To Class",
+        "Target class for Promote Group: Point, Vertex or Primitive. Points promote to the vertices that use them and their primitives; primitives promote to their vertices and points.",
+    ),
+    (
+        "Geometry Data",
+        "New name",
+        "Optional new group name for Promote Group; empty keeps the source group name.",
+    ),
     (
         "Skeleton",
         "Joints",

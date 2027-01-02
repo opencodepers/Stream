@@ -156,7 +156,7 @@ pub struct BakedTexture {
     pub key: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Geometry {
     /// Point positions in object space.
     pub positions: Vec<Vec3>,
@@ -240,6 +240,46 @@ pub struct Geometry {
     /// node, so it is not stored in scene files.
     #[serde(skip)]
     pub baked: Option<std::sync::Arc<BakedTexture>>,
+    /// Shared logical model attached by the Geometry Data SOP. Transient: the
+    /// flat arrays above always hold the same data, and cloned geometry drops
+    /// the handle so a legacy edit can never leave a stale model behind.
+    #[serde(skip)]
+    pub model: Option<std::sync::Arc<crate::geodata::GeoModel>>,
+}
+
+impl Clone for Geometry {
+    fn clone(&self) -> Self {
+        Self {
+            positions: self.positions.clone(),
+            normals: self.normals.clone(),
+            colors: self.colors.clone(),
+            indices: self.indices.clone(),
+            pscale: self.pscale.clone(),
+            attributes: self.attributes.clone(),
+            groups: self.groups.clone(),
+            vertex_attributes: self.vertex_attributes.clone(),
+            vertex_groups: self.vertex_groups.clone(),
+            edge_groups: self.edge_groups.clone(),
+            prim_attributes: self.prim_attributes.clone(),
+            detail_attributes: self.detail_attributes.clone(),
+            prim_groups: self.prim_groups.clone(),
+            heightfield: self.heightfield.clone(),
+            fluid: self.fluid.clone(),
+            fluid_source: self.fluid_source.clone(),
+            wind: self.wind.clone(),
+            fracture: self.fracture.clone(),
+            glue: self.glue.clone(),
+            ground: self.ground.clone(),
+            topology: self.topology.clone(),
+            curves: self.curves.clone(),
+            volumes: self.volumes.clone(),
+            vdbs: self.vdbs.clone(),
+            packed: self.packed.clone(),
+            pointcloud: self.pointcloud.clone(),
+            baked: self.baked.clone(),
+            model: None,
+        }
+    }
 }
 
 impl Geometry {
@@ -276,6 +316,21 @@ impl Geometry {
             packed: Vec::new(),
             pointcloud: None,
             baked: None,
+            model: None,
+        }
+    }
+
+    /// The shared geometry model attached by a model-aware SOP, when present.
+    pub fn shared_model(&self) -> Option<std::sync::Arc<crate::geodata::GeoModel>> {
+        self.model.clone()
+    }
+
+    /// Read this geometry as the logical model: reuses the attached shared
+    /// handle when one is present, otherwise converts the flat arrays.
+    pub fn to_model(&self) -> crate::geodata::GeoModel {
+        match &self.model {
+            Some(model) => (**model).clone(),
+            None => crate::geodata::GeoModel::from_geometry(self),
         }
     }
 

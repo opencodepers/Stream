@@ -775,6 +775,13 @@ pub struct Graph {
     /// Diagnostic counters: full display evaluations that ran and memo hits.
     pub evaluate_runs: u64,
     pub evaluate_hits: u64,
+    /// Operator runs (cache misses) in the last evaluate() call, and how many
+    /// of them belong to each node. A repeated cook with unchanged inputs and
+    /// parameters runs no operator, so both stay at zero.
+    pub last_rebuilds: usize,
+    pub frame_rebuilds: HashMap<NodeId, u64>,
+    /// Total operator runs per node since the graph was created.
+    pub node_rebuilds: HashMap<NodeId, u64>,
     /// Memory Cache node entries: (node, target frame) -> geometry. Cleared
     /// on any graph edit so a changed upstream is never served stale.
     frame_cache: HashMap<(NodeId, i32), Arc<Geometry>>,
@@ -928,6 +935,9 @@ impl Graph {
             memo: None,
             evaluate_runs: 0,
             evaluate_hits: 0,
+            last_rebuilds: 0,
+            frame_rebuilds: HashMap::new(),
+            node_rebuilds: HashMap::new(),
             frame_cache: HashMap::new(),
             loop_states: HashMap::new(),
             loop_pending_now: false,
@@ -1713,6 +1723,7 @@ impl Graph {
     /// memoized too: while the graph, frame and apex do not change, this skips
     /// the traversal and returns the same `Arc`.
     pub fn evaluate(&mut self) -> Option<Arc<Geometry>> {
+        self.begin_rebuild_frame();
         let key = EvaluateKey {
             epoch: self.epoch,
             frame: self.frame.to_bits(),
@@ -1759,6 +1770,27 @@ impl Graph {
         result
     }
 
+    /// Reset the per-cook rebuild counters before one evaluation.
+    fn begin_rebuild_frame(&mut self) {
+        self.last_rebuilds = 0;
+        self.frame_rebuilds.clear();
+    }
+
+    /// Operator runs in the last `evaluate()` call. Zero when nothing changed.
+    pub fn rebuilds_this_frame(&self) -> usize {
+        self.last_rebuilds
+    }
+
+    /// Operator runs for one node in the last `evaluate()` call.
+    pub fn node_rebuilds_this_frame(&self, id: NodeId) -> u64 {
+        self.frame_rebuilds.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Total operator runs for one node since the graph was created.
+    pub fn total_node_rebuilds(&self, id: NodeId) -> u64 {
+        self.node_rebuilds.get(&id).copied().unwrap_or(0)
+    }
+
     /// True while an incremental loop has batches left. The next `evaluate()`
     /// call resumes it; the app keeps repainting while this is true.
     pub fn loop_pending(&self) -> bool {
@@ -1767,6 +1799,7 @@ impl Graph {
 
     /// Evaluate a single node's subtree, used by the inspector's info card.
     pub fn evaluate_node(&mut self, id: NodeId) -> Option<Arc<Geometry>> {
+        self.begin_rebuild_frame();
         self.loop_pending_now = false;
         self.evaluate_branch(Some(id), None)
     }
@@ -1774,6 +1807,7 @@ impl Graph {
     /// Evaluate this network with a parent subnet's input available to its
     /// Subnet Input nodes.
     pub fn evaluate_with_input(&mut self, input: Option<Arc<Geometry>>) -> Option<Arc<Geometry>> {
+        self.begin_rebuild_frame();
         self.loop_pending_now = false;
         self.evaluate_branch(self.display, input)
     }
@@ -2062,6 +2096,9 @@ impl Graph {
             let geometry = if bypass {
                 inputs.first().and_then(|input| input.clone())
             } else {
+                self.last_rebuilds += 1;
+                *self.frame_rebuilds.entry(id).or_default() += 1;
+                *self.node_rebuilds.entry(id).or_default() += 1;
                 match kind {
                     Some(NodeKind::SubnetInput) => external.clone(),
                     Some(NodeKind::Subnet) => self.evaluate_subnet(id, &inputs, signature),
@@ -7477,5 +7514,197 @@ mod flow_tests {
                 "the removed OBJ export stops driving the object: {obj}"
             );
         }
+    }
+
+    #[test]
+    fn lazy_evaluation_reports_zero_rebuilds_when_nothing_changed() {
+        use crate::nodes::Value;
+        let mut graph = Graph::new();
+        let grid = graph.add_node(NodeKind::Grid, [0.0, 0.0]);
+        let xform = graph.add_node(NodeKind::Transform, [180.0, 0.0]);
+        graph.connect(grid, xform, 0);
+        graph.display = Some(xform);
+
+        // First cook runs both operators.
+        let first = graph.evaluate().expect("first cook");
+        assert_eq!(graph.rebuilds_this_frame(), 2);
+        assert_eq!(graph.node_rebuilds_this_frame(grid), 1);
+        assert_eq!(graph.node_rebuilds_this_frame(xform), 1);
+        assert_eq!(graph.total_node_rebuilds(grid), 1);
+        let grid_points = first.point_count();
+
+        // Second cook on the same frame with nothing changed: zero rebuilds,
+        // the memo returns the same geometry.
+        let second = graph.evaluate().expect("second cook");
+        assert_eq!(graph.rebuilds_this_frame(), 0);
+        assert_eq!(graph.node_rebuilds_this_frame(grid), 0);
+        assert_eq!(graph.node_rebuilds_this_frame(xform), 0);
+        assert_eq!(graph.total_node_rebuilds(grid), 1);
+        assert_eq!(graph.total_node_rebuilds(xform), 1);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+        // Scrubbing a static branch still rebuilds nothing: both node
+        // signatures are unchanged, so the cached geometry is reused.
+        graph.set_frame(2.0);
+        let moved = graph.evaluate().expect("frame 2 cook");
+        assert_eq!(graph.rebuilds_this_frame(), 0);
+        assert_eq!(moved.point_count(), grid_points);
+
+        // Changing only the downstream parameter rebuilds only that node.
+        graph.node_mut(xform).unwrap().params.0[0] = Value::Vec3(glam::Vec3::new(1.0, 0.0, 0.0));
+        graph.touch(xform);
+        let shifted = graph.evaluate().expect("after parameter edit");
+        assert_eq!(graph.rebuilds_this_frame(), 1);
+        assert_eq!(graph.node_rebuilds_this_frame(grid), 0);
+        assert_eq!(graph.node_rebuilds_this_frame(xform), 1);
+        assert_eq!(graph.total_node_rebuilds(grid), 1);
+        assert_eq!(graph.total_node_rebuilds(xform), 2);
+        assert!((shifted.positions[0].x - (first.positions[0].x + 1.0)).abs() < 1e-5);
+
+        // And the next cook is quiet again until something changes.
+        let _ = graph.evaluate().expect("steady cook");
+        assert_eq!(graph.rebuilds_this_frame(), 0);
+        let _ = graph.evaluate().expect("steady cook 2");
+        assert_eq!(graph.rebuilds_this_frame(), 0);
+    }
+
+    #[test]
+    fn geometry_model_keeps_hom_vex_bgeo_and_gltf_working() {
+        use crate::geodata::{AttrType, AttrValue, GeoModel, GroupClass, PrimitiveLib};
+        use glam::Vec3;
+        let grid = crate::geometry::grid_mesh(glam::Vec2::new(2.0, 2.0), 2);
+        let mut model = GeoModel::from_geometry(&grid);
+        let points = model.point_count();
+        model
+            .point_attrs
+            .define("temp", AttrType::Float, Some(AttrValue::Float(1.5)), points, "temperature")
+            .unwrap();
+        for point in 0..points {
+            model
+                .point_attrs
+                .set("temp", point, AttrValue::Float(point as f32 + 2.0))
+                .unwrap();
+        }
+        let prims = model.prim_count();
+        model
+            .prim_attrs
+            .define(
+                "panel",
+                AttrType::String,
+                Some(AttrValue::String("wood".to_string())),
+                prims,
+                "",
+            )
+            .unwrap();
+        model
+            .prim_attrs
+            .set("panel", 0, AttrValue::String("metal".to_string()))
+            .unwrap();
+        let vertices = model.vertex_count();
+        model
+            .vertex_attrs
+            .define("corner", AttrType::Int, Some(AttrValue::Int(5)), vertices, "")
+            .unwrap();
+        model
+            .vertex_attrs
+            .set("corner", 1, AttrValue::Int(8))
+            .unwrap();
+        model
+            .detail_attrs
+            .define(
+                "author",
+                AttrType::String,
+                Some(AttrValue::String("stream".to_string())),
+                1,
+                "",
+            )
+            .unwrap();
+        model.group_add_many(GroupClass::Point, "pins", &[0, 1]).unwrap();
+        model.group_add(GroupClass::Prim, "first", 0).unwrap();
+        model.group_add(GroupClass::Vertex, "vfirst", 0).unwrap();
+        model.validate().unwrap();
+
+        let shared = std::sync::Arc::new(model);
+        let geo = shared
+            .clone()
+            .to_geometry_arc(&PrimitiveLib::builtin())
+            .expect("model to geometry");
+        assert!(geo.shared_model().is_some(), "the model handle is attached");
+        assert!(
+            geo.clone().shared_model().is_none(),
+            "a legacy geometry clone drops the handle instead of going stale"
+        );
+        assert_eq!(geo.point_count(), points);
+        assert_eq!(geo.logical_prim_count(), prims);
+        assert_eq!(geo.attributes.floats["temp"][1], 3.0);
+        assert_eq!(geo.prim_attributes.strings["panel"][0], "metal");
+        assert_eq!(geo.vertex_attributes.ints["corner"][0], 5);
+        assert_eq!(geo.detail_attributes.strings["author"][0], "stream");
+
+        // VEX reads and writes the model's attributes through the geometry.
+        let vexed = crate::vex::run_mode(
+            "@temp += 10.0; @Cd = {1.0, 0.5, 0.0};",
+            &geo,
+            crate::vex::RunMode::Points,
+        )
+        .expect("VEX on model geometry");
+        let vex_model = GeoModel::from_geometry(&vexed);
+        assert_eq!(vex_model.point_attrs.get_f32("temp", 0), Some(12.0));
+        assert_eq!(
+            vex_model.point_attrs.get_vec3("Cd", 0),
+            Some(Vec3::new(1.0, 0.5, 0.0))
+        );
+        assert_eq!(
+            vex_model.prim_attrs.get_string("panel", 0).as_deref(),
+            Some("metal")
+        );
+
+        // HOM (Python SOP) reads the model attributes and writes new ones.
+        crate::python::init();
+        let hom = crate::python::run_sop(
+            "geo = hou.pwd().geometry()\ngeo.addAttrib(hou.attribType.Point, \"tag\", 0.0)\nfor index, point in enumerate(geo.points()):\n    p = point.position()\n    point.setPosition((p[0], p[1] + 1.0, p[2]))\n    point.setAttribValue(\"tag\", 7.0 + index)\n",
+            &geo,
+        )
+        .expect("Python SOP on model geometry");
+        let hom_model = GeoModel::from_geometry(&hom);
+        assert!((hom.positions[0].y - (geo.positions[0].y + 1.0)).abs() < 1e-5);
+        assert_eq!(hom_model.point_attrs.get_f32("tag", 0), Some(7.0));
+        assert_eq!(hom_model.point_attrs.get_f32("tag", 2), Some(9.0));
+        assert_eq!(hom_model.point_attrs.get_f32("temp", 3), Some(5.0));
+
+        // .bgeo round trip keeps typed columns, groups and logical topology.
+        let bytes = crate::bgeo::encode(&geo, false).expect("bgeo encode");
+        let decoded = crate::bgeo::decode(&bytes, false).expect("bgeo decode");
+        let bgeo_model = GeoModel::from_geometry(&decoded);
+        assert_eq!(bgeo_model.point_count(), points);
+        assert_eq!(bgeo_model.prim_count(), prims);
+        assert_eq!(bgeo_model.point_attrs.get_f32("temp", 1), Some(3.0));
+        assert_eq!(bgeo_model.point_attrs.ty("temp"), Some(AttrType::Float));
+        assert_eq!(
+            bgeo_model.prim_attrs.get_string("panel", 0).as_deref(),
+            Some("metal")
+        );
+        assert_eq!(bgeo_model.vertex_attrs.get_i32("corner", 1), Some(8));
+        assert_eq!(
+            bgeo_model.detail_attrs.get_string("author", 0).as_deref(),
+            Some("stream")
+        );
+        assert!(bgeo_model.group_contains(GroupClass::Point, "pins", 1));
+        assert!(bgeo_model.group_contains(GroupClass::Prim, "first", 0));
+        assert!(bgeo_model.group_contains(GroupClass::Vertex, "vfirst", 0));
+
+        // glTF and GLB carry the tessellated mesh and its normals.
+        let json = crate::geometry_types::gltf_json(&geo).expect("glTF export");
+        let document: serde_json::Value = serde_json::from_str(&json).expect("glTF JSON");
+        let primitive = &document["meshes"][0]["primitives"][0];
+        assert!(primitive["attributes"]["POSITION"].is_number());
+        assert!(primitive["attributes"]["NORMAL"].is_number());
+        let accessor = primitive["indices"].as_u64().expect("index accessor") as usize;
+        assert_eq!(
+            document["accessors"][accessor]["count"].as_u64().unwrap() as usize,
+            geo.tri_count() * 3
+        );
+        let glb = crate::geometry_types::gltf_glb_with(&geo, None).expect("GLB export");
+        assert_eq!(&glb[..4], b"glTF");
     }
 }

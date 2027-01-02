@@ -172,6 +172,10 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=hair-groom` opens the grooming docs scene: a
                         // fur ball grown, combed and clumped with shaded strands.
                         app = crate::app::App::docs("hair-groom").unwrap_or(app);
+                    } else if search.contains("pane=geometry-model") {
+                        // `?pane=geometry-model` opens the data model scene:
+                        // typed attributes on every class and first-class groups.
+                        app = crate::app::App::docs("geometry-model").unwrap_or(app);
                     } else if search.contains("pane=heightfield-sculpt") {
                         // `?pane=heightfield-sculpt` opens the heightfield sculpt
                         // docs scene: a layered terrain with the Sculpt tool live.

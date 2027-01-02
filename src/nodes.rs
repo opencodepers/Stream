@@ -495,6 +495,9 @@ pub enum NodeKind {
     PointCloudToPoints,
     /// Transfer attributes from a point cloud onto another geometry by proximity.
     AttributeFromPointCloud,
+    /// Edit the shared geometry data model: typed attributes on any class and
+    /// first-class point, vertex and primitive groups with promotion.
+    GeoData,
     /// An operator created from an installed Houdini add-on. Its definition
     /// snapshot lives on the node (`Node.addon`), not in the static table.
     Addon,
@@ -527,7 +530,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 319] = [
+    pub const PRIMARY: [NodeKind; 320] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -847,6 +850,7 @@ impl NodeKind {
         NodeKind::PointCloudMerge,
         NodeKind::PointCloudToPoints,
         NodeKind::AttributeFromPointCloud,
+        NodeKind::GeoData,
     ];
 
     /// Every node kind: the primary kinds and the breadth batch.
@@ -1199,6 +1203,7 @@ impl NodeKind {
             NodeKind::PointCloudMerge => "Point Cloud Merge",
             NodeKind::PointCloudToPoints => "Point Cloud to Points",
             NodeKind::AttributeFromPointCloud => "Attribute from Point Cloud",
+            NodeKind::GeoData => "Geometry Data",
             NodeKind::ObjGeo => "Geo",
             NodeKind::ObjXform => "Xform",
             NodeKind::ObjMerge => "Merge Object",
@@ -1306,6 +1311,9 @@ impl NodeKind {
                 Some(NodeKind::MaterialAssign)
             }
             "attribblur" | "attribute_blur" => Some(NodeKind::AttributeBlur),
+            "geodata" | "geometry_data" | "geomodel" | "geometry_model" => {
+                Some(NodeKind::GeoData)
+            }
             "groupexpression" | "group_expression" => Some(NodeKind::GroupExpression),
             "grouprange" | "group_range" => Some(NodeKind::GroupRange),
             "groupcreate" | "group_create" => Some(NodeKind::GroupCreate),
@@ -1380,7 +1388,8 @@ impl NodeKind {
             NodeKind::PointCloudMerge => Category::Combiner,
             NodeKind::PointCloudFilter
             | NodeKind::PointCloudToPoints
-            | NodeKind::AttributeFromPointCloud => Category::Modifier,
+            | NodeKind::AttributeFromPointCloud
+            | NodeKind::GeoData => Category::Modifier,
             NodeKind::File
             | NodeKind::Box
             | NodeKind::Sphere
@@ -1719,6 +1728,14 @@ const UV_BAKE_MATERIALS: [&str; 2] = ["Scene material", "Constant colour"];
 const UV_BAKE_RESOLUTIONS: [&str; 5] = ["256", "512", "1024", "2048", "4096"];
 const UV_BAKE_MAPS: [&str; 4] = ["Base Colour", "Normal", "Ambient Occlusion", "Curvature"];
 const UV_TRANSFER_MODES: [&str; 3] = ["Nearest Point", "Nearest Surface", "By Distance"];
+const GEO_DATA_OPERATIONS: [&str; 4] = [
+    "Add Attribute",
+    "Add to Group",
+    "Remove from Group",
+    "Promote Group",
+];
+const GEO_DATA_CLASSES: [&str; 4] = ["Point", "Vertex", "Primitive", "Detail"];
+const GEO_DATA_PROMOTE: [&str; 3] = ["Point", "Vertex", "Primitive"];
 const ATTRIBUTE_TYPES: [&str; 8] = [
     "Float",
     "Vector",
@@ -3926,6 +3943,150 @@ fn eval_attribute_create(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
         table.set_description(name, description);
     }
     out
+}
+
+/// Geometry Data: edit the shared `GeoModel` and write it back through the
+/// primitive library, keeping the shared handle for the next model-aware SOP.
+fn eval_geo_data(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    let Some(geometry) = primary(inputs) else {
+        return geo_data_fail("input is not connected.");
+    };
+    let mut shared = geometry
+        .shared_model()
+        .unwrap_or_else(|| std::sync::Arc::new(crate::geodata::GeoModel::from_geometry(geometry)));
+    if let Err(error) = apply_geo_data(std::sync::Arc::make_mut(&mut shared), p) {
+        return geo_data_fail(&error);
+    }
+    let info = shared.info_attribute();
+    match shared.to_geometry_arc(&crate::geodata::PrimitiveLib::builtin()) {
+        Ok(mut out) => {
+            out.detail_attributes.set_string("model_info", 1, 0, info);
+            out
+        }
+        Err(error) => geo_data_fail(&error),
+    }
+}
+
+fn geo_data_fail(message: &str) -> Geometry {
+    crate::cook::report_current(format!("Geometry Data: {message}"));
+    Geometry::new()
+}
+
+fn geo_data_class(index: usize) -> crate::geodata::AttrClass {
+    match index {
+        1 => crate::geodata::AttrClass::Vertex,
+        2 => crate::geodata::AttrClass::Prim,
+        3 => crate::geodata::AttrClass::Detail,
+        _ => crate::geodata::AttrClass::Point,
+    }
+}
+
+fn geo_data_group_class(class: crate::geodata::AttrClass) -> Result<crate::geodata::GroupClass, String> {
+    match class {
+        crate::geodata::AttrClass::Point => Ok(crate::geodata::GroupClass::Point),
+        crate::geodata::AttrClass::Vertex => Ok(crate::geodata::GroupClass::Vertex),
+        crate::geodata::AttrClass::Prim => Ok(crate::geodata::GroupClass::Prim),
+        crate::geodata::AttrClass::Detail => Err(
+            "groups live on points, vertices and primitives; detail is not a group class".to_string(),
+        ),
+    }
+}
+
+fn geo_data_type(index: usize) -> crate::geodata::AttrType {
+    use crate::geodata::AttrType;
+    match index {
+        1 => AttrType::Vector,
+        2 => AttrType::Int,
+        3 => AttrType::String,
+        4 => AttrType::Dict,
+        5 => AttrType::FloatArray,
+        6 => AttrType::VectorArray,
+        7 => AttrType::StringArray,
+        _ => AttrType::Float,
+    }
+}
+
+fn apply_geo_data(model: &mut crate::geodata::GeoModel, p: &Values) -> Result<(), String> {
+    use crate::geodata::{AttrValue, GroupClass};
+    let operation = p.ev(0);
+    let class = geo_data_class(p.ev(1));
+    let name = p.string(2).trim();
+    if name.is_empty() {
+        return Err("the name is empty.".to_string());
+    }
+    match operation {
+        0 => {
+            // Add Attribute: define with a typed default, then optionally set
+            // one typed value on the rows matched by Pattern.
+            let ty = geo_data_type(p.ev(3));
+            let default = AttrValue::from_text(ty, p.string(4))
+                .map_err(|error| format!("default value: {error}"))?;
+            let rows = model.rows(class);
+            model
+                .attrs_mut(class)
+                .define(name, ty, Some(default.clone()), rows, "")?;
+            let value_text = p.string(6);
+            if !value_text.trim().is_empty() {
+                let value = AttrValue::from_text(ty, value_text)
+                    .map_err(|error| format!("value: {error}"))?;
+                let pattern = p.string(5);
+                let selected: Vec<u32> = if pattern.trim().is_empty() {
+                    (0..rows as u32).collect()
+                } else {
+                    crate::attributes::parse_group(pattern.trim(), rows)
+                };
+                if rows > 0 && selected.is_empty() {
+                    return Err(format!(
+                        "pattern `{}` matched no {} rows.",
+                        pattern.trim(),
+                        class.label()
+                    ));
+                }
+                model.attrs_mut(class).set_all(name, &selected, value)?;
+            }
+            Ok(())
+        }
+        1 | 2 => {
+            let group_class = geo_data_group_class(class)?;
+            let pattern = p.string(5).trim();
+            if pattern.is_empty() {
+                return Err("a group pattern is required, for example 0-5 or a group name.".to_string());
+            }
+            let rows = model.rows(class);
+            let selected = crate::attributes::parse_group(pattern, rows);
+            if rows > 0 && selected.is_empty() {
+                return Err(format!(
+                    "pattern `{pattern}` matched no {} rows.",
+                    class.label()
+                ));
+            }
+            if operation == 1 {
+                model.group_add_many(group_class, name, &selected)?;
+            } else {
+                if model.group_members(group_class, name).is_none() {
+                    return Err(format!(
+                        "{} group `{name}` does not exist.",
+                        group_class.label()
+                    ));
+                }
+                for member in selected {
+                    model.group_remove(group_class, name, member)?;
+                }
+            }
+            Ok(())
+        }
+        3 => {
+            let from = geo_data_group_class(class)?;
+            let to = match p.ev(7) {
+                1 => GroupClass::Vertex,
+                2 => GroupClass::Prim,
+                _ => GroupClass::Point,
+            };
+            model.promote_group(from, to, name, p.string(8))?;
+            Ok(())
+        }
+        _ => Err("unknown operation.".to_string()),
+    }
 }
 
 fn eval_attribute_randomize(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -8525,6 +8686,23 @@ for point in geo.points():
                 int("Max points", 16, 1, 256),
             ],
             eval: eval_attribute_from_point_cloud,
+        },
+        NodeDef {
+            kind: NodeKind::GeoData,
+            label: "Geometry Data",
+            category: Category::Modifier,
+            params: vec![
+                choice("Operation", 0, &GEO_DATA_OPERATIONS),
+                choice("Class", 0, &GEO_DATA_CLASSES),
+                text("Name", "mass"),
+                choice("Type", 0, &ATTRIBUTE_TYPES),
+                text("Default", "0"),
+                text("Pattern", ""),
+                text("Value", ""),
+                choice("To Class", 0, &GEO_DATA_PROMOTE),
+                text("New name", ""),
+            ],
+            eval: eval_geo_data,
         },
     ]
 }

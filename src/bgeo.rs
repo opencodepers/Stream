@@ -1307,6 +1307,27 @@ fn geometry_tree(geometry: &Geometry) -> Result<BValue, String> {
             encode_groups(&geometry.prim_groups, primitive_count),
         ));
     }
+    // Vertex groups: Stream keys them by render corner, bgeo stores them by
+    // linear vertex index over the polygon rings.
+    if !geometry.vertex_groups.corners.is_empty() {
+        let mapping = render_to_logical_vertex(geometry);
+        let mut logical_groups: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for (name, corners) in &geometry.vertex_groups.corners {
+            let mut members: Vec<u32> = corners
+                .iter()
+                .filter_map(|corner| mapping.get(*corner as usize).copied())
+                .filter(|logical| *logical < vertex_count)
+                .map(|logical| logical as u32)
+                .collect();
+            members.sort_unstable();
+            members.dedup();
+            logical_groups.insert(name.clone(), members);
+        }
+        root_pairs.push((
+            "vertexgroups",
+            encode_groups(&logical_groups, vertex_count),
+        ));
+    }
     Ok(flat(root_pairs))
 }
 
@@ -2219,6 +2240,21 @@ fn read_tree_geometry(root: &BValue) -> Result<Geometry, String> {
     }
     geometry.groups.points = parse_groups(&top, "pointgroups", point_count)?;
     geometry.prim_groups = parse_groups(&top, "primitivegroups", primitive_count)?;
+    let logical_groups = parse_groups(&top, "vertexgroups", vertex_count)?;
+    if !logical_groups.is_empty() {
+        let mapping = render_to_logical_vertex(&geometry);
+        for (name, members) in logical_groups {
+            let mut corners: Vec<u32> = Vec::new();
+            for (corner, logical) in mapping.iter().enumerate() {
+                if members.contains(&(*logical as u32)) {
+                    corners.push(corner as u32);
+                }
+            }
+            corners.sort_unstable();
+            corners.dedup();
+            geometry.vertex_groups.corners.insert(name, corners);
+        }
+    }
     Ok(geometry)
 }
 

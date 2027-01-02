@@ -3189,6 +3189,18 @@ impl App {
                         }
                     }
                 }
+                let rebuilds = self.graph.rebuilds_this_frame();
+                ui.label(
+                    RichText::new(format!(
+                        "{rebuilds} rebuild{}",
+                        if rebuilds == 1 { "" } else { "s" }
+                    ))
+                    .font(theme::body_small())
+                    .color(theme::text_muted()),
+                )
+                .on_hover_text(
+                    "Operators that ran on the last cook. Zero means every node reused its cached geometry because no input or parameter changed.",
+                );
                 ui.label(
                     RichText::new(crate::python::short_status())
                         .font(theme::body_small())
@@ -5590,6 +5602,7 @@ impl App {
                 | "rigging-apex"
                 | "help-recipes"
                 | "addons"
+                | "geometry-model"
         ) {
             return None;
         }
@@ -11193,12 +11206,118 @@ impl App {
                 app.selected = Some(clump);
                 None
             }
+            "geometry-model" => {
+                // Grid -> Mountain -> Geometry Data chain. The chain adds typed
+                // attributes on all four classes (point mass, primitive panel,
+                // vertex corner, detail source), builds a point group, promotes
+                // it to a primitive group through ownership and adds a vertex
+                // group. The grid is displayed with the group overlay on and
+                // the Geometry Spreadsheet points tab shows the typed columns.
+                use crate::nodes::Value as V;
+                let grid = docs_add(&mut app.graph, "grid", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid,
+                    0,
+                    V::Vec3(glam::Vec3::new(2.8, 0.0, 2.8)),
+                );
+                docs_set(&mut app.graph, grid, 1, V::Int(6));
+                let mountain = docs_add(
+                    &mut app.graph,
+                    "relief",
+                    NodeKind::Mountain,
+                    [170.0, 0.0],
+                );
+                docs_set(&mut app.graph, mountain, 0, V::Float(0.42));
+                docs_set(&mut app.graph, mountain, 1, V::Float(0.72));
+                fn add_attr(
+                    graph: &mut Graph,
+                    title: &str,
+                    x: f32,
+                    class: usize,
+                    name: &str,
+                    ty: usize,
+                    default: &str,
+                    pattern: &str,
+                    value: &str,
+                ) -> NodeId {
+                    let id = docs_add(graph, title, NodeKind::GeoData, [x, 0.0]);
+                    docs_set(graph, id, 0, V::Enum(0));
+                    docs_set(graph, id, 1, V::Enum(class));
+                    docs_set(graph, id, 2, V::Text(name.to_string()));
+                    docs_set(graph, id, 3, V::Enum(ty));
+                    docs_set(graph, id, 4, V::Text(default.to_string()));
+                    docs_set(graph, id, 5, V::Text(pattern.to_string()));
+                    docs_set(graph, id, 6, V::Text(value.to_string()));
+                    id
+                }
+                let panel = add_attr(&mut app.graph, "prim_panel", 340.0, 2, "panel", 3, "wood", "0-17", "metal");
+                let corner = add_attr(&mut app.graph, "vert_corner", 510.0, 1, "corner", 2, "0", "0-3", "1");
+                let source = add_attr(&mut app.graph, "detail_source", 680.0, 3, "source", 3, "procedural", "", "");
+                let pin = docs_add(&mut app.graph, "point_group", NodeKind::GeoData, [850.0, 0.0]);
+                docs_set(&mut app.graph, pin, 0, V::Enum(1));
+                docs_set(&mut app.graph, pin, 1, V::Enum(0));
+                docs_set(&mut app.graph, pin, 2, V::Text("pinned".to_string()));
+                docs_set(&mut app.graph, pin, 5, V::Text("0-6".to_string()));
+                let promote = docs_add(
+                    &mut app.graph,
+                    "promote",
+                    NodeKind::GeoData,
+                    [1020.0, 0.0],
+                );
+                docs_set(&mut app.graph, promote, 0, V::Enum(3));
+                docs_set(&mut app.graph, promote, 1, V::Enum(0));
+                docs_set(&mut app.graph, promote, 2, V::Text("pinned".to_string()));
+                docs_set(&mut app.graph, promote, 7, V::Enum(2));
+                docs_set(
+                    &mut app.graph,
+                    promote,
+                    8,
+                    V::Text("pinned_faces".to_string()),
+                );
+                let verts = docs_add(&mut app.graph, "vertex_group", NodeKind::GeoData, [1190.0, 0.0]);
+                docs_set(&mut app.graph, verts, 0, V::Enum(1));
+                docs_set(&mut app.graph, verts, 1, V::Enum(1));
+                docs_set(&mut app.graph, verts, 2, V::Text("rim_corners".to_string()));
+                docs_set(&mut app.graph, verts, 5, V::Text("0-3".to_string()));
+                // The selected and displayed node is the last one, so its
+                // geometry carries every attribute and group in the chain.
+                let mass = add_attr(&mut app.graph, "point_mass", 1360.0, 0, "mass", 0, "2.5", "0-6", "6");
+                for (from, to) in [
+                    (grid, mountain),
+                    (mountain, panel),
+                    (panel, corner),
+                    (corner, source),
+                    (source, pin),
+                    (pin, promote),
+                    (promote, verts),
+                    (verts, mass),
+                ] {
+                    docs_connect(&mut app.graph, from, to);
+                }
+                app.graph.set_display(Some(mass));
+                app.selected = Some(mass);
+                app.viewport.show_groups = true;
+                app.spreadsheet_mode = SpreadsheetMode::Primitives;
+                Some(Pane::GeometrySpreadsheet)
+            }
             _ => unreachable!(),
         };
 
         // The COP preview is a 220 px square in the detail pane, so that shot
         // gives the detail pane the height it needs to show the whole picture.
         app.main_dock = build_docs_dock(detail);
+        if what == "geometry-model" {
+            // Give the Geometry Spreadsheet a wide column beside the Scene
+            // View so the typed point columns are readable next to the groups.
+            let mut state = DockState::new(vec![Pane::SceneView]);
+            let surface = state.main_surface_mut();
+            let [left, _params] = surface.split_right(NodeIndex::root(), 0.78, vec![Pane::Parameters]);
+            let [top, network] = surface.split_below(left, 0.62, vec![Pane::Network]);
+            let _ = surface.split_right(top, 0.38, vec![Pane::GeometrySpreadsheet]);
+            let _ = surface.set_active_tab(network, 0);
+            app.main_dock = state;
+        }
         if what == "queue" {
             app.main_dock = DockState::new(vec![Pane::Queue]);
         }
@@ -11333,6 +11452,14 @@ impl App {
             app.viewport.camera.pitch = 0.16;
             app.viewport.camera.yaw = 0.5;
             app.viewport.camera.zoom(360.0);
+        }
+        // The geometry model scene looks down on the relief grid so its groups
+        // and the typed columns read clearly.
+        if what == "geometry-model" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.05, 0.0);
+            app.viewport.camera.pitch = 0.62;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.distance = 4.4;
         }
         // The MPM scene frames the three piles side by side on the floor.
         if what == "mpm-softbody" {
@@ -11635,7 +11762,7 @@ impl App {
             "uv-unwrap" | "uv-noise" | "udim" | "uv-sets" => Some(Pane::UvView),
             "uv-bake" | "poly-edit" | "groups" | "vex-gaps" => None,
             "data-depth" | "loops" | "data-flow" => None,
-            "group-expr" => Some(Pane::GeometrySpreadsheet),
+            "group-expr" | "geometry-model" => Some(Pane::GeometrySpreadsheet),
             "help-recipes" => Some(Pane::Parameters),
 
             "attribute-ops" => Some(Pane::GeometrySpreadsheet),
@@ -11693,6 +11820,7 @@ impl App {
             || name == "vdb-volume"
             || name == "rigging-pose"
             || name == "rigging-apex"
+            || name == "geometry-model"
             || name == "point-cloud"
             || name == "camera-effects"
             || name == "lights"
@@ -14908,5 +15036,44 @@ mod history_tests {
         let back = reopened.evaluate().expect("reopened groom evaluates");
         assert_eq!(back.positions, geometry.positions);
         assert_eq!(back.attributes.floats, geometry.attributes.floats);
+    }
+
+    #[test]
+    fn geometry_model_docs_scene_has_typed_attributes_groups_and_zero_rebuilds() {
+        use crate::geodata::{AttrType, GroupClass};
+        let mut app = App::docs("geometry-model").expect("geometry-model docs scene");
+        let geometry = app.graph.evaluate().expect("geometry-model evaluates");
+        assert!(geometry.shared_model().is_some(), "the display geometry keeps its model");
+        let model = geometry.to_model();
+        model.validate().expect("model is valid");
+        assert_eq!(model.point_attrs.ty("mass"), Some(AttrType::Float));
+        assert_eq!(model.point_attrs.get_f32("mass", 0), Some(6.0));
+        assert_eq!(model.point_attrs.get_f32("mass", 7), Some(2.5));
+        assert_eq!(model.prim_attrs.ty("panel"), Some(AttrType::String));
+        assert_eq!(model.prim_attrs.get_string("panel", 0).as_deref(), Some("metal"));
+        assert_eq!(model.prim_attrs.get_string("panel", 18).as_deref(), Some("wood"));
+        assert_eq!(model.vertex_attrs.ty("corner"), Some(AttrType::Int));
+        assert_eq!(model.vertex_attrs.get_i32("corner", 0), Some(1));
+        assert_eq!(model.vertex_attrs.get_i32("corner", 4), Some(0));
+        assert_eq!(model.detail_attrs.get_string("source", 0).as_deref(), Some("procedural"));
+        assert!(model.group_contains(GroupClass::Point, "pinned", 0));
+        assert!(!model.group_contains(GroupClass::Point, "pinned", 7));
+        assert!(model.group_contains(GroupClass::Prim, "pinned_faces", 0));
+        assert!(model.group_contains(GroupClass::Vertex, "rim_corners", 0));
+        assert!(
+            geometry.detail_attributes.strings["model_info"][0].contains(" points"),
+            "the Geometry Data SOP writes a model info detail attribute"
+        );
+        // Cooking the unchanged scene again rebuilds no operator; after a
+        // touch the chain rebuilds once and then stays quiet.
+        let _ = app.graph.evaluate().expect("unchanged cook");
+        assert_eq!(app.graph.rebuilds_this_frame(), 0);
+        let display = app.graph.display.expect("display node");
+        app.graph.touch(display);
+        let _ = app.graph.evaluate().expect("rebuilt cook");
+        assert!(app.graph.rebuilds_this_frame() > 0);
+        let again = app.graph.evaluate().expect("steady cook");
+        assert_eq!(app.graph.rebuilds_this_frame(), 0);
+        assert_eq!(again.point_count(), geometry.point_count());
     }
 }
