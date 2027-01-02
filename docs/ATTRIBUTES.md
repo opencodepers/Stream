@@ -89,7 +89,7 @@ use.
 
 Proof: `graph::flow_tests::parameter_expressions_reevaluate_on_every_cook`.
 
-## Batch 18: attribute composite, fade, transfer and frame offset (unreleased)
+## Batch 18: attribute composite, fade, transfer and frame offset (v0.15.0)
 
 The finishing operators live in `src/sop_attr3.rs` and `src/sop_attr.rs`; the
 conversion warnings are in `src/sop_data.rs` and `src/cook.rs`. They run the same

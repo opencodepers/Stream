@@ -3519,6 +3519,7 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Curve/Surface Query",
         "Samples",
         "Number of frames placed along each curve by Frames, evenly spaced by real arc length from root to tip.",
+    ),
     // Attribute Composite
     (
         "Attribute Composite",

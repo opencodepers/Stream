@@ -5,7 +5,7 @@ Every row is either **Done** or **Missing**. Done means Stream has a working
 implementation at the scope written in the Stream column. It does not mean the
 result equals Houdini in depth, speed or quality.
 
-- Audited: 2026-12-12; counts refreshed 2027-01-02 for batch 17 (unreleased, no release yet).
+- Audited: 2026-12-12; counts refreshed 2027-01-02 for v0.15.0 (batches 17 and 18).
 - Reference: Houdini 20.5 documentation (gold, July 2024). The newest release
   confirmed at audit time is Houdini 22.0. Where 21/22 changed something named
   here, the note says so.
@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 331 primary entries, 300 breadth presets, 631 node kinds total
+# 332 primary entries, 300 breadth presets, 632 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -77,10 +77,10 @@ and Light are scene objects, so **588 are geometry SOPs**. After batch 15
 and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
 and Light are scene objects, so **615 are geometry SOPs**. After batch 17
-(unreleased): 328 primary node entries + 300 presets = **628 node kinds**;
+(v0.15.0): 328 primary node entries + 300 presets = **628 node kinds**;
 Camera and Light are scene objects, so **624 are geometry SOPs**. After batch
-18 (unreleased): 331 primary node entries + 300 presets = **631 node kinds**;
-Camera and Light are scene objects, so **627 are geometry SOPs**.
+18 (v0.15.0): 332 primary node entries + 300 presets = **632 node kinds**;
+Camera and Light are scene objects, so **628 are geometry SOPs**.
 **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
@@ -104,7 +104,7 @@ rebuild counters in `src/geodata.rs`;
 **92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
-graphs, USD stages and image graphs); **1,120 test functions** (997 in `src/`
+graphs, USD stages and image graphs); **1,147 test functions** (1,024 in `src/`
 and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files).
 
 ---
@@ -112,7 +112,7 @@ and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 331 primary kinds plus 300 breadth names.
+and agent geometry. Stream: 332 primary kinds plus 300 breadth names.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |

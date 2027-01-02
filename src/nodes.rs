@@ -555,7 +555,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 331] = [
+    pub const PRIMARY: [NodeKind; 332] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -10049,8 +10049,16 @@ fn param_row<R>(
     } else {
         ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW_DENSE);
+            // A wide docs inspector has room for full parameter names; the
+            // compact 84 px column would cut labels such as "Hard Edge
+            // Preservation" short inside a 500+ px pane.
+            let label_width = if ui.available_width() > 400.0 {
+                140.0
+            } else {
+                84.0
+            };
             ui.add_sized(
-                [84.0, 20.0],
+                [label_width, 20.0],
                 egui::Label::new(
                     egui::RichText::new(label)
                         .font(theme::body_small())
@@ -11117,17 +11125,17 @@ mod tests {
     }
 
     #[test]
-    fn the_library_has_631_kinds_and_627_geometry_sops() {
+    fn the_library_has_632_kinds_and_628_geometry_sops() {
         let all = NodeKind::all();
-        assert_eq!(all.len(), 631);
-        assert_eq!(NodeKind::PRIMARY.len(), 331);
+        assert_eq!(all.len(), 632);
+        assert_eq!(NodeKind::PRIMARY.len(), 332);
         assert_eq!(sop_presets::EXTRA.len(), 300);
         assert_eq!(
             all.iter().filter(|kind| !kind.is_scene_object()).count(),
-            627
+            628
         );
         let labels: std::collections::HashSet<&str> = all.iter().map(|kind| kind.label()).collect();
-        assert_eq!(labels.len(), 631, "node labels must be unique");
+        assert_eq!(labels.len(), 632, "node labels must be unique");
     }
 
     #[test]
