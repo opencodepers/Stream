@@ -5589,6 +5589,7 @@ impl App {
                 | "curve-tools"
                 | "subdivision-cage"
                 | "subdivision-smooth"
+                | "remesh-modes"
                 | "fracture"
                 | "vellum-cloth"
                 | "heightfield-sculpt"
@@ -10813,6 +10814,67 @@ impl App {
                 app.selected = Some(smooth);
                 None
             }
+            "remesh-modes" => {
+                // One torus remeshed three ways side by side: adaptive voxel
+                // shell (left), quadric edge collapse decimation (centre) and
+                // isotropic remeshing (right). Three Transforms space the
+                // results and a Merge shows them together; the Decimate node
+                // is selected so its parameters and SOP Info card are in view.
+                use crate::sop_remesh::{
+                    P_ADAPTIVE, P_CURVATURE, P_EDGE, P_ITERATIONS, P_MODE, P_TARGET, P_VOXEL,
+                };
+                let torus = docs_add(&mut app.graph, "torus", NodeKind::Torus, [0.0, 0.0]);
+                docs_set(&mut app.graph, torus, 0, Value::Float(0.85));
+                docs_set(&mut app.graph, torus, 1, Value::Float(0.36));
+                docs_set(&mut app.graph, torus, 2, Value::Int(40));
+                docs_set(&mut app.graph, torus, 3, Value::Int(18));
+                let voxel = docs_add(&mut app.graph, "voxel", NodeKind::Remesh, [230.0, -130.0]);
+                docs_set(&mut app.graph, voxel, P_MODE, Value::Enum(0));
+                docs_set(&mut app.graph, voxel, P_VOXEL, Value::Float(0.24));
+                docs_set(&mut app.graph, voxel, P_ADAPTIVE, Value::Bool(true));
+                docs_set(&mut app.graph, voxel, P_CURVATURE, Value::Float(0.07));
+                let decimate =
+                    docs_add(&mut app.graph, "decimate", NodeKind::Remesh, [230.0, 10.0]);
+                docs_set(&mut app.graph, decimate, P_MODE, Value::Enum(1));
+                docs_set(&mut app.graph, decimate, P_TARGET, Value::Int(180));
+                let isotropic = docs_add(
+                    &mut app.graph,
+                    "isotropic",
+                    NodeKind::Remesh,
+                    [230.0, 150.0],
+                );
+                docs_set(&mut app.graph, isotropic, P_MODE, Value::Enum(2));
+                docs_set(&mut app.graph, isotropic, P_EDGE, Value::Float(0.2));
+                docs_set(&mut app.graph, isotropic, P_ITERATIONS, Value::Int(3));
+                docs_connect(&mut app.graph, torus, voxel);
+                docs_connect(&mut app.graph, torus, decimate);
+                docs_connect(&mut app.graph, torus, isotropic);
+                let mut merged = Vec::new();
+                for (source, title, x, y) in [
+                    (voxel, "move_voxel", -2.9, -130.0),
+                    (decimate, "move_dec", 0.0, 10.0),
+                    (isotropic, "move_iso", 2.9, 150.0),
+                ] {
+                    let transform =
+                        docs_add(&mut app.graph, title, NodeKind::Transform, [480.0, y]);
+                    docs_set(
+                        &mut app.graph,
+                        transform,
+                        0,
+                        Value::Vec3(glam::Vec3::new(x, 0.0, 0.0)),
+                    );
+                    docs_connect(&mut app.graph, source, transform);
+                    merged.push(transform);
+                }
+                let merge = docs_add(&mut app.graph, "modes", NodeKind::Merge, [730.0, 10.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(3));
+                for (slot, transform) in merged.into_iter().enumerate() {
+                    app.graph.connect(transform, merge, slot as u32);
+                }
+                app.graph.set_display(Some(merge));
+                app.selected = Some(decimate);
+                None
+            }
             "subdivision-cage" => {
                 // Box under Catmull-Clark subdivision with Smooth + Cage
                 // display: the smooth surface with the control cage over it.
@@ -11573,6 +11635,14 @@ impl App {
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 4.7;
         }
+        // The remesh scene shows the three results side by side across the
+        // wide scene view.
+        if what == "remesh-modes" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, -0.16, 0.0);
+            app.viewport.camera.pitch = 0.46;
+            app.viewport.camera.yaw = 0.62;
+            app.viewport.camera.distance = 6.2;
+        }
         // The VDB scene frames the torus level set, its slice planes and the
         // three node graph below.
         if what == "vdb-volume" {
@@ -11958,6 +12028,7 @@ impl App {
             || name == "curve-tools"
             || name == "subdivision-cage"
             || name == "subdivision-smooth"
+            || name == "remesh-modes"
             || name == "fracture"
             || name == "vellum-cloth"
             || name == "hair-groom"
@@ -12581,6 +12652,84 @@ mod tests {
             waves.detail_attributes.floats["ocean_significant_height"][0] > 0.3,
             "the storm spectrum is a high sea"
         );
+    }
+
+    #[test]
+    fn remesh_modes_docs_scene_remeshes_one_torus_three_ways_and_reports_info() {
+        use crate::sop_remesh::{P_EDGE, P_MODE, P_TARGET};
+        let mut app = App::docs("remesh-modes").expect("remesh-modes docs scene");
+        let geometry = app.graph.evaluate().expect("remesh-modes evaluates");
+        assert!(geometry.positions.iter().all(|point| point.is_finite()));
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::Merge);
+        assert_eq!(display.params.iv(0), 3);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::Remesh);
+        assert_eq!(selected.title, "decimate");
+        assert_eq!(selected.params.ev(P_MODE), 1);
+        assert_eq!(selected.params.iv(P_TARGET), 180);
+        let by_title = |app: &App, title: &str| {
+            app.graph
+                .nodes()
+                .into_iter()
+                .find(|id| app.graph.node(*id).is_some_and(|node| node.title == title))
+                .unwrap_or_else(|| panic!("{title} node"))
+        };
+        let title = ["voxel", "decimate", "isotropic"];
+        let mut outputs = Vec::new();
+        for name in title {
+            let id = by_title(&app, name);
+            outputs.push(app.graph.evaluate_node(id).expect("branch cooks"));
+        }
+        let voxel = &outputs[0];
+        assert_eq!(voxel.detail_attributes.strings["remesh_mode"][0], "Voxel");
+        assert!(
+            voxel
+                .logical_polygons()
+                .iter()
+                .all(|polygon| polygon.len() == 4),
+            "voxel branch is quads"
+        );
+        assert!(voxel.detail_attributes.ints["remesh_after_prims"][0] > 100);
+        let decimate = &outputs[1];
+        assert_eq!(
+            decimate.detail_attributes.strings["remesh_mode"][0],
+            "Decimate"
+        );
+        assert!(
+            (decimate.prim_count() as i32 - 180).abs() <= 2,
+            "decimate branch prims {}",
+            decimate.prim_count()
+        );
+        let isotropic = &outputs[2];
+        assert_eq!(
+            isotropic.detail_attributes.strings["remesh_mode"][0],
+            "Isotropic"
+        );
+        assert_eq!(
+            isotropic.detail_attributes.ints["remesh_after_prims"][0],
+            isotropic.prim_count() as i32
+        );
+        assert!(
+            isotropic.detail_attributes.strings["remesh_info"][0].starts_with("Isotropic · Points"),
+            "SOP info line: {}",
+            isotropic.detail_attributes.strings["remesh_info"][0]
+        );
+        // The Merge carries all three branches spaced along X, and the
+        // selected Decimate node exposes the info card text the pane reads.
+        let bounds = geometry.bounds();
+        assert!(
+            bounds.size().x > 6.0,
+            "three spaced results: {:?}",
+            bounds.size()
+        );
+        let selected_geometry = app.graph.evaluate_node(app.selected.unwrap()).unwrap();
+        assert!(
+            selected_geometry.detail_attributes.strings["remesh_info"][0]
+                .starts_with("Decimate · Points")
+        );
+        let shot = app.shot_scene(320, 180).expect("headless shot");
+        assert!(shot.len() > 1000);
     }
 
     #[test]

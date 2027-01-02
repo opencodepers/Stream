@@ -99,7 +99,8 @@ pub fn operator_version(kind: NodeKind) -> u32 {
         | "Switch"
         | "Time Shift"
         | "Blend"
-        | "Cache" => 2,
+        | "Cache"
+        | "Remesh" => 2,
         _ => 1,
     }
 }
@@ -710,7 +711,7 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Remesh",
-        "Rebuilds the surface from an occupancy grid at a voxel size to make even topology.",
+        "Rebuilds or simplifies a surface: Voxel makes a closed quad shell from a voxel grid (optionally refined near curvature), Decimate collapses edges with quadric error to a target count, and Isotropic remeshes to a target edge length while keeping UVs, point attributes, boundaries and hard edges.",
     ),
     (
         "PolyBevel",
@@ -1703,6 +1704,44 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Geometry Data",
         "New name",
         "Optional new group name for Promote Group; empty keeps the source group name.",
+        "Remesh",
+        "Mode",
+        "Remesh method: Voxel rebuilds a closed quad shell from a voxel grid, Decimate runs quadric edge collapse toward Target Count, and Isotropic remeshes toward Target Edge Length.",
+    ),
+    (
+        "Remesh",
+        "Voxel Size",
+        "World size of one voxel in the voxel grid; smaller values keep more detail and make more faces.",
+    ),
+    (
+        "Remesh",
+        "Adaptive",
+        "Voxel mode only: splits grid lines along each axis near vertices whose angle defect exceeds the curvature threshold, so high-curvature regions get half-size voxels.",
+    ),
+    (
+        "Remesh",
+        "Curvature Threshold",
+        "Voxel mode with Adaptive on: angle defect in radians above which a vertex marks grid lines for refinement; lower values refine more of the surface.",
+    ),
+    (
+        "Remesh",
+        "Target Count",
+        "Decimate mode: target number of output triangles (primitives), at least 4; the mesh stops just above the target.",
+    ),
+    (
+        "Remesh",
+        "Target Edge Length",
+        "Isotropic mode: desired world length of every edge; long edges split, short edges collapse and flips and smoothing even out the rest.",
+    ),
+    (
+        "Remesh",
+        "Iterations",
+        "Isotropic mode: number of split, collapse, flip and smooth passes.",
+    ),
+    (
+        "Remesh",
+        "Feature Angle",
+        "Dihedral angle in degrees above which an edge counts as a hard edge; hard edges and open boundaries keep their shape in Decimate and Isotropic mode.",
     ),
     (
         "Skeleton",

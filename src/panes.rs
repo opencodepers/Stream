@@ -5108,6 +5108,36 @@ impl PaneViewer<'_> {
                                 });
                         }
 
+                        // SOP info: the Remesh operator reports its before and
+                        // after counts in a card under its parameters.
+                        if kind == NodeKind::Remesh {
+                            let info = self.graph.evaluate_node(id).and_then(|geometry| {
+                                geometry
+                                    .detail_attributes
+                                    .strings
+                                    .get("remesh_info")
+                                    .and_then(|column| column.first())
+                                    .cloned()
+                            });
+                            if let Some(info) = info {
+                                ui.add_space(2.0);
+                                egui::Frame::new()
+                                    .fill(theme::alpha(theme::accent(), 18))
+                                    .corner_radius(CornerRadius::same(theme::SHAPE_S))
+                                    .inner_margin(Margin::symmetric(7, 5))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("SOP Info  ·  {info}"))
+                                                    .font(theme::body_small())
+                                                    .color(theme::text_primary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            }
+                        }
+
                         if kind == NodeKind::UvBake {
                             let baked = self
                                 .graph

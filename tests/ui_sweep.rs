@@ -209,6 +209,8 @@ mod sop_poly;
 mod sop_polyedit;
 #[path = "../src/sop_presets.rs"]
 mod sop_presets;
+#[path = "../src/sop_remesh.rs"]
+mod sop_remesh;
 #[path = "../src/sop_spline.rs"]
 mod sop_spline;
 #[path = "../src/sop_subdiv.rs"]

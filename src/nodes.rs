@@ -2646,11 +2646,7 @@ fn eval_convert_vdb(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 }
 
 fn eval_remesh(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
-    // 0 voxel size
-    let Some(geometry) = primary(inputs) else {
-        return Geometry::new();
-    };
-    geometry::remesh(geometry, p.f(0))
+    crate::sop_remesh::remesh(inputs, p)
 }
 
 fn eval_poly_bevel(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
@@ -6867,7 +6863,16 @@ for point in geo.points():
             kind: NodeKind::Remesh,
             label: "Remesh",
             category: Category::Modifier,
-            params: vec![float("Voxel Size", 0.12, 0.001, 10.0)],
+            params: vec![
+                choice("Mode", 0, crate::sop_remesh::MODES),
+                float("Voxel Size", 0.12, 0.001, 10.0),
+                boolean("Adaptive", false),
+                float("Curvature Threshold", 0.35, 0.05, std::f32::consts::PI),
+                int("Target Count", 200, 4, 2000000),
+                float("Target Edge Length", 0.12, 0.001, 10.0),
+                int("Iterations", 3, 1, 8),
+                float("Feature Angle", 35.0, 0.0, 180.0),
+            ],
             eval: eval_remesh,
         },
         NodeDef {

@@ -149,6 +149,10 @@ pub fn start() -> Result<(), JsValue> {
                         // `?pane=ocean-waves` opens the Ocean docs scene: a storm
                         // spectrum driving a FLIP water surface with fold foam.
                         app = crate::app::App::docs("ocean-waves").unwrap_or(app);
+                    } else if search.contains("pane=remesh-modes") {
+                        // `?pane=remesh-modes` opens the Remesh docs scene: one
+                        // torus remeshed by voxel, decimate and isotropic modes.
+                        app = crate::app::App::docs("remesh-modes").unwrap_or(app);
                     } else if search.contains("pane=vdb-volume") {
                         // `?pane=vdb-volume` opens the VDB docs scene: a torus
                         // level set smoothed and drawn with slice planes.
