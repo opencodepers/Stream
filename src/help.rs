@@ -91,6 +91,10 @@ pub fn param_help(kind: NodeKind, index: usize) -> Option<String> {
 pub fn operator_version(kind: NodeKind) -> u32 {
     match nodes::def(kind).label {
         "Attribute Cast"
+        | "Attribute Fade"
+        | "Attribute Composite"
+        | "Attribute Transfer"
+        | "Attribute Transfer by UV"
         | "Group Expression"
         | "Attribute Expression"
         | "For-Each"
@@ -546,7 +550,11 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Attribute Transfer",
-        "Transfers attributes from an unconnected second input to the first by nearest point, nearest surface or distance falloff.",
+        "Transfers attributes from a second input to the first by nearest point, nearest surface, distance falloff, UV coordinates or surface parameters, interpolating inside the source polygons for the UV and parameter modes.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "Reads an upstream frame by an offset from the current frame, clamps it to the Start to End range, and copies the chosen attribute (or every attribute of the class) from that frame onto the current geometry, with detail readbacks of the source frame.",
     ),
     (
         "Clip",
@@ -1032,7 +1040,7 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Attribute Fade",
-        "Fades a numeric attribute to zero between a from and to value.",
+        "Blends a float, int or vector attribute toward a constant or a second attribute with a distance falloff along an axis or from a point, shaped by an editable ramp, on any class.",
     ),
     (
         "Attribute Mirror",
@@ -1040,11 +1048,11 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Attribute Cast",
-        "Converts an attribute between float, int, vector, string, dictionary, array and string-array types on a chosen class, with a target name.",
+        "Converts an attribute between float, int, vector, string, dictionary, array and string-array types on a chosen class, with a target name. Lossy or invalid conversions such as arrays to scalars, vectors to floats or text to numbers write a readable warning instead of silently using zero.",
     ),
     (
         "Attribute Composite",
-        "Combines three scalar attributes into one vector attribute.",
+        "Combines an attribute of the first input with an attribute of the second input by add, subtract, multiply, max, min, average, replace or missing-only on point, primitive, detail or vertex class, with a default for missing attributes; Compose XYZ builds a vector from three scalars.",
     ),
     (
         "Attribute Swap",
@@ -1100,7 +1108,7 @@ const OP_HELP: &[(&str, &str)] = &[
     ),
     (
         "Attribute Transfer by UV",
-        "Transfers an attribute from a second input by matching UV coordinates.",
+        "Transfers a point attribute from a second input by matching UV coordinates and barycentric-blending inside the source polygons, with class, target name and source UV options.",
     ),
     (
         "Extract Transform",
@@ -3313,6 +3321,166 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
         "Hair Cache",
         "File",
         "Groom cache file path. The desktop build reads and writes this file; the browser build keeps caches in memory for the session.",
+    ),
+    // Attribute Composite
+    (
+        "Attribute Composite",
+        "Operation",
+        "How the two attributes combine: Add, Subtract, Multiply, Max, Min, Average, Replace (B onto A), Missing Only (fill rows where A is absent from B) or Compose XYZ (three scalars of input 1 to one vector).",
+    ),
+    (
+        "Attribute Composite",
+        "Attribute A",
+        "Attribute name on input 1; float, int and vector columns are supported and the output keeps the promoted numeric type.",
+    ),
+    (
+        "Attribute Composite",
+        "Attribute B",
+        "Attribute name on input 2 (or on input 1 for Compose XYZ); rows past the end of the column and missing columns use Default B.",
+    ),
+    (
+        "Attribute Composite",
+        "Attribute C",
+        "Third scalar attribute on input 1 used by Compose XYZ as the Z component; missing values use zero.",
+    ),
+    (
+        "Attribute Composite",
+        "Output",
+        "Name of the written attribute column; empty keeps Attribute A.",
+    ),
+    (
+        "Attribute Composite",
+        "Class",
+        "Class that holds the attributes and receives the result: Point, Primitive, Detail or Vertex.",
+    ),
+    (
+        "Attribute Composite",
+        "Default A",
+        "Value used for every row of Attribute A when input 1 has no such column, or for rows past the end of the column.",
+    ),
+    (
+        "Attribute Composite",
+        "Default B",
+        "Value used for every row of Attribute B when input 2 has no such column, for rows past its end, and as the fallback of Missing Only.",
+    ),
+    // Attribute Fade
+    (
+        "Attribute Fade",
+        "Target",
+        "Where the attribute fades toward: Constant (the Constant or Constant vector value) or Second Attribute (the named column of input 2, or of input 1 when input 2 is not connected).",
+    ),
+    (
+        "Attribute Fade",
+        "Constant",
+        "Target value for float and int attributes; vector attributes fade toward Constant vector instead.",
+    ),
+    (
+        "Attribute Fade",
+        "Constant vector",
+        "Target vector for vector attributes when Target is Constant.",
+    ),
+    (
+        "Attribute Fade",
+        "Second attribute",
+        "Column to blend toward when Target is Second Attribute; a missing column warns and fades toward the constant instead.",
+    ),
+    (
+        "Attribute Fade",
+        "Falloff",
+        "Distance measure that drives the blend: Along Axis uses the point position on Axis and From Point uses the distance from Point.",
+    ),
+    (
+        "Attribute Fade",
+        "Point",
+        "Origin used by the From Point falloff; the fade progress is the distance from this point between Start and End.",
+    ),
+    (
+        "Attribute Fade",
+        "Start",
+        "Distance or axis coordinate where the fade starts (ramp t = 0, the attribute keeps its value).",
+    ),
+    (
+        "Attribute Fade",
+        "End",
+        "Distance or axis coordinate where the fade ends (ramp t = 1, the attribute reaches the target by the ramp value).",
+    ),
+    (
+        "Attribute Fade",
+        "Output",
+        "Name of the faded attribute column; empty overwrites the source attribute.",
+    ),
+    // Attribute Transfer
+    (
+        "Attribute Transfer",
+        "Mode",
+        "How the source is sampled: Nearest Point, Nearest Surface (barycentric), By Distance (weighted falloff), By UV (interpolated in UV space) or By Parameter (interpolated in U/V surface parameter space).",
+    ),
+    (
+        "Attribute Transfer",
+        "UV attribute",
+        "Name of the vector UV attribute matched on input 1 when Mode is By UV; the source uses Source UV attribute when set.",
+    ),
+    (
+        "Attribute Transfer",
+        "U attribute",
+        "Name of the float U parameter attribute on both inputs when Mode is By Parameter, as written by the NURBS and Bezier surface tessellator.",
+    ),
+    (
+        "Attribute Transfer",
+        "V attribute",
+        "Name of the float V parameter attribute on both inputs when Mode is By Parameter, as written by the NURBS and Bezier surface tessellator.",
+    ),
+    (
+        "Attribute Transfer",
+        "Source UV attribute",
+        "UV attribute name on input 2 when Mode is By UV; empty uses the same name as UV attribute.",
+    ),
+    // Attribute Transfer by UV
+    (
+        "Attribute Transfer by UV",
+        "UV",
+        "Name of the vector UV attribute on input 1 matched against the source polygons' UV coordinates.",
+    ),
+    (
+        "Attribute Transfer by UV",
+        "Target attribute",
+        "Name written on input 1; empty keeps the source attribute name.",
+    ),
+    (
+        "Attribute Transfer by UV",
+        "Source UV",
+        "UV attribute name on input 2 when it differs from the target UV attribute; empty uses the same name.",
+    ),
+    // Attribute Frame Offset
+    (
+        "Attribute Frame Offset",
+        "Attribute",
+        "Attribute to copy from the offset frame; empty copies every attribute column of the chosen class.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "Offset",
+        "Frames added to the current frame to find the upstream frame; negative values read earlier frames and positive values read later frames.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "Clamp",
+        "Clamp the offset frame to the Start to End range before cooking the upstream input.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "Start",
+        "First frame of the clamp range used when Clamp is on.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "End",
+        "Last frame of the clamp range used when Clamp is on.",
+    ),
+    (
+        "Attribute Frame Offset",
+        "Output",
+        "Name written for the copied attribute; empty keeps the source attribute name.",
     ),
 ];
 

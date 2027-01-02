@@ -20,6 +20,9 @@ const CLASS_NAMES: [&str; 4] = ["point", "primitive", "detail", "vertex"];
 
 /// Run one of the data-depth operators, or return `None` for every other kind.
 pub(crate) fn run(kind: NodeKind, inputs: &[Option<&Geometry>], p: &Values) -> Option<Geometry> {
+    if let Some(out) = crate::sop_attr3::run(kind, inputs, p) {
+        return Some(out);
+    }
     let label = match kind {
         NodeKind::AttributeExpression => "Attribute Expression",
         NodeKind::AttributeCast => "Attribute Cast",
@@ -139,49 +142,140 @@ fn parse_numbers(text: &str) -> Vec<f32> {
         .collect()
 }
 
-/// Result of one conversion, plus a readable reason when the text could not be
-/// parsed (the converted value still falls back to zero so the cook continues).
+/// Result of one conversion, plus a readable reason when the conversion is
+/// lossy or the text could not be parsed. A reason becomes a cook warning; the
+/// converted value is still written so the cook continues.
 type Converted<T> = (T, Option<String>);
 
 fn to_float(cell: &Cell) -> Converted<f32> {
     match cell {
         Cell::Float(value) => (*value, None),
         Cell::Int(value) => (*value as f32, None),
-        Cell::Vector(value) => (value.length(), None),
-        Cell::Array(values) => (values.first().copied().unwrap_or(0.0), None),
-        Cell::VectorArray(values) => (values.first().map_or(0.0, |v| v.length()), None),
-        Cell::String(text) => match parse_numbers(text).first() {
-            Some(value) => (*value, None),
-            None if text.trim().is_empty() => (0.0, None),
-            None => (0.0, Some(format!("`{text}` is not a number"))),
+        Cell::Vector(value) => (value.length(), Some("vector folded to its length".into())),
+        Cell::Array(values) => {
+            if values.is_empty() {
+                (0.0, Some("empty array becomes 0".into()))
+            } else if values.len() > 1 {
+                (
+                    values[0],
+                    Some(format!(
+                        "array of {} values keeps only the first",
+                        values.len()
+                    )),
+                )
+            } else {
+                (values[0], None)
+            }
+        }
+        Cell::VectorArray(values) => {
+            if values.is_empty() {
+                (0.0, Some("empty vector array becomes 0".into()))
+            } else if values.len() > 1 {
+                (
+                    values[0].length(),
+                    Some(format!(
+                        "vector array of {} values keeps only the first",
+                        values.len()
+                    )),
+                )
+            } else {
+                (
+                    values[0].length(),
+                    Some("vector folded to its length".into()),
+                )
+            }
+        }
+        Cell::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                (0.0, None)
+            } else {
+                match trimmed.parse::<f32>() {
+                    Ok(value) if value.is_finite() => (value, None),
+                    Ok(_) => (
+                        0.0,
+                        Some(format!("`{text}` is not a finite number; using 0")),
+                    ),
+                    Err(_) => match parse_numbers(text).first() {
+                        Some(value) => (
+                            *value,
+                            Some(format!("`{text}` is not a single number; using {value}")),
+                        ),
+                        None => (0.0, Some(format!("`{text}` is not a number; using 0"))),
+                    },
+                }
+            }
+        }
+        Cell::Dict(map) => match map.get("value").and_then(serde_json::Value::as_f64) {
+            Some(value) => (value as f32, None),
+            None => (
+                0.0,
+                Some("dictionary has no `value` number; using 0".into()),
+            ),
         },
-        Cell::Dict(map) => (
-            map.get("value")
-                .and_then(serde_json::Value::as_f64)
-                .map_or(0.0, |value| value as f32),
-            None,
-        ),
-        Cell::StringArray(values) => match values
-            .first()
-            .map(|text| parse_numbers(text))
-            .and_then(|numbers| numbers.first().copied())
-        {
-            Some(value) => (value, None),
-            None => (0.0, None),
-        },
+        Cell::StringArray(values) => {
+            if values.is_empty() {
+                return (0.0, Some("empty string array becomes 0".into()));
+            }
+            let (value, reason) = to_float(&Cell::String(values[0].clone()));
+            let reason = if values.len() > 1 {
+                Some(match reason {
+                    Some(reason) => format!(
+                        "{reason}; {} text values, only the first is used",
+                        values.len()
+                    ),
+                    None => format!("{} text values, only the first is used", values.len()),
+                })
+            } else {
+                reason
+            };
+            (value, reason)
+        }
     }
 }
 
 fn to_int(cell: &Cell) -> Converted<i32> {
     match cell {
         Cell::Int(value) => (*value, None),
-        Cell::String(text) if !text.trim().is_empty() && text.trim().parse::<i32>().is_err() => {
-            let (value, error) = to_float(cell);
-            (value.round() as i32, error)
+        Cell::Float(value) => {
+            let rounded = value.round();
+            if (value - rounded).abs() > 1e-6 {
+                (
+                    rounded as i32,
+                    Some(format!("float {value} rounded to integer {rounded}")),
+                )
+            } else {
+                (rounded as i32, None)
+            }
+        }
+        Cell::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return (0, None);
+            }
+            if let Ok(value) = trimmed.parse::<i32>() {
+                return (value, None);
+            }
+            match trimmed.parse::<f32>() {
+                Ok(value) if value.is_finite() => {
+                    let rounded = value.round() as i32;
+                    (
+                        rounded,
+                        Some(format!("`{text}` is not an integer; rounded to {rounded}")),
+                    )
+                }
+                Ok(_) => (0, Some(format!("`{text}` is not a finite number; using 0"))),
+                Err(_) => (0, Some(format!("`{text}` is not a number; using 0"))),
+            }
         }
         _ => {
-            let (value, error) = to_float(cell);
-            (value.round() as i32, error)
+            let (value, reason) = to_float(cell);
+            let rounded = value.round();
+            let reason = reason.or_else(|| {
+                ((value - rounded).abs() > 1e-6)
+                    .then(|| format!("float {value} rounded to integer {rounded}"))
+            });
+            (rounded as i32, reason)
         }
     }
 }
@@ -191,20 +285,50 @@ fn to_vector(cell: &Cell) -> Converted<Vec3> {
         Cell::Float(value) => (Vec3::splat(*value), None),
         Cell::Int(value) => (Vec3::splat(*value as f32), None),
         Cell::Vector(value) => (*value, None),
-        Cell::Array(values) => (
-            Vec3::new(
+        Cell::Array(values) => {
+            let vector = Vec3::new(
                 values.first().copied().unwrap_or(0.0),
                 values.get(1).copied().unwrap_or(0.0),
                 values.get(2).copied().unwrap_or(0.0),
-            ),
-            None,
-        ),
-        Cell::VectorArray(values) => (values.first().copied().unwrap_or(Vec3::ZERO), None),
-        Cell::String(text) => match parse_vector(text) {
-            Some(value) => (value, None),
-            None if text.trim().is_empty() => (Vec3::ZERO, None),
-            None => (Vec3::ZERO, Some(format!("`{text}` is not a vector"))),
-        },
+            );
+            let reason = match values.len() {
+                0 => Some("empty array becomes a zero vector".to_string()),
+                1..=2 => Some(format!(
+                    "array of {} values becomes a vector; missing parts are 0",
+                    values.len()
+                )),
+                3 => None,
+                n => Some(format!(
+                    "array of {n} values becomes a vector; values after the third are dropped"
+                )),
+            };
+            (vector, reason)
+        }
+        Cell::VectorArray(values) => {
+            let reason = if values.is_empty() {
+                Some("empty vector array becomes a zero vector".to_string())
+            } else if values.len() > 1 {
+                Some(format!(
+                    "vector array of {} values keeps only the first",
+                    values.len()
+                ))
+            } else {
+                None
+            };
+            (values.first().copied().unwrap_or(Vec3::ZERO), reason)
+        }
+        Cell::String(text) => {
+            if text.trim().is_empty() {
+                return (Vec3::ZERO, None);
+            }
+            match parse_vector(text) {
+                Some(value) => (value, None),
+                None => (
+                    Vec3::ZERO,
+                    Some(format!("`{text}` is not a vector; using zero")),
+                ),
+            }
+        }
         Cell::Dict(map) => {
             let axis = |key: &str| {
                 map.get(key)
@@ -213,36 +337,77 @@ fn to_vector(cell: &Cell) -> Converted<Vec3> {
             };
             if map.contains_key("x") || map.contains_key("y") || map.contains_key("z") {
                 (Vec3::new(axis("x"), axis("y"), axis("z")), None)
-            } else {
+            } else if map.contains_key("value") {
                 (Vec3::splat(axis("value")), None)
+            } else {
+                (
+                    Vec3::ZERO,
+                    Some("dictionary has no `value` or x/y/z numbers; using zero".into()),
+                )
             }
         }
-        Cell::StringArray(values) => match values.first().and_then(|text| parse_vector(text)) {
-            Some(value) => (value, None),
-            None => (Vec3::ZERO, None),
-        },
+        Cell::StringArray(values) => {
+            let Some(first) = values.first() else {
+                return (
+                    Vec3::ZERO,
+                    Some("empty string array becomes a zero vector".into()),
+                );
+            };
+            let (vector, reason) = to_vector(&Cell::String(first.clone()));
+            let reason = if values.len() > 1 {
+                Some(match reason {
+                    Some(reason) => format!(
+                        "{reason}; {} text values, only the first is used",
+                        values.len()
+                    ),
+                    None => format!("{} text values, only the first is used", values.len()),
+                })
+            } else {
+                reason
+            };
+            (vector, reason)
+        }
     }
 }
 
 fn to_array(cell: &Cell) -> Converted<Vec<f32>> {
+    let invalid_tokens = |text: &str| -> bool {
+        text.trim()
+            .trim_matches(|c| c == '[' || c == ']' || c == '{' || c == '}')
+            .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .any(|part| part.parse::<f32>().is_err())
+    };
     match cell {
         Cell::Float(value) => (vec![*value], None),
         Cell::Int(value) => (vec![*value as f32], None),
         Cell::Vector(value) => (vec![value.x, value.y, value.z], None),
         Cell::Array(values) => (values.clone(), None),
         Cell::VectorArray(values) => (values.iter().flat_map(|v| [v.x, v.y, v.z]).collect(), None),
-        Cell::String(text) => (parse_numbers(text), None),
-        Cell::Dict(map) => (
-            map.values()
-                .filter_map(serde_json::Value::as_f64)
-                .map(|v| v as f32)
-                .collect(),
-            None,
-        ),
-        Cell::StringArray(values) => (
-            values.iter().flat_map(|text| parse_numbers(text)).collect(),
-            None,
-        ),
+        Cell::String(text) => {
+            let dropped = invalid_tokens(text);
+            (
+                parse_numbers(text),
+                dropped.then(|| format!("`{text}` has text that is not a number; skipped")),
+            )
+        }
+        Cell::Dict(map) => {
+            let skipped = map.values().any(|value| value.as_f64().is_none());
+            (
+                map.values()
+                    .filter_map(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .collect(),
+                skipped.then(|| "dictionary has non-numeric values; skipped".to_string()),
+            )
+        }
+        Cell::StringArray(values) => {
+            let skipped = values.iter().any(|text| invalid_tokens(text));
+            (
+                values.iter().flat_map(|text| parse_numbers(text)).collect(),
+                skipped.then(|| "text array has parts that are not numbers; skipped".to_string()),
+            )
+        }
     }
 }
 
@@ -251,47 +416,77 @@ fn to_vector_array(cell: &Cell) -> Converted<Vec<Vec3>> {
         Cell::Float(value) => (vec![Vec3::splat(*value)], None),
         Cell::Int(value) => (vec![Vec3::splat(*value as f32)], None),
         Cell::Vector(value) => (vec![*value], None),
-        Cell::Array(values) => (
-            values
-                .chunks(3)
-                .map(|chunk| {
-                    Vec3::new(
-                        chunk.first().copied().unwrap_or(0.0),
-                        chunk.get(1).copied().unwrap_or(0.0),
-                        chunk.get(2).copied().unwrap_or(0.0),
+        Cell::Array(values) => {
+            let remainder = values.len() % 3;
+            (
+                values
+                    .chunks(3)
+                    .map(|chunk| {
+                        Vec3::new(
+                            chunk.first().copied().unwrap_or(0.0),
+                            chunk.get(1).copied().unwrap_or(0.0),
+                            chunk.get(2).copied().unwrap_or(0.0),
+                        )
+                    })
+                    .collect(),
+                (remainder != 0).then(|| {
+                    format!(
+                        "array of {} values is not a multiple of 3; the last vector is padded with zeros",
+                        values.len()
                     )
-                })
-                .collect(),
-            None,
-        ),
+                }),
+            )
+        }
         Cell::VectorArray(values) => (values.clone(), None),
-        Cell::String(text) => (text.split(';').filter_map(parse_vector).collect(), None),
-        Cell::Dict(map) => (
-            map.get("values")
-                .and_then(serde_json::Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| {
-                            let array = item.as_array()?;
-                            Some(Vec3::new(
-                                array.first()?.as_f64()? as f32,
-                                array.get(1)?.as_f64()? as f32,
-                                array.get(2)?.as_f64()? as f32,
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            None,
-        ),
-        Cell::StringArray(values) => (
-            values
+        Cell::String(text) => {
+            let parts: Vec<&str> = text
+                .split(';')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            let skipped = parts.iter().any(|part| parse_vector(part).is_none());
+            (
+                parts.iter().filter_map(|part| parse_vector(part)).collect(),
+                skipped.then(|| format!("`{text}` has parts that are not vectors; skipped")),
+            )
+        }
+        Cell::Dict(map) => {
+            let Some(items) = map.get("values").and_then(serde_json::Value::as_array) else {
+                return (
+                    Vec::new(),
+                    Some("dictionary has no `values` list of vectors; using an empty array".into()),
+                );
+            };
+            let mut skipped = false;
+            let vectors: Vec<Vec3> = items
                 .iter()
-                .filter_map(|text| parse_vector(text))
-                .collect(),
-            None,
-        ),
+                .filter_map(|item| {
+                    let array = item.as_array()?;
+                    Some(Vec3::new(
+                        array.first()?.as_f64()? as f32,
+                        array.get(1)?.as_f64()? as f32,
+                        array.get(2)?.as_f64()? as f32,
+                    ))
+                })
+                .collect();
+            if vectors.len() != items.len() {
+                skipped = true;
+            }
+            (
+                vectors,
+                skipped.then(|| "dictionary has entries that are not vectors; skipped".to_string()),
+            )
+        }
+        Cell::StringArray(values) => {
+            let skipped = values.iter().any(|text| parse_vector(text).is_none());
+            (
+                values
+                    .iter()
+                    .filter_map(|text| parse_vector(text))
+                    .collect(),
+                skipped.then(|| "text array has parts that are not vectors; skipped".to_string()),
+            )
+        }
     }
 }
 
@@ -388,11 +583,14 @@ fn to_dict(cell: &Cell) -> Converted<BTreeMap<String, serde_json::Value>> {
 /// Convert one column to the target type. `to_type` follows the Attribute
 /// Create menu: Float, Vector, Integer, String, Dictionary, Array,
 /// Vector Array, String Array.
-fn convert_column(column: &Column, rows: usize, to_type: usize) -> (Column, Option<String>) {
-    let mut error: Option<String> = None;
+fn convert_column(column: &Column, rows: usize, to_type: usize) -> (Column, Vec<String>) {
+    let mut warnings: Vec<String> = Vec::new();
     let mut note = |reason: Option<String>| {
-        if error.is_none() {
-            error = reason;
+        if let Some(reason) = reason
+            && warnings.len() < 8
+            && !warnings.contains(&reason)
+        {
+            warnings.push(reason);
         }
     };
     let converted = match to_type {
@@ -469,7 +667,7 @@ fn convert_column(column: &Column, rows: usize, to_type: usize) -> (Column, Opti
                 .collect(),
         ),
     };
-    (converted, error)
+    (converted, warnings)
 }
 
 /// Attribute, To, To Type, Class.
@@ -492,15 +690,15 @@ fn attribute_cast(source: &Geometry, p: &Values) -> Geometry {
         return source.clone();
     };
     let rows = row_count(source, class).max(column.len());
-    let (converted, error) = convert_column(&column, rows, p.ev(2).min(7));
+    let (converted, warnings) = convert_column(&column, rows, p.ev(2).min(7));
     let mut out = source.clone();
     let description = class_table(source, class).meta_of(from).description;
     converted.write(class_table_mut(&mut out, class), to);
     if !description.is_empty() {
         class_table_mut(&mut out, class).set_description(to, &description);
     }
-    if let Some(error) = error {
-        crate::cook::report_current(format!("Attribute Cast: {error}."));
+    for warning in warnings {
+        crate::cook::warn_current(format!("attribute `{from}`: {warning}"));
     }
     out
 }
@@ -981,6 +1179,123 @@ mod tests {
                 .contains("nope")
         );
         let _ = AttrMeta::default();
+    }
+
+    #[test]
+    fn attribute_cast_warns_for_lossy_conversions_instead_of_silent_zero() {
+        let mut source = grid();
+        let count = source.point_count();
+        source.attributes.arrays.insert(
+            "weights".to_string(),
+            (0..count).map(|i| vec![i as f32, 9.0]).collect(),
+        );
+        source
+            .attributes
+            .vectors
+            .insert("offset".to_string(), vec![Vec3::new(3.0, 4.0, 0.0); count]);
+        let mut labels: Vec<String> = (0..count).map(|i| format!("{}0", i + 1)).collect();
+        labels[0] = "abc".to_string();
+        source
+            .attributes
+            .strings
+            .insert("label".to_string(), labels);
+
+        // Array to scalar: the first element survives and the loss is warned.
+        let out = eval(
+            NodeKind::AttributeCast,
+            &source,
+            vec![
+                Value::Text("weights".to_string()),
+                Value::Text("weight0".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+            ],
+        );
+        assert_eq!(out.attributes.floats["weight0"][0], 0.0);
+        assert_eq!(out.attributes.floats["weight0"][3], 3.0);
+        let warnings = crate::cook::warnings_for("t");
+        assert!(
+            warnings.iter().any(|warning| warning.contains("weights")
+                && warning.contains("array of 2 values")),
+            "array warning missing: {warnings:?}"
+        );
+
+        // Vector to float: the length is written and the fold is warned.
+        let out = eval(
+            NodeKind::AttributeCast,
+            &source,
+            vec![
+                Value::Text("offset".to_string()),
+                Value::Text("offset_len".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+            ],
+        );
+        assert_eq!(out.attributes.floats["offset_len"][0], 5.0);
+        let warnings = crate::cook::warnings_for("t");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("offset") && warning.contains("length")),
+            "vector warning missing: {warnings:?}"
+        );
+
+        // Text to number: invalid text becomes 0 with a warning, valid text is
+        // clean and reports nothing.
+        let out = eval(
+            NodeKind::AttributeCast,
+            &source,
+            vec![
+                Value::Text("label".to_string()),
+                Value::Text("label_num".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+            ],
+        );
+        assert_eq!(out.attributes.floats["label_num"][0], 0.0);
+        assert_eq!(out.attributes.floats["label_num"][1], 20.0);
+        let warnings = crate::cook::warnings_for("t");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("label") && warning.contains("not a number")),
+            "text warning missing: {warnings:?}"
+        );
+
+        // A clean conversion reports no warnings at all.
+        let mut clean = source.clone();
+        clean.attributes.strings.insert(
+            "count".to_string(),
+            (0..count).map(|i| format!("{}", i + 10)).collect(),
+        );
+        let out = eval(
+            NodeKind::AttributeCast,
+            &clean,
+            vec![
+                Value::Text("count".to_string()),
+                Value::Text("count_num".to_string()),
+                Value::Enum(0),
+                Value::Enum(0),
+            ],
+        );
+        assert_eq!(out.attributes.floats["count_num"][2], 12.0);
+        assert!(
+            crate::cook::warnings_for("t").is_empty(),
+            "clean cast must not warn: {:?}",
+            crate::cook::warnings_for("t")
+        );
+        let out = eval(
+            NodeKind::AttributeCast,
+            &source,
+            vec![
+                Value::Text("height".to_string()),
+                Value::Text("height_vec".to_string()),
+                Value::Enum(1),
+                Value::Enum(0),
+            ],
+        );
+        assert_eq!(out.attributes.vectors["height_vec"][4], Vec3::splat(0.5));
+        assert!(crate::cook::warnings_for("t").is_empty());
     }
 
     #[test]

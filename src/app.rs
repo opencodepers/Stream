@@ -789,6 +789,9 @@ pub struct App {
     vop_vex_copied: f64,
     /// A docs scene draws the whole workspace, not one pane.
     docs_shot: bool,
+    /// Give the Parameters column extra width in docs shots whose selected
+    /// operator has a ramp or long parameter list (attribute-tools).
+    docs_wide_params: bool,
     /// Draw the live CPU material overlay in documentation shots too.
     pub(crate) force_vex_overlay: bool,
     /// Cached Scene View live CPU preview (texture, key and settle time).
@@ -1149,6 +1152,7 @@ impl App {
             vop_vex_node: None,
             vop_vex_copied: 0.0,
             docs_shot: false,
+            docs_wide_params: false,
             force_vex_overlay: false,
             vex_preview: crate::panes::PreviewCache::default(),
             about_shot: false,
@@ -5092,6 +5096,17 @@ fn set_dock_widths(dock: &mut DockState<Pane>, total: f32) {
     }
 }
 
+/// Widen the Parameters column for docs shots that show a ramp editor: the
+/// default `theme::PARAMS_WIDTH` column clips a segmented Class control and a
+/// full ramp row, while the attribute-tools shot needs both readable.
+fn set_dock_wide_params(dock: &mut DockState<Pane>, total: f32, width: f32) {
+    let total = total.max(1.0);
+    let tree = dock.main_surface_mut();
+    if let egui_dock::Node::Horizontal(split) = &mut tree[NodeIndex::root()] {
+        split.fraction = (1.0 - width / total).clamp(0.35, 0.92);
+    }
+}
+
 fn dock_style(style: &egui::Style) -> egui_dock::Style {
     let t = theme::tokens();
     let tb = t.components.toolbar;
@@ -5606,6 +5621,7 @@ impl App {
                 | "help-recipes"
                 | "addons"
                 | "geometry-model"
+                | "attribute-tools"
         ) {
             return None;
         }
@@ -5614,6 +5630,8 @@ impl App {
         // its own, so the table and the node parameters are both in view.
         app.about_shot = what == "about";
         app.force_vex_overlay = what == "textures" || what == "uv-bake";
+        app.docs_wide_params = what == "attribute-tools";
+        crate::uishot::set_attribute_scene(what == "attribute-tools");
         app.docs_shot = !matches!(
             what,
             "pop-wrangle"
@@ -6434,6 +6452,154 @@ impl App {
                 app.graph.set_display(Some(verts));
                 app.selected = Some(expand);
                 app.viewport.show_groups = true;
+                None
+            }
+            "attribute-tools" => {
+                // Two grids with planar UVs: the second one carries height_b,
+                // which Attribute Transfer by UV interpolates onto the first,
+                // then an animated Attribute Expression writes height, Attribute
+                // Composite adds height_b and Attribute Fade shapes energy along
+                // X with a ramp. Attribute Frame Offset reads energy back six
+                // frames on the same geometry and Attribute Visualise colours
+                // it. The selected Attribute Fade node shows its ramp editor.
+                let grid_a = docs_add(&mut app.graph, "grid_a", NodeKind::Grid, [0.0, 0.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid_a,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.4, 0.0, 2.4)),
+                );
+                docs_set(&mut app.graph, grid_a, 1, Value::Int(8));
+                let uv_a = docs_add(&mut app.graph, "uv_a", NodeKind::UvProject, [175.0, 0.0]);
+                let grid_b = docs_add(&mut app.graph, "grid_b", NodeKind::Grid, [0.0, 130.0]);
+                docs_set(
+                    &mut app.graph,
+                    grid_b,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.4, 0.0, 2.4)),
+                );
+                docs_set(&mut app.graph, grid_b, 1, Value::Int(8));
+                let uv_b = docs_add(&mut app.graph, "uv_b", NodeKind::UvProject, [175.0, 130.0]);
+                let noise_b = docs_add(
+                    &mut app.graph,
+                    "noise_b",
+                    NodeKind::AttributeNoise,
+                    [350.0, 130.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    noise_b,
+                    0,
+                    Value::Text("height_b".to_string()),
+                );
+                docs_set(&mut app.graph, noise_b, 1, Value::Float(0.9));
+                docs_set(&mut app.graph, noise_b, 2, Value::Float(1.6));
+                docs_set(&mut app.graph, noise_b, 3, Value::Int(5));
+                let transfer = docs_add(
+                    &mut app.graph,
+                    "transfer_uv",
+                    NodeKind::AttributeTransferByUV,
+                    [525.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    transfer,
+                    0,
+                    Value::Text("height_b".to_string()),
+                );
+                let anim = docs_add(
+                    &mut app.graph,
+                    "frame_wave",
+                    NodeKind::AttributeExpression,
+                    [700.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    anim,
+                    0,
+                    Value::Text(
+                        "float wave = 0.5 + 0.5 * sin(@uv.x * 6.2831853 + @Frame * 0.11);\nf@height = @uv.y * 0.8 + @Frame * 0.04 + wave;"
+                            .to_string(),
+                    ),
+                );
+                let composite = docs_add(
+                    &mut app.graph,
+                    "composite",
+                    NodeKind::AttributeComposite,
+                    [875.0, 0.0],
+                );
+                docs_set(&mut app.graph, composite, 0, Value::Enum(0));
+                docs_set(
+                    &mut app.graph,
+                    composite,
+                    1,
+                    Value::Text("height".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    composite,
+                    2,
+                    Value::Text("height_b".to_string()),
+                );
+                docs_set(
+                    &mut app.graph,
+                    composite,
+                    4,
+                    Value::Text("energy".to_string()),
+                );
+                let fade = docs_add(
+                    &mut app.graph,
+                    "fade",
+                    NodeKind::AttributeFade,
+                    [1050.0, 0.0],
+                );
+                docs_set(&mut app.graph, fade, 0, Value::Text("energy".to_string()));
+                docs_set(&mut app.graph, fade, 7, Value::Enum(0));
+                docs_set(&mut app.graph, fade, 9, Value::Float(-1.2));
+                docs_set(&mut app.graph, fade, 10, Value::Float(1.2));
+                docs_set(
+                    &mut app.graph,
+                    fade,
+                    11,
+                    Value::Ramp(vec![(0.0, 0.0), (0.35, 0.85), (1.0, 1.0)]),
+                );
+                docs_set(&mut app.graph, fade, 12, Value::Text("energy".to_string()));
+                let offset = docs_add(
+                    &mut app.graph,
+                    "frame_offset",
+                    NodeKind::AttributeFrameOffset,
+                    [1225.0, 0.0],
+                );
+                docs_set(&mut app.graph, offset, 0, Value::Text("energy".to_string()));
+                docs_set(&mut app.graph, offset, 2, Value::Float(-6.0));
+                docs_set(&mut app.graph, offset, 4, Value::Int(1));
+                docs_set(&mut app.graph, offset, 5, Value::Int(48));
+                docs_set(&mut app.graph, offset, 6, Value::Text("energy".to_string()));
+                let visualise = docs_add(
+                    &mut app.graph,
+                    "visualise",
+                    NodeKind::AttributeVisualise,
+                    [1400.0, 0.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    visualise,
+                    0,
+                    Value::Text("energy".to_string()),
+                );
+                docs_connect(&mut app.graph, grid_a, uv_a);
+                docs_connect(&mut app.graph, grid_b, uv_b);
+                docs_connect(&mut app.graph, uv_b, noise_b);
+                docs_connect(&mut app.graph, uv_a, transfer);
+                app.graph.connect(noise_b, transfer, 1);
+                docs_connect(&mut app.graph, transfer, anim);
+                docs_connect(&mut app.graph, anim, composite);
+                app.graph.connect(noise_b, composite, 1);
+                docs_connect(&mut app.graph, composite, fade);
+                docs_connect(&mut app.graph, fade, offset);
+                docs_connect(&mut app.graph, offset, visualise);
+                app.graph.set_display(Some(visualise));
+                app.selected = Some(fade);
                 None
             }
             "attributes" => {
@@ -11749,6 +11915,19 @@ impl App {
             let _ = surface.set_active_tab(network, 0);
             app.main_dock = state;
         }
+        if what == "attribute-tools" {
+            // The finishing scene keeps the Scene View, Geometry Spreadsheet
+            // and Parameters side by side so the attribute columns and the
+            // selected Attribute Fade ramp read together.
+            let mut state = DockState::new(vec![Pane::SceneView]);
+            let surface = state.main_surface_mut();
+            let [left, _params] =
+                surface.split_right(NodeIndex::root(), 0.76, vec![Pane::Parameters]);
+            let [top, network] = surface.split_below(left, 0.60, vec![Pane::Network]);
+            let _ = surface.split_right(top, 0.48, vec![Pane::GeometrySpreadsheet]);
+            let _ = surface.set_active_tab(network, 0);
+            app.main_dock = state;
+        }
         if what == "queue" {
             app.main_dock = DockState::new(vec![Pane::Queue]);
         }
@@ -11915,6 +12094,14 @@ impl App {
             app.viewport.camera.pitch = 0.62;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 4.4;
+        }
+        // The attribute finishing scene looks down on the coloured grid so the
+        // fade along X reads across the whole surface.
+        if what == "attribute-tools" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.0, 0.0);
+            app.viewport.camera.pitch = 0.72;
+            app.viewport.camera.yaw = 0.45;
+            app.viewport.camera.distance = 3.6;
         }
         // The MPM scene frames the three piles side by side on the floor.
         if what == "mpm-softbody" {
@@ -12217,7 +12404,7 @@ impl App {
             "uv-unwrap" | "uv-noise" | "udim" | "uv-sets" => Some(Pane::UvView),
             "uv-bake" | "poly-edit" | "groups" | "vex-gaps" => None,
             "data-depth" | "loops" | "data-flow" => None,
-            "group-expr" | "geometry-model" => Some(Pane::GeometrySpreadsheet),
+            "group-expr" | "geometry-model" | "attribute-tools" => Some(Pane::GeometrySpreadsheet),
             "help-recipes" => Some(Pane::Parameters),
 
             "attribute-ops" => Some(Pane::GeometrySpreadsheet),
@@ -12279,6 +12466,7 @@ impl App {
             || name == "rigging-pose"
             || name == "rigging-apex"
             || name == "geometry-model"
+            || name == "attribute-tools"
             || name == "point-cloud"
             || name == "camera-effects"
             || name == "lights"
@@ -12405,6 +12593,9 @@ impl App {
             self.dock_width = dock_width;
             set_dock_widths(&mut self.dock, dock_width);
             set_dock_widths(&mut self.main_dock, dock_width);
+            if self.docs_wide_params {
+                set_dock_wide_params(&mut self.main_dock, dock_width, 505.0);
+            }
         }
 
         let mut dock = match self.workspace_tab {
@@ -15708,6 +15899,124 @@ mod history_tests {
         let again = app.graph.evaluate().expect("steady cook");
         assert_eq!(app.graph.rebuilds_this_frame(), 0);
         assert_eq!(again.point_count(), geometry.point_count());
+    }
+
+    #[test]
+    fn attribute_tools_docs_scene_combines_fades_transfers_and_offsets_attributes() {
+        let mut app = App::docs("attribute-tools").expect("attribute-tools docs scene");
+        let geometry = app.graph.evaluate().expect("attribute-tools evaluates");
+        assert_eq!(geometry.point_count(), 81);
+        assert!(geometry.attributes.vectors.contains_key("uv"));
+        for name in ["height", "height_b", "energy"] {
+            assert!(
+                geometry.attributes.floats.contains_key(name),
+                "missing float attribute {name}"
+            );
+        }
+        let display = app.graph.node(app.graph.display.unwrap()).unwrap();
+        assert_eq!(display.kind, NodeKind::AttributeVisualise);
+        let selected = app.graph.node(app.selected.unwrap()).unwrap();
+        assert_eq!(selected.kind, NodeKind::AttributeFade);
+        assert!(
+            matches!(&selected.params.0[11], Value::Ramp(stops) if stops.len() == 3),
+            "the selected Attribute Fade node shows its ramp"
+        );
+        // Transfer by UV interpolates height_b from the second grid; identical
+        // planar UV layouts make every transferred point match its source.
+        let noise = app.network_node(NodeKind::AttributeNoise).unwrap();
+        let source = app.graph.evaluate_node(noise).expect("noise_b cooks");
+        let transferred = &geometry.attributes.floats["height_b"];
+        let expected = &source.attributes.floats["height_b"];
+        for (index, (got, want)) in transferred.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (got - want).abs() < 2e-3,
+                "transfer by UV row {index}: {got} != {want}"
+            );
+        }
+        // Attribute Frame Offset read the upstream frame 6 back (24 - 6 = 18).
+        assert_eq!(
+            geometry.detail_attributes.floats["frame_offset_source"][0],
+            18.0
+        );
+        assert_eq!(
+            geometry.detail_attributes.floats["frame_offset_clamped"][0],
+            0.0
+        );
+        let fade_id = app.network_node(NodeKind::AttributeFade).unwrap();
+        let current = app.graph.evaluate_node(fade_id).expect("fade cooks");
+        // Attribute Frame Offset read frame 18 (24 - 6); evaluate the fade and
+        // its unfaded input at that same frame to compare like with like.
+        app.graph.set_frame(18.0);
+        let earlier = app
+            .graph
+            .evaluate_node(fade_id)
+            .expect("fade cooks at frame 18");
+        let composite_id = app.network_node(NodeKind::AttributeComposite).unwrap();
+        let unfaded = app
+            .graph
+            .evaluate_node(composite_id)
+            .expect("composite cooks at frame 18");
+        app.graph.set_frame(24.0);
+        let energy = &geometry.attributes.floats["energy"];
+        let current_energy = &current.attributes.floats["energy"];
+        let earlier_energy = &earlier.attributes.floats["energy"];
+        let unfaded_energy = &unfaded.attributes.floats["energy"];
+        let plus = geometry
+            .positions
+            .iter()
+            .position(|p| p.x > 1.15)
+            .expect("point at +X");
+        let minus = geometry
+            .positions
+            .iter()
+            .position(|p| p.x < -1.15)
+            .expect("point at -X");
+        assert!(
+            energy[plus].abs() < 1e-3,
+            "the +X edge is fully faded to the constant zero: {}",
+            energy[plus]
+        );
+        assert!(
+            energy
+                .iter()
+                .zip(earlier_energy.iter())
+                .all(|(got, want)| (got - want).abs() < 1e-5),
+            "the offset copies the frame 18 fade values"
+        );
+        assert!(
+            (energy[minus] - unfaded_energy[minus]).abs() < 1e-3,
+            "the unfaded -X edge keeps the frame 18 value"
+        );
+        assert!(
+            geometry
+                .positions
+                .iter()
+                .enumerate()
+                .any(|(index, p)| p.x > 0.0
+                    && p.x < 1.0
+                    && (unfaded_energy[index] - energy[index]).abs() > 0.05),
+            "the ramp fades the middle of the grid toward zero"
+        );
+        assert!(
+            geometry
+                .positions
+                .iter()
+                .enumerate()
+                .any(|(index, p)| p.x > 0.0
+                    && p.x < 1.0
+                    && (energy[index] - current_energy[index]).abs() > 0.02),
+            "the offset frame changes the faded middle of the grid"
+        );
+        // The scene is deterministic across cooks (same in desktop and browser).
+        let again = App::docs("attribute-tools")
+            .unwrap()
+            .graph
+            .evaluate()
+            .unwrap();
+        assert_eq!(
+            geometry.attributes.floats["energy"],
+            again.attributes.floats["energy"]
+        );
     }
 
     #[test]

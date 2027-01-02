@@ -4946,6 +4946,7 @@ impl PaneViewer<'_> {
                 NodeKind::TopNetwork => Some(&[0, 2]),
                 NodeKind::Light => Some(&[0, 1, 2, 18, 19, 20, 21]),
                 NodeKind::ObjLight => Some(&[1, 6, 7, 8, 15, 16, 17, 18, 21, 22, 23, 24, 25]),
+                NodeKind::AttributeFade => Some(&[0, 1, 2, 3, 6, 7, 9, 10, 11]),
                 _ => None,
             }
         }
@@ -5066,7 +5067,7 @@ impl PaneViewer<'_> {
                             .iter()
                             .map(|param| (param.name.clone(), param.value))
                             .collect();
-                        let docs_keep = if crate::uishot::docs_mode() {
+                        let docs_keep = if crate::uishot::docs_mode() || crate::uishot::attribute_scene() {
                             docs_param_keep(kind)
                         } else {
                             None
@@ -5105,6 +5106,29 @@ impl PaneViewer<'_> {
                                         )
                                         .wrap(),
                                     );
+                                });
+                        }
+
+                        // Lossy type conversions and skipped transfers report
+                        // warnings under the parameters as a readable card.
+                        let warnings = crate::cook::warnings_for(&title);
+                        if !warnings.is_empty() {
+                            ui.add_space(2.0);
+                            egui::Frame::new()
+                                .fill(theme::alpha(theme::warning(), 20))
+                                .corner_radius(CornerRadius::same(theme::SHAPE_S))
+                                .inner_margin(Margin::symmetric(7, 5))
+                                .show(ui, |ui| {
+                                    for warning in &warnings {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("⚠ {warning}"))
+                                                    .font(theme::body_small())
+                                                    .color(theme::warning()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
                                 });
                         }
 
@@ -15652,74 +15676,82 @@ fn group_cell(ui: &mut egui::Ui, colour: egui::Color32, member: bool) {
 fn points_table(ui: &mut egui::Ui, geometry: &Geometry) {
     let shown = geometry.point_count().min(400);
     let groups: Vec<String> = geometry.groups.points.keys().cloned().collect();
-    egui::ScrollArea::both()
+    let area = egui::ScrollArea::both()
         .id_salt("points-spreadsheet")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    egui::Grid::new("points-grid")
-                        .striped(true)
-                        .min_col_width(66.0)
-                        .spacing(Vec2::new(16.0, 3.0))
-                        .show(ui, |ui| {
-                            for title in [
-                                "Point", "P.x", "P.y", "P.z", "N.x", "N.y", "N.z", "Cd.r", "Cd.g",
-                                "Cd.b", "pscale",
+        .auto_shrink([false, false]);
+    // The attribute-tools scene scrolls past the built-in position, normal and
+    // colour columns so the typed attribute columns are in view beside the
+    // ramp editor.
+    let area = if crate::uishot::attribute_scene() {
+        area.horizontal_scroll_offset(885.0)
+    } else {
+        area
+    };
+    area.show(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                egui::Grid::new("points-grid")
+                    .striped(true)
+                    .min_col_width(66.0)
+                    .spacing(Vec2::new(16.0, 3.0))
+                    .show(ui, |ui| {
+                        for title in [
+                            "Point", "P.x", "P.y", "P.z", "N.x", "N.y", "N.z", "Cd.r", "Cd.g",
+                            "Cd.b", "pscale",
+                        ] {
+                            spreadsheet_header(ui, title);
+                        }
+                        // Every typed attribute and point group gets its
+                        // own column, so VEX strings, arrays, dictionaries
+                        // and group expressions are visible here too.
+                        attribute_headers(ui, &geometry.attributes);
+                        for name in &groups {
+                            let colour = group_colour(geometry, 0, name);
+                            let members = geometry.groups.points.get(name).map_or(0, Vec::len);
+                            group_header(ui, name, colour, members, "Point");
+                        }
+                        ui.end_row();
+                        for index in 0..shown {
+                            let p = geometry.positions[index];
+                            let n = geometry.normals[index];
+                            let c = geometry.colors[index];
+                            for value in [
+                                format!("{index}"),
+                                format!("{:.3}", p.x),
+                                format!("{:.3}", p.y),
+                                format!("{:.3}", p.z),
+                                format!("{:.3}", n.x),
+                                format!("{:.3}", n.y),
+                                format!("{:.3}", n.z),
+                                format!("{:.3}", c.x),
+                                format!("{:.3}", c.y),
+                                format!("{:.3}", c.z),
+                                format!("{:.3}", geometry.pscale[index]),
                             ] {
-                                spreadsheet_header(ui, title);
+                                spreadsheet_value(ui, &value);
                             }
-                            // Every typed attribute and point group gets its
-                            // own column, so VEX strings, arrays, dictionaries
-                            // and group expressions are visible here too.
-                            attribute_headers(ui, &geometry.attributes);
+                            attribute_cells(ui, &geometry.attributes, index);
                             for name in &groups {
                                 let colour = group_colour(geometry, 0, name);
-                                let members = geometry.groups.points.get(name).map_or(0, Vec::len);
-                                group_header(ui, name, colour, members, "Point");
+                                group_cell(ui, colour, geometry.groups.is_member(name, index));
                             }
                             ui.end_row();
-                            for index in 0..shown {
-                                let p = geometry.positions[index];
-                                let n = geometry.normals[index];
-                                let c = geometry.colors[index];
-                                for value in [
-                                    format!("{index}"),
-                                    format!("{:.3}", p.x),
-                                    format!("{:.3}", p.y),
-                                    format!("{:.3}", p.z),
-                                    format!("{:.3}", n.x),
-                                    format!("{:.3}", n.y),
-                                    format!("{:.3}", n.z),
-                                    format!("{:.3}", c.x),
-                                    format!("{:.3}", c.y),
-                                    format!("{:.3}", c.z),
-                                    format!("{:.3}", geometry.pscale[index]),
-                                ] {
-                                    spreadsheet_value(ui, &value);
-                                }
-                                attribute_cells(ui, &geometry.attributes, index);
-                                for name in &groups {
-                                    let colour = group_colour(geometry, 0, name);
-                                    group_cell(ui, colour, geometry.groups.is_member(name, index));
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    if shown < geometry.point_count() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Showing {shown} of {} points",
-                                geometry.point_count()
-                            ))
-                            .font(theme::micro())
-                            .color(theme::text_muted()),
-                        );
-                    }
-                });
-        });
+                        }
+                    });
+                if shown < geometry.point_count() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Showing {shown} of {} points",
+                            geometry.point_count()
+                        ))
+                        .font(theme::micro())
+                        .color(theme::text_muted()),
+                    );
+                }
+            });
+    });
 }
 
 fn vertices_table(ui: &mut egui::Ui, geometry: &Geometry) {

@@ -181,6 +181,8 @@ mod sim_scenarios;
 mod softbody;
 #[path = "../src/sop_attr.rs"]
 mod sop_attr;
+#[path = "../src/sop_attr3.rs"]
+mod sop_attr3;
 #[path = "../src/sop_attrs2.rs"]
 mod sop_attrs2;
 #[path = "../src/sop_curve_tools.rs"]

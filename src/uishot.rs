@@ -32,6 +32,20 @@ pub fn set_docs_mode(on: bool) {
     DOCS.store(on, Ordering::Relaxed);
 }
 
+/// Set by the `attribute-tools` docs scene in both the desktop and browser
+/// builds: the Parameters pane keeps the short settings and the Geometry
+/// Spreadsheet scrolls to the attribute columns so the ramp editor and the
+/// typed columns are in view at the same time.
+static ATTRIBUTE_SCENE: AtomicBool = AtomicBool::new(false);
+
+pub fn attribute_scene() -> bool {
+    ATTRIBUTE_SCENE.load(Ordering::Relaxed)
+}
+
+pub fn set_attribute_scene(on: bool) {
+    ATTRIBUTE_SCENE.store(on, Ordering::Relaxed);
+}
+
 /// One rendered screenshot: eight bits per channel, four channels, row major.
 #[derive(Clone)]
 pub struct Shot {

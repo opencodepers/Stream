@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::attributes::{Attributes, parse_group};
 use crate::geometry::Geometry;
@@ -925,7 +925,7 @@ fn prim_positions(geo: &Geometry) -> Vec<Vec3> {
 
 /// A representative position for each row of a class, used to look up the
 /// source geometry.
-fn row_positions(geo: &Geometry, class: usize) -> Vec<Vec3> {
+pub(crate) fn row_positions(geo: &Geometry, class: usize) -> Vec<Vec3> {
     let rows = row_count(geo, class);
     match class {
         POINT => (0..rows)
@@ -1104,6 +1104,332 @@ pub fn attribute_transfer(
 
     let resolved = resolve_transfer(&column, old.as_ref(), rows, &plans, &fallbacks);
     resolved.write(class_table_mut(&mut out, class), name);
+    out
+}
+
+/// Attribute Transfer by UV: copy a point attribute from `source` onto a class
+/// of `target` by matching UV coordinates. Each target row's 2D coordinate is
+/// matched to the closest point of the source triangles in UV space and the
+/// source attribute is barycentric-blended from that triangle's three point
+/// values, so fractional UVs interpolate instead of snapping to a vertex.
+pub fn attribute_transfer_by_uv(
+    target: &Geometry,
+    source: &Geometry,
+    name: &str,
+    out_name: &str,
+    uv: &str,
+    source_uv: &str,
+    class: usize,
+) -> Geometry {
+    let target_points = point_coords(target, &CoordKind::Vector(uv.to_string()));
+    let source_name = if source_uv.trim().is_empty() {
+        uv
+    } else {
+        source_uv
+    };
+    let source_points = point_coords(source, &CoordKind::Vector(source_name.to_string()));
+    transfer_by_coords(
+        target,
+        source,
+        name,
+        out_name,
+        class,
+        "Attribute Transfer by UV",
+        target_points,
+        source_points,
+        &format!("UV attribute `{}`", uv.trim()),
+        &format!("UV attribute `{source_name}`"),
+    )
+}
+
+/// Attribute Transfer by Parameter: the same barycentric transfer in a surface
+/// parameter space given by two float point attributes (`u` and `v` by
+/// default), as written by the NURBS and Bezier tessellator.
+pub fn attribute_transfer_by_parameter(
+    target: &Geometry,
+    source: &Geometry,
+    name: &str,
+    out_name: &str,
+    u_attr: &str,
+    v_attr: &str,
+    class: usize,
+) -> Geometry {
+    let target_points = point_coords(
+        target,
+        &CoordKind::Pair(u_attr.to_string(), v_attr.to_string()),
+    );
+    let source_points = point_coords(
+        source,
+        &CoordKind::Pair(u_attr.to_string(), v_attr.to_string()),
+    );
+    transfer_by_coords(
+        target,
+        source,
+        name,
+        out_name,
+        class,
+        "Attribute Transfer",
+        target_points,
+        source_points,
+        &format!(
+            "parameter attributes `{}`/`{}`",
+            u_attr.trim(),
+            v_attr.trim()
+        ),
+        &format!(
+            "parameter attributes `{}`/`{}`",
+            u_attr.trim(),
+            v_attr.trim()
+        ),
+    )
+}
+
+enum CoordKind {
+    Vector(String),
+    Pair(String, String),
+}
+
+fn point_coords(geo: &Geometry, kind: &CoordKind) -> Option<Vec<Vec2>> {
+    match kind {
+        CoordKind::Vector(name) => {
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let column = geo.attributes.vectors.get(name)?;
+            Some(
+                (0..geo.point_count())
+                    .map(|row| {
+                        column
+                            .get(row)
+                            .map(|value| Vec2::new(value.x, value.y))
+                            .unwrap_or(Vec2::ZERO)
+                    })
+                    .collect(),
+            )
+        }
+        CoordKind::Pair(u, v) => {
+            let u = u.trim();
+            let v = v.trim();
+            if u.is_empty() || v.is_empty() {
+                return None;
+            }
+            let u_column = geo.attributes.floats.get(u)?;
+            let v_column = geo.attributes.floats.get(v)?;
+            Some(
+                (0..geo.point_count())
+                    .map(|row| {
+                        Vec2::new(
+                            u_column.get(row).copied().unwrap_or(0.0),
+                            v_column.get(row).copied().unwrap_or(0.0),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// One 2D coordinate per row of a class: points use their own coordinate,
+/// vertices their corner point's, triangles the average of their three corners
+/// and detail the average of every point.
+fn row_coords(geo: &Geometry, class: usize, coords: &[Vec2]) -> Vec<Option<Vec2>> {
+    let rows = row_count(geo, class);
+    let point = |index: u32| coords.get(index as usize).copied();
+    match class {
+        POINT => (0..rows).map(|row| point(row as u32)).collect(),
+        VERTEX => (0..rows)
+            .map(|corner| geo.indices.get(corner).and_then(|index| point(*index)))
+            .collect(),
+        PRIM => (0..rows)
+            .map(|row| {
+                if row >= geo.tri_count() {
+                    return None;
+                }
+                let tri = &geo.indices[row * 3..row * 3 + 3];
+                let mut sum = Vec2::ZERO;
+                let mut count = 0.0;
+                for index in tri {
+                    if let Some(coord) = point(*index) {
+                        sum += coord;
+                        count += 1.0;
+                    }
+                }
+                (count > 0.0).then(|| sum / count)
+            })
+            .collect(),
+        DETAIL => {
+            let mut sum = Vec2::ZERO;
+            let mut count = 0.0;
+            for coord in coords {
+                sum += *coord;
+                count += 1.0;
+            }
+            let average = (count > 0.0).then(|| sum / count);
+            vec![average; rows]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Barycentric weights of the point of the 2D triangle closest to `p`.
+fn closest_bary_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Option<[f32; 3]> {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return Some([1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return Some([0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return Some([1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return Some([0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return Some([1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return Some([0.0, 1.0 - w, w]);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    if !v.is_finite() || !w.is_finite() {
+        return None;
+    }
+    Some([1.0 - v - w, v, w])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_by_coords(
+    target: &Geometry,
+    source: &Geometry,
+    name: &str,
+    out_name: &str,
+    class: usize,
+    label: &str,
+    target_points: Option<Vec<Vec2>>,
+    source_points: Option<Vec<Vec2>>,
+    target_kind: &str,
+    source_kind: &str,
+) -> Geometry {
+    let mut out = target.clone();
+    let name = name.trim();
+    let class = class.min(VERTEX);
+    if name.is_empty() {
+        crate::cook::warn_current(format!("{label}: name the attribute to transfer."));
+        return out;
+    }
+    if target.is_empty() || source.is_empty() {
+        return out;
+    }
+    let Some(target_points) = target_points else {
+        crate::cook::warn_current(format!(
+            "{label}: target has no {target_kind}; nothing was transferred."
+        ));
+        return out;
+    };
+    let Some(source_points) = source_points else {
+        crate::cook::warn_current(format!(
+            "{label}: source has no {source_kind}; nothing was transferred."
+        ));
+        return out;
+    };
+    let rows = row_count(target, class);
+    if rows == 0 {
+        return out;
+    }
+    let Some(column) = take_any(source, POINT, name) else {
+        crate::cook::warn_current(format!(
+            "{label}: source attribute `{name}` was not found; nothing was transferred."
+        ));
+        return out;
+    };
+    let triangles: Vec<[usize; 3]> = source
+        .indices
+        .chunks_exact(3)
+        .filter(|tri| {
+            tri.iter()
+                .all(|index| (*index as usize) < source_points.len())
+        })
+        .map(|tri| [tri[0] as usize, tri[1] as usize, tri[2] as usize])
+        .collect();
+    if triangles.is_empty() {
+        crate::cook::warn_current(format!(
+            "{label}: source has no polygons to interpolate across; nothing was transferred."
+        ));
+        return out;
+    }
+    let row_points = row_coords(target, class, &target_points);
+    let old = take_any(&out, class, name);
+    let mut plans = vec![Plan::Keep; rows];
+    let fallbacks: Vec<Option<usize>> = vec![None; rows];
+    for row in 0..rows {
+        let Some(point) = row_points.get(row).copied().flatten() else {
+            continue;
+        };
+        let mut best = f32::INFINITY;
+        let mut best_weights = [1.0_f32, 0.0, 0.0];
+        let mut best_vertices = [0_usize; 3];
+        for tri in &triangles {
+            let a = source_points[tri[0]];
+            let b = source_points[tri[1]];
+            let c = source_points[tri[2]];
+            let Some(weights) = closest_bary_2d(point, a, b, c) else {
+                continue;
+            };
+            let q = a * weights[0] + b * weights[1] + c * weights[2];
+            let distance = point.distance_squared(q);
+            if distance < best - 1e-12 {
+                best = distance;
+                best_weights = weights;
+                best_vertices = *tri;
+            }
+        }
+        if !best.is_finite() {
+            continue;
+        }
+        let samples: Vec<(usize, f32)> = best_vertices
+            .iter()
+            .zip(best_weights.iter())
+            .filter(|(_, weight)| **weight > 1e-6)
+            .map(|(vertex, weight)| (*vertex, *weight))
+            .collect();
+        plans[row] = match samples.len() {
+            0 => Plan::Copy(best_vertices[0]),
+            1 => Plan::Copy(samples[0].0),
+            _ => Plan::Blend(samples),
+        };
+    }
+    let resolved = resolve_transfer(&column, old.as_ref(), rows, &plans, &fallbacks);
+    let write_name = if out_name.trim().is_empty() {
+        name
+    } else {
+        out_name.trim()
+    };
+    let description = class_table(source, POINT).meta_of(name).description;
+    resolved.write(class_table_mut(&mut out, class), write_name);
+    if !description.is_empty() {
+        class_table_mut(&mut out, class).set_description(write_name, &description);
+    }
     out
 }
 
@@ -2799,5 +3125,79 @@ mod tests {
             missing.detail_attributes.strings["visualise_name"],
             vec!["nope".to_string()]
         );
+    }
+
+    #[test]
+    fn attribute_transfer_by_uv_and_parameter_interpolate_across_triangles() {
+        let mut source = grid();
+        let uv: Vec<Vec3> = source
+            .positions
+            .iter()
+            .map(|p| Vec3::new(p.x * 0.5 + 0.5, p.z * 0.5 + 0.5, 0.0))
+            .collect();
+        source.attributes.vectors.insert("uv".into(), uv.clone());
+        source
+            .attributes
+            .floats
+            .insert("u".into(), uv.iter().map(|c| c.x).collect());
+        source
+            .attributes
+            .floats
+            .insert("v".into(), uv.iter().map(|c| c.y).collect());
+        source.attributes.floats.insert(
+            "h".into(),
+            uv.iter().map(|c| c.x * 2.0 + c.y * 3.0).collect(),
+        );
+        let mut target = Geometry::with_capacity(2, 0);
+        target.add_point(Vec3::new(0.25, 0.0, 0.5), Vec3::Y, Vec3::ONE, 1.0);
+        target.add_point(Vec3::new(0.5, 0.0, 0.25), Vec3::Y, Vec3::ONE, 1.0);
+        target.attributes.vectors.insert(
+            "uv".into(),
+            vec![Vec3::new(0.25, 0.5, 0.0), Vec3::new(0.5, 0.25, 0.0)],
+        );
+        target.attributes.floats.insert("u".into(), vec![0.25, 0.5]);
+        target.attributes.floats.insert("v".into(), vec![0.5, 0.25]);
+
+        let by_uv = attribute_transfer_by_uv(&target, &source, "h", "height", "uv", "", POINT);
+        assert!((by_uv.attributes.floats["height"][0] - 2.0).abs() < 1e-4);
+        assert!((by_uv.attributes.floats["height"][1] - 1.75).abs() < 1e-4);
+        assert_eq!(
+            by_uv.attributes.meta_of("height").description,
+            source.attributes.meta_of("h").description
+        );
+        // Parameter transfer reads the float u and v attributes instead of one
+        // vector UV attribute.
+        let by_param = attribute_transfer_by_parameter(&target, &source, "h", "", "u", "v", POINT);
+        assert!((by_param.attributes.floats["h"][0] - 2.0).abs() < 1e-4);
+        assert!((by_param.attributes.floats["h"][1] - 1.75).abs() < 1e-4);
+
+        // A target without UV or parameter attributes is left unchanged and
+        // reports a readable warning.
+        let mut plain = target.clone();
+        plain.attributes.vectors.remove("uv");
+        plain.attributes.floats.remove("u");
+        crate::cook::begin("transfer");
+        let missing = attribute_transfer_by_uv(&plain, &source, "h", "height", "uv", "", POINT);
+        assert!(!missing.attributes.floats.contains_key("height"));
+        assert!(
+            crate::cook::warnings_for("transfer")
+                .iter()
+                .any(|warning| warning.contains("UV attribute `uv`")),
+            "missing target UV must warn: {:?}",
+            crate::cook::warnings_for("transfer")
+        );
+        crate::cook::end();
+        crate::cook::begin("transfer");
+        let missing_param =
+            attribute_transfer_by_parameter(&plain, &source, "h", "", "u", "v", POINT);
+        assert!(!missing_param.attributes.floats.contains_key("h"));
+        assert!(
+            crate::cook::warnings_for("transfer")
+                .iter()
+                .any(|warning| warning.contains("parameter attributes `u`/`v`")),
+            "missing parameter attributes must warn: {:?}",
+            crate::cook::warnings_for("transfer")
+        );
+        crate::cook::end();
     }
 }

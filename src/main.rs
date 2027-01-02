@@ -99,6 +99,7 @@ mod sim;
 mod sim_scenarios;
 mod softbody;
 mod sop_attr;
+mod sop_attr3;
 mod sop_attrs2;
 mod sop_curve_tools;
 mod sop_curves2;

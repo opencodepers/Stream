@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 328 primary entries, 300 breadth presets, 628 node kinds total
+# 329 primary entries, 300 breadth presets, 629 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -78,7 +78,9 @@ and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
 and Light are scene objects, so **615 are geometry SOPs**. After batch 17
 (unreleased): 328 primary node entries + 300 presets = **628 node kinds**;
-Camera and Light are scene objects, so **624 are geometry SOPs**.
+Camera and Light are scene objects, so **624 are geometry SOPs**. After batch 18
+(unreleased): 329 primary node entries + 300 presets = **629 node kinds**;
+Camera and Light are scene objects, so **625 are geometry SOPs**.
 **300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
@@ -94,20 +96,21 @@ and `src/anim.rs`, hair grooming in `src/groom.rs`, sparse VDB grids and
 OpenVDB files in `src/vdb.rs` and `src/vdb_io.rs`, and point clouds, PLY/PCF
 files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`,
 and NURBS, Bezier, revolution and skin surfaces in `src/nurbs.rs`, metaball
-implicit surfaces in `src/metaball.rs`, and the shared geometry model,
-primitive library and lazy rebuild counters in `src/geodata.rs`;
+implicit surfaces in `src/metaball.rs`, attribute composite, fade, transfer by
+UV/parameter and frame offset in `src/sop_attr3.rs`, and the shared geometry
+model, primitive library and lazy rebuild counters in `src/geodata.rs`;
 **92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
-graphs, USD stages and image graphs); **1,104 test functions** (981 in `src/`
-and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files).
+graphs, USD stages and image graphs); **1,120 test functions** (997 in `src/`
+and 123 in `tests/`); the batch 16 full `cargo test --locked` run reports 2,288 passed and 3 ignored; the batch 17 run reports 2,396 passed and 3 ignored (1,033 unit tests, 1,036 in `ui_sweep`, 327 across the other integration files); the batch 18 branch adds 16 test functions (997 in `src/`, 1,120 total).
 
 ---
 
 ## 1. SOPs (geometry)
 
 Houdini: a large SOP library over polygon, NURBS, Bezier, volume, VDB, packed
-and agent geometry. Stream: 328 primary kinds plus 300 breadth names.
+and agent geometry. Stream: 329 primary kinds plus 300 breadth names.
 
 | Item | Houdini | Stream | Status | Size |
 | --- | --- | --- | --- | --- |
@@ -145,7 +148,7 @@ and agent geometry. Stream: 328 primary kinds plus 300 breadth names.
 | KineFX rigging | Skeleton, skin weights and bind pose | Automatic bone chain and linear blend skin (`sop_fx.rs`) | Done | - |
 | APEX rig graph and retargeting | APEX graph, joint tagging, retarget | None | Missing | XL |
 | Crowd agents as a primitive | Agent primitive with clips and layers | Steering point solver (`sop_fx.rs`) | Missing | L |
-| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `src/sop_attr.rs` adds Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff), Promote between point/vertex/primitive/detail, Blur, Noise and Visualise (viewport colour, palette and range legend); dictionary, string-array, vector-array and numeric-array columns keep their types through every node; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes`; older operators in `sop_attrs2.rs`, `sop_presets.rs`; Attribute Delete, Rename, Swap, Combine and Remap are in `src/attr_ops.rs` (wildcards, rename modes, swap pairs, combine operations, regex remap with groups and ranges), with hython proof in `tests/attr_uv_batch.rs` | Done | - |
+| Attribute operators | Attribute create, copy, rename, delete, transfer, blur, promote, sort, fade, mirror, cast, composite, swap, combine, expression, fill, remap and noise | `src/sop_attr.rs` adds Attribute Create, Adjust, Copy, Transfer (nearest point, nearest surface, by distance with falloff, and batch 18 By UV and By Parameter barycentric interpolation in UV or U/V parameter space), Promote between point/vertex/primitive/detail, Blur, Noise and Visualise (viewport colour, palette and range legend); dictionary, string-array, vector-array and numeric-array columns keep their types through every node; attribute finishing in `src/sop_attr3.rs`: Attribute Composite (Add, Subtract, Multiply, Max, Min, Average, Replace, Missing Only and Compose XYZ over two inputs on every class with **Default A / Default B** missing-attribute defaults), Attribute Fade (constant or second attribute, along-axis or from-point falloff, editable ramp), Attribute Transfer by UV (interpolating, class and source-UV options) and Attribute Frame Offset (new SOP, clamped upstream frame read with detail readbacks); Attribute Cast reports lossy conversions such as arrays to scalars, vectors to floats and strings to numbers as cook warnings shown in the Parameters pane (`src/sop_data.rs`, `src/cook.rs`); old Attribute Fade, Attribute Composite and Attribute Transfer scenes migrate on load; docs scene `attribute-tools` with shots in `docs/shots/attribute-tools/`, tests in `sop_attr3::tests` (10), `sop_attr::tests`, `sop_data::tests`, `cook::tests`, `graph::flow_tests` and the docs scene; `nodes::tests::uv_and_attribute_sops_are_wired_and_keep_typed_attributes`; older operators in `sop_attrs2.rs`, `sop_presets.rs`; Attribute Delete, Rename, Swap, Combine and Remap are in `src/attr_ops.rs` (wildcards, rename modes, swap pairs, combine operations, regex remap with groups and ranges), with hython proof in `tests/attr_uv_batch.rs` | Done | - |
 | Group operators | Point, prim, edge, vertex groups | All four classes (`src/attributes.rs`); Group Create, Group Combine (union, intersection, difference), Group Expand, Group Shrink, Group Promote, Group Transfer and Group Delete on points, vertices, edges and primitives with a Class choice on expand/shrink and a From/To Class choice on promote, class-aware nearest-sample transfer, plus a Scene View group overlay showing all four classes with a legend card and a scene toolbar toggle (`src/sop_groups.rs`, `src/nodes.rs`, `src/viewport.rs`, `src/panes.rs`, `docs/shots/groups/`) | Done | - |
 | 300 breadth SOP names | Full nodes with full parameter sets | Names exist, eight shared implementations (`sop_presets.rs`) | Missing | XL |
 | Remaining documented SOPs | Hundreds of named SOPs | No node at all (for example PolyKnot, Sculpt, Texture Mask Paint, MPM Source/Collider/Container/Solver) | Missing | XL |
