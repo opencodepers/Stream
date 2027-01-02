@@ -62,6 +62,8 @@ mod geometry;
 mod geodata;
 #[path = "../src/geometry_types.rs"]
 mod geometry_types;
+#[path = "../src/nurbs.rs"]
+mod nurbs;
 #[path = "../src/sop_spline.rs"]
 mod sop_spline;
 

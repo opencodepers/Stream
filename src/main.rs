@@ -68,6 +68,7 @@ mod mat_scenarios;
 mod matrender;
 mod network;
 mod nodes;
+mod nurbs;
 mod ocean;
 mod panels;
 mod panes;

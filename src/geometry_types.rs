@@ -1983,6 +1983,14 @@ pub fn gltf_glb_with(
 /// Transform a geometry and keep its curve, volume and packed payloads.
 pub fn transform_payload(geometry: &Geometry, out: &mut Geometry, matrix: Mat4) {
     out.curves = geometry.curves.clone();
+    for surface in &geometry.surfaces {
+        let mut surface = surface.clone();
+        for point in &mut surface.points {
+            let p = matrix.transform_point3(Vec3::new(point[0], point[1], point[2]));
+            *point = [p.x, p.y, p.z];
+        }
+        out.surfaces.push(surface);
+    }
     for volume in &geometry.volumes {
         let mut volume = volume.clone();
         volume.origin = matrix.transform_point3(volume.origin);
@@ -2004,6 +2012,7 @@ pub fn transform_payload(geometry: &Geometry, out: &mut Geometry, matrix: Mat4) 
 
 /// Append payloads from another geometry, offsetting curve indices.
 pub fn append_payload(base: &mut Geometry, other: &Geometry, point_offset: u32) {
+    base.surfaces.extend(other.surfaces.iter().cloned());
     base.volumes.extend(other.volumes.iter().cloned());
     base.vdbs.extend(other.vdbs.iter().cloned());
     for curve in &other.curves {

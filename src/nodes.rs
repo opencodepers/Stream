@@ -192,6 +192,20 @@ pub enum NodeKind {
     Revolve,
     Loft,
     Skin,
+    /// Real rational NURBS curve from control points, degree 1 to 3.
+    NurbsCurve,
+    /// Real rational NURBS surface from a control net, degree 1 to 3.
+    NurbsSurface,
+    /// Piecewise Bezier curve.
+    BezierCurve,
+    /// Piecewise Bezier surface patch.
+    BezierPatch,
+    /// Convert a NURBS or Bezier primitive to NURBS, Bezier or polygons.
+    ConvertSurface,
+    /// Surface of revolution around an axis with exact rational arcs.
+    SurfaceRevolve,
+    /// Skin or loft a NURBS surface through input curves.
+    SkinSurface,
     Join,
     Ends,
     // ---- bounds and cleanup ----------------------------------------------------
@@ -530,7 +544,7 @@ fn normalize_type_name(name: &str) -> String {
 }
 
 impl NodeKind {
-    pub const PRIMARY: [NodeKind; 320] = [
+    pub const PRIMARY: [NodeKind; 327] = [
         NodeKind::File,
         NodeKind::Box,
         NodeKind::Sphere,
@@ -838,6 +852,13 @@ impl NodeKind {
         NodeKind::SplineNetwork,
         NodeKind::SplinePatches,
         NodeKind::CurveEdit,
+        NodeKind::NurbsCurve,
+        NodeKind::NurbsSurface,
+        NodeKind::BezierCurve,
+        NodeKind::BezierPatch,
+        NodeKind::ConvertSurface,
+        NodeKind::SurfaceRevolve,
+        NodeKind::SkinSurface,
         NodeKind::Subdivision,
         NodeKind::Skeleton,
         NodeKind::Capture,
@@ -996,6 +1017,13 @@ impl NodeKind {
             NodeKind::Revolve => "Revolve",
             NodeKind::Loft => "Loft",
             NodeKind::Skin => "Skin",
+            NodeKind::NurbsCurve => "NURBS Curve",
+            NodeKind::NurbsSurface => "NURBS Surface",
+            NodeKind::BezierCurve => "Bezier Curve",
+            NodeKind::BezierPatch => "Bezier Patch",
+            NodeKind::ConvertSurface => "Convert Surface",
+            NodeKind::SurfaceRevolve => "Surface of Revolution",
+            NodeKind::SkinSurface => "Skin Loft",
             NodeKind::Join => "Join",
             NodeKind::Ends => "Ends",
             NodeKind::Bbox => "Bbox",
@@ -1543,7 +1571,15 @@ impl NodeKind {
             | NodeKind::RbdSolve
             | NodeKind::Glue
             | NodeKind::ConstraintNetwork => Category::Modifier,
-            NodeKind::Loft | NodeKind::Skin | NodeKind::Join => Category::Combiner,
+            NodeKind::Loft | NodeKind::Skin | NodeKind::Join | NodeKind::SkinSurface => {
+                Category::Combiner
+            }
+            NodeKind::NurbsCurve
+            | NodeKind::NurbsSurface
+            | NodeKind::BezierCurve
+            | NodeKind::BezierPatch
+            | NodeKind::SurfaceRevolve => Category::Generator,
+            NodeKind::ConvertSurface => Category::Modifier,
             NodeKind::GroupTransfer | NodeKind::AttributeInterpolate => Category::Combiner,
             NodeKind::Revolve
             | NodeKind::Ends
@@ -2232,7 +2268,13 @@ pub fn max_inputs(kind: NodeKind, values: &Values) -> usize {
         NodeKind::Merge | NodeKind::Switch => values.iv(0).clamp(1, 8) as usize,
         NodeKind::BlockBegin | NodeKind::BlockEnd | NodeKind::TimeShift | NodeKind::Cache => 1,
         NodeKind::Blend => 2,
-        NodeKind::Skin => values.iv(0).clamp(2, 8) as usize,
+        NodeKind::Skin | NodeKind::SkinSurface => values.iv(0).clamp(2, 8) as usize,
+        NodeKind::NurbsCurve
+        | NodeKind::NurbsSurface
+        | NodeKind::BezierCurve
+        | NodeKind::BezierPatch
+        | NodeKind::ConvertSurface
+        | NodeKind::SurfaceRevolve => 1,
         NodeKind::CopyToPoints
         | NodeKind::AttributeTransfer
         | NodeKind::AttributeCopy
@@ -3741,6 +3783,353 @@ fn eval_loft(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
 fn eval_skin(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
     // 0 inputs, 1 points per span
     sop_ops::skin(inputs, p.iv(0).clamp(2, 8) as usize, p.iv(1).max(2) as u32)
+}
+
+fn parse_weights_text(text: &str) -> Result<Option<Vec<f32>>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let mut weights = Vec::new();
+    for part in trimmed.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        if part.is_empty() {
+            continue;
+        }
+        let value: f32 = part
+            .parse()
+            .map_err(|_| format!("`{part}` is not a number; enter comma separated weights"))?;
+        weights.push(value);
+    }
+    if weights.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(weights))
+    }
+}
+
+fn controls_from_input(inputs: &[Option<&Geometry>], fallback: &str) -> Vec<Vec3> {
+    if let Some(geometry) = primary(inputs)
+        && geometry.point_count() >= 2
+    {
+        return geometry.positions.clone();
+    }
+    parse_control_points(fallback)
+}
+
+fn eval_nurbs_curve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Points, 1 Order, 2 Closed, 3 Weights, 4 Tolerance
+    let controls = controls_from_input(inputs, p.string(0));
+    if controls.len() < 2 {
+        crate::cook::report_current(
+            "NURBS Curve: needs at least 2 control points. Enter them in Points or connect a point source.",
+        );
+        return Geometry::new();
+    }
+    let weights = match parse_weights_text(p.string(3)) {
+        Ok(weights) => weights,
+        Err(error) => {
+            crate::cook::report_current(format!("NURBS Curve: Weights: {error}."));
+            return Geometry::new();
+        }
+    };
+    let degree = (p.iv(1).clamp(2, 4) - 1) as u32;
+    match crate::nurbs::SurfacePrim::curve(
+        "nurbs",
+        &controls,
+        weights.as_deref(),
+        degree,
+        p.bv(2),
+        p.f(4),
+    ) {
+        Ok(prim) => crate::nurbs::curve_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("NURBS Curve: {error}."));
+            Geometry::new()
+        }
+    }
+}
+
+fn eval_nurbs_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Rows, 1 Columns, 2 Order U, 3 Order V, 4 Closed U, 5 Closed V,
+    // 6 Weights, 7 Tolerance
+    let columns = p.iv(1).clamp(2, 10) as usize;
+    let (rows, grid) = if let Some(geometry) = primary(inputs)
+        && geometry.point_count() >= 4
+    {
+        if geometry.point_count() % columns != 0 {
+            crate::cook::report_current(format!(
+                "NURBS Surface: input has {} points, which is not a multiple of Columns {columns}.",
+                geometry.point_count()
+            ));
+            return Geometry::new();
+        }
+        let rows = geometry.point_count() / columns;
+        (rows, geometry.positions.clone())
+    } else {
+        let rows = p.iv(0).clamp(2, 10) as usize;
+        let mut grid = Vec::with_capacity(rows * columns);
+        for iu in 0..rows {
+            let fu = if rows > 1 {
+                iu as f32 / (rows - 1) as f32 * 2.0 - 1.0
+            } else {
+                0.0
+            };
+            for iv in 0..columns {
+                let fv = if columns > 1 {
+                    iv as f32 / (columns - 1) as f32 * 2.0 - 1.0
+                } else {
+                    0.0
+                };
+                let x = fu * 1.35;
+                let z = fv * 1.35;
+                let y = 0.34 * (x * 2.1).sin() * (z * 2.1).cos() + 0.22 * (x * 1.3 + z * 1.5).cos();
+                grid.push(Vec3::new(x, y, z));
+            }
+        }
+        (rows, grid)
+    };
+    if rows < 2 || rows * columns < 4 {
+        crate::cook::report_current(
+            "NURBS Surface: needs at least 2 rows and 2 columns of control points.",
+        );
+        return Geometry::new();
+    }
+    let weights = match parse_weights_text(p.string(6)) {
+        Ok(weights) => weights,
+        Err(error) => {
+            crate::cook::report_current(format!("NURBS Surface: Weights: {error}."));
+            return Geometry::new();
+        }
+    };
+    let degree_u = (p.iv(2).clamp(2, 4) - 1) as u32;
+    let degree_v = (p.iv(3).clamp(2, 4) - 1) as u32;
+    match crate::nurbs::SurfacePrim::surface(
+        "nurbs",
+        &grid,
+        rows,
+        columns,
+        weights.as_deref(),
+        degree_u,
+        degree_v,
+        p.bv(4),
+        p.bv(5),
+        p.f(7),
+    ) {
+        Ok(prim) => crate::nurbs::surface_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("NURBS Surface: {error}."));
+            Geometry::new()
+        }
+    }
+}
+
+fn eval_bezier_curve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Points, 1 Degree, 2 Closed, 3 Weights, 4 Tolerance
+    let controls = controls_from_input(inputs, p.string(0));
+    if controls.len() < 2 {
+        crate::cook::report_current(
+            "Bezier Curve: needs at least 2 control points. Enter them in Points or connect a point source.",
+        );
+        return Geometry::new();
+    }
+    let weights = match parse_weights_text(p.string(3)) {
+        Ok(weights) => weights,
+        Err(error) => {
+            crate::cook::report_current(format!("Bezier Curve: Weights: {error}."));
+            return Geometry::new();
+        }
+    };
+    match crate::nurbs::SurfacePrim::curve(
+        "bezier",
+        &controls,
+        weights.as_deref(),
+        p.iv(1).clamp(1, 3) as u32,
+        p.bv(2),
+        p.f(4),
+    ) {
+        Ok(prim) => crate::nurbs::curve_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("Bezier Curve: {error}."));
+            Geometry::new()
+        }
+    }
+}
+
+fn eval_bezier_patch(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Rows, 1 Columns, 2 Degree U, 3 Degree V, 4 Closed U, 5 Closed V,
+    // 6 Weights, 7 Tolerance
+    let columns = p.iv(1).clamp(2, 10) as usize;
+    let (rows, grid) = if let Some(geometry) = primary(inputs)
+        && geometry.point_count() >= 4
+    {
+        if geometry.point_count() % columns != 0 {
+            crate::cook::report_current(format!(
+                "Bezier Patch: input has {} points, which is not a multiple of Columns {columns}.",
+                geometry.point_count()
+            ));
+            return Geometry::new();
+        }
+        (geometry.point_count() / columns, geometry.positions.clone())
+    } else {
+        let rows = p.iv(0).clamp(2, 10) as usize;
+        let mut grid = Vec::with_capacity(rows * columns);
+        for iu in 0..rows {
+            let fu = if rows > 1 {
+                iu as f32 / (rows - 1) as f32 * 2.0 - 1.0
+            } else {
+                0.0
+            };
+            for iv in 0..columns {
+                let fv = if columns > 1 {
+                    iv as f32 / (columns - 1) as f32 * 2.0 - 1.0
+                } else {
+                    0.0
+                };
+                let x = fu * 1.25;
+                let z = fv * 1.25;
+                let y = 0.55 * (1.0 - (z / 1.25) * (z / 1.25)) + 0.15 * x;
+                grid.push(Vec3::new(x, y, z));
+            }
+        }
+        (rows, grid)
+    };
+    if rows < 2 || rows * columns < 4 {
+        crate::cook::report_current(
+            "Bezier Patch: needs at least 2 rows and 2 columns of control points.",
+        );
+        return Geometry::new();
+    }
+    let weights = match parse_weights_text(p.string(6)) {
+        Ok(weights) => weights,
+        Err(error) => {
+            crate::cook::report_current(format!("Bezier Patch: Weights: {error}."));
+            return Geometry::new();
+        }
+    };
+    match crate::nurbs::SurfacePrim::surface(
+        "bezier",
+        &grid,
+        rows,
+        columns,
+        weights.as_deref(),
+        p.iv(2).clamp(1, 3) as u32,
+        p.iv(3).clamp(1, 3) as u32,
+        p.bv(4),
+        p.bv(5),
+        p.f(7),
+    ) {
+        Ok(prim) => crate::nurbs::surface_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("Bezier Patch: {error}."));
+            Geometry::new()
+        }
+    }
+}
+
+fn eval_convert_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Mode (NURBS, Bezier, Polygon), 1 Tolerance
+    let Some(input) = primary(inputs) else {
+        crate::cook::report_current(
+            "Convert Surface: input is not connected. Connect a NURBS or Bezier SOP.",
+        );
+        return Geometry::new();
+    };
+    match crate::nurbs::convert_surfaces(input, p.ev(0), p.f(1)) {
+        Ok((geometry, _note)) => geometry,
+        Err(error) => {
+            crate::cook::report_current(format!("Convert Surface: {error}"));
+            Geometry::new()
+        }
+    }
+}
+
+fn default_revolve_profile() -> Vec<Vec3> {
+    [
+        (0.54, -1.20),
+        (0.62, -1.10),
+        (0.74, -0.62),
+        (0.50, -0.05),
+        (0.30, 0.38),
+        (0.40, 0.86),
+        (0.56, 1.04),
+        (0.58, 1.18),
+    ]
+    .into_iter()
+    .map(|(x, y)| Vec3::new(x, y, 0.0))
+    .collect()
+}
+
+fn eval_surface_revolve(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Axis (X, Y, Z), 1 Angle, 2 Tolerance
+    let profile = match primary(inputs) {
+        Some(geometry) => crate::nurbs::profile_points(geometry),
+        None => default_revolve_profile(),
+    };
+    if profile.len() < 2 {
+        crate::cook::report_current(
+            "Surface of Revolution: the profile needs at least 2 points. Connect a curve or point source.",
+        );
+        return Geometry::new();
+    }
+    match crate::nurbs::revolve_surface(&profile, p.ev(0), p.f(1), p.f(2)) {
+        Ok(prim) => crate::nurbs::surface_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("Surface of Revolution: {error}"));
+            Geometry::new()
+        }
+    }
+}
+
+fn eval_skin_surface(inputs: &[Option<&Geometry>], p: &Values) -> Geometry {
+    // 0 Inputs, 1 Closed, 2 Degree, 3 Tolerance
+    let slots = p.iv(0).clamp(2, 8) as usize;
+    let mut rows: Vec<Vec<Vec3>> = Vec::new();
+    let mut connected = 0usize;
+    for index in 0..slots {
+        if let Some(geometry) = slot(inputs, index) {
+            connected += 1;
+            let points = crate::nurbs::profile_points(geometry);
+            if points.len() >= 2 {
+                rows.push(points);
+            }
+        }
+    }
+    if connected == 0 {
+        rows = default_skin_rows();
+    } else if rows.len() < 2 {
+        crate::cook::report_current(
+            "Skin Loft: connect at least 2 curves or point rows with 2 or more points each.",
+        );
+        return Geometry::new();
+    }
+    match crate::nurbs::skin_surface(&rows, p.bv(1), p.iv(2).clamp(1, 3) as u32, p.f(3)) {
+        Ok(prim) => crate::nurbs::surface_to_geometry(&prim),
+        Err(error) => {
+            crate::cook::report_current(format!("Skin Loft: {error}"));
+            Geometry::new()
+        }
+    }
+}
+
+fn default_skin_rows() -> Vec<Vec<Vec3>> {
+    let spans = [
+        (-1.25f32, 0.0f32, 0.0f32, 0.35f32),
+        (-1.1, 0.52, 0.12, 0.45),
+        (-1.15, 1.04, 0.02, 0.32),
+    ];
+    spans
+        .iter()
+        .map(|(_, y, bulge, depth)| {
+            (-3..=3)
+                .map(|i| {
+                    let t = i as f32 / 3.0;
+                    let x = t * 1.25;
+                    let z = bulge - depth * t * t;
+                    Vec3::new(x, *y + 0.12 * (t * 2.4).sin(), z)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn eval_join(inputs: &[Option<&Geometry>], _p: &Values) -> Geometry {
@@ -6595,6 +6984,103 @@ for point in geo.points():
             category: Category::Combiner,
             params: vec![int("Inputs", 3, 2, 8), int("Points", 24, 2, 256)],
             eval: eval_skin,
+        },
+        NodeDef {
+            kind: NodeKind::NurbsCurve,
+            label: "NURBS Curve",
+            category: Category::Generator,
+            params: vec![
+                text(
+                    "Points",
+                    "0, 0, -1.3; -0.9, 0.5, -0.8; -0.7, 1.0, 0.2; 0.2, 0.9, 0.9; 1.0, 0.2, 0.5; 0.7, -0.7, -0.4; -0.2, -0.8, -0.9",
+                ),
+                int("Order", 4, 2, 4),
+                boolean("Closed", false),
+                text("Weights", ""),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_nurbs_curve,
+        },
+        NodeDef {
+            kind: NodeKind::NurbsSurface,
+            label: "NURBS Surface",
+            category: Category::Generator,
+            params: vec![
+                int("Rows", 5, 2, 10),
+                int("Columns", 5, 2, 10),
+                int("Order U", 3, 2, 4),
+                int("Order V", 3, 2, 4),
+                boolean("Closed U", false),
+                boolean("Closed V", false),
+                text("Weights", ""),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_nurbs_surface,
+        },
+        NodeDef {
+            kind: NodeKind::BezierCurve,
+            label: "Bezier Curve",
+            category: Category::Generator,
+            params: vec![
+                text(
+                    "Points",
+                    "-1.2, 0, 0; -0.6, 1.1, 0.4; 0.6, 1.1, -0.4; 1.2, 0, 0",
+                ),
+                int("Degree", 3, 1, 3),
+                boolean("Closed", false),
+                text("Weights", ""),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_bezier_curve,
+        },
+        NodeDef {
+            kind: NodeKind::BezierPatch,
+            label: "Bezier Patch",
+            category: Category::Generator,
+            params: vec![
+                int("Rows", 4, 2, 10),
+                int("Columns", 4, 2, 10),
+                int("Degree U", 3, 1, 3),
+                int("Degree V", 3, 1, 3),
+                boolean("Closed U", false),
+                boolean("Closed V", false),
+                text("Weights", ""),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_bezier_patch,
+        },
+        NodeDef {
+            kind: NodeKind::ConvertSurface,
+            label: "Convert Surface",
+            category: Category::Modifier,
+            params: vec![
+                choice("Mode", 0, &["NURBS", "Bezier", "Polygon"]),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_convert_surface,
+        },
+        NodeDef {
+            kind: NodeKind::SurfaceRevolve,
+            label: "Surface of Revolution",
+            category: Category::Generator,
+            params: vec![
+                choice("Axis", 1, &["X", "Y", "Z"]),
+                float("Angle", 360.0, 1.0, 360.0),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_surface_revolve,
+        },
+        NodeDef {
+            kind: NodeKind::SkinSurface,
+            label: "Skin Loft",
+            category: Category::Combiner,
+            params: vec![
+                int("Inputs", 3, 2, 8),
+                boolean("Closed", false),
+                int("Degree", 3, 1, 3),
+                float("Tolerance", 0.02, 0.001, 0.5),
+            ],
+            eval: eval_skin_surface,
         },
         NodeDef {
             kind: NodeKind::Join,

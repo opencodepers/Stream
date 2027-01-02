@@ -38,7 +38,7 @@ an official SideFX statement. It is removed from this page and the README.
 Stream numbers are counted from the code:
 
 ```sh
-# 319 primary entries, 300 breadth presets, 619 node kinds total
+# 326 primary entries, 300 breadth presets, 626 node kinds total
 python - <<'EOF'
 import re
 src=open('src/nodes.rs',encoding='utf-8').read()
@@ -76,7 +76,10 @@ and Light are scene objects, so **588 are geometry SOPs**. After batch 15
 (v0.13.0): 299 primary node entries + 300 presets = **599 node kinds**; Camera
 and Light are scene objects, so **595 are geometry SOPs**. After batch 16
 (v0.14.0): 319 primary node entries + 300 presets = **619 node kinds**; Camera
-and Light are scene objects, so **615 are geometry SOPs**. **300 of those
+and Light are scene objects, so **615 are geometry SOPs**. After batch 17
+(unreleased, NURBS branch): 326 primary node entries + 300 presets = **626 node
+kinds**; Camera and Light are scene objects, so **622 are geometry SOPs**.
+**300 of those
 names share eight implementations** (`Family` in `src/sop_presets.rs`). There
 are **9 solver or deformation SOPs** in `src/sim.rs` and `src/sop_fx.rs`, plus
 Wire, Ocean, Hair Guides and the terrain pair in `src/sop_labs.rs`, the
@@ -89,12 +92,15 @@ and FLIP-driven surface in `src/ocean.rs`, the MPM and FEM soft-body solvers in
 `src/apex.rs`, CHOP, expression and animation in `src/chop.rs`, `src/expr.rs`
 and `src/anim.rs`, hair grooming in `src/groom.rs`, sparse VDB grids and
 OpenVDB files in `src/vdb.rs` and `src/vdb_io.rs`, and point clouds, PLY/PCF
-files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`;
+files and spatial queries in `src/pointcloud.rs` and `src/vex/pointcloud.rs`,
+and NURBS, Bezier, revolution and skin surfaces in `src/nurbs.rs`;
 **92 VEX functions**; **41 expression functions**; **29 UI panes**; **1 node
 context** (SOP, with DOP, POP, FEM, VOP, CHOP, LOP and COP network nodes that
 hold solver objects, particles, tetrahedral bodies, node graphs, channel
-graphs, USD stages and image graphs); **1,059 test functions** (936 in `src/`
-and 123 in `tests/`); the full `cargo test --locked` run reports 2,288 passed and 3 ignored.
+graphs, USD stages and image graphs); **1,073 test functions** (950 in `src/`
+and 123 in `tests/`); the NURBS branch adds 14 tests (`nurbs::tests` 11 and
+three integration and scene tests in `src/app.rs`) on top of the 2,288 passed
+and 3 ignored from the v0.14.0 full run.
 
 ---
 
@@ -108,9 +114,9 @@ triangle meshes.
 | --- | --- | --- | --- | --- |
 | Triangle polygon mesh | Poly soups and triangle meshes with all attribute classes | `src/geometry.rs`, `src/attributes.rs` | Done | - |
 | Quad and n-gon polygons | Native quads and n-gons, not just triangles | Python-built quads and SOP-made polygons keep logical topology through HOM, scene JSON, VEX, the viewport and the headless renderer, triangulated only at draw time with picking mapped back to the polygon. Grid (100 quads, 121 points), Box (6 quads), Sphere (720 quads and 80 pole triangles), Font outlines (holes as separate polygons) and the other generators output logical polygons; Subdivide, Smooth, Bevel, PolyExtrude, PolyCap, Divide, Remesh, Catmull-Clark, Extrude, Sweep, Revolve, Loft, Skin, Refine, PolySplit, PolyCut, PolySoup, PolyReduce, PolyWire and Boolean keep or make polygons. Boolean clips whole polygons and emits triangles only from triangle inputs or three-corner cut pieces. Triangulate, Triangulate 2D and TriDivide deliberately make triangles and say so in their tooltips (`src/geometry.rs`, `src/sop_curves2.rs`, `src/sop_ops.rs`, `src/text.rs`, `src/viewport.rs`, `src/vex/`, `tests/poly_quads.rs`, `tests/sop_quads.rs`, `tests/sop_polys.rs`) | Done | - |
-| NURBS curves and surfaces | Native NURBS primitives and SOPs | NURBS and Bezier curves in the Curve SOP, curve display and handles, Convert Curves to polygons/polylines, Carve span, prim/point attributes; NURBS surfaces not yet | Partial | L |
-| Bezier curve SOP | Editable Bezier curves with handles | Polyline Path SOP only (`src/nodes.rs`) | Missing | M |
-| Bezier surface generator | Tessellated Bezier patch | `sop_labs.rs` bicubic surface | Done | - |
+| NURBS curves and surfaces | Native NURBS primitives and SOPs | `src/nurbs.rs` and `docs/NURBS.md`: **NURBS Curve** and **NURBS Surface** with Cox–de Boor rational basis functions, clamped and periodic closed knot vectors, weights, degrees 1 to 3, analytic tangents and a chord-tolerance adaptive quad tessellator; **Convert Surface** (NURBS, Bezier or Polygon); **Surface of Revolution** with exact rational quadratic arcs; **Skin Loft**; Normals from surface derivatives travel through the Scene View, browser view, `--render`, glTF/GLB, OBJ and `.bgeo`; `SurfacePrim` round-trips in scene JSON; scene `nurbs-surfaces` with shots in `docs/shots/nurbs-surfaces/`; `nurbs::tests` (11) and three integration tests in `src/app.rs`. Trims, curve-on-surface, birail, boundary, stitch, detach, extend, fillet and knot editing are not implemented | Partial | L |
+| Bezier curve SOP | Editable Bezier curves with handles | **Bezier Curve** SOP (`src/nurbs.rs`): piecewise de Casteljau spans of degree 1 to 3, rational weights, closed rings, analytical tangent (`tangent` attribute), control handles, `nurbs-surfaces` docs scene and tests in `nurbs::tests` and `src/app.rs`; editing handles in the viewport stays open | Done | - |
+| Bezier surface generator | Tessellated Bezier patch | **Bezier Patch** SOP (`src/nurbs.rs`): piecewise tensor-product Bezier patches with degree U and V 1 to 3, closed directions, rational weights, analytic normals and tangents, adaptive quad tessellation, export through glTF/GLB, OBJ and `.bgeo`; earlier `sop_labs.rs` bicubic surface remains; `nurbs-surfaces` docs scene and tests in `nurbs::tests` | Done | - |
 | Volumes and VDBs | Native volume and VDB primitives, many volume SOPs | Dense scalar Volume SOP (box/sphere, named field, resolution, voxel size, slice/box preview) and Volume IsoSurface marching-tetrahedra conversion; sparse Pyro outputs density, temperature and fuel volumes rendered by the CPU ray-march and the viewport voxel proxy (`src/pyro.rs`, `src/render.rs`); no VDB sparse volumes, volume VOPs or volume light transport | Partial | L |
 | Packed primitives | Packed geometry and packed fragments | Pack Geometry / Unpack Geometry / Packed Transform SOPs, one-primitive packed geometry with source and transform, Copies sharing one source, glTF instanced nodes | Partial | M |
 | Point cloud primitive | Native point cloud primitives, pcopen and point files | First-class `PointCloud` payload (positions, `Cd`, `N`, `pscale`/`psize` and any named columns, no topology, up to 1,000,000 points) with `.ply` (ascii/binary read and write) and `.pcf` file I/O, **Point Cloud**, **Point Cloud Scatter**, **Point Cloud Filter**, **Point Cloud Merge**, **Point Cloud to Points** and **Attribute from Point Cloud** SOPs (nearest and falloff-weighted proximity transfer), a k-d tree API (nearest, K nearest, radius, neighbour count, average position) in VEX (`pcfind`, `nearpoints`, `pcfind_radius`, `pcopen`, `pcnumfound`, `pcimport`, `pcclose`) and Python/HOM (`Geometry.nearestPoint`, `nearestPoints`, `pointsInRadius`, `neighbourCount`, `averagePosition`), coloured sized point drawing in the desktop and browser Scene View and the headless renderer, `stream export --ply/--pcf`, MCP `stream_export`, docs scene `point-cloud` (`src/pointcloud.rs`, `src/vex/pointcloud.rs`, `src/hou.py`, `src/python.rs`, `src/viewport.rs`, `docs/POINTCLOUD.md`) | Done | - |

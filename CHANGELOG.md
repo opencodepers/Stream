@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Batch 17 — geometry data model, NURBS and Bezier surfaces, remesh and metaballs (unreleased)
+
+- **NURBS and Bezier curves and surfaces (`src/nurbs.rs`, `docs/NURBS.md`):** real rational NURBS basis functions with Cox–de Boor evaluation and derivatives, clamped and periodic closed knot vectors, rational weights, degrees 1 to 3, de Casteljau Bezier curves and patches, and analytic tangents and normals (`(∂S/∂v × ∂S/∂u)`) instead of tessellation-only normals. Seven SOPs: **NURBS Curve**, **NURBS Surface**, **Bezier Curve**, **Bezier Patch**, **Convert Surface** (NURBS, Bezier or Polygon with a tolerance), **Surface of Revolution** (exact rational quadratic arcs) and **Skin Loft** (row resampling, optional closed sections). A chord-tolerance adaptive tessellator emits logical quads with `tangentu`, `tangentv`, `u` and `v` attributes, and a `SurfacePrim` payload (control net, weights, knots, degrees, closed flags, tolerance) round-trips in scene JSON and through Transform and Merge. The Scene View, browser view, `--render` headless renderer, glTF/GLB, OBJ and `.bgeo` exports carry the tessellated surface with its analytical normals. Docs scene `nurbs-surfaces` with desktop dark/light and browser-dark shots at 1440x900 and 1280x800 in `docs/shots/nurbs-surfaces/`. Tests: `nurbs::tests` (11), `app::tests::{nurbs_surfaces_docs_scene_builds_nurbs_and_bezier_surfaces, nurbs_sops_cook_real_geometry_and_report_bad_input, obj_gltf_and_bgeo_exports_carry_surface_normals_and_quads}`. Trims, curve-on-surface, birail, boundary, stitch, detach, extend, fillet and knot editing stay open; degrees clamp to 3; closed Bezier to NURBS conversion repeats the seam and closes with C0 there.
+
 ## [0.14.0] - 2027-01-01
 
 ### Batch 16 — VDB volumes, point clouds, hair grooming and v0.13.0 fixes

@@ -5598,6 +5598,7 @@ impl App {
                 | "fem-softbody"
                 | "ocean-waves"
                 | "vdb-volume"
+                | "nurbs-surfaces"
                 | "rigging-pose"
                 | "rigging-apex"
                 | "help-recipes"
@@ -11301,6 +11302,147 @@ impl App {
                 app.spreadsheet_mode = SpreadsheetMode::Primitives;
                 Some(Pane::GeometrySpreadsheet)
             }
+            "nurbs-surfaces" => {
+                // A revolved rational NURBS vase on the left, a wavy NURBS
+                // surface in the middle and a Bezier saddle converted to
+                // polygons on the right. Each branch gets a constant Color so
+                // the three forms read apart, and the NURBS Surface node is
+                // selected so its orders, control net size, closed flags,
+                // weights and tolerance sit beside the result.
+                let revolve = docs_add(
+                    &mut app.graph,
+                    "revolve",
+                    NodeKind::SurfaceRevolve,
+                    [-480.0, -150.0],
+                );
+                docs_set(&mut app.graph, revolve, 0, Value::Enum(1));
+                docs_set(&mut app.graph, revolve, 1, Value::Float(360.0));
+                docs_set(&mut app.graph, revolve, 2, Value::Float(0.012));
+                let place_vase = docs_add(
+                    &mut app.graph,
+                    "place_vase",
+                    NodeKind::Transform,
+                    [-260.0, -150.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    place_vase,
+                    0,
+                    Value::Vec3(glam::Vec3::new(-2.02, 0.02, 0.0)),
+                );
+                docs_set(&mut app.graph, place_vase, 3, Value::Float(0.80));
+                docs_connect(&mut app.graph, revolve, place_vase);
+                let tint_vase = docs_add(
+                    &mut app.graph,
+                    "tint_vase",
+                    NodeKind::Color,
+                    [-40.0, -150.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    tint_vase,
+                    0,
+                    Value::Color(glam::Vec3::new(0.46, 0.27, 0.10)),
+                );
+                docs_set(&mut app.graph, tint_vase, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, place_vase, tint_vase);
+
+                let nurbs = docs_add(
+                    &mut app.graph,
+                    "dome",
+                    NodeKind::NurbsSurface,
+                    [-480.0, -68.0],
+                );
+                docs_set(&mut app.graph, nurbs, 0, Value::Int(5));
+                docs_set(&mut app.graph, nurbs, 1, Value::Int(5));
+                docs_set(&mut app.graph, nurbs, 2, Value::Int(3));
+                docs_set(&mut app.graph, nurbs, 3, Value::Int(3));
+                docs_set(&mut app.graph, nurbs, 4, Value::Bool(false));
+                docs_set(&mut app.graph, nurbs, 5, Value::Bool(false));
+                docs_set(&mut app.graph, nurbs, 6, Value::Text(String::new()));
+                docs_set(&mut app.graph, nurbs, 7, Value::Float(0.012));
+                let place_dome = docs_add(
+                    &mut app.graph,
+                    "place_dome",
+                    NodeKind::Transform,
+                    [-260.0, -68.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    place_dome,
+                    0,
+                    Value::Vec3(glam::Vec3::new(0.0, 0.30, 0.0)),
+                );
+                docs_set(&mut app.graph, place_dome, 3, Value::Float(0.58));
+                docs_connect(&mut app.graph, nurbs, place_dome);
+                let tint_dome =
+                    docs_add(&mut app.graph, "tint_dome", NodeKind::Color, [-40.0, -68.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint_dome,
+                    0,
+                    Value::Color(glam::Vec3::new(0.06, 0.20, 0.34)),
+                );
+                docs_set(&mut app.graph, tint_dome, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, place_dome, tint_dome);
+
+                let bezier = docs_add(
+                    &mut app.graph,
+                    "cushion",
+                    NodeKind::BezierPatch,
+                    [-480.0, 14.0],
+                );
+                docs_set(&mut app.graph, bezier, 0, Value::Int(4));
+                docs_set(&mut app.graph, bezier, 1, Value::Int(4));
+                docs_set(&mut app.graph, bezier, 2, Value::Int(3));
+                docs_set(&mut app.graph, bezier, 3, Value::Int(3));
+                docs_set(&mut app.graph, bezier, 4, Value::Bool(false));
+                docs_set(&mut app.graph, bezier, 5, Value::Bool(false));
+                docs_set(&mut app.graph, bezier, 6, Value::Text(String::new()));
+                docs_set(&mut app.graph, bezier, 7, Value::Float(0.01));
+                let convert = docs_add(
+                    &mut app.graph,
+                    "to_poly",
+                    NodeKind::ConvertSurface,
+                    [-260.0, 14.0],
+                );
+                docs_set(&mut app.graph, convert, 0, Value::Enum(2));
+                docs_set(&mut app.graph, convert, 1, Value::Float(0.01));
+                docs_connect(&mut app.graph, bezier, convert);
+                let place_patch = docs_add(
+                    &mut app.graph,
+                    "place_patch",
+                    NodeKind::Transform,
+                    [-40.0, 14.0],
+                );
+                docs_set(
+                    &mut app.graph,
+                    place_patch,
+                    0,
+                    Value::Vec3(glam::Vec3::new(2.02, 0.35, 0.08)),
+                );
+                docs_set(&mut app.graph, place_patch, 3, Value::Float(0.62));
+                docs_connect(&mut app.graph, convert, place_patch);
+                let tint_patch =
+                    docs_add(&mut app.graph, "tint_patch", NodeKind::Color, [180.0, 14.0]);
+                docs_set(
+                    &mut app.graph,
+                    tint_patch,
+                    0,
+                    Value::Color(glam::Vec3::new(0.48, 0.12, 0.07)),
+                );
+                docs_set(&mut app.graph, tint_patch, 2, Value::Enum(1));
+                docs_connect(&mut app.graph, place_patch, tint_patch);
+
+                let merge = docs_add(&mut app.graph, "surfaces", NodeKind::Merge, [420.0, -68.0]);
+                docs_set(&mut app.graph, merge, 0, Value::Int(3));
+                app.graph.connect(tint_vase, merge, 0);
+                app.graph.connect(tint_dome, merge, 1);
+                app.graph.connect(tint_patch, merge, 2);
+                app.graph.set_display(Some(merge));
+                app.selected = Some(nurbs);
+                None
+            }
             _ => unreachable!(),
         };
 
@@ -11438,6 +11580,14 @@ impl App {
             app.viewport.camera.pitch = 0.42;
             app.viewport.camera.yaw = 0.62;
             app.viewport.camera.distance = 5.0;
+        }
+        // The NURBS scene frames the revolved vase, wavy NURBS dome and
+        // converted Bezier patch side by side.
+        if what == "nurbs-surfaces" {
+            app.viewport.camera.target = glam::Vec3::new(0.0, 0.22, 0.0);
+            app.viewport.camera.pitch = 0.66;
+            app.viewport.camera.yaw = 0.34;
+            app.viewport.camera.distance = 5.8;
         }
         // The rigging shot frames the bent, skinned body and the skeleton with
         // its FK and IK handles.
@@ -11818,6 +11968,7 @@ impl App {
             || name == "fem-softbody"
             || name == "ocean-waves"
             || name == "vdb-volume"
+            || name == "nurbs-surfaces"
             || name == "rigging-pose"
             || name == "rigging-apex"
             || name == "geometry-model"
@@ -15075,5 +15226,279 @@ mod history_tests {
         let again = app.graph.evaluate().expect("steady cook");
         assert_eq!(app.graph.rebuilds_this_frame(), 0);
         assert_eq!(again.point_count(), geometry.point_count());
+    }
+
+    #[test]
+    fn nurbs_surfaces_docs_scene_builds_nurbs_and_bezier_surfaces() {
+        let mut app = App::docs("nurbs-surfaces").expect("nurbs-surfaces docs scene");
+        let geometry = app
+            .graph
+            .evaluate()
+            .expect("nurbs-surfaces scene evaluates");
+        assert!(geometry.point_count() > 200, "three surfaces tessellate");
+        for (name, cols) in [
+            ("vase", [0.78f32, 0.60, 0.38]),
+            ("dome", [0.24, 0.55, 0.72]),
+            ("patch", [0.82, 0.36, 0.24]),
+        ] {
+            let target = glam::Vec3::new(cols[0], cols[1], cols[2]);
+            let idx: Vec<usize> = geometry
+                .colors
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.distance(target) < 0.05)
+                .map(|(i, _)| i)
+                .collect();
+            if idx.is_empty() {
+                eprintln!("{name}: none");
+                continue;
+            }
+            let mut min = glam::Vec3::splat(1e9);
+            let mut max = glam::Vec3::splat(-1e9);
+            let mut ny = 0;
+            let mut ny_neg = 0;
+            for &i in &idx {
+                min = min.min(geometry.positions[i]);
+                max = max.max(geometry.positions[i]);
+                if geometry.normals[i].y > 0.0 {
+                    ny += 1;
+                } else {
+                    ny_neg += 1;
+                }
+            }
+            let tris = geometry
+                .indices
+                .chunks_exact(3)
+                .filter(|t| idx.contains(&(t[0] as usize)))
+                .count();
+            eprintln!(
+                "{name}: points {} tris {} min {:?} max {:?} ny+ {} ny- {}",
+                idx.len(),
+                tris,
+                min,
+                max,
+                ny,
+                ny_neg
+            );
+        }
+        assert!(
+            geometry
+                .logical_polygons()
+                .iter()
+                .all(|polygon| polygon.len() == 4),
+            "vase, NURBS dome and converted Bezier patch are all quads"
+        );
+        assert_eq!(
+            geometry.surfaces.len(),
+            2,
+            "vase and NURBS dome keep payloads"
+        );
+        assert!(
+            geometry
+                .normals
+                .iter()
+                .all(|n| (n.length() - 1.0).abs() < 1e-2),
+            "all display normals are unit length"
+        );
+        assert!(
+            app.selected
+                .and_then(|id| app.graph.node(id))
+                .is_some_and(|node| {
+                    node.kind == NodeKind::NurbsSurface
+                        && node.params.iv(0) == 5
+                        && node.params.iv(1) == 5
+                }),
+            "the NURBS Surface node is selected with its control net in view"
+        );
+        let kinds: Vec<NodeKind> = app
+            .graph
+            .nodes()
+            .into_iter()
+            .filter_map(|id| app.graph.node(id).map(|node| node.kind))
+            .collect();
+        for expected in [
+            NodeKind::SurfaceRevolve,
+            NodeKind::NurbsSurface,
+            NodeKind::BezierPatch,
+            NodeKind::ConvertSurface,
+        ] {
+            assert!(
+                kinds.contains(&expected),
+                "{expected:?} is in the docs graph"
+            );
+        }
+        // Headless render draws the three shaded surfaces, not a blank frame.
+        let pixels = app.shot_scene(480, 270).expect("headless render");
+        assert_eq!(pixels.len(), 480 * 270 * 4);
+        let background = [pixels[0], pixels[1], pixels[2], pixels[3]];
+        let differing = pixels
+            .chunks_exact(4)
+            .filter(|pixel| **pixel != background)
+            .count();
+        assert!(differing > 1500, "the surfaces are visible: {differing}");
+
+        // Scene file round trip: the graph re-evaluates to the same surface.
+        let text = app.graph.to_scene_json(&app.timeline).unwrap();
+        let (mut reopened, _) = Graph::from_scene_json(&text).unwrap();
+        reopened.set_frame(24.0);
+        let back = reopened.evaluate().expect("reopened scene evaluates");
+        assert_eq!(back.surfaces.len(), geometry.surfaces.len());
+        assert_eq!(back.surfaces, geometry.surfaces);
+        assert_eq!(back.point_count(), geometry.point_count());
+        assert_eq!(back.tri_count(), geometry.tri_count());
+        for (a, b) in back.positions.iter().zip(geometry.positions.iter()) {
+            assert!(a.distance(*b) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn nurbs_sops_cook_real_geometry_and_report_bad_input() {
+        use crate::graph::Graph;
+        use crate::nodes::{NodeKind, Value};
+        let mut graph = Graph::new();
+        for kind in [
+            NodeKind::NurbsCurve,
+            NodeKind::NurbsSurface,
+            NodeKind::BezierCurve,
+            NodeKind::BezierPatch,
+            NodeKind::ConvertSurface,
+            NodeKind::SurfaceRevolve,
+            NodeKind::SkinSurface,
+        ] {
+            let id = graph.add_node(kind, [0.0, 0.0]);
+            let label = crate::nodes::def(kind).label;
+            if kind == NodeKind::ConvertSurface {
+                let geometry = graph.evaluate_node(id).expect("empty convert cooks");
+                assert!(geometry.is_empty());
+                let error = crate::cook::error_for(&graph.node(id).unwrap().title)
+                    .expect("missing input error");
+                assert!(error.contains("input is not connected"), "{label}: {error}");
+                continue;
+            }
+            let geometry = graph
+                .evaluate_node(id)
+                .unwrap_or_else(|| panic!("{label} cooks"));
+            assert!(!geometry.is_empty(), "{label} builds geometry");
+            assert!(
+                !geometry.surfaces.is_empty(),
+                "{label} carries a surface payload"
+            );
+            assert!(
+                geometry.normals.iter().all(|n| n.is_finite()),
+                "{label} normals are finite"
+            );
+            if kind == NodeKind::NurbsSurface
+                || kind == NodeKind::BezierPatch
+                || kind == NodeKind::SurfaceRevolve
+                || kind == NodeKind::SkinSurface
+            {
+                assert!(geometry.tri_count() > 0, "{label} tessellates");
+                let polygons = geometry.logical_polygons();
+                assert!(polygons.iter().all(|p| p.len() == 4), "{label} makes quads");
+                let prim = &geometry.surfaces[0];
+                assert!(
+                    geometry
+                        .detail_attributes
+                        .floats
+                        .contains_key("surface_degree_u"),
+                    "{label} reports its degree"
+                );
+                let sample = prim.eval_surface(0.37, 0.42).expect("sample");
+                assert!((sample.normal.length() - 1.0).abs() < 1e-3);
+            } else {
+                assert!(!geometry.curves.is_empty(), "{label} keeps its curve");
+            }
+        }
+        let id = graph.add_node(NodeKind::NurbsCurve, [0.0, 0.0]);
+        let title = graph.node(id).unwrap().title.clone();
+        graph.node_mut(id).unwrap().params.0[3] = Value::Text("oops".to_string());
+        graph.touch(id);
+        let geometry = graph.evaluate_node(id).expect("error cook");
+        assert!(geometry.is_empty());
+        let error = crate::cook::error_for(&title).expect("weight error");
+        assert!(error.contains("Weights"), "{error}");
+        let id = graph.add_node(NodeKind::BezierCurve, [0.0, 0.0]);
+        let title = graph.node(id).unwrap().title.clone();
+        graph.node_mut(id).unwrap().params.0[0] =
+            Value::Text("0,0,0; 1,0,0; 2,1,0; 3,0,0; 4,0,1".to_string());
+        graph.node_mut(id).unwrap().params.0[1] = Value::Int(3);
+        graph.touch(id);
+        let geometry = graph.evaluate_node(id).expect("error cook");
+        assert!(geometry.is_empty());
+        let error = crate::cook::error_for(&title).expect("bezier count error");
+        assert!(error.contains("control points"), "{error}");
+    }
+
+    #[test]
+    fn obj_gltf_and_bgeo_exports_carry_surface_normals_and_quads() {
+        let prim = {
+            let profile = [
+                glam::Vec3::new(0.6, -0.8, 0.0),
+                glam::Vec3::new(0.6, -0.25, 0.0),
+                glam::Vec3::new(0.6, 0.25, 0.0),
+                glam::Vec3::new(0.6, 0.8, 0.0),
+            ];
+            crate::nurbs::revolve_surface(&profile, 1, 360.0, 0.02).expect("revolve")
+        };
+        let geo = crate::nurbs::surface_to_geometry(&prim);
+        let obj = crate::nodes::to_obj(&geo, "surface");
+        let vn: Vec<glam::Vec3> = obj
+            .lines()
+            .filter_map(|line| line.strip_prefix("vn "))
+            .map(|line| {
+                let values: Vec<f32> = line
+                    .split_whitespace()
+                    .filter_map(|part| part.parse().ok())
+                    .collect();
+                glam::Vec3::new(values[0], values[1], values[2])
+            })
+            .collect();
+        assert_eq!(vn.len(), geo.point_count());
+        for (a, b) in vn.iter().zip(geo.normals.iter()) {
+            assert!(a.distance(*b) < 1e-4);
+        }
+        assert!(obj.contains("//"));
+        let glb = crate::geometry_types::gltf_glb_with(&geo, None).expect("glb");
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let document: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + json_len]).expect("glb json");
+        let primitive = &document["meshes"][0]["primitives"][0];
+        let normal_accessor = primitive["attributes"]["NORMAL"].as_u64().expect("NORMAL") as usize;
+        let accessor = &document["accessors"][normal_accessor];
+        assert_eq!(accessor["type"], "VEC3");
+        assert_eq!(
+            accessor["count"].as_u64().unwrap() as usize,
+            geo.point_count()
+        );
+        let view = accessor["bufferView"].as_u64().unwrap() as usize;
+        let offset = document["bufferViews"][view]["byteOffset"]
+            .as_u64()
+            .unwrap() as usize;
+        let bin_start = 20 + json_len + 8;
+        let mut exported = Vec::new();
+        for i in 0..geo.point_count() {
+            let base = bin_start + offset + i * 12;
+            let x = f32::from_le_bytes(glb[base..base + 4].try_into().unwrap());
+            let y = f32::from_le_bytes(glb[base + 4..base + 8].try_into().unwrap());
+            let z = f32::from_le_bytes(glb[base + 8..base + 12].try_into().unwrap());
+            exported.push(glam::Vec3::new(x, y, z));
+        }
+        for (a, b) in exported.iter().zip(geo.normals.iter()) {
+            assert!(a.distance(*b) < 1e-4, "{a} vs {b}");
+        }
+        let bytes = crate::bgeo::encode(&geo, false).expect("bgeo encode");
+        let decoded = crate::bgeo::decode(&bytes, false).expect("bgeo decode");
+        assert_eq!(decoded.point_count(), geo.point_count());
+        assert_eq!(decoded.tri_count(), geo.tri_count());
+        for (a, b) in decoded.normals.iter().zip(geo.normals.iter()) {
+            assert!(a.distance(*b) < 1e-4);
+        }
+        assert!(
+            decoded
+                .logical_polygons()
+                .iter()
+                .all(|polygon| polygon.len() == 4),
+            "bgeo keeps the tessellated quads"
+        );
     }
 }

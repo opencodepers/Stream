@@ -743,6 +743,34 @@ const OP_HELP: &[(&str, &str)] = &[
     ("Loft", "Lofts a surface through several input curves."),
     ("Skin", "Skins a surface across a set of input curves."),
     (
+        "NURBS Curve",
+        "Builds a rational NURBS curve from control points (Points text or connected points) with order, closed state, weights and a tessellation tolerance.",
+    ),
+    (
+        "NURBS Surface",
+        "Builds a rational NURBS surface from a Rows by Columns control net with orders, closed directions, weights and a tessellation tolerance.",
+    ),
+    (
+        "Bezier Curve",
+        "Builds a piecewise Bezier curve of degree 1 to 3 from control points, closed state, weights and a tessellation tolerance.",
+    ),
+    (
+        "Bezier Patch",
+        "Builds a piecewise Bezier surface patch of degree 1 to 3 from a Rows by Columns control net with closed directions and a tessellation tolerance.",
+    ),
+    (
+        "Convert Surface",
+        "Converts NURBS and Bezier curves and surfaces to NURBS, Bezier or tessellated polygons at the given tolerance.",
+    ),
+    (
+        "Surface of Revolution",
+        "Revolves a profile curve or default silhouette around the X, Y or Z axis with exact rational quadratic arcs and a tessellation tolerance.",
+    ),
+    (
+        "Skin Loft",
+        "Skins or lofts a NURBS surface through the connected input curves with a degree, optional closed section and a tessellation tolerance.",
+    ),
+    (
         "Join",
         "Joins curves or polylines into longer connected curves.",
     ),
@@ -3214,6 +3242,50 @@ const PARAM_OVERRIDES: &[(&str, &str, &str)] = &[
 ];
 
 const PARAM_HELP: &[(&str, &str)] = &[
+    (
+        "Tolerance",
+        "Chord deviation limit for adaptive tessellation; smaller values follow the curve or surface more closely with more polygons and a larger tessellation cost.",
+    ),
+    (
+        "Weights",
+        "Optional rational weights: one number, or one positive number per control point in row-major order separated by commas or semicolons. Leave empty for unit weights.",
+    ),
+    (
+        "Points",
+        "Control points as x, y, z triples separated by semicolons. Connected input points replace this text when at least two points are connected.",
+    ),
+    (
+        "Order U",
+        "NURBS order in U: 2 gives degree 1 (linear), 3 gives degree 2, 4 gives degree 3 (cubic); clamped to the U control point count minus one.",
+    ),
+    (
+        "Order V",
+        "NURBS order in V: 2 gives degree 1 (linear), 3 gives degree 2, 4 gives degree 3 (cubic); clamped to the V control point count minus one.",
+    ),
+    (
+        "Closed U",
+        "Close the surface in U as a periodic ring with C(degree minus one) continuity across the seam.",
+    ),
+    (
+        "Closed V",
+        "Close the surface in V as a periodic ring with C(degree minus one) continuity across the seam.",
+    ),
+    (
+        "Degree",
+        "Polynomial degree of every Bezier span or NURBS skin direction: 1 linear, 2 quadratic or 3 cubic.",
+    ),
+    (
+        "Degree U",
+        "Polynomial degree along U of every Bezier span: 1 linear, 2 quadratic or 3 cubic.",
+    ),
+    (
+        "Degree V",
+        "Polynomial degree along V of every Bezier span: 1 linear, 2 quadratic or 3 cubic.",
+    ),
+    (
+        "Axis",
+        "Axis of revolution: X, Y or Z. Profile points rotate around this axis at constant distance from it.",
+    ),
     (
         "AOV Output",
         "Write AOVs as named EXR layers in one beauty file, or as separate files per AOV.",
